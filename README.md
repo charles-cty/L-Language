@@ -1,0 +1,130 @@
+# L
+
+L is an experimental array language for deductive verification. The repository
+contains an OCaml compiler prototype, a checked interpreter, a C11 backend, and
+design documents in [docs/](docs/language-design.md).
+
+Memory safety is a mandatory execution condition. The prototype retains bounds,
+shape, arithmetic, and allocation checks. Source code cannot turn an unproved
+contract into permission to remove those checks. The frontend, verifier, code
+generator, primitive implementations, and runtime are trusted components.
+
+## Build and test
+
+Use Linux or WSL with OCaml 5 and Dune 3.16 or later. Install the OCaml package
+dependencies with opam:
+
+```sh
+opam install . --deps-only
+opam exec -- dune build
+opam exec -- dune runtest
+```
+
+Put `cvc5`, `souffle`, and a GCC-compatible C11 compiler on PATH. cvc5 handles residual linear
+arithmetic goals. Souffle runs the relational analysis. The test suite exercises
+both integrations and compiles native programs. `CC`, `L_CVC5`, `L_SOUFFLE`, and
+`L_TEMP_DIR` select the compiler, tools, and temporary directory.
+
+The compiler has no Lean or Rocq dependency. Semantic mechanization is deferred.
+
+## Use the compiler
+
+Run these commands from the repository root:
+
+```sh
+dune exec lc -- check examples/positive_sorted.l
+dune exec lc -- run examples/positive_sorted.l
+dune exec lc -- run examples/positive_sorted.l --entry positiveSorted --arg '[3,-1,3,0,2]'
+dune exec lc -- prove examples/positive_sum.l --json _build/positive-sum.json
+dune exec lc -- replay examples/positive_sum.l -o _build/positive-sum.json
+dune exec lc -- prove examples/local_sum.l
+dune exec lc -- prove examples/clear_prefix.l
+dune exec lc -- build examples/positive_sorted.l -o _build/positive-sorted
+_build/positive-sorted
+dune exec lc -- build examples/split_mut.l --development --sanitize -o _build/split-mut
+_build/split-mut
+dune exec lc -- analyze examples/positive_sorted.l -o _build/facts
+dune exec lc -- dump-core examples/local_sum.l
+```
+
+`run` and `build` both perform execution admission. `build` also requires the
+requested functional proofs, unless `--development` explicitly defers them.
+Development builds retain the same safety checks. `prove` returns status 1 when
+any requested proof remains unresolved. A runtime failure returns status 2.
+`replay` checks the source fingerprint and rule version and reruns the trusted
+proof backend. It is not independent certificate checking.
+
+`--steps N` and `--elements N` set execution budgets. The element budget counts
+cumulative logical array allocation, including snapshots; it is not a bound on
+all host memory. Step budgets measure work in the selected backend and need not
+expire at the same point across backends. Native and interpreted results are
+compared under sufficient resources. Allocation failure is always explicit.
+
+The native executable currently has a parameterless entry function and prints
+its result. `--arg` constructs and checks a temporary entry adapter before
+interpretation or compilation. `--runtime HEADER` and `--rules FILE` select the
+runtime header and Souffle rules when invoking the tool from another directory.
+
+## Implemented scope
+
+| Area | Current implementation |
+|---|---|
+| Source | ASCII names, byte spans, UTF-8 string literals, vector/product literals, Result constructors and exhaustive matching, functions, bounded quantifiers, contracts, `calc`, local variables, loops, branches, and existential vector unpacking |
+| Core and admission | Abstract checked/admitted program types, unique binding IDs, typed structured terms, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
+| Interpreter | Trampolined evaluation and calls, exact integers, checked I64, value arrays, closures over immutable values, local mutation, failures, and execution budgets |
+| Arrays | Scalar lifting, map, left/right folds, `scanl`, right-fold `sum` and `sums`, stable selection, grade, gather, sorting, slices, concat, reshape, shape, and `rank(sum,1)` |
+| Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
+| Relations | Finite Grade/Gather/Filter/Map facts and Souffle propagation of sorting, permutation, injectivity, subsequence, and multiset facts |
+| SCI subset | Scoped split borrows of an owned mutable vector, parent suspension, disjoint child permissions, fill, immutable snapshots, and conservative escape/capture rejection |
+| Effects subset | Fresh inline Reader and Fail instances, fixed tail-once/abortive handler clauses, nested instances, return clauses, and abortive result transformation |
+| External operations | Explicit `effects { files }`, regular-file byte reads/writes, checked paths and byte ranges, and file close on failure |
+| Native backend | Explicit C statement AST, left-to-right temporaries, checked I64/Nat/Bool vectors, strings, products, Result, map/fold/scan loops, sort/gather/filter, scoped borrows, fixed handlers, caller result arenas, and failure cleanup |
+
+`Integer` is executable in the interpreter. The native backend rejects it.
+Multidimensional arrays and rank-zero arrays execute in the interpreter; the
+native backend currently accepts vectors. Arbitrary native recursion is
+rejected. The interpreter handles recursive calls through its trampoline.
+The current native runtime targets Linux/POSIX. Native builds enforce an 8 KiB
+compiler frame limit, bound the acyclic call depth, and check the process stack
+limit before entering L code. The stack envelope includes a platform/runtime
+reserve and remains part of the trusted backend policy.
+
+The implementation is a staged subset of the
+[implementation plan](docs/language-implementation.md). Its structured Core is
+not yet the complete CBPV calculus in the design. Full CBPV normalization,
+general higher-order resource contracts, general effect rows and instance
+parameters, user-defined handlers, explicit source regions, generic records and
+sum types, network capabilities, and a general native closure ABI
+remain open. Higher-rank polymorphism, arbitrary broadcasts, independent proof
+certificates, and semantic mechanization also remain open. Unsupported source
+constructs are rejected; unresolved proof goals stay unproved.
+
+The relational facts currently support inspection and analysis. They do not
+remove runtime checks. The verifier independently applies the small trusted
+array rules. No allocation-changing optimization is enabled.
+
+The host binds `files` for functions that declare `effects { files }`. A caller
+must declare its callee's external effects. `perform files.read(path)` returns
+`Bytes`, an immutable Nat vector whose values are in 0..255. Reads accept a
+seekable regular file using the size observed after opening. Concurrent external
+changes remain an environment condition. `perform files.write(path,bytes)`
+validates every byte before opening or truncating the file. A write can leave
+partial external output if I/O fails. I/O errors currently terminate L execution
+with `IoError`; inline `Fail` handlers handle explicit `perform ...fail` requests.
+Files opened by the primitive are closed on normal and failure exits. Allocation
+and close implementations are trusted runtime dependencies.
+
+## Examples and tests
+
+The executable examples cover positive sums, sorted selection, prefix balances,
+local-state loops, parent-vector jumps, split mutation, fixed effect handlers,
+row totals, Result matching, decimal digit parsing, and binary file copying.
+The broader proposed examples are in
+[language-examples.md](docs/language-examples.md).
+
+Tests exercise source parsing through execution/proof, wrong contracts,
+undefined specification expressions, borrowed permissions, empty dimensions,
+I64 extremes, deterministic structured array cases, deep recursion, proof replay,
+Souffle, and interpreter/native agreement. Sanitizer checks cover native failure
+and cleanup paths. Passing these tests does not establish a mechanically proved
+compiler or universal memory-safety theorem.

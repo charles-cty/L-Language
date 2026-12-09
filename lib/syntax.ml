@@ -1,0 +1,666 @@
+open Diagnostic
+
+type scalar = Bool | Nat | I64 | Integer | Unit | String
+
+type expr = { node : expr_node; span : span }
+
+and expr_node =
+  | Number of Z.t
+  | StringLiteral of string
+  | Boolean of bool
+  | Name of string
+  | Vector of expr list
+  | Tuple of expr list
+  | Call of expr * expr list
+  | Index of expr * expr
+  | Unary of string * expr
+  | Binary of string * expr * expr
+  | If of expr * expr * expr
+  | Lambda of (string * typ) list * expr
+  | Quantify of string * string * expr * expr
+  | Old of expr
+  | Perform of string * string * expr list
+  | Handle of string * string * typ * expr * string * expr * string option * expr
+  | Projection of expr * int
+  | MatchResult of expr * string * expr * string * expr
+
+and typ =
+  | Scalar of scalar
+  | Array of scalar * expr list
+  | Product of typ list
+  | Result of typ * typ
+  | Bytes
+  | Function of typ list * typ
+
+and stmt = { statement : stmt_node; span : span }
+
+and stmt_node =
+  | Let of bool * string * typ option * expr
+  | Assign of string * expr
+  | Return of expr
+  | Assert of expr
+  | While of expr * expr list * expr option * stmt list
+  | Branch of expr * stmt list * stmt list
+  | Borrow of string * expr * string * string * stmt list
+  | Unpack of string * string * expr
+  | Eval of expr
+
+type function_decl = {
+  name : string;
+  dimensions : string list;
+  parameters : (string * typ) list;
+  result : string;
+  result_type : typ;
+  witness : string option;
+  requires : expr list;
+  ensures : expr list;
+  body : stmt list;
+  total : bool;
+  effects : string list;
+  span : span;
+}
+
+type proof_step = { relation : string; term : expr; lemma : string; span : span }
+
+type theorem = {
+  theorem_name : string;
+  dimensions : string list;
+  parameters : (string * typ) list;
+  proposition : expr;
+  first : expr;
+  steps : proof_step list;
+  span : span;
+}
+
+type program = { functions : function_decl list; theorems : theorem list }
+
+let expr span node = { node; span }
+
+module Lexer = struct
+  type token = { text : string; at : span }
+
+  let scan ~file source =
+    let length = String.length source in
+    let is_letter = function 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false in
+    let is_digit = function '0' .. '9' -> true | _ -> false in
+    let rec loop pos line column acc =
+      let at stop = { file; start = pos; stop; line; column } in
+      if pos = length then List.rev ({ text = "<eof>"; at = at pos } :: acc)
+      else
+        match source.[pos] with
+        | ' ' | '\t' | '\r' -> loop (pos + 1) line (column + 1) acc
+        | '\n' -> loop (pos + 1) (line + 1) 1 acc
+        | '"' ->
+            let buffer = Buffer.create 32 in
+            let rec quoted stop =
+              if stop >= length then error (at stop) "unterminated string literal";
+              match source.[stop] with
+              | '"' -> stop + 1
+              | '\n' | '\r' -> error (at stop) "use an escaped newline inside a string"
+              | '\\' ->
+                  if stop + 1 >= length then error (at stop) "unterminated string escape";
+                  let character =
+                    match source.[stop + 1] with
+                    | 'n' -> '\n'
+                    | 'r' -> '\r'
+                    | 't' -> '\t'
+                    | '0' -> '\000'
+                    | '\\' -> '\\'
+                    | '"' -> '"'
+                    | _ -> error (at (stop + 2)) "unsupported string escape"
+                  in
+                  Buffer.add_char buffer character;
+                  quoted (stop + 2)
+              | c ->
+                  Buffer.add_char buffer c;
+                  quoted (stop + 1)
+            in
+            let stop = quoted (pos + 1) in
+            let token = { text = "\000" ^ Buffer.contents buffer; at = at stop } in
+            loop stop line (column + stop - pos) (token :: acc)
+        | '/' when pos + 1 < length && source.[pos + 1] = '/' ->
+            let stop = ref (pos + 2) in
+            while !stop < length && source.[!stop] <> '\n' do
+              incr stop
+            done;
+            loop !stop line (column + !stop - pos) acc
+        | c when is_letter c || is_digit c ->
+            let stop = ref (pos + 1) in
+            while
+              !stop < length
+              &&
+              if is_digit c then is_digit source.[!stop]
+              else is_letter source.[!stop] || is_digit source.[!stop]
+            do
+              incr stop
+            done;
+            let token = { text = String.sub source pos (!stop - pos); at = at !stop } in
+            loop !stop line (column + !stop - pos) (token :: acc)
+        | c ->
+            let two = if pos + 1 < length then String.sub source pos 2 else "" in
+            let width =
+              if List.mem two [ ":="; "=="; "<="; ">="; "->"; "=>"; "!=" ] then 2 else 1
+            in
+            if
+              width = 1
+              && not
+                   (List.mem c
+                      [
+                        '(';
+                        ')';
+                        '[';
+                        ']';
+                        '{';
+                        '}';
+                        ',';
+                        ':';
+                        '.';
+                        '+';
+                        '-';
+                        '*';
+                        '/';
+                        '<';
+                        '>';
+                        '=';
+                        ';';
+                      ])
+            then error (at (pos + 1)) "unsupported source character (ASCII identifiers required)";
+            let token = { text = String.sub source pos width; at = at (pos + width) } in
+            loop (pos + width) line (column + width) (token :: acc)
+    in
+    Array.of_list (loop 0 1 1 [])
+end
+
+type parser = { tokens : Lexer.token array; mutable position : int }
+
+let current p = p.tokens.(p.position)
+let peek p = (current p).text
+
+let take p =
+  let token = current p in
+  p.position <- p.position + 1;
+  token
+
+let accept p text =
+  if peek p = text then (
+    ignore (take p);
+    true)
+  else false
+
+let expect p text =
+  if not (accept p text) then error (current p).at "expected %s, found %s" text (peek p)
+
+let identifier p =
+  let token = take p in
+  if
+    String.length token.text = 0
+    || not (match token.text.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false)
+  then error token.at "expected identifier, found %s" token.text;
+  if
+    List.mem token.text
+      [
+        "fn";
+        "do";
+        "end";
+        "return";
+        "requires";
+        "ensures";
+        "while";
+        "let";
+        "var";
+        "if";
+        "then";
+        "else";
+        "true";
+        "false";
+        "total";
+        "theorem";
+        "proof";
+        "calc";
+        "by";
+        "forall";
+        "exists";
+        "in";
+        "invariant";
+        "decreases";
+        "assert";
+        "old";
+        "handle";
+        "perform";
+        "resume";
+        "effect";
+        "with";
+        "borrow";
+        "as";
+        "unpack";
+        "and";
+        "or";
+        "not";
+        "implies";
+        "iff";
+      ]
+  then error token.at "reserved keyword %s cannot bind a name" token.text;
+  token.text
+
+let rec separated p close parse =
+  if accept p close then []
+  else
+    let item = parse p in
+    if accept p "," then item :: separated p close parse
+    else (
+      expect p close;
+      [ item ])
+
+let binding_power = function
+  | "iff" -> Some (1, 2)
+  | "implies" -> Some (2, 2)
+  | "or" -> Some (3, 4)
+  | "and" -> Some (4, 5)
+  | "==" | "!=" | "<" | "<=" | ">" | ">=" -> Some (5, 6)
+  | "+" | "-" -> Some (6, 7)
+  | "*" | "/" -> Some (7, 8)
+  | _ -> None
+
+let is_comparison = function "==" | "!=" | "<" | "<=" | ">" | ">=" | "iff" -> true | _ -> false
+
+let rec expression p minimum =
+  let token = take p in
+  let make = expr token.at in
+  let left =
+    match token.text with
+    | "true" -> make (Boolean true)
+    | s when s <> "" && s.[0] = '\000' ->
+        make (StringLiteral (String.sub s 1 (String.length s - 1)))
+    | "false" -> make (Boolean false)
+    | ("-" | "not") as op -> make (Unary (op, expression p 8))
+    | "(" -> (
+        let xs = separated p ")" (fun p -> expression p 0) in
+        match xs with [ x ] -> x | _ -> make (Tuple xs))
+    | "[" -> make (Vector (separated p "]" (fun p -> expression p 0)))
+    | "if" ->
+        let c = expression p 0 in
+        expect p "then";
+        let a = expression p 0 in
+        expect p "else";
+        let b = expression p 0 in
+        expect p "end";
+        make (If (c, a, b))
+    | "fn" ->
+        expect p "(";
+        let params = separated p ")" parameter in
+        expect p "=>";
+        make (Lambda (params, expression p 0))
+    | ("forall" | "exists") as q ->
+        let name = identifier p in
+        expect p "in";
+        let domain = expression p 0 in
+        expect p ".";
+        make (Quantify (q, name, domain, expression p 0))
+    | "old" ->
+        expect p "(";
+        let x = expression p 0 in
+        expect p ")";
+        make (Old x)
+    | "perform" ->
+        let instance = identifier p in
+        expect p ".";
+        let operation = identifier p in
+        expect p "(";
+        make (Perform (instance, operation, separated p ")" (fun p -> expression p 0)))
+    | "match" ->
+        let value = expression p 0 in
+        expect p "with";
+        expect p "Ok";
+        expect p "(";
+        let ok = identifier p in
+        expect p ")";
+        expect p "=>";
+        let yes = expression p 0 in
+        expect p "Err";
+        expect p "(";
+        let err = identifier p in
+        expect p ")";
+        expect p "=>";
+        let no = expression p 0 in
+        expect p "end";
+        make (MatchResult (value, ok, yes, err, no))
+    | "handle" ->
+        let instance = identifier p in
+        expect p ":";
+        let kind = identifier p in
+        expect p "[";
+        let payload = parse_type p in
+        expect p "]";
+        expect p "in";
+        let body = expression p 0 in
+        expect p "with";
+        expect p "return";
+        let result = identifier p in
+        expect p "=>";
+        let returned = expression p 0 in
+        let argument, clause =
+          if kind = "Reader" then (
+            expect p "get";
+            expect p "(";
+            expect p ")";
+            expect p "resume";
+            let continuation = identifier p in
+            expect p "=>";
+            expect p "resume";
+            let resumed = identifier p in
+            if resumed <> continuation then
+              error token.at "tail-once handler must resume its own continuation";
+            expect p "(";
+            let value = expression p 0 in
+            expect p ")";
+            (None, value))
+          else if kind = "Fail" then (
+            expect p "fail";
+            expect p "(";
+            let argument = identifier p in
+            expect p ")";
+            expect p "=>";
+            (Some argument, expression p 0))
+          else error token.at "only Reader and Fail handler templates are supported"
+        in
+        expect p "end";
+        make (Handle (instance, kind, payload, body, result, returned, argument, clause))
+    | s when s.[0] >= '0' && s.[0] <= '9' -> make (Number (Z.of_string s))
+    | s when match s.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false -> make (Name s)
+    | _ -> error token.at "expected expression, found %s" token.text
+  in
+  suffix p minimum left
+
+and suffix p minimum left =
+  if
+    minimum <= 9
+    && peek p = "."
+    && p.position + 1 < Array.length p.tokens
+    &&
+    let s = p.tokens.(p.position + 1).text in
+    s <> "" && s.[0] >= '0' && s.[0] <= '9'
+  then (
+    ignore (take p);
+    let field = take p in
+    let index =
+      try int_of_string field.text with Failure _ -> error field.at "invalid product projection"
+    in
+    suffix p minimum (expr left.span (Projection (left, index))))
+  else if minimum <= 9 && accept p "(" then
+    let args = separated p ")" (fun p -> expression p 0) in
+    suffix p minimum (expr left.span (Call (left, args)))
+  else if minimum <= 9 && accept p "[" then
+    let indices = separated p "]" (fun p -> expression p 0) in
+    let i = match indices with [ i ] -> i | _ -> expr left.span (Tuple indices) in
+    suffix p minimum (expr left.span (Index (left, i)))
+  else
+    match binding_power (peek p) with
+    | Some (lbp, rbp) when lbp >= minimum ->
+        let op = (take p).text in
+        (match left.node with
+        | Binary (previous, _, _) when is_comparison op && is_comparison previous ->
+            error left.span "comparison chains require explicit boolean connectives"
+        | _ -> ());
+        let right = expression p rbp in
+        suffix p minimum (expr left.span (Binary (op, left, right)))
+    | _ -> left
+
+and parse_type p =
+  let typ =
+    if accept p "Bytes" then Bytes
+    else if accept p "Result" then (
+      expect p "[";
+      let ok = parse_type p in
+      expect p ",";
+      let err = parse_type p in
+      expect p "]";
+      Result (ok, err))
+    else if accept p "(" then Product (separated p ")" parse_type)
+    else
+      let token = take p in
+      let scalar =
+        match token.text with
+        | "Bool" -> Bool
+        | "Nat" -> Nat
+        | "I64" -> I64
+        | "Integer" -> Integer
+        | "Unit" -> Unit
+        | "String" -> String
+        | _ -> error token.at "unsupported type %s" token.text
+      in
+      if accept p "[" then Array (scalar, separated p "]" (fun p -> expression p 0))
+      else Scalar scalar
+  in
+  if accept p "->" then
+    let parameters = match typ with Product ts -> ts | Scalar Unit -> [] | typ -> [ typ ] in
+    Function (parameters, parse_type p)
+  else typ
+
+and parameter p =
+  let name = identifier p in
+  expect p ":";
+  let ty = parse_type p in
+  (name, ty)
+
+let dimensions p =
+  if accept p "[" then
+    separated p "]" (fun p ->
+        let name = identifier p in
+        expect p ":";
+        expect p "Nat";
+        name)
+  else []
+
+let annotation p = if accept p ":" then Some (parse_type p) else None
+
+let rec statements p stops =
+  if List.mem (peek p) stops then []
+  else if peek p = "<eof>" then error (current p).at "unterminated block"
+  else
+    let stmt = statement p in
+    ignore (accept p ";");
+    stmt :: statements p stops
+
+and statement p =
+  let at = (current p).at in
+  let statement =
+    match peek p with
+    | "let" | "var" ->
+        let mutable_ = (take p).text = "var" in
+        if (not mutable_) && accept p "unpack" then (
+          expect p "(";
+          let witness = identifier p in
+          expect p ",";
+          let name = identifier p in
+          expect p ")";
+          expect p "=";
+          Unpack (witness, name, expression p 0))
+        else
+          let name = identifier p in
+          let ty = annotation p in
+          expect p "=";
+          Let (mutable_, name, ty, expression p 0)
+    | "return" ->
+        ignore (take p);
+        Return (expression p 0)
+    | "assert" ->
+        ignore (take p);
+        Assert (expression p 0)
+    | "while" ->
+        ignore (take p);
+        let c = expression p 0 in
+        let rec invariants acc =
+          if accept p "invariant" then invariants (expression p 0 :: acc) else List.rev acc
+        in
+        let inv = invariants [] in
+        let decrease = if accept p "decreases" then Some (expression p 0) else None in
+        expect p "do";
+        let body = statements p [ "end" ] in
+        expect p "end";
+        While (c, inv, decrease, body)
+    | "if" ->
+        ignore (take p);
+        let c = expression p 0 in
+        expect p "then";
+        let yes = statements p [ "else"; "end" ] in
+        let no = if accept p "else" then statements p [ "end" ] else [] in
+        expect p "end";
+        Branch (c, yes, no)
+    | "borrow" ->
+        ignore (take p);
+        expect p "splitMut";
+        expect p "(";
+        let parent = identifier p in
+        expect p ",";
+        let cut = expression p 0 in
+        expect p ")";
+        expect p "as";
+        expect p "(";
+        let left = identifier p in
+        expect p ",";
+        let right = identifier p in
+        expect p ")";
+        expect p "do";
+        let body = statements p [ "end" ] in
+        expect p "end";
+        Borrow (parent, cut, left, right, body)
+    | _ when p.position + 1 < Array.length p.tokens && p.tokens.(p.position + 1).text = ":=" ->
+        let name = identifier p in
+        expect p ":=";
+        Assign (name, expression p 0)
+    | _ -> Eval (expression p 0)
+  in
+  { statement; span = at }
+
+let function_decl p total =
+  let span = (current p).at in
+  expect p "fn";
+  let name = identifier p in
+  let dimensions = dimensions p in
+  expect p "(";
+  let parameters = separated p ")" parameter in
+  let witness, result, result_type =
+    if accept p "returns" then (
+      let witness =
+        if accept p "exists" then (
+          let name = identifier p in
+          expect p ":";
+          expect p "Nat";
+          expect p ".";
+          Some name)
+        else None
+      in
+      expect p "(";
+      let result, ty = parameter p in
+      expect p ")";
+      (witness, result, ty))
+    else (None, "unit_result", Scalar Unit)
+  in
+  let effects = ref [] in
+  let rec contracts req ens =
+    match peek p with
+    | "requires" ->
+        ignore (take p);
+        contracts (expression p 0 :: req) ens
+    | "ensures" ->
+        ignore (take p);
+        contracts req (expression p 0 :: ens)
+    | "effects" ->
+        ignore (take p);
+        expect p "{";
+        effects := !effects @ separated p "}" identifier;
+        contracts req ens
+    | "do" -> (List.rev req, List.rev ens)
+    | _ -> error (current p).at "unsupported function clause %s" (peek p)
+  in
+  let requires, ensures = contracts [] [] in
+  expect p "do";
+  let body = statements p [ "end" ] in
+  expect p "end";
+  {
+    name;
+    dimensions;
+    parameters;
+    result;
+    result_type;
+    witness;
+    requires;
+    ensures;
+    body;
+    total;
+    effects = !effects;
+    span;
+  }
+
+let theorem p =
+  let span = (current p).at in
+  expect p "theorem";
+  let theorem_name = identifier p in
+  let dimensions = dimensions p in
+  expect p "(";
+  let parameters = separated p ")" parameter in
+  expect p ":";
+  let proposition = expression p 0 in
+  expect p "proof";
+  expect p "calc";
+  let first = expression p 6 in
+  let rec steps acc =
+    if accept p "end" then List.rev acc
+    else
+      let token = take p in
+      if not (List.mem token.text [ "=="; "iff"; "implies" ]) then
+        error token.at "expected calc relation";
+      let term = expression p (if token.text = "==" then 6 else 3) in
+      expect p "by";
+      let lemma = identifier p in
+      steps ({ relation = token.text; term; lemma; span = token.at } :: acc)
+  in
+  let steps = steps [] in
+  expect p "end";
+  { theorem_name; dimensions; parameters; proposition; first; steps; span }
+
+let parse ~file source =
+  let p = { tokens = Lexer.scan ~file source; position = 0 } in
+  let rec declarations fs ts =
+    match peek p with
+    | "<eof>" -> { functions = List.rev fs; theorems = List.rev ts }
+    | "fn" ->
+        let f = function_decl p false in
+        declarations (f :: fs) ts
+    | "total" ->
+        ignore (take p);
+        let f = function_decl p true in
+        declarations (f :: fs) ts
+    | "theorem" ->
+        let t = theorem p in
+        declarations fs (t :: ts)
+    | "effect" ->
+        ignore (take p);
+        let kind = identifier p in
+        expect p "[";
+        let parameter = identifier p in
+        expect p "]";
+        expect p "do";
+        if kind = "Reader" then (
+          expect p "get";
+          expect p ":";
+          expect p "Unit";
+          expect p "->";
+          expect p parameter;
+          expect p "resume";
+          expect p "tail_once")
+        else if kind = "Fail" then (
+          expect p "fail";
+          expect p ":";
+          expect p parameter;
+          expect p "->";
+          expect p "Never";
+          expect p "resume";
+          expect p "never")
+        else
+          error (current p).at "only the standard Reader and Fail effect declarations are supported";
+        expect p "end";
+        declarations fs ts
+    | _ -> error (current p).at "unsupported declaration %s" (peek p)
+  in
+  declarations [] []

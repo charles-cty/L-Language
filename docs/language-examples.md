@@ -487,6 +487,9 @@ implementation grows. Check both accepted programs and rejected variants.
 | Failure | Return an error for empty input without evaluating `x[0]`; check unwinding with a resource-owning continuation in a separate test. |
 | Shared evidence | Use the split and frame facts for the sum contract; reject attempts to use an unproved contract or a stale view to authorize access. |
 
-The current repository contains design documents. The examples have no compiler
-execution or machine-checked proof status yet. Their contracts, lemma
-dependencies, and boundary cases define concrete targets for that work.
+Executable counterparts for a supported subset now live in
+[examples/](../examples/). The [README](../README.md) records actual compiler,
+interpreter, verifier, and backend coverage. This document also includes broader
+design examples whose full syntax or contracts are not implemented yet. The
+prototype reports trusted proof dependencies and has no independent certificate
+or Lean/Rocq proof status.

@@ -1,10 +1,24 @@
 # L 语言实现：最小可行编译器与演绎验证器
 
-**Version 0.4 · Implementation draft · 2026-12-09**  
+**Version 0.5 · Implementation plan · 2026-12-10**
+
 **规范来源**：[语言设计](language-design.md)（以下简称 D）。  
 **范围**：原型的代码组织、IR、分析、验证、运行时、测试及迭代计划。
 
-本文规定 L 语言的原型实现路线。D 中的机制与保证是目标；本实现按阶段支持其子集。L 源程序、OCaml 实现表示、Datalog 规则和 C 运行时接口分别标明；后面三者的语法不属于 L。文中的接口、规则与伪代码是设计示例，尚未组成或运行一个完整编译器。
+**Current scope:** Lean/Rocq semantic models and mechanization are deferred.
+The active implementation uses OCaml checks, explicit proof records, local SMT,
+and integration/differential tests. The compiler and its proof rules remain
+declared trusted dependencies. Lean and Rocq are not project dependencies.
+See the [README](../README.md) for executable commands and the implemented
+subset. This document retains the wider plan; an item here is not evidence that
+the current compiler supports it.
+
+This document specifies the prototype implementation plan. The repository now
+contains a working subset; the mechanisms and guarantees in D remain the target.
+L source, OCaml representations, Datalog rules, and C runtime interfaces are
+identified separately. Examples of implementation interfaces in this plan do not
+establish that every planned feature is implemented. See
+[implementation status](implementation-status.md) for the remaining work.
 
 **阅读指引**：§1–4 给出最小实现主干；§5–6 是 Datalog 分析与验证的重点；§7–8 是运行时与纵向样例；§9–11 是信任、测试及交付路线。
 
@@ -612,19 +626,18 @@ invariant and preservation arguments specified in D §12.1.
 | 2：关系分析 | Soufflé 事实导出、属性/调用/资源分析、树变换示例 | Grade→Gather→Filter 自动传播；分析不依赖运行时枚举；保守未知 |
 | 3：局部状态与资源 | SCI、region、局部 state、Reader/Fail、限定 handler | 切片分离、逃逸拒绝、局部状态封装、错误清理通过测试 |
 | 4：可执行软件 | C11 发射、arena/destination、记录/Result、少量 I/O | 解释器/C 差分一致；可运行解析器、文件转换器等案例 |
-| 5：可信性提高 | 规则机械化、证书检查、少量验证过的编译模板 | 关键引理可重放，可信边界清晰，未支持证书不被误报 |
+| 5: Evidence and replay | Explicit rule records, replay checks, reports of trusted dependencies | Changed premises invalidate evidence; unsupported certificates remain unproved |
 
 Every stage enforces safety admission for the subset it executes. Unsupported
 regions, handlers, or native recursion remain rejected until their safety rules
 and runtime support exist. Stage 5 strengthens the evidence for enforcement
 already required in earlier stages.
 
-Develop the formal safety argument in the same order: initialized array values
-and checked access; SCI permissions, views, and region lifetimes; continuation
-ownership and failure cleanup; then lowering and runtime preservation. At each
-step, show how the same invariant supports the corresponding specification and
-frame rules. Keep the unproved implementation components in the trusted-base
-report until their preservation arguments are checked.
+Develop and test the safety invariants in the same order: initialized array
+values and checked access; SCI permissions, views, and region lifetimes;
+continuation ownership and failure cleanup; then lowering and runtime behavior.
+Keep implementation components in the trusted-base report. Mechanical proofs
+of these invariants and a Lean/Rocq semantic model are deferred.
 
 阶段 0–2 的精确整数数组例子可使用 Zarith 实现的 `Integer` 参考解释模式；尚未实现时仅验证其逻辑模型，并使用另行证明无溢出的 I64 用例完成执行测试。C 后端不承诺执行任意精度 Integer。阶段 0–2 可用内建 state 的接口占位，但不得宣称完整 CBPV+SCI+handlers 已实现。阶段 3 仍然不需要 multi-shot；阶段 4 不需要全程序存储规划。原型优先建立可检验的证明成本优势，之后再选择是否投入完整秩多态、更多处理器、模块化编译、资源上界、原地更新及更高效的后端。
 

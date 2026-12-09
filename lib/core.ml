@@ -1,0 +1,1162 @@
+open Diagnostic
+
+type dim = Known of Z.t | Symbol of int * string | Dynamic of int
+
+type typ =
+  | Scalar of Syntax.scalar
+  | Array of Syntax.scalar * dim list
+  | Product of typ list
+  | Function of typ list * typ
+  | Slice of Syntax.scalar * int * bool
+  | Capability of string * typ
+  | Result of typ * typ
+  | Bottom
+
+type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
+
+type term = { id : int; typ : typ; node : node; span : span }
+
+and node =
+  | Number of Z.t
+  | StringLiteral of string
+  | Boolean of bool
+  | Variable of binding
+  | Vector of term list
+  | Tuple of term list
+  | Unary of string * term
+  | Binary of string * term * term
+  | Primitive of string * term list
+  | Call of string * term list
+  | Index of term * term
+  | Conditional of term * term * term
+  | Lambda of binding list * term
+  | Quantify of string * binding * term * term
+  | Old of term
+  | Perform of binding * string * term list
+  | Handle of binding * term * binding * term * binding option * term
+  | Constructor of bool * term
+  | Projection of term * int
+  | MatchResult of term * binding * term * binding * term
+
+and statement = { operation : operation; span : span }
+
+and operation =
+  | Bind of binding * term
+  | Set of binding * term
+  | Return of term
+  | Assert of term
+  | Loop of term * term list * term option * statement list
+  | Branch of term * statement list * statement list
+  | Eval of term
+  | Borrow of binding * term * binding * binding * statement list
+  | Unpack of binding * binding * term
+
+type function_decl = {
+  source : Syntax.function_decl;
+  parameters : binding list;
+  dimensions : binding list;
+  result : binding;
+  witness : binding option;
+  requires : term list;
+  ensures : term list;
+  body : statement list;
+}
+
+type guard = { at : span; reason : string }
+
+type call_obligation = {
+  at : span;
+  caller : string;
+  callee : string;
+  arguments : term list;
+  context : term list;
+}
+
+type safety_obligation = {
+  at : span;
+  caller : string;
+  reason : string;
+  proposition : term;
+  context : term list;
+}
+
+type t = {
+  functions : function_decl list;
+  syntax : Syntax.program;
+  guards : guard list;
+  calls : call_obligation list;
+  obligations : safety_obligation list;
+}
+
+type admitted = Admitted of t
+
+let functions p = p.functions
+let syntax p = p.syntax
+let guards p = p.guards
+let calls p = p.calls
+let obligations p = p.obligations
+let checked (Admitted p) = p
+
+let admit p ~establish ~establish_safety =
+  List.iter
+    (fun (call : call_obligation) ->
+      if not (establish call) then
+        error call.at "call to %s has an unproved precondition; execution rejected" call.callee)
+    p.calls;
+  List.iter
+    (fun goal ->
+      if not (establish_safety goal) then
+        error goal.at "%s is unproved; execution rejected" goal.reason)
+    p.obligations;
+  Admitted p
+
+let scalar_name = function
+  | Syntax.Bool -> "Bool"
+  | Nat -> "Nat"
+  | I64 -> "I64"
+  | Integer -> "Integer"
+  | Unit -> "Unit"
+  | String -> "String"
+
+let rec type_name = function
+  | Scalar s -> scalar_name s
+  | Array (s, dims) ->
+      Printf.sprintf "%s[%s]" (scalar_name s)
+        (String.concat ","
+           (List.map
+              (function
+                | Known n -> Z.to_string n | Symbol (_, s) -> s | Dynamic n -> "?" ^ string_of_int n)
+              dims))
+  | Product ts -> "(" ^ String.concat "," (List.map type_name ts) ^ ")"
+  | Function (args, r) -> "(" ^ String.concat "," (List.map type_name args) ^ ") -> " ^ type_name r
+  | Slice (s, r, left) ->
+      Printf.sprintf "MutSlice[%d,%s,%s]" r (scalar_name s) (if left then "left" else "right")
+  | Capability (kind, ty) -> kind ^ "[" ^ type_name ty ^ "]"
+  | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
+  | Bottom -> "Never"
+
+let numeric = function Syntax.Nat | I64 | Integer -> true | _ -> false
+let element = function Scalar s | Array (s, _) -> Some s | _ -> None
+let dimensions_of = function Array (_, ds) -> ds | Scalar _ -> [] | _ -> []
+let bool = Scalar Syntax.Bool
+let unit = Scalar Syntax.Unit
+let numeric_type ty = match element ty with Some s -> numeric s | None -> false
+let same_type a b = a = b
+
+let rec term_has_effects term =
+  match term.node with
+  | Perform _ | Handle _ | Call _ | Primitive ("fill", _) -> true
+  | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) ->
+      term_has_effects x
+  | Binary (_, a, b) | Index (a, b) -> term_has_effects a || term_has_effects b
+  | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists term_has_effects xs
+  | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> List.exists term_has_effects [ c; a; b ]
+  | Quantify (_, _, d, p) -> term_has_effects d || term_has_effects p
+  | Number _ | StringLiteral _ | Boolean _ | Variable _ -> false
+
+let check (syntax : Syntax.program) =
+  let next = ref 0 in
+  let fresh () =
+    let id = !next in
+    incr next;
+    id
+  in
+  let guards = ref [] and calls = ref [] in
+  let obligations = ref [] and frozen = Hashtbl.create 16 in
+  let specification = ref false in
+  let in_specification action =
+    let previous = !specification in
+    specification := true;
+    Fun.protect ~finally:(fun () -> specification := previous) action
+  in
+  let guard at reason = if not !specification then guards := { at; reason } :: !guards in
+  let bind ?(mutable_ = false) name typ : binding = { uid = fresh (); name; typ; mutable_ } in
+  let term span typ node = { id = fresh (); typ; node; span } in
+  let require at condition message = if not condition then error at "%s" message in
+  let rec contains_permission = function
+    | Slice _ | Capability _ -> true
+    | Product ts -> List.exists contains_permission ts
+    | Result (a, b) -> contains_permission a || contains_permission b
+    | _ -> false
+  in
+  let unique at names =
+    let seen = Hashtbl.create 16 in
+    List.iter
+      (fun name ->
+        if Hashtbl.mem seen name then error at "duplicate binding %s" name;
+        Hashtbl.add seen name ())
+      names
+  in
+  unique nowhere (List.map (fun (f : Syntax.function_decl) -> f.name) syntax.functions);
+  let lookup at (env : (string * binding) list) name : binding =
+    match List.assoc_opt name env with
+    | Some binding ->
+        if Hashtbl.mem frozen binding.uid then
+          error at "parent permission %s is suspended by a borrow" name;
+        binding
+    | None -> error at "unbound name %s" name
+  in
+  let rec translate_type env at = function
+    | Syntax.Scalar s -> Scalar s
+    | Syntax.Product ts -> Product (List.map (translate_type env at) ts)
+    | Syntax.Result (ok, err) -> Result (translate_type env at ok, translate_type env at err)
+    | Syntax.Bytes -> Array (Syntax.Nat, [ Dynamic (fresh ()) ])
+    | Syntax.Function (args, result) ->
+        Function (List.map (translate_type env at) args, translate_type env at result)
+    | Syntax.Array (s, ds) ->
+        let dims =
+          List.map
+            (fun (e : Syntax.expr) ->
+              match e.node with
+              | Syntax.Number n when Z.sign n >= 0 -> Known n
+              | Syntax.Name name ->
+                  let b = lookup e.span env name in
+                  require e.span
+                    (b.typ = Scalar Syntax.Nat && not b.mutable_)
+                    "shape index must be a stable Nat";
+                  Symbol (b.uid, name)
+              | _ ->
+                  error e.span
+                    "shape expressions currently require a constant or a Nat dimension parameter")
+            ds
+        in
+        Array (s, dims)
+  in
+  let interfaces =
+    List.map
+      (fun (source : Syntax.function_decl) ->
+        List.iter
+          (fun effect ->
+            require source.span (effect = "files") "only the files external capability is supported")
+          source.effects;
+        unique source.span
+          (source.dimensions @ List.map fst source.parameters @ [ source.result ]
+         @ Option.to_list source.witness);
+        let dimensions = List.map (fun name -> bind name (Scalar Syntax.Nat)) source.dimensions in
+        let env = List.map (fun b -> (b.name, b)) dimensions in
+        let parameters =
+          List.map
+            (fun (name, ty) -> bind name (translate_type env source.span ty))
+            source.parameters
+        in
+        let witness = Option.map (fun name -> bind name (Scalar Syntax.Nat)) source.witness in
+        let result_env = env @ List.map (fun b -> (b.name, b)) (Option.to_list witness) in
+        let result =
+          bind source.result (translate_type result_env source.span source.result_type)
+        in
+        (source, dimensions, parameters, result, witness))
+      syntax.functions
+  in
+  let find_function at name =
+    match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces with
+    | Some f -> f
+    | None -> error at "unknown function %s" name
+  in
+  let compatible at expected actual =
+    let dims_match a b =
+      a = b || match (a, b) with Dynamic _, _ | _, Dynamic _ -> true | _ -> false
+    in
+    match (expected, actual) with
+    | _, Bottom -> ()
+    | Array (s, ds), Array (t, es) when s = t && List.length ds = List.length es ->
+        List.iter2
+          (fun d e ->
+            match (d, e) with
+            | Known a, Known b when not (Z.equal a b) -> error at "incompatible constant shapes"
+            | _ -> ())
+          ds es;
+        if not (List.for_all2 dims_match ds es) then guard at "shape equality"
+    | _ when expected = actual -> ()
+    | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
+  in
+  let lifted at a b =
+    match (a, b) with
+    | (Scalar s, Array (t, ds) | Array (s, ds), Scalar t) when s = t -> Array (s, ds)
+    | Array (s, ds), Array (t, es) when s = t && List.length ds = List.length es ->
+        compatible at a b;
+        Array (s, ds)
+    | Scalar s, Scalar t when s = t -> a
+    | _ -> error at "incompatible lifted operands %s and %s" (type_name a) (type_name b)
+  in
+  let rec infer env context caller ?expected (e : Syntax.expr) =
+    let make = term e.span in
+    let recurse ?expected x = infer env context caller ?expected x in
+    let numeric_expected =
+      match expected with
+      | Some ty when numeric_type ty -> Option.map (fun s -> Scalar s) (element ty)
+      | _ -> None
+    in
+    match e.node with
+    | Syntax.StringLiteral value ->
+        guard e.span "string allocation";
+        make (Scalar Syntax.String) (StringLiteral value)
+    | Syntax.Number n ->
+        let ty = Option.value numeric_expected ~default:(Scalar Syntax.I64) in
+        (match ty with
+        | Scalar I64 -> require e.span (Z.fits_int64 n) "I64 literal is out of range"
+        | Scalar Nat -> require e.span (Z.sign n >= 0) "negative Nat literal"
+        | _ -> ());
+        make ty (Number n)
+    | Syntax.Boolean b -> make bool (Boolean b)
+    | Syntax.Name name ->
+        let b = lookup e.span env name in
+        (match b.typ with
+        | Capability _ -> error e.span "effect instances are used only as operation qualifiers"
+        | _ -> ());
+        make b.typ (Variable b)
+    | Syntax.Vector xs ->
+        let expected_element =
+          match expected with Some (Array (s, _)) -> Some (Scalar s) | _ -> None
+        in
+        let xs =
+          match xs with
+          | [] ->
+              require e.span (Option.is_some expected_element)
+                "empty array needs an element type from context";
+              []
+          | first :: rest ->
+              let first = recurse ?expected:expected_element first in
+              first
+              :: List.map
+                   (fun x ->
+                     let x = recurse ~expected:first.typ x in
+                     compatible x.span first.typ x.typ;
+                     x)
+                   rest
+        in
+        let s =
+          match (xs, expected_element) with
+          | x :: _, _ -> (
+              match x.typ with
+              | Scalar s -> s
+              | _ -> error e.span "nested array literals require an explicit constructor")
+          | [], Some (Scalar s) -> s
+          | _ -> assert false
+        in
+        guard e.span "array allocation budget";
+        make (Array (s, [ Known (Z.of_int (List.length xs)) ])) (Vector xs)
+    | Syntax.Tuple [] -> make unit (Tuple [])
+    | Syntax.Tuple xs ->
+        let xs = List.map (recurse ?expected:None) xs in
+        make (Product (List.map (fun x -> x.typ) xs)) (Tuple xs)
+    | Syntax.Unary ("-", ({ node = Syntax.Number n; _ } as x)) ->
+        let negative = { x with Syntax.node = Syntax.Number (Z.neg n) } in
+        recurse ?expected negative
+    | Syntax.Unary (op, x) ->
+        let x = recurse ?expected x in
+        if op = "not" then compatible e.span bool x.typ
+        else
+          require e.span
+            (numeric_type x.typ && element x.typ <> Some Syntax.Nat)
+            "negation requires signed numeric elements";
+        if op = "-" && element x.typ = Some Syntax.I64 then guard e.span "checked I64 negation";
+        make x.typ (Unary (op, x))
+    | Syntax.Binary (op, a, b) ->
+        if List.mem op [ "and"; "or"; "implies"; "iff" ] then (
+          let a = recurse ~expected:bool a in
+          compatible a.span bool a.typ;
+          let b = recurse ~expected:bool b in
+          compatible b.span bool b.typ;
+          make bool (Binary (op, a, b)))
+        else
+          let prefer =
+            match (a.node, b.node) with
+            | Syntax.Number _, Syntax.Name name -> Some (lookup b.span env name).typ
+            | _ -> expected
+          in
+          let a = recurse ?expected:prefer a in
+          let expected_b =
+            match (a.typ, b.Syntax.node) with
+            | Array _, Syntax.Vector _ -> a.typ
+            | Array (s, _), _ -> Scalar s
+            | t, _ -> t
+          in
+          let b = recurse ~expected:expected_b b in
+          if op = "==" || op = "!=" then (
+            let rec comparable = function
+              | Scalar _ | Array _ -> true
+              | Product ts -> List.for_all comparable ts
+              | Result (a, b) -> comparable a && comparable b
+              | _ -> false
+            in
+            require e.span
+              (comparable a.typ && comparable b.typ)
+              "structural equality is unavailable for functions, views, and capabilities";
+            (match (a.typ, b.typ) with
+            | Array (s, _), Array (t, _) when s = t -> ()
+            | _ -> compatible e.span a.typ b.typ);
+            make bool (Binary (op, a, b)))
+          else (
+            require e.span
+              (numeric_type a.typ && numeric_type b.typ)
+              "operator requires numeric operands";
+            let out = lifted e.span a.typ b.typ in
+            if List.mem op [ "<"; "<="; ">"; ">=" ] then
+              make
+                (match out with Array (_, ds) -> Array (Syntax.Bool, ds) | _ -> bool)
+                (Binary (op, a, b))
+            else (
+              guard e.span
+                (if element out = Some Syntax.I64 then "checked I64 arithmetic"
+                 else "numeric storage and domain checks");
+              make out (Binary (op, a, b))))
+    | Syntax.If (c, a, b) ->
+        let c = recurse ~expected:bool c in
+        compatible c.span bool c.typ;
+        let a = recurse ?expected a in
+        let b = recurse ?expected:(if a.typ = Bottom then expected else Some a.typ) b in
+        let result = if a.typ = Bottom then b.typ else a.typ in
+        compatible e.span result b.typ;
+        make result (Conditional (c, a, b))
+    | Syntax.Projection (x, index) ->
+        let x = recurse x in
+        let typ =
+          match x.typ with
+          | Product ts when index < List.length ts -> List.nth ts index
+          | _ -> error e.span "product projection is out of range or not a product"
+        in
+        make typ (Projection (x, index))
+    | Syntax.MatchResult (x, ok, yes, err, no) ->
+        let x = recurse x in
+        let a, b =
+          match x.typ with
+          | Result (a, b) -> (a, b)
+          | _ -> error e.span "match needs a Result value"
+        in
+        let ok = bind ok a and err = bind err b in
+        let yes = infer ((ok.name, ok) :: env) context caller ?expected yes in
+        let no =
+          infer ((err.name, err) :: env) context caller
+            ?expected:(if yes.typ = Bottom then expected else Some yes.typ)
+            no
+        in
+        let result = if yes.typ = Bottom then no.typ else yes.typ in
+        compatible e.span result no.typ;
+        make result (MatchResult (x, ok, yes, err, no))
+    | Syntax.Index (x, i) -> (
+        let x = recurse x in
+        let i = recurse ~expected:(Scalar Syntax.Nat) i in
+        match (x.typ, i.typ) with
+        | Array (s, [ _ ]), Scalar t when numeric t ->
+            guard e.span "index bounds";
+            make (Scalar s) (Index (x, i))
+        | Array (s, [ _ ]), Array (t, ds) when numeric t ->
+            guard e.span "gather bounds and allocation";
+            make (Array (s, ds)) (Index (x, i))
+        | Array (s, ds), Product ts
+          when List.length ds = List.length ts && List.for_all numeric_type ts ->
+            guard e.span "multidimensional index bounds";
+            make (Scalar s) (Index (x, i))
+        | Array (s, []), Scalar Syntax.Unit -> make (Scalar s) (Index (x, i))
+        | _ -> error e.span "indexing currently requires a vector and integer scalar/vector index")
+    | Syntax.Old x ->
+        require e.span !specification "old is available only in specifications";
+        let _, dims, parameters, _, _ = find_function e.span caller in
+        let entry_env = List.map (fun b -> (b.name, b)) (parameters @ dims) in
+        let x = infer entry_env [] caller ?expected x in
+        make x.typ (Old x)
+    | Syntax.Perform (name, operation, args) -> (
+        require e.span (not !specification) "effect operations cannot occur in a specification";
+        if name = "files" then (
+          let source, _, _, _, _ = find_function e.span caller in
+          require e.span (List.mem "files" source.effects)
+            "file operation requires effects { files }";
+          let args =
+            match (operation, args) with
+            | "read", [ path ] ->
+                let path = recurse ~expected:(Scalar Syntax.String) path in
+                compatible path.span (Scalar Syntax.String) path.typ;
+                [ path ]
+            | "write", [ path; bytes ] ->
+                let path = recurse ~expected:(Scalar Syntax.String) path in
+                compatible path.span (Scalar Syntax.String) path.typ;
+                let bytes = recurse ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) bytes in
+                (match bytes.typ with
+                | Array (Syntax.Nat, [ _ ]) -> ()
+                | _ -> error bytes.span "file write requires Bytes (Nat vector)");
+                [ path; bytes ]
+            | _ -> error e.span "supported file operations are read(path) and write(path,bytes)"
+          in
+          let capability =
+            { uid = -1; name = "files"; typ = Capability ("FileSystem", unit); mutable_ = false }
+          in
+          guard e.span "file protocol, byte range, and allocation";
+          make
+            (if operation = "read" then Array (Syntax.Nat, [ Dynamic (fresh ()) ]) else unit)
+            (Perform (capability, operation, args)))
+        else
+          let instance = lookup e.span env name in
+          match (instance.typ, operation, args) with
+          | Capability ("Reader", payload), "get", [] ->
+              make payload (Perform (instance, operation, []))
+          | Capability ("Fail", payload), "fail", [ argument ] ->
+              let argument = recurse ~expected:payload argument in
+              compatible e.span payload argument.typ;
+              make Bottom (Perform (instance, operation, [ argument ]))
+          | _ -> error e.span "operation does not match its effect instance")
+    | Syntax.Handle (name, kind, payload, body, result, returned, argument, clause) ->
+        let payload = translate_type env e.span payload in
+        let instance = bind name (Capability (kind, payload)) in
+        let body = infer ((name, instance) :: env) context caller ?expected body in
+        let result = bind result body.typ in
+        let returned = infer ((result.name, result) :: env) context caller ?expected returned in
+        let argument = Option.map (fun name -> bind name payload) argument in
+        let clause_env = List.map (fun b -> (b.name, b)) (Option.to_list argument) @ env in
+        let clause_expected =
+          if kind = "Reader" then Some payload
+          else if returned.typ = Bottom then expected
+          else Some returned.typ
+        in
+        let clause = infer clause_env context caller ?expected:clause_expected clause in
+        Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
+        let result_type = if returned.typ = Bottom then clause.typ else returned.typ in
+        make result_type (Handle (instance, body, result, returned, argument, clause))
+    | Syntax.Quantify (q, name, domain, body) ->
+        let domain = recurse domain in
+        let s =
+          match domain.typ with
+          | Array (s, [ _ ]) -> s
+          | _ -> error domain.span "quantifier domain must be a vector"
+        in
+        let binding = bind name (Scalar s) in
+        let body = infer ((name, binding) :: env) context caller ~expected:bool body in
+        compatible body.span bool body.typ;
+        make bool (Quantify (q, binding, domain, body))
+    | Syntax.Lambda (params, body) ->
+        if
+          List.exists
+            (fun (_, (b : binding)) ->
+              match b.typ with Slice _ | Capability _ -> true | _ -> false)
+            env
+        then
+          error e.span
+            "closures inside a borrow or handler are unsupported; capabilities cannot escape";
+        let params = List.map (fun (name, ty) -> bind name (translate_type env e.span ty)) params in
+        let body = infer (List.map (fun b -> (b.name, b)) params @ env) context caller body in
+        let rec captures_mutable t =
+          match t.node with
+          | Variable b -> b.mutable_
+          | Unary (_, x) | Old x | Lambda (_, x) -> captures_mutable x
+          | Binary (_, a, b) | Index (a, b) -> captures_mutable a || captures_mutable b
+          | Call (name, xs) ->
+              let source, _, _, _, _ = find_function e.span name in
+              source.effects <> [] || List.exists captures_mutable xs
+          | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists captures_mutable xs
+          | Conditional (c, a, b) -> List.exists captures_mutable [ c; a; b ]
+          | Quantify (_, _, d, p) -> captures_mutable d || captures_mutable p
+          | Constructor (_, x) | Projection (x, _) -> captures_mutable x
+          | MatchResult (x, _, a, _, b) -> List.exists captures_mutable [ x; a; b ]
+          | Perform _ | Handle _ -> true
+          | Number _ | StringLiteral _ | Boolean _ -> false
+        in
+        if captures_mutable body then
+          error e.span
+            "closure capture of a mutable location requires a usage discipline not supported yet; \
+             bind an immutable snapshot";
+        make
+          (Function (List.map (fun (b : binding) -> b.typ) params, body.typ))
+          (Lambda (params, body))
+    | Syntax.Call ({ node = Syntax.Name (("Ok" | "Err") as constructor); _ }, [ payload ])
+      when (not (List.mem_assoc constructor env))
+           && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = constructor) interfaces) ->
+        let ok = constructor = "Ok" in
+        let a, b =
+          match expected with
+          | Some (Result (a, b)) -> (a, b)
+          | _ -> error e.span "Result constructor needs an expected Result type"
+        in
+        let payload = recurse ~expected:(if ok then a else b) payload in
+        compatible e.span (if ok then a else b) payload.typ;
+        guard e.span "Result construction allocation";
+        make (Result (a, b)) (Constructor (ok, payload))
+    | Syntax.Call
+        ( {
+            node =
+              Syntax.Call
+                ( { node = Syntax.Name "rank"; _ },
+                  [ { node = Syntax.Name "sum"; _ }; { node = Syntax.Number rank; _ } ] );
+            _;
+          },
+          [ x ] )
+      when (not (List.mem_assoc "rank" env))
+           && (not (List.mem_assoc "sum" env))
+           && not
+                (List.exists
+                   (fun (f, _, _, _, _) -> f.Syntax.name = "rank" || f.name = "sum")
+                   interfaces) ->
+        require e.span (Z.equal rank Z.one) "this subset supports rank(sum,1)";
+        let x = recurse x in
+        let s, ds =
+          match x.typ with
+          | Array (s, ds) when ds <> [] && numeric s -> (s, ds)
+          | _ -> error e.span "rank(sum,1) needs an integer array of positive rank"
+        in
+        let frame = List.rev (List.tl (List.rev ds)) in
+        guard e.span "rank reduction arithmetic and allocation";
+        make (if frame = [] then Scalar s else Array (s, frame)) (Primitive ("rowSum", [ x ]))
+    | Syntax.Call ({ node = Syntax.Name name; _ }, args)
+      when (not (List.mem_assoc name env))
+           && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces) ->
+        primitive env context caller e name args expected
+    | Syntax.Call ({ node = Syntax.Name name; _ }, args) when not (List.mem_assoc name env) ->
+        let source, dims, parameters, result, witness = find_function e.span name in
+        let caller_source, _, _, _, _ = find_function e.span caller in
+        require e.span
+          ((not !specification) || source.effects = [])
+          "effectful functions cannot occur in specifications";
+        require e.span
+          (List.for_all (fun effect -> List.mem effect caller_source.effects) source.effects)
+          "callee effects must be declared by the caller";
+        require e.span
+          (List.length args = List.length parameters)
+          "function argument count mismatch";
+        let args =
+          List.map2
+            (fun (p : binding) a -> infer env context caller ~expected:p.typ a)
+            parameters args
+        in
+        let substitutions = ref [] in
+        List.iter2
+          (fun (p : binding) (a : term) ->
+            match (p.typ, a.typ) with
+            | Array (s, ds), Array (t, es) when s = t && List.length ds = List.length es ->
+                List.iter2
+                  (fun d v ->
+                    match d with
+                    | Symbol (_, n) -> (
+                        match List.assoc_opt n !substitutions with
+                        | None -> substitutions := (n, v) :: !substitutions
+                        | Some previous when previous = v -> ()
+                        | Some _ -> guard e.span "function dimension agreement")
+                    | _ -> compatible e.span (Array (s, [ d ])) (Array (t, [ v ])))
+                  ds es
+            | _ -> compatible e.span p.typ a.typ)
+          parameters args;
+        List.iter
+          (fun (d : binding) ->
+            require e.span
+              (List.mem_assoc d.name !substitutions)
+              "cannot infer an unused dimension parameter")
+          dims;
+        let out =
+          match result.typ with
+          | Array (s, ds) ->
+              Array
+                ( s,
+                  List.map
+                    (function
+                      | Symbol (_, n) as d -> (
+                          match witness with
+                          | Some w when w.name = n -> Dynamic (fresh ())
+                          | _ -> Option.value (List.assoc_opt n !substitutions) ~default:d)
+                      | d -> d)
+                    ds )
+          | t -> t
+        in
+        if not !specification then
+          calls :=
+            { at = e.span; caller; callee = source.name; arguments = args; context } :: !calls;
+        make out (Call (name, args))
+    | Syntax.Call (fn, args) -> (
+        let fn = recurse fn in
+        match (fn.node, fn.typ) with
+        | _, Function (ts, out) ->
+            require e.span (List.length ts = List.length args) "lambda argument count mismatch";
+            let args = List.map2 (fun expected argument -> recurse ~expected argument) ts args in
+            List.iter2 (fun t (a : term) -> compatible e.span t a.typ) ts args;
+            make out (Primitive ("apply", fn :: args))
+        | _ -> error e.span "only direct functions and explicit lambdas are callable in this subset"
+        )
+  and primitive env context caller e name args expected =
+    let make = term e.Syntax.span in
+    let arity n = if List.length args <> n then error e.span "%s expects %d arguments" name n in
+    let infer_arg ?expected x = infer env context caller ?expected x in
+    let vector x =
+      match x.typ with Array (s, [ _ ]) -> s | _ -> error x.span "%s requires a vector" name
+    in
+    let unary ?expected f =
+      arity 1;
+      let x = infer_arg ?expected (List.hd args) in
+      f x
+    in
+    let arithmetic_context =
+      match expected with
+      | Some (Scalar s) when numeric s -> Some (Array (s, [ Dynamic (fresh ()) ]))
+      | Some (Array _ as t) -> Some t
+      | _ -> None
+    in
+    match name with
+    | "reshape" ->
+        arity 2;
+        let shape =
+          infer_arg ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
+        in
+        let dims =
+          match shape.node with
+          | Vector xs ->
+              List.map
+                (fun x ->
+                  match x.node with
+                  | Number n -> Known n
+                  | Variable b when not b.mutable_ -> Symbol (b.uid, b.name)
+                  | Variable _ -> Dynamic (fresh ())
+                  | _ -> error x.span "reshape dimensions must be constants or stable Nat values")
+                xs
+          | _ -> error e.span "reshape needs an explicit shape vector"
+        in
+        let input_expected =
+          match expected with
+          | Some (Array (s, _)) -> Some (Array (s, [ Dynamic (fresh ()) ]))
+          | _ -> None
+        in
+        let x = infer_arg ?expected:input_expected (List.nth args 1) in
+        let s = vector x in
+        guard e.span "reshape element count and allocation";
+        make (Array (s, dims)) (Primitive (name, [ shape; x ]))
+    | "shape" ->
+        unary (fun x ->
+            let ds =
+              match x.typ with Array (_, ds) -> ds | _ -> error e.span "shape needs an array"
+            in
+            guard e.span "shape vector allocation";
+            make
+              (Array (Syntax.Nat, [ Known (Z.of_int (List.length ds)) ]))
+              (Primitive (name, [ x ])))
+    | "fill" ->
+        arity 2;
+        let view = infer_arg (List.hd args) in
+        let s =
+          match view.typ with
+          | Slice (s, _, _) -> s
+          | _ -> error e.span "fill needs an exclusive borrowed slice"
+        in
+        let value = infer_arg ~expected:(Scalar s) (List.nth args 1) in
+        compatible value.span (Scalar s) value.typ;
+        make unit (Primitive (name, [ view; value ]))
+    | "values" ->
+        unary (fun view ->
+            let s =
+              match view.typ with
+              | Slice (s, _, _) -> s
+              | _ -> error e.span "values needs a borrowed slice"
+            in
+            guard e.span "slice snapshot allocation";
+            make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ view ])))
+    | "independent" -> (
+        arity 2;
+        let xs = List.map infer_arg args in
+        match ((List.hd xs).typ, (List.nth xs 1).typ) with
+        | Slice (_, a, left), Slice (_, b, right) when a = b && left <> right ->
+            make bool (Primitive (name, xs))
+        | _ -> error e.span "independence requires the two children of one split")
+    | "sum" | "product" | "minimum" | "maximum" | "sums" ->
+        unary ?expected:arithmetic_context (fun x ->
+            let s = vector x in
+            require e.span (numeric s) "numeric reduction requires numeric elements";
+            guard e.span "reduction arithmetic, domain, and allocation";
+            make (if name = "sums" then x.typ else Scalar s) (Primitive (name, [ x ])))
+    | "all" | "any" ->
+        unary
+          ~expected:(Array (Syntax.Bool, [ Dynamic (fresh ()) ]))
+          (fun x ->
+            require e.span (vector x = Syntax.Bool) "boolean reduction requires Bool elements";
+            make bool (Primitive (name, [ x ])))
+    | "size" | "length" ->
+        unary (fun x ->
+            (match x.typ with Array _ -> () | _ -> error e.span "size needs an array");
+            make (Scalar Syntax.Nat) (Primitive ("size", [ x ])))
+    | "iota" ->
+        unary ~expected:(Scalar Syntax.Nat) (fun x ->
+            compatible x.span (Scalar Syntax.Nat) x.typ;
+            guard e.span "iota allocation";
+            let d =
+              match x.node with
+              | Number n -> Known n
+              | Variable b when not b.mutable_ -> Symbol (b.uid, b.name)
+              | Variable _ -> Dynamic (fresh ())
+              | _ -> Dynamic (fresh ())
+            in
+            make (Array (Syntax.Nat, [ d ])) (Primitive (name, [ x ])))
+    | "grade" | "sort" | "reverse" ->
+        unary ?expected (fun x ->
+            let s = vector x in
+            if name <> "reverse" then require e.span (numeric s) "sort requires integer ordering";
+            guard e.span "array allocation";
+            make
+              (if name = "grade" then Array (Syntax.Nat, dimensions_of x.typ) else x.typ)
+              (Primitive (name, [ x ])))
+    | "sorted" ->
+        unary (fun x ->
+            let s = vector x in
+            require e.span (numeric s) "sorted requires numeric elements";
+            make bool (Primitive (name, [ x ])))
+    | "compress" ->
+        arity 2;
+        let mask = infer_arg (List.nth args 0) in
+        let x = infer_arg ?expected (List.nth args 1) in
+        require e.span (vector mask = Syntax.Bool) "compress mask must be Bool";
+        ignore (vector x);
+        compatible e.span (Array (Syntax.Bool, dimensions_of x.typ)) mask.typ;
+        guard e.span "compress shape and allocation";
+        make
+          (Array (Option.get (element x.typ), [ Dynamic (fresh ()) ]))
+          (Primitive (name, [ mask; x ]))
+    | "max" | "min" | "add" | "sub" | "mul" | "eq" ->
+        arity 2;
+        let expected =
+          match ((List.nth args 0).Syntax.node, (List.nth args 1).Syntax.node) with
+          | Syntax.Number _, Syntax.Name name when List.mem_assoc name env ->
+              Some (lookup e.span env name).typ
+          | _ -> expected
+        in
+        let a = infer_arg ?expected (List.nth args 0) in
+        let scalar =
+          match element a.typ with
+          | Some scalar -> scalar
+          | None -> error e.span "%s needs scalar or array operands" name
+        in
+        let b = infer_arg ~expected:(Scalar scalar) (List.nth args 1) in
+        let out = lifted e.span a.typ b.typ in
+        require e.span
+          (numeric_type out || name = "eq")
+          "numeric primitive requires numeric operands";
+        let out =
+          if name = "eq" then match out with Array (_, ds) -> Array (Syntax.Bool, ds) | _ -> bool
+          else out
+        in
+        guard e.span "lifted operation domain and allocation";
+        make out (Primitive (name, [ a; b ]))
+    | "take" | "drop" ->
+        arity 2;
+        let k = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 0) in
+        compatible e.span (Scalar Syntax.Nat) k.typ;
+        let x = infer_arg ?expected (List.nth args 1) in
+        let s = vector x in
+        guard e.span "slice bounds and allocation";
+        make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ k; x ]))
+    | "concat" ->
+        arity 2;
+        let b = infer_arg ?expected (List.nth args 1) in
+        let a = infer_arg ~expected:b.typ (List.nth args 0) in
+        let s = vector a in
+        require e.span (vector b = s) "concat element type mismatch";
+        guard e.span "concat allocation";
+        make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ a; b ]))
+    | "map" ->
+        arity 2;
+        let x = infer_arg ?expected (List.nth args 1) in
+        let s = vector x in
+        let f = function_argument env context caller e.span (List.hd args) [ Scalar s ] in
+        let rec total t =
+          match t.node with
+          | Number _ | StringLiteral _ | Boolean _ -> true
+          | Variable b -> ( match b.typ with Function _ -> false | _ -> true)
+          | Unary ("not", x) -> total x
+          | Unary ("-", x) -> element t.typ = Some Syntax.Integer && total x
+          | Binary (("+" | "-" | "*"), a, b) ->
+              element t.typ = Some Syntax.Integer && total a && total b
+          | Binary ("/", a, b) -> (
+              total a
+              &&
+              match b.node with
+              | Number n -> Z.sign n <> 0 && element t.typ = Some Syntax.Integer
+              | _ -> false)
+          | Binary (_, a, b) -> total a && total b
+          | Primitive (("max" | "min" | "eq" | "toInteger" | "boolNot" | "boolAnd" | "boolOr"), xs)
+            ->
+              List.for_all total xs
+          | Conditional (c, a, b) -> total c && total a && total b
+          | Lambda (_, body) -> total body
+          | _ -> false
+        in
+        require f.span (total f)
+          "map requires a pure total callback; this callback's domain or termination is not \
+           established";
+        let out =
+          match f.typ with
+          | Function (_, Scalar s) -> s
+          | _ -> error e.span "map function must return a scalar"
+        in
+        guard e.span "map allocation";
+        make (Array (out, dimensions_of x.typ)) (Primitive (name, [ f; x ]))
+    | "foldl" | "foldr" | "scanl" ->
+        arity 3;
+        let seed = infer_arg ?expected (List.nth args 1) in
+        let x =
+          let expected =
+            Option.map (fun scalar -> Array (scalar, [ Dynamic (fresh ()) ])) (element seed.typ)
+          in
+          infer_arg ?expected (List.nth args 2)
+        in
+        let s = vector x in
+        let ts = if name = "foldr" then [ Scalar s; seed.typ ] else [ seed.typ; Scalar s ] in
+        let f = function_argument env context caller e.span (List.hd args) ts in
+        (match f.typ with Function (_, out) -> compatible e.span seed.typ out | _ -> assert false);
+        guard e.span "fold arithmetic and allocation";
+        let result =
+          if name = "scanl" then
+            let scalar =
+              match seed.typ with
+              | Scalar scalar -> scalar
+              | _ -> error e.span "scanl currently requires a scalar accumulator"
+            in
+            Array (scalar, [ Dynamic (fresh ()) ])
+          else seed.typ
+        in
+        make result (Primitive (name, [ f; seed; x ]))
+    | "toInteger" ->
+        unary (fun x ->
+            require e.span
+              (match element x.typ with
+              | Some Syntax.Bool -> true
+              | Some s -> numeric s
+              | None -> false)
+              "toInteger requires boolean or numeric elements";
+            make
+              (match x.typ with
+              | Array (_, ds) -> Array (Syntax.Integer, ds)
+              | _ -> Scalar Syntax.Integer)
+              (Primitive (name, [ x ])))
+    | "boolNot" ->
+        unary (fun x ->
+            require e.span (element x.typ = Some Syntax.Bool) "boolNot requires Bool";
+            make x.typ (Primitive (name, [ x ])))
+    | "boolAnd" | "boolOr" ->
+        arity 2;
+        let xs = List.map infer_arg args in
+        let a = List.hd xs and b = List.nth xs 1 in
+        require e.span
+          (element a.typ = Some Syntax.Bool && element b.typ = Some Syntax.Bool)
+          "boolean array operation requires Bool";
+        make (lifted e.span a.typ b.typ) (Primitive (name, xs))
+    | _ -> error e.span "unsupported primitive %s" name
+  and function_argument env context caller at e parameters =
+    match e.Syntax.node with
+    | Syntax.Name name
+      when List.mem name [ "add"; "sub"; "mul"; "max"; "min"; "toInteger" ]
+           && not (List.mem_assoc name env) ->
+        let ps = List.mapi (fun i ty -> bind ("arg" ^ string_of_int i) ty) parameters in
+        let args = List.map (fun b -> Syntax.expr at (Syntax.Name b.name)) ps in
+        let call = Syntax.expr at (Syntax.Call (Syntax.expr at (Syntax.Name name), args)) in
+        let body = infer (List.map (fun b -> (b.name, b)) ps @ env) context caller call in
+        term at (Function (parameters, body.typ)) (Lambda (ps, body))
+    | _ -> (
+        let f = infer env context caller e in
+        match f.typ with
+        | Function (ps, _) when ps = parameters -> f
+        | _ -> error at "function argument has incompatible type")
+  in
+  let checked_functions =
+    List.map
+      (fun (source, dims, params, result, witness) ->
+        let env = List.map (fun b -> (b.name, b)) (params @ dims) in
+        let requires =
+          List.map
+            (fun e ->
+              let t = infer env [] source.Syntax.name ~expected:bool e in
+              compatible e.span bool t.typ;
+              t)
+            source.requires
+        in
+        let post_env = List.map (fun b -> (b.name, b)) (result :: Option.to_list witness) @ env in
+        let ensures =
+          in_specification (fun () ->
+              List.map
+                (fun e ->
+                  let t = infer post_env requires source.name ~expected:bool e in
+                  compatible e.span bool t.typ;
+                  t)
+                source.ensures)
+        in
+        let result_expected =
+          match result.typ with
+          | Array (s, _) when Option.is_some witness -> Array (s, [ Dynamic (fresh ()) ])
+          | t -> t
+        in
+        let rec block env context stmts =
+          match stmts with
+          | [] -> ([], env)
+          | (s : Syntax.stmt) :: rest ->
+              let operation, env', context' =
+                match s.statement with
+                | Syntax.Let (mutable_, name, annotation, x) ->
+                    let expected = Option.map (translate_type env s.span) annotation in
+                    let x = infer env context source.name ?expected x in
+                    require s.span
+                      (not (contains_permission x.typ))
+                      "borrowed permissions cannot be copied into a value";
+                    Option.iter (fun t -> compatible s.span t x.typ) expected;
+                    let b = bind ~mutable_ name (Option.value expected ~default:x.typ) in
+                    let context =
+                      if term_has_effects x then requires
+                      else if mutable_ then context
+                      else
+                        term s.span bool (Binary ("==", term s.span b.typ (Variable b), x))
+                        :: context
+                    in
+                    (Bind (b, x), (name, b) :: env, context)
+                | Syntax.Unpack (witness, name, x) ->
+                    require s.span (witness <> name)
+                      "existential witness and value must have distinct names";
+                    let x = infer env context source.name x in
+                    let scalar =
+                      match x.typ with
+                      | Array (s, [ _ ]) -> s
+                      | _ -> error s.span "unpack requires a vector result"
+                    in
+                    let witness = bind witness (Scalar Syntax.Nat) in
+                    let value =
+                      bind name (Array (scalar, [ Symbol (witness.uid, witness.name) ]))
+                    in
+                    ( Unpack (witness, value, x),
+                      (value.name, value) :: (witness.name, witness) :: env,
+                      context )
+                | Syntax.Assign (name, x) ->
+                    let b = lookup s.span env name in
+                    require s.span b.mutable_ "assignment requires a mutable location";
+                    let x = infer env context source.name ~expected:b.typ x in
+                    compatible s.span b.typ x.typ;
+                    (Set (b, x), env, requires)
+                | Syntax.Return x ->
+                    let x = infer env context source.name ~expected:result_expected x in
+                    require s.span
+                      (not (contains_permission x.typ))
+                      "borrowed permissions cannot escape through a return value";
+                    compatible s.span result_expected x.typ;
+                    (Return x, env, context)
+                | Syntax.Assert x ->
+                    let x = infer env context source.name ~expected:bool x in
+                    compatible s.span bool x.typ;
+                    (* Assertions remain checked at runtime; their success edge supplies the fact. *)
+                    guard s.span "assertion";
+                    (Assert x, env, if term_has_effects x then requires else x :: context)
+                | Syntax.Eval x ->
+                    let x = infer env context source.name x in
+                    (Eval x, env, if term_has_effects x then requires else context)
+                | Syntax.While (c, invs, dec, body) ->
+                    let c = infer env context source.name ~expected:bool c in
+                    compatible s.span bool c.typ;
+                    require c.span
+                      (not (term_has_effects c))
+                      "loop guards with effects require explicit sequencing in this subset";
+                    let invs =
+                      in_specification (fun () ->
+                          List.map
+                            (fun i ->
+                              let i = infer env context source.name ~expected:bool i in
+                              compatible i.span bool i.typ;
+                              i)
+                            invs)
+                    in
+                    let dec =
+                      in_specification (fun () ->
+                          Option.map
+                            (fun d ->
+                              let d = infer env context source.name d in
+                              require d.span (numeric_type d.typ) "decreases requires a number";
+                              d)
+                            dec)
+                    in
+                    let body, _ = block env (c :: requires) body in
+                    (Loop (c, invs, dec, body), env, requires)
+                | Syntax.Branch (c, yes, no) ->
+                    let c = infer env context source.name ~expected:bool c in
+                    compatible c.span bool c.typ;
+                    let context = if term_has_effects c then requires else context in
+                    let yes, _ =
+                      block env (if term_has_effects c then context else c :: context) yes
+                    in
+                    let not_c = term c.span bool (Unary ("not", c)) in
+                    let no, _ =
+                      block env (if term_has_effects c then context else not_c :: context) no
+                    in
+                    (Branch (c, yes, no), env, requires)
+                | Syntax.Borrow (name, cut, left, right, body) ->
+                    let parent = lookup s.span env name in
+                    require s.span parent.mutable_ "split borrow requires an owned mutable vector";
+                    let scalar =
+                      match parent.typ with
+                      | Array (s, [ _ ]) -> s
+                      | _ -> error s.span "split borrow requires a vector"
+                    in
+                    require s.span
+                      (left <> right && left <> name && right <> name)
+                      "split names must be distinct from the parent";
+                    let cut = infer env context source.name ~expected:(Scalar Syntax.Nat) cut in
+                    compatible cut.span (Scalar Syntax.Nat) cut.typ;
+                    let length =
+                      term s.span (Scalar Syntax.Nat)
+                        (Primitive ("size", [ term s.span parent.typ (Variable parent) ]))
+                    in
+                    let proposition = term s.span bool (Binary ("<=", cut, length)) in
+                    obligations :=
+                      {
+                        at = s.span;
+                        caller = source.name;
+                        reason = "splitMut boundary";
+                        proposition;
+                        context;
+                      }
+                      :: !obligations;
+                    let left = bind left (Slice (scalar, parent.uid, true))
+                    and right = bind right (Slice (scalar, parent.uid, false)) in
+                    guard s.span "borrow snapshot allocation";
+                    Hashtbl.add frozen parent.uid ();
+                    let body, _ =
+                      Fun.protect
+                        ~finally:(fun () -> Hashtbl.remove frozen parent.uid)
+                        (fun () ->
+                          block ((left.name, left) :: (right.name, right) :: env) context body)
+                    in
+                    (Borrow (parent, cut, left, right, body), env, requires)
+              in
+              let rest, env'' = block env' context' rest in
+              ({ operation; span = s.span } :: rest, env'')
+        in
+        let body, _ = block env requires source.body in
+        let rec returns = function
+          | [] -> false
+          | { operation = Return _; _ } :: _ -> true
+          | { operation = Branch (_, a, b); _ } :: rest -> (returns a && returns b) || returns rest
+          | _ :: rest -> returns rest
+        in
+        if result.typ <> unit && not (returns body) then
+          error source.span "function %s may finish without a result" source.name;
+        { source; parameters = params; dimensions = dims; result; witness; requires; ensures; body })
+      interfaces
+  in
+  {
+    functions = checked_functions;
+    syntax;
+    guards = List.rev !guards;
+    calls = List.rev !calls;
+    obligations = List.rev !obligations;
+  }
+
+let rec format_term fmt t =
+  let open Format in
+  let terms fmt xs = pp_print_list ~pp_sep:(fun f () -> fprintf f ", ") format_term fmt xs in
+  match t.node with
+  | Number n -> pp_print_string fmt (Z.to_string n)
+  | StringLiteral value -> fprintf fmt "%S" value
+  | Boolean b -> pp_print_bool fmt b
+  | Variable b -> fprintf fmt "%s#%d" b.name b.uid
+  | Vector xs -> fprintf fmt "[%a]" terms xs
+  | Tuple xs -> fprintf fmt "(%a)" terms xs
+  | Unary (op, x) -> fprintf fmt "%s(%a)" op format_term x
+  | Binary (op, a, b) -> fprintf fmt "(%a %s %a)" format_term a op format_term b
+  | Primitive (n, xs) | Call (n, xs) -> fprintf fmt "%s(%a)" n terms xs
+  | Index (x, i) -> fprintf fmt "%a[%a]" format_term x format_term i
+  | Conditional (c, a, b) ->
+      fprintf fmt "if %a then %a else %a" format_term c format_term a format_term b
+  | Lambda (bs, b) ->
+      fprintf fmt "fn(%s) => %a" (String.concat "," (List.map (fun b -> b.name) bs)) format_term b
+  | Quantify (q, b, d, p) -> fprintf fmt "%s %s in %a. %a" q b.name format_term d format_term p
+  | Old x -> fprintf fmt "old(%a)" format_term x
+  | Perform (b, op, args) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op terms args
+  | Handle (b, body, _, _, _, _) -> fprintf fmt "handle %s#%d in %a" b.name b.uid format_term body
+  | Constructor (ok, x) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_term x
+  | Projection (x, index) -> fprintf fmt "%a.%d" format_term x index
+  | MatchResult (x, _, _, _, _) -> fprintf fmt "match %a" format_term x
+
+let term_string t = Format.asprintf "%a" format_term t

@@ -1,0 +1,27 @@
+// All IDs identify immutable values in a single checked Core snapshot.
+.type Val = number
+.decl Grade(i:Val, x:Val)
+.decl Gather(y:Val, x:Val, i:Val)
+.decl Filter(y:Val, x:Val, mask:Val)
+.decl Map(y:Val, x:Val, fn:Val)
+.input Grade
+.input Gather
+.input Filter
+.input Map
+.decl PermutationOf(i:Val, x:Val)
+.decl Injective(i:Val)
+.decl Sorted(x:Val)
+.decl Subsequence(y:Val, x:Val)
+.decl SameBag(x:Val, y:Val)
+PermutationOf(i,x) :- Grade(i,x).
+Injective(i) :- PermutationOf(i,_).
+Sorted(y) :- Grade(i,x), Gather(y,x,i).
+SameBag(y,x) :- PermutationOf(i,x), Gather(y,x,i).
+Subsequence(y,x) :- Filter(y,x,_).
+Sorted(y) :- Subsequence(y,x), Sorted(x).
+Subsequence(z,x) :- Subsequence(z,y), Subsequence(y,x).
+.output PermutationOf
+.output Injective
+.output Sorted
+.output SameBag
+.output Subsequence

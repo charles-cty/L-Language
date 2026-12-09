@@ -1,0 +1,9 @@
+(tests
+ (names integration property cli)
+ (libraries l_language unix)
+ (deps
+  ../bin/main.exe
+  (glob_files ../examples/*.l)
+  (glob_files ../stdlib/*.l)
+  ../analysis/analysis.dl
+  ../runtime/l_runtime.h))

@@ -1,0 +1,89 @@
+# Implementation status
+
+Updated 2026-12-10. This file maps the implementation plan to working code and
+remaining requirements. [README](../README.md) contains build and use commands.
+
+## Working paths
+
+| Plan area | Implemented and tested |
+|---|---|
+| Stage 0 | Source parser, unique binding IDs, abstract checked/admitted Core, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
+| Stage 1 | Map/folds/scanl/selection/gather, fixed shapes, reshape and row sums in the interpreter, positive-sum proofs, loop obligations, domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
+| Stage 2 | Finite TSV facts, Souffle Grade/Gather/Filter/Map rules, parent-vector execution, sortedness/permutation/subsequence propagation, and conservative handling of mutable values |
+| Stage 3 | Lexical split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
+| Stage 4 | C11 statement AST and runtime, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match, strings, byte-file capability, decimal parser, and native/interpreter differential cases |
+| Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
+
+Execution admission is required by the interpreter and native build paths.
+Development mode can defer functional proof goals and retains safety guards.
+Call preconditions and split boundaries must be established. The current code
+does not use user axioms or unproved callee postconditions for admission.
+Established function contracts can support caller proofs. A callee contract is
+exported only after its generated obligations pass.
+
+The current trusted proof rules cover a finite subset. A proof report means the
+specified obligations passed those rules or the declared SMT backend. Replay
+reruns that backend and checks the record; it is not independent certificate
+checking. The frontend, rule implementation, VC translation, solver, primitive
+implementations, code generator, allocator, cleanup machinery, and platform
+remain trusted as applicable.
+
+## Remaining implementation requirements
+
+The wider plan is not complete. These items need further implementation:
+
+- Complete the value/computation split and CBPV normalization. The current typed
+  structured Core and trampoline establish a working path, but do not implement
+  the full Core calculus from the design.
+- Generalize the source type system, arrays of ADTs, named records, generic sum
+  types, effect rows and instance parameters, higher-order behavioral contracts,
+  and the source module/interface system. Pure arrow-typed parameters and
+  immutable closures currently execute in the interpreter.
+- Complete rank polymorphism and multidimensional/native array lowering.
+  `rank(sum,1)` currently has a dedicated checked rule. The native backend accepts
+  vectors and rejects unsupported matrix values and arbitrary native recursion.
+- Expand the property projection with call/resource substitution, read/write
+  footprints, region/capture dependencies, and state versions. Current Souffle
+  facts do not authorize optimization or replace SCI checks.
+- Extend proof rules for general array induction, quantifiers, arbitrary loops,
+  parent-vector ancestry, high-order contracts, and general handler protocols.
+  Unsupported cases remain unproved.
+- Generalize ownership beyond lexical split borrows of local mutable vectors.
+  Explicit source regions, dynamic buffers, reusable pools, ownership transfer
+  of arbitrary linear values, and their partial-construction protocols remain
+  open. Current aggregate elements have value semantics and no user destructor.
+- Add the general effect/cleanup protocol machinery. Current Reader and Fail
+  handlers are fixed, scoped templates. Source continuations cannot escape or
+  be duplicated. Current file operations acquire and close their handles inside
+  trusted primitives; the source cannot own an open file handle.
+- Complete native closure and recursive-call lowering with enforceable stack
+  bounds. Current native builds use a checked acyclic call graph, a compiler
+  frame limit, and a declared runtime stack envelope.
+- Add broader external protocols and recoverable I/O failure handling. Current
+  file errors end execution with `IoError`, after cleanup. File writes expose
+  their actual external effects and can be partial on I/O failure.
+- Add check-elimination and fusion only when their safety, failure-order, and
+  resource premises are established. Current builds retain all runtime guards.
+- Integrate independent certificates for supported SMT/array proof fragments
+  when a suitable checker is selected. Current proof records explicitly report
+  `certificate_checked: false`.
+- Run the research comparisons in plan §10.2 against equal specifications and
+  error models. Test counts alone do not establish reduced proof effort.
+
+Lean/Rocq semantic models and rule mechanization are deferred by user decision.
+They are not project dependencies and are not part of the current implementation
+work. General concurrency, multi-shot continuations, GPU compilation, and other
+items explicitly deferred by the design remain outside the initial core.
+
+## Validation
+
+`dune runtest` runs source-level integration cases, deterministic structured
+array tests, checked-I64 fold tests, split-borrow boundary cases, recursion and
+allocation-budget cases, CLI policy tests, Souffle/cvc5 integrations, native
+comparison tests, and native AddressSanitizer/UBSan failure-path tests.
+
+The tests compare mathematical results with separate host-language models where
+appropriate. They do not prove the universal memory-safety theorem, the
+specification logic's soundness, or compiler semantic preservation. The design
+requires those properties; the current implementation reports its trusted base
+and supported subset explicitly.

@@ -1,0 +1,653 @@
+open Core
+
+type expression =
+  | Id of string
+  | Int of Z.t
+  | Text of string
+  | Call of string * expression list
+  | Field of expression * string
+  | Subscript of expression * expression
+  | Address of expression
+  | Binary of string * expression * expression
+  | Not of expression
+
+type statement =
+  | Declare of string * string * expression option
+  | Assign of expression * expression
+  | Eval of expression
+  | If of expression * statement list * statement list
+  | While of expression * statement list
+  | For of string * expression * statement list
+  | Return of expression
+  | Break
+  | Label of string
+  | Goto of string
+
+type fn = { name : string; parameters : string list; body : statement list }
+type program = { functions : fn list; entry : string; stack_required : int }
+
+type handler = {
+  instance : int;
+  result : expression;
+  label : string;
+  argument : binding option;
+  clause : term;
+  outer : handler list;
+}
+
+let id s = Id s
+let call name args = Call (name, args)
+let ctx = id "ctx"
+let arena = Address (id "scratch")
+let number tag n = call "l_number" [ id tag; Int n ]
+let int n = Int (Z.of_int n)
+
+let scalar_tag = function
+  | Syntax.Bool -> "L_BOOL"
+  | I64 -> "L_I64"
+  | Nat -> "L_NAT"
+  | Integer -> invalid_arg "native Integer is unsupported"
+  | Unit -> "L_UNIT"
+  | String -> "L_STRING"
+
+let binding_name (b : binding) = "v" ^ string_of_int b.uid
+
+let op = function
+  | "+" | "add" -> "OP_ADD"
+  | "-" | "sub" -> "OP_SUB"
+  | "*" | "mul" -> "OP_MUL"
+  | "/" -> "OP_DIV"
+  | "<" -> "OP_LT"
+  | "<=" -> "OP_LE"
+  | ">" -> "OP_GT"
+  | ">=" -> "OP_GE"
+  | "eq" -> "OP_EQ"
+  | "max" -> "OP_MAX"
+  | "min" -> "OP_MIN"
+  | "boolAnd" -> "OP_AND"
+  | "boolOr" -> "OP_OR"
+  | _ -> invalid_arg "unsupported native operator"
+
+let length x = Field (x, "length")
+let item x i = Subscript (Field (x, "items"), i)
+let truth x = call "l_truth" [ x ]
+let unit = call "l_unit" []
+let fail message = Eval (call "l_fail" [ Text message ])
+
+let lower admitted ~entry =
+  let p = Core.checked admitted in
+  let functions = Core.functions p in
+  let names = List.mapi (fun i f -> (f.source.name, "l_fn" ^ string_of_int i)) functions in
+  let find name = List.assoc name names in
+  let entry_fn =
+    match List.find_opt (fun f -> f.source.name = entry) functions with
+    | Some f when f.parameters = [] -> f
+    | _ ->
+        Diagnostic.error Diagnostic.nowhere "native entry must name a function with no parameters"
+  in
+  let rec acyclic path name =
+    if List.mem name path then
+      Diagnostic.error entry_fn.source.span
+        "native recursion needs an explicit-frame lowering; use the interpreter";
+    List.iter
+      (fun (c : Core.call_obligation) -> if c.caller = name then acyclic (name :: path) c.callee)
+      (Core.calls p)
+  in
+  List.iter (fun f -> acyclic [] f.source.name) functions;
+  let rec call_depth name =
+    1
+    + List.fold_left
+        (fun depth (edge : Core.call_obligation) ->
+          if edge.caller = name then max depth (call_depth edge.callee) else depth)
+        0 (Core.calls p)
+  in
+  let depth = call_depth entry in
+  if depth > 128 then
+    Diagnostic.error entry_fn.source.span "native call depth exceeds the supported stack envelope";
+  let ensure_type at ty =
+    let rec check depth ty =
+      if depth > 32 then Diagnostic.error at "native aggregate nesting exceeds 32 levels";
+      match ty with
+      | Result (a, b) ->
+          check (depth + 1) a;
+          check (depth + 1) b
+      | Product ts -> List.iter (check (depth + 1)) ts
+      | Bottom -> ()
+      | Scalar Syntax.Integer | Array (Syntax.Integer, _) ->
+          Diagnostic.error at "native Integer execution is unsupported; use I64 or the interpreter"
+      | Array (_, [ Known n ]) when not (Z.fits_int64 n) ->
+          Diagnostic.error at "native array dimension exceeds its size representation"
+      | Scalar _ | Array (_, [ _ ]) | Slice _ -> ()
+      | _ -> Diagnostic.error at "unsupported native type %s" (Core.type_name ty)
+    in
+    check 0 ty
+  in
+  let fresh = ref 0 in
+  let temporary prefix =
+    let n = !fresh in
+    incr fresh;
+    prefix ^ string_of_int n
+  in
+  let value expr =
+    let name = temporary "t" in
+    ([ Declare ("LValue", name, Some expr) ], id name)
+  in
+  let handlers = ref [] in
+  let result_type = ref Core.unit in
+  let shape_check typ value =
+    match typ with
+    | Array (_, [ Known n ]) -> [ Eval (call "l_check_length" [ value; Int n ]) ]
+    | Array (_, [ Symbol (uid, _) ]) ->
+        [ Eval (call "l_check_length" [ value; Field (Id ("v" ^ string_of_int uid), "number") ]) ]
+    | _ -> []
+  in
+  let rec term (t : term) =
+    ensure_type t.span t.typ;
+    let tick = Eval (call "l_tick" [ ctx ]) in
+    let stmts, result =
+      match t.node with
+      | Number n ->
+          if not (Z.fits_int64 n) then
+            Diagnostic.error t.span "native literal exceeds the supported size representation";
+          value (number (scalar_tag (Option.get (element t.typ))) n)
+      | StringLiteral value_ ->
+          value (call "l_string" [ ctx; arena; Text value_; int (String.length value_) ])
+      | Boolean b -> value (call "l_bool" [ int (if b then 1 else 0) ])
+      | Variable b -> ([], id (binding_name b))
+      | Old _ -> Diagnostic.error t.span "old is restricted to specifications in native code"
+      | Handle (instance, body, result, returned, argument, clause) ->
+          let declaration, out = value unit in
+          let label = temporary "handled" in
+          let outer = !handlers in
+          handlers :=
+            { instance = instance.uid; result = out; label; argument; clause; outer } :: outer;
+          let body_code, body_value = term body in
+          handlers := outer;
+          let return_code, return_value = term returned in
+          ( (declaration @ body_code
+            @ [ Declare ("LValue", binding_name result, Some body_value) ]
+            @ return_code
+            @ [ Assign (out, return_value) ]
+            @ match instance.typ with Capability ("Fail", _) -> [ Label label ] | _ -> []),
+            out )
+      | Perform (instance, operation, args) ->
+          if instance.uid = -1 then
+            let before, args = terms args in
+            let after, out =
+              value
+                (call
+                   (if operation = "read" then "l_read_file" else "l_write_file")
+                   (ctx :: arena :: args))
+            in
+            (before @ after, out)
+          else
+            let handler = List.find (fun h -> h.instance = instance.uid) !handlers in
+            let out = handler.result and label = handler.label and argument = handler.argument in
+            let clause = handler.clause and outer = handler.outer in
+            let before, values = terms args in
+            let suspended = !handlers in
+            handlers := outer;
+            let code, result = term clause in
+            handlers := suspended;
+            if operation = "get" then (before @ code, result)
+            else
+              ( before
+                @ (match (argument, values) with
+                  | Some b, [ v ] -> [ Declare ("LValue", binding_name b, Some v) ]
+                  | _ -> [])
+                @ code
+                @ [ Assign (out, result); Goto label ],
+                unit )
+      | Vector xs ->
+          let before, values = terms xs in
+          let alloc, out = value (call "l_array" [ ctx; arena; int (List.length xs); id "true" ]) in
+          (before @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
+      | Unary ("not", x) ->
+          let before, x = term x in
+          let after, out = value (call "l_bool" [ Not (truth x) ]) in
+          (before @ after, out)
+      | Unary ("-", x) ->
+          let before, x = term x in
+          let after, out = value (call "l_negate" [ ctx; arena; x ]) in
+          (before @ after, out)
+      | Unary _ -> Diagnostic.error t.span "unsupported native unary operator"
+      | Binary ((("and" | "or" | "implies") as op), a, b) ->
+          let before, a = term a in
+          let decl, out = value (call "l_bool" [ int (if op = "and" then 0 else 1) ]) in
+          let body, b = term b in
+          let condition =
+            if op = "or" then Not (truth a) else if op = "implies" then truth a else truth a
+          in
+          (before @ decl @ [ If (condition, body @ [ Assign (out, b) ], []) ], out)
+      | Binary ((("==" | "!=" | "iff") as op), a, b) ->
+          let before, xs = terms [ a; b ] in
+          let expr = call "l_equal" xs in
+          let expr = if op = "!=" then Not expr else expr in
+          let after, out = value (call "l_bool" [ expr ]) in
+          (before @ after, out)
+      | Binary (operator, a, b) ->
+          let before, xs = terms [ a; b ] in
+          let after, out = value (call "l_binary" (ctx :: arena :: id (op operator) :: xs)) in
+          (before @ after, out)
+      | Index (x, i) ->
+          let before, xs = terms [ x; i ] in
+          let after, out = value (call "l_index" (ctx :: arena :: xs)) in
+          (before @ after, out)
+      | Conditional (c, a, b) ->
+          let before, c = term c in
+          let decl, out = value unit in
+          let yes, a = term a in
+          let no, b = term b in
+          ( before @ decl @ [ If (truth c, yes @ [ Assign (out, a) ], no @ [ Assign (out, b) ]) ],
+            out )
+      | Primitive (name, args) -> primitive t name args
+      | Call (name, args) ->
+          let before, xs = terms args in
+          let after, out = value (call (find name) (ctx :: arena :: xs)) in
+          (before @ after, out)
+      | Quantify (q, b, domain, body) ->
+          let before, domain = term domain in
+          let decl, out = value (call "l_bool" [ int (if q = "forall" then 1 else 0) ]) in
+          let index = temporary "i" in
+          let body_code, predicate = term body in
+          let test = if q = "forall" then Not (truth predicate) else truth predicate in
+          ( before @ decl
+            @ [
+                For
+                  ( index,
+                    length domain,
+                    (Declare ("LValue", binding_name b, Some (item domain (id index))) :: body_code)
+                    @ [
+                        If
+                          ( test,
+                            [
+                              Assign (out, call "l_bool" [ int (if q = "forall" then 0 else 1) ]);
+                              Break;
+                            ],
+                            [] );
+                      ] );
+              ],
+            out )
+      | Tuple [] -> value unit
+      | Tuple xs ->
+          let before, values = terms xs in
+          let allocation, out = value (call "l_product" [ ctx; arena; int (List.length xs) ]) in
+          (before @ allocation @ List.mapi (fun i x -> Assign (item out (int i), x)) values, out)
+      | Constructor (ok, payload) ->
+          let before, payload = term payload in
+          let after, out =
+            value (call "l_result" [ ctx; arena; id (if ok then "true" else "false"); payload ])
+          in
+          (before @ after, out)
+      | Projection (x, index) ->
+          let before, x = term x in
+          let after, out = value (call "l_project" [ x; int index ]) in
+          (before @ after, out)
+      | MatchResult (x, ok, yes, err, no) ->
+          let before, x = term x in
+          let declaration, out = value unit in
+          let yes_code, yes_value = term yes and no_code, no_value = term no in
+          ( before @ declaration
+            @ [
+                If
+                  ( call "l_is_ok" [ x ],
+                    Declare ("LValue", binding_name ok, Some (call "l_project" [ x; int 0 ]))
+                    :: yes_code
+                    @ [ Assign (out, yes_value) ],
+                    Declare ("LValue", binding_name err, Some (call "l_project" [ x; int 0 ]))
+                    :: no_code
+                    @ [ Assign (out, no_value) ] );
+              ],
+            out )
+      | Lambda _ -> Diagnostic.error t.span "unsupported native first-class function value"
+    in
+    (tick :: stmts, result)
+  and terms xs =
+    List.fold_left
+      (fun (before, values) x ->
+        let code, value = term x in
+        (before @ code, values @ [ value ]))
+      ([], []) xs
+  and primitive t name args =
+    let unary helper args =
+      let before, xs = terms args in
+      let after, out = value (call helper xs) in
+      (before @ after, out)
+    in
+    let allocated helper args =
+      let before, xs = terms args in
+      let after, out = value (call helper (ctx :: arena :: xs)) in
+      (before @ after, out)
+    in
+    match (name, args) with
+    | "apply", { node = Lambda (parameters, body); _ } :: args ->
+        let before, values = terms args in
+        let bindings =
+          List.map2
+            (fun b value -> Declare ("LValue", binding_name b, Some value))
+            parameters values
+        in
+        let code, result = term body in
+        (before @ bindings @ code, result)
+    | "fill", _ -> unary "l_fill" args
+    | "values", _ -> allocated "l_snapshot" args
+    | "independent", _ -> value (call "l_bool" [ int 1 ])
+    | ("max" | "min" | "add" | "sub" | "mul" | "eq" | "boolAnd" | "boolOr"), _ ->
+        let before, xs = terms args in
+        let after, out = value (call "l_binary" (ctx :: arena :: id (op name) :: xs)) in
+        (before @ after, out)
+    | "size", [ x ] ->
+        let before, x = term x in
+        let after, out = value (call "l_number" [ id "L_NAT"; length x ]) in
+        (before @ after, out)
+    | "compress", _ -> allocated "l_compress" args
+    | "concat", _ -> allocated "l_concat" args
+    | "take", _ | "drop", _ ->
+        let before, xs = terms args in
+        let after, out =
+          value
+            (call "l_slice"
+               ((ctx :: arena :: xs) @ [ id (if name = "drop" then "true" else "false") ]))
+        in
+        (before @ after, out)
+    | "grade", _ | "sort", _ ->
+        let before, xs = terms args in
+        let after, out =
+          value
+            (call "l_order"
+               ((ctx :: arena :: xs) @ [ id (if name = "grade" then "true" else "false") ]))
+        in
+        (before @ after, out)
+    | ("sum" | "product"), [ x ] ->
+        let before, x = term x in
+        let seed =
+          number (scalar_tag (Option.get (element t.typ))) (if name = "sum" then Z.zero else Z.one)
+        in
+        let after, out =
+          value (call "l_reduce" [ id (if name = "sum" then "OP_ADD" else "OP_MUL"); seed; x ])
+        in
+        (before @ after, out)
+    | ("minimum" | "maximum"), [ x ] ->
+        let before, x = term x in
+        let decl, out = value unit in
+        let index = temporary "i" in
+        ( before @ decl
+          @ [
+              If (Binary ("==", length x, int 0), [ fail "DomainError: empty extremum" ], []);
+              Assign (out, item x (int 0));
+              For
+                ( index,
+                  length x,
+                  [
+                    Assign
+                      ( out,
+                        call "l_scalar"
+                          [
+                            id (if name = "minimum" then "OP_MIN" else "OP_MAX");
+                            out;
+                            item x (id index);
+                          ] );
+                  ] );
+            ],
+          out )
+    | ("all" | "any"), [ x ] ->
+        let before, x = term x in
+        let decl, out = value (call "l_bool" [ int (if name = "all" then 1 else 0) ]) in
+        let index = temporary "i" in
+        let v = truth (item x (id index)) in
+        let test = if name = "all" then Not v else v in
+        ( before @ decl
+          @ [
+              For
+                ( index,
+                  length x,
+                  [
+                    If
+                      ( test,
+                        [
+                          Assign (out, call "l_bool" [ int (if name = "all" then 0 else 1) ]); Break;
+                        ],
+                        [] );
+                  ] );
+            ],
+          out )
+    | "sorted", [ x ] ->
+        let before, x = term x in
+        let decl, out = value (call "l_bool" [ int 1 ]) in
+        let index = temporary "i" in
+        let i = id index in
+        let previous = Binary ("-", i, int 1) in
+        ( before @ decl
+          @ [
+              For
+                ( index,
+                  length x,
+                  [
+                    If
+                      ( Binary (">", i, int 0),
+                        [
+                          If
+                            ( Binary
+                                (">", Field (item x previous, "number"), Field (item x i, "number")),
+                              [ Assign (out, call "l_bool" [ int 0 ]); Break ],
+                              [] );
+                        ],
+                        [] );
+                  ] );
+            ],
+          out )
+    | "iota", [ n ] ->
+        let before, n = term n in
+        let alloc, out = value (call "l_array" [ ctx; arena; Field (n, "number"); id "true" ]) in
+        let i = temporary "i" in
+        ( before @ alloc
+          @ [
+              For (i, length out, [ Assign (item out (id i), call "l_number" [ id "L_NAT"; id i ]) ]);
+            ],
+          out )
+    | "reverse", [ x ] ->
+        let before, x = term x in
+        let alloc, out = value (call "l_array" [ ctx; arena; length x; id "true" ]) in
+        let i = temporary "i" in
+        ( before @ alloc
+          @ [
+              For
+                ( i,
+                  length out,
+                  [
+                    Assign
+                      (item out (id i), item x (Binary ("-", Binary ("-", length x, int 1), id i)));
+                  ] );
+            ],
+          out )
+    | "boolNot", [ x ] -> (
+        let before, x = term x in
+        match t.typ with
+        | Scalar _ ->
+            let after, out = value (call "l_bool" [ Not (truth x) ]) in
+            (before @ after, out)
+        | _ ->
+            let alloc, out = value (call "l_array" [ ctx; arena; length x; id "true" ]) in
+            let i = temporary "i" in
+            ( before @ alloc
+              @ [
+                  For
+                    ( i,
+                      length out,
+                      [ Assign (item out (id i), call "l_bool" [ Not (truth (item x (id i))) ]) ] );
+                ],
+              out ))
+    | "map", [ { node = Lambda (params, body); _ }; xs ] ->
+        let before, xs = term xs in
+        let alloc, out = value (call "l_array" [ ctx; arena; length xs; id "true" ]) in
+        let index = temporary "i" in
+        let code, result = term body in
+        ( before @ alloc
+          @ [
+              For
+                ( index,
+                  length xs,
+                  Declare ("LValue", binding_name (List.hd params), Some (item xs (id index)))
+                  :: code
+                  @ [ Assign (item out (id index), result) ] );
+            ],
+          out )
+    | ("foldl" | "foldr" | "scanl"), [ { node = Lambda (params, body); _ }; seed; xs ] ->
+        let before, values = terms [ seed; xs ] in
+        let seed = List.hd values and xs = List.nth values 1 in
+        let decl, acc = value seed in
+        let alloc, out =
+          if name = "scanl" then
+            value (call "l_array" [ ctx; arena; Binary ("+", length xs, int 1); id "true" ])
+          else ([], acc)
+        in
+        let i = temporary "i" in
+        let index =
+          if name = "foldr" then Binary ("-", Binary ("-", length xs, int 1), id i) else id i
+        in
+        let args = if name = "foldr" then [ item xs index; acc ] else [ acc; item xs index ] in
+        let bindings =
+          List.map2 (fun b x -> Declare ("LValue", binding_name b, Some x)) params args
+        in
+        let code, result = term body in
+        ( before @ decl @ alloc
+          @ (if name = "scanl" then [ Assign (item out (int 0), seed) ] else [])
+          @ [
+              For
+                ( i,
+                  length xs,
+                  bindings @ code
+                  @ [ Assign (acc, result) ]
+                  @
+                  if name = "scanl" then [ Assign (item out (Binary ("+", id i, int 1)), acc) ]
+                  else [] );
+            ],
+          out )
+    | _ ->
+        ignore unary;
+        Diagnostic.error t.span "native primitive %s is unsupported" name
+  and statements body =
+    List.concat_map
+      (fun (s : Core.statement) ->
+        match s.operation with
+        | Bind (b, x) ->
+            let code, x = term x in
+            let checks =
+              match b.typ with
+              | Array (_, [ dim ]) -> (
+                  let bound =
+                    match dim with
+                    | Known n -> Some (Int n)
+                    | Symbol (id, _) -> Some (Field (Id ("v" ^ string_of_int id), "number"))
+                    | Dynamic _ -> None
+                  in
+                  match bound with
+                  | Some bound -> [ Eval (call "l_check_length" [ x; bound ]) ]
+                  | None -> [])
+              | _ -> []
+            in
+            code @ checks @ [ Declare ("LValue", binding_name b, Some x) ]
+        | Unpack (witness, b, x) ->
+            let code, x = term x in
+            code
+            @ [
+                Declare
+                  ("LValue", binding_name witness, Some (call "l_number" [ id "L_NAT"; length x ]));
+                Declare ("LValue", binding_name b, Some x);
+              ]
+        | Set (b, x) ->
+            let code, x = term x in
+            let check =
+              match b.typ with
+              | Array _ ->
+                  [
+                    If
+                      ( Binary ("!=", length x, length (id (binding_name b))),
+                        [ fail "ShapeMismatch" ],
+                        [] );
+                  ]
+              | _ -> []
+            in
+            code @ check @ [ Assign (id (binding_name b), x) ]
+        | Return x ->
+            let code, x = term x in
+            let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
+            code @ shape_check !result_type x @ copy
+            @ [ Eval (call "l_arena_clear" [ arena ]); Return result ]
+        | Assert x ->
+            let code, x = term x in
+            code @ [ If (Not (truth x), [ fail "AssertionFailed" ], []) ]
+        | Eval x -> fst (term x)
+        | Branch (c, a, b) ->
+            let code, c = term c in
+            code @ [ If (truth c, statements a, statements b) ]
+        | Loop (c, _, _, body) ->
+            let code, c = term c in
+            [ While (id "true", code @ [ If (Not (truth c), [ Break ], []) ] @ statements body) ]
+        | Borrow (parent, cut, left, right, body) ->
+            let code, cut = term cut in
+            let allocation, buffer =
+              value (call "l_snapshot" [ ctx; arena; id (binding_name parent) ])
+            in
+            code @ allocation
+            @ [
+                Declare
+                  ( "LValue",
+                    binding_name left,
+                    Some (call "l_view" [ buffer; int 0; Field (cut, "number") ]) );
+                Declare
+                  ( "LValue",
+                    binding_name right,
+                    Some (call "l_view" [ buffer; Field (cut, "number"); length buffer ]) );
+              ]
+            @ statements body
+            @ [ Assign (id (binding_name parent), buffer) ])
+      body
+  in
+  let lowered =
+    List.map
+      (fun fn ->
+        result_type :=
+          if Option.is_some fn.witness then
+            match fn.result.typ with Array (s, _) -> Array (s, [ Dynamic (-1) ]) | t -> t
+          else fn.result.typ;
+        ensure_type fn.source.span fn.result.typ;
+        List.iter (fun (b : binding) -> ensure_type fn.source.span b.typ) fn.parameters;
+        let dimension_decls =
+          List.map
+            (fun (b : binding) ->
+              let parameter =
+                List.find
+                  (fun (p : binding) ->
+                    match p.typ with Array (_, [ Symbol (n, _) ]) -> n = b.uid | _ -> false)
+                  fn.parameters
+              in
+              Declare
+                ( "LValue",
+                  binding_name b,
+                  Some (call "l_number" [ id "L_NAT"; length (id (binding_name parameter)) ]) ))
+            fn.dimensions
+        in
+        let requirements =
+          List.concat_map
+            (fun condition ->
+              let code, c = term condition in
+              code @ [ If (Not (truth c), [ fail "PreconditionFailed" ], []) ])
+            fn.requires
+        in
+        let argument_checks =
+          List.concat_map
+            (fun (b : binding) -> shape_check b.typ (Id (binding_name b)))
+            fn.parameters
+        in
+        {
+          name = find fn.source.name;
+          parameters = List.map binding_name fn.parameters;
+          body =
+            [ Declare ("LArena", "scratch", None); Eval (call "l_arena_open" [ arena ]) ]
+            @ dimension_decls @ argument_checks @ requirements @ statements fn.body
+            @ [ Eval (call "l_arena_clear" [ arena ]); Return unit ];
+        })
+      functions
+  in
+  { functions = lowered; entry = find entry; stack_required = ((depth + 64) * 8192) + 524288 }

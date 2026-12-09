@@ -1,0 +1,919 @@
+open Core
+module IntMap = Map.Make (Int)
+
+type expression =
+  | N of Z.t
+  | B of bool
+  | V of int * typ
+  | Op of string * expression list
+  | Unknown of int
+
+type evidence = {
+  subject : string;
+  goal : string;
+  status : string;
+  rule : string;
+  dependencies : string list;
+  assumptions : expression list;
+  proposition : expression;
+}
+
+type report = { goals : evidence list }
+
+let rec expression t =
+  match t.node with
+  | Number n -> N n
+  | StringLiteral value -> Op ("string:" ^ value, [])
+  | Boolean b -> B b
+  | Variable b -> V (b.uid, b.typ)
+  | Binary (op, a, b) -> Op (op, [ expression a; expression b ])
+  | Unary (op, x) -> Op (op, [ expression x ])
+  | Primitive (("fill" | "values"), _) -> Unknown t.id
+  | Primitive ("independent", _) -> B true
+  | Primitive (name, args) -> Op (name, List.map expression args)
+  | Index (x, i) -> Op ("gather", [ expression x; expression i ])
+  | Vector xs -> Op ("vector", List.map expression xs)
+  | Conditional (c, a, b) -> Op ("if", List.map expression [ c; a; b ])
+  | Old x -> Op ("old", [ expression x ])
+  | Quantify (q, b, d, p) -> Op (q, [ V (b.uid, b.typ); expression d; expression p ])
+  | Lambda (ps, body) -> Op ("lambda", List.map (fun b -> V (b.uid, b.typ)) ps @ [ expression body ])
+  | Call (name, args) ->
+      Op ("call:" ^ name, Op ("callsite", [ N (Z.of_int t.id) ]) :: List.map expression args)
+  | Tuple xs -> Op ("tuple", List.map expression xs)
+  | Perform _ | Handle _ -> Unknown t.id
+  | Constructor (ok, x) -> Op ((if ok then "Ok" else "Err"), [ expression x ])
+  | Projection (x, index) -> Op ("projection", [ expression x; N (Z.of_int index) ])
+  | MatchResult _ -> Unknown t.id
+
+let rec substitute env = function
+  | V (id, _) as x -> Option.value (IntMap.find_opt id env) ~default:x
+  | Op (name, args) -> Op (name, List.map (substitute env) args)
+  | x -> x
+
+let rec normalize = function
+  | Op (name, args) -> (
+      let args = List.map normalize args in
+      match (name, args) with
+      | "sort", [ x ] -> normalize (Op ("gather", [ x; Op ("grade", [ x ]) ]))
+      | "sum", [ Op ("compress", [ Op (">", [ x; N z ]); y ]) ] when x = y && Z.equal z Z.zero ->
+          normalize (Op ("sum", [ Op ("max", [ N Z.zero; x ]) ]))
+      | ( "sum",
+          [
+            Op
+              ( "*",
+                [
+                  Op
+                    ( "map",
+                      [
+                        Op ("lambda", [ V (id, _); Op ("toInteger", [ V (id2, _) ]) ]);
+                        Op (">", [ x; N z ]);
+                      ] );
+                  y;
+                ] );
+          ] )
+        when id = id2 && x = y && Z.equal z Z.zero ->
+          normalize (Op ("sum", [ Op ("max", [ N Z.zero; x ]) ]))
+      | "size", [ Op ("vector", xs) ] -> N (Z.of_int (List.length xs))
+      | "size", [ Op ("gather", [ _; i ]) ] -> normalize (Op ("size", [ i ]))
+      | "size", [ V (_, Array (_, [ Known n ])) ] -> N n
+      | "size", [ Op ("writeRange", [ x; _; _; _ ]) ] -> normalize (Op ("size", [ x ]))
+      | "drop", [ cut; Op ("writeRange", [ x; boundary; B true; _ ]) ] when cut = boundary ->
+          normalize (Op ("drop", [ cut; x ]))
+      | "take", [ cut; Op ("writeRange", [ x; boundary; B false; _ ]) ] when cut = boundary ->
+          normalize (Op ("take", [ cut; x ]))
+      | "writeRange", [ Op ("vector", xs); N cut; B left; value ]
+        when Z.fits_int cut && Z.sign cut >= 0 && Z.leq cut (Z.of_int (List.length xs)) ->
+          let cut = Z.to_int cut in
+          Op ("vector", List.mapi (fun i old -> if i < cut = left then value else old) xs)
+      | (("take" | "drop") as name), [ N n; Op ("vector", xs) ]
+        when Z.fits_int n && Z.sign n >= 0 && Z.leq n (Z.of_int (List.length xs)) ->
+          let n = Z.to_int n in
+          Op ("vector", List.filteri (fun i _ -> if name = "take" then i < n else i >= n) xs)
+      | "take", [ N n; x ] when Z.equal n Z.zero ->
+          ignore x;
+          Op ("vector", [])
+      | "max", [ _; Op ("vector", []) ] -> Op ("vector", [])
+      | "sum", [ Op ("vector", []) ] -> N Z.zero
+      | "sum", [ Op ("vector", xs) ] when List.for_all (function N _ -> true | _ -> false) xs ->
+          N
+            (List.fold_left
+               (fun acc -> function N n -> Z.add acc n | _ -> assert false)
+               Z.zero xs)
+      | ( (("+" | "-" | "*" | "max" | "min" | ">" | ">=" | "<" | "<=") as op),
+          [ Op ("vector", xs); Op ("vector", ys) ] ) ->
+          if List.length xs = List.length ys then
+            Op ("vector", List.map2 (fun a b -> normalize (Op (op, [ a; b ]))) xs ys)
+          else Op (name, args)
+      | ( (("+" | "-" | "*" | "max" | "min" | ">" | ">=" | "<" | "<=") as op),
+          [ Op ("vector", xs); b ] ) ->
+          Op ("vector", List.map (fun a -> normalize (Op (op, [ a; b ]))) xs)
+      | ( (("+" | "-" | "*" | "max" | "min" | ">" | ">=" | "<" | "<=") as op),
+          [ a; Op ("vector", xs) ] ) ->
+          Op ("vector", List.map (fun b -> normalize (Op (op, [ a; b ]))) xs)
+      | "max", [ N a; N b ] -> N (Z.max a b)
+      | "min", [ N a; N b ] -> N (Z.min a b)
+      | ">", [ N a; N b ] -> B (Z.gt a b)
+      | ">=", [ N a; N b ] -> B (Z.geq a b)
+      | "<", [ N a; N b ] -> B (Z.lt a b)
+      | "<=", [ N a; N b ] -> B (Z.leq a b)
+      | "==", [ N a; N b ] -> B (Z.equal a b)
+      | "all", [ Op ("vector", xs) ] when List.for_all (function B _ -> true | _ -> false) xs ->
+          B (List.for_all (( = ) (B true)) xs)
+      | "old", [ x ] -> Op ("old", [ x ])
+      | "==", [ a; b ] when a = b -> B true
+      | ("<=" | ">="), [ a; b ] when a = b -> B true
+      | ("<" | ">"), [ a; b ] when a = b -> B false
+      | "not", [ B b ] -> B (not b)
+      | "and", [ B true; b ] | "and", [ b; B true ] -> b
+      | "and", [ B false; _ ] | "and", [ _; B false ] -> B false
+      | "+", [ N a; N b ] -> N (Z.add a b)
+      | "-", [ N a; N b ] -> N (Z.sub a b)
+      | "*", [ N a; N b ] -> N (Z.mul a b)
+      | "-", [ N a ] -> N (Z.neg a)
+      | _ -> Op (name, args))
+  | x -> x
+
+let rec sorted = function
+  | Op ("gather", [ x; Op ("grade", [ y ]) ]) when x = y -> true
+  | Op ("compress", [ _; x ]) -> sorted x
+  | _ -> false
+
+let positive = function
+  | Op ("compress", [ Op (">", [ x; N z ]); y ]) when x = y && Z.equal z Z.zero -> true
+  | Op ("max", [ N z; _ ]) when Z.sign z > 0 -> true
+  | _ -> false
+
+let rec length_of = function
+  | V (_, Array (_, [ d ])) -> Some d
+  | Op ("gather", [ _; i ]) | Op ("grade", [ i ]) -> length_of i
+  | Op ("vector", xs) -> Some (Known (Z.of_int (List.length xs)))
+  | _ -> None
+
+let rule context goal =
+  let goal = normalize goal in
+  if goal = B true || List.mem goal (List.map normalize context) then
+    Some "local equality/assumption"
+  else
+    match goal with
+    | Op ("sorted", [ x ]) when sorted x -> Some "grade ordering + stable subsequence"
+    | Op ("all", [ Op (">", [ x; N z ]) ]) when Z.equal z Z.zero && positive x ->
+        Some "filter predicate"
+    | Op ("<=", [ Op ("size", [ Op ("compress", [ _; x ]) ]); n ]) -> (
+        match (n, length_of x) with
+        | V (id, _), Some (Symbol (dimension, _))
+          when List.exists
+                 (function
+                   | Op ("dimension", [ V (i, _); Op (s, []) ]) ->
+                       i = id && i = dimension && s <> ""
+                   | _ -> false)
+                 context ->
+            Some "filter length"
+        | N n, Some (Known m) when Z.leq m n -> Some "filter length"
+        | _ -> None)
+    | _ -> None
+
+exception Unsupported
+
+let smt context goal =
+  let declarations = Hashtbl.create 16 in
+  let variable id = if id < 0 then "v_m" ^ string_of_int (-id) else "v_" ^ string_of_int id in
+  let add name ty = Hashtbl.replace declarations name ty in
+  let rec encode = function
+    | N n -> if Z.sign n < 0 then Printf.sprintf "(- %s)" (Z.to_string (Z.neg n)) else Z.to_string n
+    | B b -> string_of_bool b
+    | V (id, (Scalar (Syntax.Bool | Nat | I64 | Integer) as ty)) ->
+        let name = variable id in
+        add name ty;
+        name
+    | Op ("size", [ V (id, Array (_, [ Symbol (symbol, _) ])) ]) -> (
+        match
+          List.find_map
+            (function
+              | Op ("dimension", [ (V (id, _) as value); Op (_, []) ]) when id = symbol ->
+                  Some value
+              | _ -> None)
+            context
+        with
+        | Some value -> encode value
+        | None ->
+            let name = "len_" ^ variable id in
+            add name (Scalar Syntax.Nat);
+            name)
+    | Op (op, args) ->
+        let op =
+          match op with
+          | "==" | "iff" -> "="
+          | "and" | "or" | "not" | "+" | "-" | "<" | "<=" | ">" | ">=" -> op
+          | "implies" -> "=>"
+          | "if" -> "ite"
+          | "*" when List.exists (function N _ -> true | _ -> false) args -> "*"
+          | _ -> raise Unsupported
+        in
+        "(" ^ op ^ " " ^ String.concat " " (List.map encode args) ^ ")"
+    | _ -> raise Unsupported
+  in
+  try
+    let goal = encode (normalize goal) in
+    let context =
+      List.filter_map (fun x -> try Some (encode (normalize x)) with Unsupported -> None) context
+    in
+    let decls =
+      Hashtbl.fold
+        (fun name ty acc ->
+          let sort = if ty = Scalar Syntax.Bool then "Bool" else "Int" in
+          let bound =
+            match ty with
+            | Scalar Syntax.Nat -> [ Printf.sprintf "(assert (>= %s 0))" name ]
+            | Scalar Syntax.I64 ->
+                [
+                  Printf.sprintf
+                    "(assert (and (>= %s (- 9223372036854775808)) (<= %s 9223372036854775807)))"
+                    name name;
+                ]
+            | _ -> []
+          in
+          (Printf.sprintf "(declare-const %s %s)" name sort :: bound) @ acc)
+        declarations []
+    in
+    let script =
+      String.concat "\n"
+        ([ "(set-logic QF_LIA)" ] @ decls
+        @ List.map (fun c -> "(assert " ^ c ^ ")") context
+        @ [ "(assert (not " ^ goal ^ "))"; "(check-sat)" ])
+    in
+    match Smt.check script with Smt.Unsat -> Some "trusted cvc5/QF_LIA" | _ -> None
+  with Unsupported -> None
+
+let rec contains_unknown = function
+  | Unknown _ -> true
+  | Op (_, xs) -> List.exists contains_unknown xs
+  | _ -> false
+
+let rec establish context goal =
+  if contains_unknown goal then None
+  else
+    let context = List.filter (fun fact -> not (contains_unknown fact)) context in
+    match rule context goal with
+    | Some rule -> Some rule
+    | None -> (
+        match normalize goal with
+        | Op ("and", [ a; b ])
+          when Option.is_some (establish context a) && Option.is_some (establish context b) ->
+            Some "conjunction"
+        | Op ("implies", [ a; b ]) -> establish (a :: context) b
+        | Op
+            ( "==",
+              [
+                Op ("+", [ s; Op ("max", [ N z; Op ("gather", [ x; i ]) ]) ]);
+                Op ("sum", [ Op ("max", [ N zero; Op ("take", [ Op ("+", [ j; N one ]); y ]) ]) ]);
+              ] )
+          when x = y && i = j && Z.equal z Z.zero && Z.equal zero Z.zero && Z.equal one Z.one
+               && match x with V (_, Array (Syntax.Integer, _)) -> true | _ -> false ->
+            let prefix =
+              Op ("==", [ s; Op ("sum", [ Op ("max", [ N Z.zero; Op ("take", [ i; x ]) ]) ]) ])
+            in
+            if
+              List.mem prefix context
+              && Option.is_some (smt context (Op ("<", [ i; Op ("size", [ x ]) ])))
+            then Some "exact integer positive-prefix extension"
+            else None
+        | Op ("==", [ s; Op ("sum", [ Op ("max", [ N zero; x ]) ]) ]) when Z.equal zero Z.zero -> (
+            let candidate =
+              List.find_map
+                (function
+                  | Op ("==", [ t; Op ("sum", [ Op ("max", [ N z; Op ("take", [ i; y ]) ]) ]) ])
+                    when s = t && x = y && Z.equal z Z.zero ->
+                      Some i
+                  | _ -> None)
+                context
+            in
+            match candidate with
+            | Some i when Option.is_some (smt context (Op ("==", [ i; Op ("size", [ x ]) ]))) ->
+                Some "complete prefix"
+            | _ -> smt context goal)
+        | _ -> smt context goal)
+
+let find_function p name = List.find (fun f -> f.source.name = name) (Core.functions p)
+
+let call_context p call =
+  let callee = find_function p call.callee in
+  let env =
+    List.fold_left2
+      (fun env b a -> IntMap.add b.uid (expression a) env)
+      IntMap.empty callee.parameters call.arguments
+  in
+  let env =
+    List.fold_left
+      (fun env b ->
+        let actual =
+          List.find_map
+            (fun ((parameter : binding), (argument : term)) ->
+              match (parameter.typ, argument.typ) with
+              | Array (_, [ Symbol (n, _) ]), Array (_, [ d ]) when n = b.uid -> Some d
+              | _ -> None)
+            (List.combine callee.parameters call.arguments)
+        in
+        match actual with
+        | Some (Known n) -> IntMap.add b.uid (N n) env
+        | Some (Symbol (id, _)) -> (
+            let caller = find_function p call.caller in
+            match List.find_opt (fun b -> b.uid = id) caller.dimensions with
+            | Some v -> IntMap.add b.uid (V (v.uid, v.typ)) env
+            | None -> env)
+        | _ -> env)
+      env callee.dimensions
+  in
+  ( List.map expression call.context,
+    List.map (fun t -> substitute env (expression t)) callee.requires )
+
+let admit p =
+  Core.admit p
+    ~establish:(fun call ->
+      let context, goals = call_context p call in
+      List.for_all (fun goal -> Option.is_some (establish context goal)) goals)
+    ~establish_safety:(fun goal ->
+      let fn = find_function p goal.caller in
+      let dimensions =
+        List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
+      in
+      Option.is_some
+        (establish (dimensions @ List.map expression goal.context) (expression goal.proposition)))
+
+let inline_calls p subject =
+  let rec expand path = function
+    | Op (name, Op ("callsite", [ N site ]) :: args) when String.starts_with ~prefix:"call:" name
+      -> (
+        let name = String.sub name 5 (String.length name - 5) in
+        let args = List.map (expand path) args in
+        let fn = find_function p name in
+        let residual = Op ("call:" ^ name, Op ("callsite", [ N site ]) :: args) in
+        if fn.source.effects <> [] then Unknown (Z.to_int site)
+        else if List.mem name path || fn.requires <> [] then residual
+        else
+          let env =
+            List.fold_left2 (fun env b a -> IntMap.add b.uid a env) IntMap.empty fn.parameters args
+          in
+          let env =
+            List.fold_left
+              (fun env dimension ->
+                let source =
+                  List.find_map
+                    (fun ((parameter : binding), argument) ->
+                      match parameter.typ with
+                      | Array (_, [ Symbol (uid, _) ]) when uid = dimension.uid -> Some argument
+                      | _ -> None)
+                    (List.combine fn.parameters args)
+                in
+                match source with
+                | Some argument -> IntMap.add dimension.uid (Op ("size", [ argument ])) env
+                | None -> env)
+              env fn.dimensions
+          in
+          let rec summarize env = function
+            | [ { operation = Return term; _ } ] -> Some (substitute env (expression_of_term term))
+            | { operation = Bind (b, term); _ } :: rest ->
+                summarize (IntMap.add b.uid (substitute env (expression_of_term term)) env) rest
+            | _ -> None
+          and expression_of_term term = expression term in
+          match
+            if List.for_all (fun dimension -> IntMap.mem dimension.uid env) fn.dimensions then
+              summarize env fn.body
+            else None
+          with
+          | Some body when not (contains_unknown body) -> expand (name :: path) body
+          | Some _ -> Unknown (-1)
+          | None -> residual)
+    | Op (name, args) -> Op (name, List.map (expand path) args)
+    | value -> value
+  in
+  expand [] subject
+
+let make_evidence subject goal assumptions proposition solved =
+  {
+    subject;
+    goal;
+    assumptions;
+    proposition;
+    status = (if Option.is_some solved then "proved" else "unproved");
+    rule = Option.value solved ~default:"remaining mathematical obligation";
+    dependencies =
+      (List.filter_map
+         (function
+           | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name | _ -> None)
+         assumptions
+      @
+      match solved with
+      | Some "trusted cvc5/QF_LIA" -> [ "VC encoder"; "cvc5" ]
+      | Some _ -> [ "proof rules"; "primitive contracts" ]
+      | None -> []);
+  }
+
+let rec domain_goals env context t =
+  let value = substitute env (expression t) in
+  if List.mem (Op ("defined", [ value ])) context then []
+  else
+    let domains x = domain_goals env context x in
+    let shape_domains a b =
+      match (a.typ, b.typ) with
+      | Array (_, ds), Array (_, es) when ds <> es ->
+          [ Op ("sameShape", [ substitute env (expression a); substitute env (expression b) ]) ]
+      | _ -> []
+    in
+    let arithmetic () =
+      match Core.element t.typ with
+      | Some Syntax.I64 -> (
+          match t.typ with
+          | Scalar _ ->
+              [
+                Op (">=", [ value; N (Z.of_string "-9223372036854775808") ]);
+                Op ("<=", [ value; N (Z.of_string "9223372036854775807") ]);
+              ]
+          | _ -> [ Op ("defined", [ value ]) ])
+      | Some Syntax.Nat -> [ Op (">=", [ value; N Z.zero ]) ]
+      | _ -> []
+    in
+    match t.node with
+    | Number _ | StringLiteral _ | Boolean _ | Variable _ | Lambda _ -> []
+    | Vector xs | Tuple xs -> List.concat_map domains xs
+    | Constructor (_, x) | Projection (x, _) -> domains x
+    | MatchResult _ -> [ Op ("defined", [ value ]) ]
+    | Unary ("-", x) -> domains x @ arithmetic ()
+    | Unary (_, x) | Old x -> domains x
+    | Binary (("and" | "implies"), a, b) ->
+        let condition = substitute env (expression a) in
+        domains a
+        @ List.map
+            (fun goal -> Op ("implies", [ condition; goal ]))
+            (domain_goals env (condition :: context) b)
+    | Binary ("or", a, b) ->
+        let condition = Op ("not", [ substitute env (expression a) ]) in
+        domains a
+        @ List.map
+            (fun goal -> Op ("implies", [ condition; goal ]))
+            (domain_goals env (condition :: context) b)
+    | Binary (("+" | "-" | "*"), a, b) -> domains a @ domains b @ shape_domains a b @ arithmetic ()
+    | Binary ("/", a, b) ->
+        domains a @ domains b
+        @ [ Op ("!=", [ substitute env (expression b); N Z.zero ]) ]
+        @ arithmetic ()
+    | Binary (("==" | "!="), a, b) -> domains a @ domains b
+    | Binary (_, a, b) -> domains a @ domains b @ shape_domains a b
+    | Conditional (c, a, b) ->
+        let condition = substitute env (expression c) in
+        domains c
+        @ List.map
+            (fun goal -> Op ("implies", [ condition; goal ]))
+            (domain_goals env (condition :: context) a)
+        @ List.map
+            (fun goal -> Op ("implies", [ Op ("not", [ condition ]); goal ]))
+            (domain_goals env (Op ("not", [ condition ]) :: context) b)
+    | Index (x, i) -> (
+        domains x @ domains i
+        @
+        match i.typ with
+        | Scalar _ ->
+            [
+              Op (">=", [ substitute env (expression i); N Z.zero ]);
+              Op
+                ( "<",
+                  [ substitute env (expression i); Op ("size", [ substitute env (expression x) ]) ]
+                );
+            ]
+        | _ -> [ Op ("defined", [ value ]) ])
+    | Primitive (("sum" | "product" | "sums"), xs) ->
+        List.concat_map domains xs
+        @ if Core.element t.typ = Some Syntax.I64 then [ Op ("defined", [ value ]) ] else []
+    | Primitive (("minimum" | "maximum"), [ x ]) ->
+        domains x @ [ Op (">", [ Op ("size", [ substitute env (expression x) ]); N Z.zero ]) ]
+    | Primitive (("take" | "drop"), [ k; x ]) ->
+        domains k @ domains x
+        @ [
+            Op (">=", [ substitute env (expression k); N Z.zero ]);
+            Op
+              ( "<=",
+                [ substitute env (expression k); Op ("size", [ substitute env (expression x) ]) ] );
+          ]
+    | Primitive ("compress", [ mask; x ]) -> domains mask @ domains x @ shape_domains mask x
+    | Primitive (("max" | "min" | "eq" | "boolAnd" | "boolOr"), [ a; b ]) ->
+        domains a @ domains b @ shape_domains a b
+    | Primitive (("size" | "all" | "any" | "sort" | "grade" | "sorted" | "toInteger"), xs) ->
+        List.concat_map domains xs
+    | Primitive _ | Call _ | Perform _ | Handle _ | Quantify _ -> [ Op ("defined", [ value ]) ]
+
+let prove_function ?(termination = false) ?(contracts = []) p fn =
+  let goals = ref [] and fresh = ref (-1) in
+  let emit label context proposition =
+    let proposition = inline_calls p proposition in
+    let solved = establish context proposition in
+    goals := make_evidence fn.source.name label context proposition solved :: !goals
+  in
+  let emit_term env context goal =
+    List.iter (emit ("domain of " ^ Core.term_string goal) context) (domain_goals env context goal);
+    emit (Core.term_string goal) context (substitute env (expression goal))
+  in
+  let initial_context =
+    List.map expression fn.requires
+    @ List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
+  in
+  let call_postconditions env (value : term) =
+    match value.node with
+    | Call (name, args) when List.mem name contracts ->
+        let callee = find_function p name in
+        let instantiated =
+          List.fold_left2
+            (fun substitution parameter argument ->
+              IntMap.add parameter.uid (substitute env (expression argument)) substitution)
+            IntMap.empty callee.parameters args
+        in
+        let instantiated =
+          List.fold_left
+            (fun substitution dimension ->
+              let length =
+                List.find_map
+                  (fun ((parameter : binding), (argument : term)) ->
+                    match parameter.typ with
+                    | Array (_, [ Symbol (uid, _) ]) when uid = dimension.uid ->
+                        Some (Op ("size", [ substitute env (expression argument) ]))
+                    | _ -> None)
+                  (List.combine callee.parameters args)
+              in
+              match length with
+              | Some n -> IntMap.add dimension.uid n substitution
+              | None -> substitution)
+            instantiated callee.dimensions
+        in
+        let result = substitute env (expression value) in
+        let instantiated = IntMap.add callee.result.uid result instantiated in
+        let instantiated =
+          match callee.witness with
+          | Some b -> IntMap.add b.uid (Op ("size", [ result ])) instantiated
+          | None -> instantiated
+        in
+        Op ("contract:" ^ name, [])
+        :: List.map (fun goal -> substitute instantiated (expression goal)) callee.ensures
+    | _ -> []
+  in
+  let rec assigned body =
+    List.concat_map
+      (fun s ->
+        match s.operation with
+        | Set (b, _) | Borrow (b, _, _, _, _) -> [ b ]
+        | Branch (_, a, b) -> assigned a @ assigned b
+        | Loop (_, _, _, b) -> assigned b
+        | _ -> [])
+      body
+  in
+  let havoc env bindings =
+    List.fold_left
+      (fun env b ->
+        let id = !fresh in
+        decr fresh;
+        IntMap.add b.uid (V (id, b.typ)) env)
+      env bindings
+  in
+  let rec walk env context stmts finish =
+    match stmts with
+    | [] -> finish env context
+    | s :: rest -> (
+        match s.operation with
+        | Bind (b, x) ->
+            let value = substitute env (expression x) in
+            walk (IntMap.add b.uid value env)
+              ((Op ("defined", [ value ]) :: call_postconditions env x) @ context)
+              rest finish
+        | Unpack (witness, b, x) ->
+            let value = substitute env (expression x) in
+            walk
+              (IntMap.add witness.uid (Op ("size", [ value ])) (IntMap.add b.uid value env))
+              context rest finish
+        | Set (b, x) ->
+            let value = substitute env (expression x) in
+            walk (IntMap.add b.uid value env) (Op ("defined", [ value ]) :: context) rest finish
+        | Assert x ->
+            emit_term env context x;
+            (* Runtime assertions are checked on the success edge. *)
+            walk env (substitute env (expression x) :: context) rest finish
+        | Return value ->
+            let context = call_postconditions env value @ context in
+            let value = substitute env (expression value) in
+            let context = Op ("defined", [ value ]) :: context in
+            let env = IntMap.add fn.result.uid value env in
+            let env =
+              match fn.witness with
+              | Some b -> IntMap.add b.uid (Op ("size", [ value ])) env
+              | None -> env
+            in
+            List.iter (emit_term env context) fn.ensures
+        | Branch (c, a, b) ->
+            let c = substitute env (expression c) in
+            walk env (c :: context) (a @ rest) finish;
+            walk env (Op ("not", [ c ]) :: context) (b @ rest) finish
+        | Loop (condition, invariants, decrease, body) ->
+            List.iter (fun inv -> emit_term env context inv) invariants;
+            let env = havoc env (assigned body) in
+            let invs = List.map (fun inv -> substitute env (expression inv)) invariants in
+            let condition = substitute env (expression condition) in
+            let loop_context = invs @ initial_context in
+            let old_decrease = Option.map (fun d -> substitute env (expression d)) decrease in
+            (if fn.source.total || termination then
+               match old_decrease with
+               | Some d ->
+                   emit "nonnegative loop measure" (condition :: loop_context)
+                     (Op (">=", [ d; N Z.zero ]))
+               | None -> emit "loop needs a decreasing measure" [] (B false));
+            walk env (condition :: loop_context) body (fun after body_context ->
+                List.iter (fun invariant -> emit_term after body_context invariant) invariants;
+                if fn.source.total || termination then
+                  Option.iter
+                    (fun old ->
+                      let next = substitute after (expression (Option.get decrease)) in
+                      emit "strictly decreasing loop measure" body_context (Op ("<", [ next; old ])))
+                    old_decrease);
+            walk env (Op ("not", [ condition ]) :: loop_context) rest finish
+        | Borrow (parent, cut, left, right, body) -> (
+            let original = substitute env (V (parent.uid, parent.typ))
+            and cut = substitute env (expression cut) in
+            let current = ref original in
+            let rec resolve env term =
+              let patches = ref IntMap.empty in
+              let rec inspect term =
+                match term.node with
+                | Primitive ("values", [ { node = Variable view; _ } ])
+                  when view.uid = left.uid || view.uid = right.uid ->
+                    patches :=
+                      IntMap.add term.id
+                        (Op ((if view.uid = left.uid then "take" else "drop"), [ cut; !current ]))
+                        !patches
+                | Unary (_, x) | Old x | Projection (x, _) | Constructor (_, x) | Lambda (_, x) ->
+                    inspect x
+                | Binary (_, a, b) | Index (a, b) ->
+                    inspect a;
+                    inspect b
+                | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) ->
+                    List.iter inspect xs
+                | Conditional (c, a, b) | MatchResult (c, _, a, _, b) ->
+                    List.iter inspect [ c; a; b ]
+                | Quantify (_, _, d, p) ->
+                    inspect d;
+                    inspect p
+                | Handle (_, a, _, b, _, c) -> List.iter inspect [ a; b; c ]
+                | Number _ | StringLiteral _ | Variable _ | Boolean _ -> ()
+              in
+              inspect term;
+              let rec replace = function
+                | Unknown id as value -> Option.value (IntMap.find_opt id !patches) ~default:value
+                | Op (name, args) -> Op (name, List.map replace args)
+                | value -> value
+              in
+              normalize (replace (substitute env (expression term)))
+            and transfer env = function
+              | [] -> Some env
+              | { operation = Bind (b, x); _ } :: rest when not (Core.term_has_effects x) ->
+                  transfer (IntMap.add b.uid (resolve env x) env) rest
+              | { operation = Assert x; _ } :: rest when not (Core.term_has_effects x) ->
+                  let goal = resolve env x in
+                  emit (Core.term_string x) context goal;
+                  transfer env rest
+              | {
+                  operation =
+                    Eval { node = Primitive ("fill", [ { node = Variable view; _ }; value ]); _ };
+                  _;
+                }
+                :: rest
+                when (view.uid = left.uid || view.uid = right.uid)
+                     && not (Core.term_has_effects value) ->
+                  current :=
+                    Op ("writeRange", [ !current; cut; B (view.uid = left.uid); resolve env value ]);
+                  transfer env rest
+              | _ -> None
+            in
+            match transfer env body with
+            | Some _ ->
+                let env = IntMap.add parent.uid (normalize !current) env in
+                walk env initial_context rest finish
+            | None ->
+                walk env context body (fun _ _ ->
+                    let env = havoc env [ parent ] in
+                    walk env initial_context rest finish))
+        | Eval _ -> walk env context rest finish)
+  in
+  walk IntMap.empty initial_context fn.body (fun _ _ -> ());
+  List.rev !goals
+
+let theorem_goals functions (theorem : Syntax.theorem) =
+  let typed = Elaborate.theorem_formula functions theorem in
+  let proposition = typed theorem.proposition in
+  let rec partial t =
+    let checked_arithmetic =
+      match t.node with
+      | Binary (("+" | "-" | "*" | "/"), _, _)
+      | Unary ("-", _)
+      | Primitive (("sum" | "product" | "sums"), _) ->
+          Core.element t.typ = Some Syntax.I64
+      | Index _ -> true
+      | _ -> false
+    in
+    checked_arithmetic
+    ||
+    match t.node with
+    | Binary (_, a, b) | Index (a, b) -> partial a || partial b
+    | Unary (_, x) | Old x -> partial x
+    | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs -> List.exists partial xs
+    | Conditional (c, a, b) -> List.exists partial [ c; a; b ]
+    | Lambda (_, body) -> partial body
+    | Quantify (_, _, d, p) -> partial d || partial p
+    | Perform _ | Handle _ -> true
+    | Constructor (_, x) | Projection (x, _) -> partial x
+    | MatchResult _ -> true
+    | Number _ | StringLiteral _ | Boolean _ | Variable _ -> false
+  in
+  let previous = ref theorem.first in
+  let relations = List.map (fun step -> step.Syntax.relation) theorem.steps in
+  let homogeneous =
+    match relations with [] -> false | first :: rest -> List.for_all (( = ) first) rest
+  in
+  let known_lemma name =
+    List.mem name [ "maskSum"; "pointwiseMax"; "arithmetic"; "reflexivity"; "gradeSort" ]
+  in
+  let steps =
+    List.map
+      (fun (step : Syntax.proof_step) ->
+        let statement =
+          Syntax.expr step.span (Syntax.Binary (step.relation, !previous, step.term))
+        in
+        previous := step.term;
+        let typed = typed statement in
+        let goal = expression typed in
+        let solved = if homogeneous && known_lemma step.lemma then establish [] goal else None in
+        make_evidence theorem.theorem_name ("calc by " ^ step.lemma) [] goal solved)
+      theorem.steps
+  in
+  let endpoint =
+    match relations with
+    | relation :: _ ->
+        typed (Syntax.expr theorem.span (Syntax.Binary (relation, theorem.first, !previous)))
+    | [] -> proposition
+  in
+  let matches = normalize (expression endpoint) = normalize (expression proposition) in
+  let goal = B (homogeneous && matches && steps <> []) in
+  let domain =
+    List.map
+      (fun goal ->
+        make_evidence theorem.theorem_name "theorem expression domain" [] goal (establish [] goal))
+      (domain_goals IntMap.empty [] proposition)
+  in
+  let domain =
+    if partial proposition && domain = [] then
+      [
+        make_evidence theorem.theorem_name "theorem expression domain requires a proof" [] (B false)
+          None;
+      ]
+    else domain
+  in
+  steps
+  @ [
+      make_evidence theorem.theorem_name "calc endpoints match the theorem" [] goal
+        (if goal = B true then Some "homogeneous chain endpoints" else None);
+    ]
+  @ domain
+
+let run p =
+  let functions = Core.functions p in
+  let rec reachable visited name =
+    if List.mem name visited then visited
+    else
+      List.fold_left
+        (fun visited (call : Core.call_obligation) ->
+          if call.caller = name then reachable visited call.callee else visited)
+        (name :: visited) (Core.calls p)
+  in
+  let total_dependencies =
+    List.fold_left
+      (fun visited fn -> if fn.source.total then reachable visited fn.source.name else visited)
+      [] functions
+  in
+  let rec terminating path name =
+    if List.mem name path || (find_function p name).source.effects <> [] then false
+    else
+      List.for_all
+        (fun (call : Core.call_obligation) ->
+          call.caller <> name || terminating (name :: path) call.callee)
+        (Core.calls p)
+  in
+  let checked = Hashtbl.create 16 and visiting = Hashtbl.create 16 in
+  let contracts = ref [] in
+  let rec verify fn =
+    if Hashtbl.mem checked fn.source.name || Hashtbl.mem visiting fn.source.name then []
+    else (
+      Hashtbl.add visiting fn.source.name ();
+      let dependencies =
+        List.concat_map
+          (fun (edge : Core.call_obligation) ->
+            if edge.caller = fn.source.name then verify (find_function p edge.callee) else [])
+          (Core.calls p)
+      in
+      let goals =
+        prove_function
+          ~termination:(List.mem fn.source.name total_dependencies)
+          ~contracts:!contracts p fn
+      in
+      let goals =
+        if fn.source.total then
+          goals
+          @ [
+              make_evidence fn.source.name "call graph termination" []
+                (B (terminating [] fn.source.name))
+                (if terminating [] fn.source.name then
+                   Some "finite primitives, loop measures, acyclic calls"
+                 else None);
+            ]
+        else goals
+      in
+      Hashtbl.remove visiting fn.source.name;
+      Hashtbl.add checked fn.source.name ();
+      if List.for_all (fun goal -> goal.status = "proved") goals then
+        contracts := fn.source.name :: !contracts;
+      dependencies @ goals)
+  in
+  let goals = List.concat_map verify functions in
+  {
+    goals =
+      goals @ List.concat_map (theorem_goals (Core.syntax p).functions) (Core.syntax p).theorems;
+  }
+
+let rec expression_json = function
+  | N n -> `List [ `String "number"; `String (Z.to_string n) ]
+  | B b -> `List [ `String "bool"; `Bool b ]
+  | V (id, typ) -> `List [ `String "variable"; `Int id; `String (Core.type_name typ) ]
+  | Unknown id -> `List [ `String "unknown"; `Int id ]
+  | Op (name, args) -> `List (`String name :: List.map expression_json args)
+
+let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
+
+let json p report =
+  ignore (admit p);
+  let open Yojson.Basic.Util in
+  ignore (fun x -> to_string x);
+  `Assoc
+    [
+      ("schema_version", `Int 1);
+      ("rules_version", `String "l-rules-1");
+      ( "source_fingerprint",
+        `String
+          (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
+      );
+      ("certificate_checked", `Bool false);
+      ("status", `String (if success report then "proved (trusted backend)" else "unproved"));
+      ( "safety",
+        `Assoc
+          [
+            ("status", `String "admitted with runtime guards");
+            ("guards", `List (List.map (fun (g : Core.guard) -> `String g.reason) (Core.guards p)));
+            ( "static_obligations",
+              `List
+                (List.map
+                   (fun (goal : Core.safety_obligation) ->
+                     `Assoc
+                       [
+                         ("kind", `String goal.reason);
+                         ("caller", `String goal.caller);
+                         ("claim", `String (Core.term_string goal.proposition));
+                         ("status", `String "established");
+                       ])
+                   (Core.obligations p)
+                @ List.map
+                    (fun (goal : Core.call_obligation) ->
+                      `Assoc
+                        [
+                          ("kind", `String "call preconditions");
+                          ("caller", `String goal.caller);
+                          ("callee", `String goal.callee);
+                          ("status", `String "established");
+                        ])
+                    (Core.calls p)) );
+          ] );
+      ( "trusted",
+        `List
+          (List.map
+             (fun s -> `String s)
+             [ "frontend"; "admission checker"; "runtime"; "primitive implementations" ]) );
+      ( "goals",
+        `List
+          (List.map
+             (fun e ->
+               `Assoc
+                 [
+                   ("subject", `String e.subject);
+                   ("goal", `String e.goal);
+                   ("status", `String e.status);
+                   ("rule", `String e.rule);
+                   ("assumptions", `List (List.map expression_json e.assumptions));
+                   ("proposition", expression_json e.proposition);
+                   ("dependencies", `List (List.map (fun d -> `String d) e.dependencies));
+                 ])
+             report.goals) );
+    ]
+
+let replay p recorded =
+  let current = run p in
+  success current && json p current = recorded

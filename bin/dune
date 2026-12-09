@@ -1,0 +1,5 @@
+(executable
+ (name main)
+ (public_name lc)
+ (package l_language)
+ (libraries l_language unix))

@@ -1,0 +1,111 @@
+(** Checked program views. Only [check] constructs these nodes. *)
+type dim = Known of Z.t | Symbol of int * string | Dynamic of int
+
+type typ =
+  | Scalar of Syntax.scalar
+  | Array of Syntax.scalar * dim list
+  | Product of typ list
+  | Function of typ list * typ
+  | Slice of Syntax.scalar * int * bool
+  | Capability of string * typ
+  | Result of typ * typ
+  | Bottom
+
+type binding = private { uid : int; name : string; typ : typ; mutable_ : bool }
+
+type term = private { id : int; typ : typ; node : node; span : Diagnostic.span }
+
+and node = private
+  | Number of Z.t
+  | StringLiteral of string
+  | Boolean of bool
+  | Variable of binding
+  | Vector of term list
+  | Tuple of term list
+  | Unary of string * term
+  | Binary of string * term * term
+  | Primitive of string * term list
+  | Call of string * term list
+  | Index of term * term
+  | Conditional of term * term * term
+  | Lambda of binding list * term
+  | Quantify of string * binding * term * term
+  | Old of term
+  | Perform of binding * string * term list
+  | Handle of binding * term * binding * term * binding option * term
+  | Constructor of bool * term
+  | Projection of term * int
+  | MatchResult of term * binding * term * binding * term
+
+and statement = private { operation : operation; span : Diagnostic.span }
+
+and operation = private
+  | Bind of binding * term
+  | Set of binding * term
+  | Return of term
+  | Assert of term
+  | Loop of term * term list * term option * statement list
+  | Branch of term * statement list * statement list
+  | Eval of term
+  | Borrow of binding * term * binding * binding * statement list
+  | Unpack of binding * binding * term
+
+type function_decl = private {
+  source : Syntax.function_decl;
+  parameters : binding list;
+  dimensions : binding list;
+  result : binding;
+  witness : binding option;
+  requires : term list;
+  ensures : term list;
+  body : statement list;
+}
+
+type guard = private { at : Diagnostic.span; reason : string }
+
+type call_obligation = private {
+  at : Diagnostic.span;
+  caller : string;
+  callee : string;
+  arguments : term list;
+  context : term list;
+}
+
+type safety_obligation = private {
+  at : Diagnostic.span;
+  caller : string;
+  reason : string;
+  proposition : term;
+  context : term list;
+}
+
+type t
+type admitted
+
+val check : Syntax.program -> t
+val functions : t -> function_decl list
+val syntax : t -> Syntax.program
+val guards : t -> guard list
+val calls : t -> call_obligation list
+val obligations : t -> safety_obligation list
+val checked : admitted -> t
+
+(* Trusted admission boundary: the predicate must establish each call's preconditions. *)
+val admit :
+  t ->
+  establish:(call_obligation -> bool) ->
+  establish_safety:(safety_obligation -> bool) ->
+  admitted
+
+val scalar_name : Syntax.scalar -> string
+val type_name : typ -> string
+val numeric : Syntax.scalar -> bool
+val element : typ -> Syntax.scalar option
+val dimensions_of : typ -> dim list
+val bool : typ
+val unit : typ
+val numeric_type : typ -> bool
+val same_type : typ -> typ -> bool
+val term_has_effects : term -> bool
+val format_term : Format.formatter -> term -> unit
+val term_string : term -> string

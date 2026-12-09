@@ -1,0 +1,3 @@
+(library
+ (name l_language)
+ (libraries zarith yojson unix))

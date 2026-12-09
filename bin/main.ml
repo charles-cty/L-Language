@@ -1,0 +1,195 @@
+open L_language
+
+let read path =
+  let ch = open_in_bin path in
+  Fun.protect
+    ~finally:(fun () -> close_in ch)
+    (fun () -> really_input_string ch (in_channel_length ch))
+
+let write path text =
+  let ch = open_out_bin path in
+  Fun.protect ~finally:(fun () -> close_out ch) (fun () -> output_string ch text)
+
+let usage () =
+  print_endline
+    "Usage: lc (check|prove|replay|run|build|dump-core|dump-facts|analyze) FILE [options]";
+  print_endline "Options: --entry NAME --arg EXPR --steps N --elements N --json FILE";
+  print_endline "         -o PATH --development --sanitize --runtime HEADER --rules FILE";
+  exit 64
+
+let () =
+  try
+    if Array.length Sys.argv < 3 then usage ();
+    let command = Sys.argv.(1) and file = Sys.argv.(2) in
+    let entry = ref "main" and output = ref "a.out" and development = ref false in
+    let runtime = ref "runtime/l_runtime.h" and rules = ref "analysis/analysis.dl" in
+    let steps = ref Interpret.default_limits.steps
+    and elements = ref Interpret.default_limits.elements in
+    let json = ref None and arguments = ref [] and sanitize = ref false in
+    let index = ref 3 in
+    let parameter () =
+      incr index;
+      if !index >= Array.length Sys.argv then usage ();
+      Sys.argv.(!index)
+    in
+    while !index < Array.length Sys.argv do
+      (match Sys.argv.(!index) with
+      | "--entry" -> entry := parameter ()
+      | "-o" -> output := parameter ()
+      | "--development" -> development := true
+      | "--sanitize" -> sanitize := true
+      | "--runtime" -> runtime := parameter ()
+      | "--rules" -> rules := parameter ()
+      | "--steps" -> steps := int_of_string (parameter ())
+      | "--elements" -> elements := int_of_string (parameter ())
+      | "--json" -> json := Some (parameter ())
+      | "--arg" -> arguments := !arguments @ [ parameter () ]
+      | _ -> usage ());
+      incr index
+    done;
+    if !steps < 1 || !elements < 0 then
+      failwith "budgets must be nonnegative; steps must be positive";
+    let source = read file in
+    let syntax = Syntax.parse ~file source in
+    let syntax =
+      if !arguments = [] then syntax
+      else
+        let fn =
+          match List.find_opt (fun f -> f.Syntax.name = !entry) syntax.functions with
+          | Some fn -> fn
+          | None -> failwith "entry function not found"
+        in
+        let arguments =
+          List.map
+            (fun text ->
+              let parser =
+                { Syntax.tokens = Syntax.Lexer.scan ~file:"<argument>" text; position = 0 }
+              in
+              let argument = Syntax.expression parser 0 in
+              Syntax.expect parser "<eof>";
+              argument)
+            !arguments
+        in
+        let result_type, witness =
+          match fn.result_type with
+          | Syntax.Array (s, _) ->
+              (Syntax.Array (s, [ Syntax.expr fn.span (Syntax.Name "cli_size") ]), Some "cli_size")
+          | ty -> (ty, None)
+        in
+        let adapter =
+          {
+            fn with
+            Syntax.name = "cli_entry";
+            dimensions = [];
+            parameters = [];
+            result = "cli_result";
+            result_type;
+            witness;
+            requires = [];
+            ensures = [];
+            total = false;
+            effects = fn.effects;
+            body =
+              [
+                {
+                  Syntax.statement =
+                    Syntax.Return
+                      (Syntax.expr fn.span
+                         (Syntax.Call (Syntax.expr fn.span (Syntax.Name !entry), arguments)));
+                  span = fn.span;
+                };
+              ];
+          }
+        in
+        entry := "cli_entry";
+        { syntax with functions = syntax.functions @ [ adapter ] }
+    in
+    let p = Elaborate.check syntax in
+    let admitted = Prove.admit p in
+    let limits = { Interpret.steps = !steps; elements = !elements } in
+    let report = lazy (Prove.run p) in
+    let save_report () =
+      Option.iter
+        (fun path ->
+          write path (Yojson.Basic.pretty_to_string (Prove.json p (Lazy.force report)) ^ "\n"))
+        !json
+    in
+    (match command with
+    | "check" ->
+        Printf.printf "checked: %d functions; %d runtime guard sites retained\n"
+          (List.length (Core.functions p))
+          (List.length (Core.guards p))
+    | "prove" ->
+        let report = Lazy.force report in
+        List.iter
+          (fun goal ->
+            Printf.printf "%s: %s: %s (%s)\n" goal.Prove.subject goal.status goal.goal goal.rule)
+          report.goals;
+        save_report ();
+        if not (Prove.success report) then exit 1
+    | "replay" ->
+        if not (Prove.replay p (Yojson.Basic.from_file !output)) then
+          failwith "proof report does not replay for this source and rule version";
+        print_endline "proof report replayed (trusted backend; no independent certificate)"
+    | "run" -> (
+        match Interpret.run ~limits admitted ~entry:!entry [] with
+        | Ok value -> print_endline (Interpret.display value)
+        | Error f ->
+            prerr_endline (Diagnostic.render (f.at, f.message));
+            exit 2)
+    | "build" ->
+        if (not !development) && not (Prove.success (Lazy.force report)) then (
+          save_report ();
+          failwith
+            "functional proofs remain; use --development to retain guards and run with unproved \
+             goals");
+        Emit_c.build ~runtime:!runtime ~output:!output ~sanitize:!sanitize ~limits admitted
+          ~entry:!entry
+    | "dump-core" ->
+        let rec block depth body =
+          List.iter
+            (fun (s : Core.statement) ->
+              let prefix = String.make depth ' ' in
+              match s.operation with
+              | Bind (b, x) ->
+                  Printf.printf "%s%s#%d : %s = %s\n" prefix b.name b.uid (Core.type_name b.typ)
+                    (Core.term_string x)
+              | Unpack (w, b, x) ->
+                  Printf.printf "%sunpack %s#%d,%s#%d = %s\n" prefix w.name w.uid b.name b.uid
+                    (Core.term_string x)
+              | Set (b, x) ->
+                  Printf.printf "%s%s#%d := %s\n" prefix b.name b.uid (Core.term_string x)
+              | Return x -> Printf.printf "%sreturn %s\n" prefix (Core.term_string x)
+              | Assert x -> Printf.printf "%sassert %s\n" prefix (Core.term_string x)
+              | Loop (c, _, _, body) ->
+                  Printf.printf "%swhile %s\n" prefix (Core.term_string c);
+                  block (depth + 2) body
+              | Branch (c, a, b) ->
+                  Printf.printf "%sif %s\n" prefix (Core.term_string c);
+                  block (depth + 2) a;
+                  block (depth + 2) b
+              | Borrow (b, cut, _, _, body) ->
+                  Printf.printf "%sborrow splitMut(%s,%s)\n" prefix b.name (Core.term_string cut);
+                  block (depth + 2) body
+              | Eval x -> Printf.printf "%s%s\n" prefix (Core.term_string x))
+            body
+        in
+        List.iter
+          (fun fn ->
+            Printf.printf "fn %s\n" fn.Core.source.name;
+            block 2 fn.body)
+          (Core.functions p)
+    | "dump-facts" -> Facts.write !output p
+    | "analyze" -> Facts.run ~rules:!rules ~directory:!output p
+    | _ -> usage ());
+    if command <> "prove" then save_report ()
+  with
+  | Diagnostic.Error (at, message) ->
+      prerr_endline (Diagnostic.render (at, message));
+      exit 1
+  | Sys_error message | Failure message | Invalid_argument message ->
+      prerr_endline message;
+      exit 1
+  | Unix.Unix_error (error, operation, path) ->
+      Printf.eprintf "%s %s: %s\n" operation path (Unix.error_message error);
+      exit 1
