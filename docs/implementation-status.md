@@ -69,9 +69,14 @@ The wider plan is not complete. These items need further implementation:
   and preserve unknown calls. They do not authorize optimization or replace SCI.
   CFG liveness remains deferred until buffer reuse needs it, as permitted by the
   implementation plan.
-- Extend proof rules for general array induction, quantifiers, arbitrary loops,
+- Extend proof rules for general array induction, arbitrary loops,
   parent-vector ancestry, high-order contracts, and general handler protocols.
   Unsupported cases remain unproved.
+  [Pointwise proofs](pointwise-proofs.md) now support bounded universal
+  introduction/instantiation, finite existential witnesses, scalar array
+  extensionality, map composition, pointwise arithmetic, quantifier-prefix
+  domains, and array intermediate overflow obligations. General quantifier
+  elimination and induction remain open.
 - Generalize resource ownership, region/interval parameters, and transfer rules.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
@@ -166,6 +171,10 @@ Borrowed-state contract tests check entry snapshots, implicit returns, repeated
 calls, state-dependent preconditions through all CLI policies, source domains,
 false contract rejection, module renaming, symbolic frames, proof replay,
 sanitized native execution, and independent relative-index updates.
+Pointwise proof tests check bounded assumptions and witnesses, empty and nested
+domains, quantified entry reads, short-circuit domain order, array shapes,
+checked intermediate arithmetic, simultaneous recursive-call substitution,
+precondition domains in all CLI modes, replay, and sanitized native execution.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

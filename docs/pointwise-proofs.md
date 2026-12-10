@@ -1,0 +1,120 @@
+# Bounded quantifiers and pointwise array proofs
+
+The verifier supports bounded `forall` and `exists`, scalar array
+extensionality, and pointwise arithmetic. These rules use the existing source
+syntax and keep all runtime checks.
+
+```text
+fn double[n:Nat](input:Nat[n]) returns (result:Nat[n])
+    ensures result==input+input
+do
+    return 2*input
+end
+
+fn clear(view:borrow MutSlice[Nat])
+    ensures forall i in iota(viewLength(view)). view[i]==0
+do
+    fill(view,0)
+end
+```
+
+## Bounded logical rules
+
+For `forall i in iota(n). P(i)`, the verifier introduces a fresh index with
+`0<=i` and `i<n`, then proves `P(i)`. It does not enumerate a runtime length.
+For an ordinary vector domain, it introduces a valid position and substitutes
+the corresponding element. Nested quantifiers retain distinct binding IDs.
+Empty universal domains are true. An empty existential domain is false.
+
+Literal vector domains use their declared elements. An existential over
+`iota(n)` or a vector can use a scalar term already present in the goal as a
+witness, including zero. The verifier checks witness membership and the
+predicate. Unsupported witness searches remain unproved.
+
+Universal assumptions can supply facts at positions used by the current goal.
+For example, `forall i in iota(n). input[i]>=0` supports `input[index]>=0` when
+`index<n`. Instances keep their range condition as an implication. This avoids
+using a universal fact outside its domain. Instantiation has a fixed internal
+bound and uses source terms; no trigger or solver quantifier is emitted.
+`all` and `any` use the corresponding bounded rules for supported Bool arrays.
+
+The source evaluates quantifiers in vector order and stops at the first
+decisive predicate. Domain verification retains this prefix condition. An
+existential that succeeds at zero does not require a later division to be
+defined. A division evaluated before that success still needs its domain.
+An index used in a quantified predicate must be in range even when the
+predicate compares that index expression with itself.
+
+Quantifier bindings are logical values. They remain in scope inside
+`old(view[i])`, while the resource observation uses the function entry state.
+The binding cannot escape the quantifier. The parser distinguishes the dot
+that starts a quantified predicate from a numeric product projection; use
+parentheses for a projected domain, such as `((input,input).0)`.
+
+## Extensionality and scalar arithmetic
+
+For an equality between supported scalar-element arrays, the verifier first
+checks every shape axis. It then introduces one fresh valid coordinate per
+axis and compares the selected elements. Rank-zero arrays use a unit
+coordinate. Equal element counts do not establish equal shapes. Empty axes
+make the element obligation vacuous, while shape equality remains required.
+
+Selection rules cover scalar lifting, explicit lambda maps, updates,
+transpose coordinates, initialized buffer segments, interval replacement,
+prefix fills, concatenation, take, and drop. They reduce pointwise goals to
+scalar expressions. cvc5 receives scalar linear arithmetic, scalar Booleans,
+and separate symbolic scalar reads. It receives no recursive array functions
+or general quantified axioms. Unsupported fragments remain unproved.
+
+`Integer` equations use exact arithmetic. `Nat` expressions retain
+nonnegative-result obligations. Every relevant intermediate `I64` operation
+must remain within its signed bounds. For example, an unconstrained
+`I64[n]` input cannot establish `input+input==2*input` as a defined
+specification. Bounds such as `0<=input[i]<=10` can establish that equation.
+Runtime resource exhaustion remains a separate possible failure.
+
+The trusted rules can prove explicit map-composition equations and simple
+array arithmetic in `calc` chains. See [array_laws.l](../stdlib/array_laws.l).
+Every `calc` step checks the full expression domain, including its intermediate
+operations. A defined endpoint cannot hide an undefined intermediate step.
+These are mathematical equalities; execution performs no fusion or guard
+elimination. Arbitrary array induction, nonlinear arithmetic, general callback
+contracts, sorted-subsequence reasoning, and recursive proof rules need
+further work.
+
+## Contracts and evidence
+
+Calls instantiate formal arguments simultaneously. This preserves recursive
+calls such as `recurse(b,n-1)` without repeatedly substituting the caller's
+`n`. Ordinary and borrowed call preconditions check the full expression
+domain before admission. A scalar comparison that is mathematically true
+cannot hide an out-of-range array observation. Development builds use the
+same safety admission decision.
+
+Only established callee contracts reach callers. Bounded postconditions can
+describe a mutated slice and support a caller's snapshot proof. Unsupported
+effectful quantifiers still invalidate state conservatively. Pure quantifier
+observations preserve tracked resource state.
+
+Reports use `l-rules-17` and retain `certificate_checked: false`. Bounded and
+extensional rules report their rule, primitive, VC encoder, and scalar solver
+dependencies. Replay checks source and rule versions and reruns the trusted
+verifier. The frontend, domain translation, rewrites, solver, runtime,
+lowering, and cleanup remain trusted. Lean/Rocq semantics remain deferred.
+
+Run [pointwise_proofs.l](../examples/pointwise_proofs.l):
+
+```sh
+dune exec lc -- prove examples/pointwise_proofs.l --json _build/pointwise.json
+dune exec lc -- replay examples/pointwise_proofs.l -o _build/pointwise.json
+dune exec lc -- run examples/pointwise_proofs.l
+dune exec lc -- build examples/pointwise_proofs.l --sanitize -o _build/pointwise
+_build/pointwise
+```
+
+[pointwise.ml](../tests/pointwise.ml) checks quantified assumptions and goals,
+existential witnesses, empty and nested domains, alpha-renaming, entry
+snapshots, short-circuit domains, scalar and fixed-rank array equality,
+intermediate overflow, shape disagreement, recursive calls, admission through
+all CLI modes, replay, and sanitized native execution. Structured inputs
+compare doubling and quantifier results with independent host-language models.

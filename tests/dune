@@ -23,7 +23,8 @@
   buffer_views
   buffer_contracts
   borrowed_parameters
-  borrowed_contracts)
+  borrowed_contracts
+  pointwise)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

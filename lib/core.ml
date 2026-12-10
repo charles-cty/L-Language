@@ -308,6 +308,7 @@ let check (syntax : Syntax.program) =
   let handler_clauses = Hashtbl.create 16 in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let specification = ref false in
+  let specification_binders = ref [] in
   let in_specification action =
     let previous = !specification in
     specification := true;
@@ -1060,7 +1061,9 @@ let check (syntax : Syntax.program) =
     | Syntax.Old x ->
         require e.span !specification "old is available only in specifications";
         let _, dims, parameters, _, _ = find_function e.span caller in
-        let entry_env = List.map (fun b -> (b.name, b)) (parameters @ dims) in
+        let entry_env =
+          List.map (fun b -> (b.name, b)) (!specification_binders @ parameters @ dims)
+        in
         let x = infer entry_env [] caller ?expected x in
         make x.typ (Old x)
     | Syntax.Perform (name, operation, args) -> (
@@ -1152,7 +1155,13 @@ let check (syntax : Syntax.program) =
           | _ -> error domain.span "quantifier domain must be a vector"
         in
         let binding = bind name s in
-        let body = infer ((name, binding) :: env) context caller ~expected:bool body in
+        let previous = !specification_binders in
+        if !specification then specification_binders := binding :: previous;
+        let body =
+          Fun.protect
+            ~finally:(fun () -> specification_binders := previous)
+            (fun () -> infer ((name, binding) :: env) context caller ~expected:bool body)
+        in
         compatible body.span bool body.typ;
         make bool (Quantify (q, binding, domain, body))
     | Syntax.Lambda (params, body) ->

@@ -479,7 +479,7 @@ and suffix ?(fields = true) p minimum left =
     in
     suffix ~fields p minimum (expr left.span (RecordLiteral (name, members)))
   else if
-    minimum <= 9
+    fields && minimum <= 9
     && peek p = "."
     && p.position + 1 < Array.length p.tokens
     &&

@@ -112,6 +112,11 @@ The relational facts currently support inspection and analysis. They do not
 remove runtime checks. The verifier independently applies the small trusted
 array rules. No allocation-changing optimization is enabled.
 
+[Pointwise proofs](docs/pointwise-proofs.md) check bounded quantifiers and array
+equalities by shape and valid coordinates. They support explicit lambda maps,
+scalar arithmetic, and borrowed slice postconditions while retaining source
+domain and intermediate overflow obligations.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See
