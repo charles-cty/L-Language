@@ -86,6 +86,9 @@ The wider plan is not complete. These items need further implementation:
   module theorems. [Induction, cases, and witnesses](inductive-proofs.md) now
   check independent Nat induction, Boolean branches, explicit bounded
   membership, nested proof scopes, and module dependency traversal.
+  [Guarded Nat induction](guarded-induction.md) now generalizes local premises,
+  verifies predecessor conditions, closes excluded cases, and proves exact
+  Integer array-prefix bounds. Dependent type-family induction remains open.
   [Function-body claims](function-proofs.md) now use erased `have` statements,
   established imported/user theorems, current-state facts, and mandatory static
   admission in every execution mode. General dependent/array induction and
@@ -205,7 +208,7 @@ theorem substitution, static shape premises, forward/cyclic dependencies,
 bound-variable capture, module exports, stale replay, CLI policy, native
 proof erasure, and an independent asymmetric implication model.
 Induction tests check base/successor obligations, hypothesis scope, dependent
-context rejection, branch-local claims, witness membership/domain boundaries,
+parameter-type rejection, branch-local claims, witness membership/domain boundaries,
 module imports, CLI policy, replay, native proof erasure, and independent
 prefix-sum and quantified-membership models.
 Function-proof tests check erased claims, static argument/domain obligations,
@@ -239,6 +242,10 @@ chained/reversed/conditional equalities, array extent consequences, borrowed
 slice reads, stale states, snapshots, wrong-step/element and domain rejection,
 module contracts, replay, erased claims, allocation boundaries, and independent
 sequence/copy models.
+Guarded-induction tests cover specialized bounds, nonempty first-successor
+cases, rejected predecessor premises, fixed-array Integer prefix sums, false
+base/successor claims, retained I64 fold domains, module imports, replay,
+erased claims, and independent signed-prefix models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

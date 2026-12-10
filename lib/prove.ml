@@ -567,8 +567,14 @@ let rec normalize = function
       | "max", [ _; Op ("vector", []) ] -> Op ("vector", [])
       | "sum", [ Op ("vector", []) ] -> N Z.zero
       | "sum", [ Op ("iota", [ N n ]) ] when Z.equal n Z.zero -> N Z.zero
+      | "sum", [ Op ("iota", [ N n ]) ] when Z.sign n >= 0 ->
+          N (Z.div (Z.mul n (Z.sub n Z.one)) (Z.of_int 2))
       | "sum", [ Op ("iota", [ Op ("+", [ n; N one ]) ]) ] when Z.equal one Z.one ->
           normalize (Op ("+", [ Op ("sum", [ Op ("iota", [ n ]) ]); n ]))
+      | "sum", [ Op ("take", [ Op ("+", [ k; N one ]); array ]) ]
+        when Z.equal one Z.one && scalar_element array = Some Syntax.Integer ->
+          normalize
+            (Op ("+", [ Op ("sum", [ Op ("take", [ k; array ]) ]); Op ("gather", [ array; k ]) ]))
       | "sum", [ Op ("vector", xs) ] when List.for_all (function N _ -> true | _ -> false) xs ->
           N
             (List.fold_left
@@ -954,6 +960,9 @@ let smt context goal =
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> raise Unsupported)
     | Op ("sum", [ Op ("iota", [ _ ]) ]) as value -> atom value Syntax.Nat
+    | Op ("sum", [ Op ("take", [ _; array ]) ]) as value
+      when scalar_element array = Some Syntax.Integer ->
+        atom value Syntax.Integer
     | Op ("axis", [ V (_, Array (_, dimensions)); N axis ]) as value
       when Z.sign axis >= 0 && Z.lt axis (Z.of_int (List.length dimensions)) ->
         atom value Syntax.Nat
@@ -1456,7 +1465,7 @@ let make_evidence subject goal assumptions proposition solved =
           | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
           | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists"
           | "natural induction" | "induction hypothesis" | "exhaustive match cases"
-          | "array prefix extension" ) ->
+          | "array prefix extension" | "inconsistent induction premises" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -2223,7 +2232,15 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
              else if
                List.exists
                  (function
-                   | Op ("induction-hypothesis", [ hypothesis ]) -> same_formula hypothesis goal
+                   | Op ("induction-hypothesis", [ hypothesis ]) ->
+                       let rec apply = function
+                         | hypothesis when same_formula hypothesis goal -> true
+                         | Op ("implies", [ premise; body ])
+                           when Option.is_some (establish !context premise) ->
+                             apply body
+                         | _ -> false
+                       in
+                       apply hypothesis
                    | _ -> false)
                  !context
              then Some "induction hypothesis"
@@ -2377,21 +2394,43 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
             in
             if
               IntMap.mem parameter.uid !proof_env
-              || List.exists contains !context
               || List.exists
                    (fun (b : binding) -> b.uid <> parameter.uid && dependent_type b.typ)
                    owner.parameters
             then
               ignore
-                (add "induction needs a generalized Nat parameter and independent context" !context
-                   (B false) None [])
+                (add "induction needs a generalized Nat parameter and independent parameter types"
+                   !context (B false) None [])
             else
               let before = !context and goal = !pending and env = !proof_env in
+              let premises =
+                List.filter
+                  (fun fact ->
+                    contains fact
+                    && match fact with Op ("induction-hypothesis", _) -> false | _ -> true)
+                  before
+              in
+              let predicate =
+                List.fold_right
+                  (fun premise body -> Op ("implies", [ premise; body ]))
+                  premises goal
+              in
               let branch replacement assumptions commands label =
                 proof_env := IntMap.add parameter.uid replacement env;
-                context := assumptions @ before;
+                context :=
+                  assumptions
+                  @ List.map (substitute (IntMap.singleton parameter.uid replacement)) before;
                 pending := substitute (IntMap.singleton parameter.uid replacement) goal;
-                run commands;
+                let impossible =
+                  List.exists (fun premise -> normalize premise = B false) !context
+                  || Option.is_some (establish !context (B false))
+                in
+                if impossible then (
+                  ignore
+                    (add "induction branch excluded by premises" !context (B false)
+                       (Some "inconsistent induction premises") []);
+                  pending := B true)
+                else run commands;
                 let closed = normalize !pending = B true in
                 ignore
                   (add label !context (B closed)
@@ -2406,7 +2445,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
               let index =
                 fresh_symbol (List.map snd (IntMap.bindings env) @ before) goal (Scalar Syntax.Nat)
               in
-              let hypothesis = substitute (IntMap.singleton parameter.uid index) goal in
+              let hypothesis = substitute (IntMap.singleton parameter.uid index) predicate in
               let successor =
                 branch
                   (Op ("+", [ index; N Z.one ]))
@@ -2416,7 +2455,9 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
               context := before;
               proof_env := env;
               let valid =
-                add ("induction on " ^ name) before goal
+                add ("induction on " ^ name)
+                  (List.filter (fun fact -> not (contains fact)) before)
+                  predicate
                   (if zero && successor then Some "natural induction" else None)
                   []
               in
@@ -3417,7 +3458,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-24");
+      ("rules_version", `String "l-rules-25");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

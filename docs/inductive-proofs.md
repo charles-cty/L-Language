@@ -35,11 +35,11 @@ retain precedence over builtin rule names.
 
 Both branches must close their pending goals. A fresh predecessor cannot
 escape its branch, and a branch's facts do not reach its sibling. Repeated
-induction on an already specialized parameter remains unproved. To avoid
-invalid specialization, the current rule requires the surrounding context
-and other parameter types to be independent of the inducted parameter.
-Keep dependent antecedents in the goal, before `assume`, or supply a more
-general theorem. General dependent induction needs further rules.
+induction on an already specialized parameter remains unproved.
+[Guarded induction](guarded-induction.md) now generalizes local premises that
+mention the inducted value and checks their predecessor instances before
+using its hypothesis. Other parameter types must remain independent of that
+value. General induction over dependent type families needs further rules.
 
 The trusted arithmetic model includes the Nat prefix-sum equation
 `sum(iota(k+1))==sum(iota(k))+k` and its zero case. A residual prefix sum is a
@@ -99,7 +99,7 @@ theorems must be established before use; circular references remain
 unproved. Imported `export theorem` declarations can contain these commands.
 Reports include base/successor obligations, branch completion, witness
 membership, instantiated claims, and trusted dependencies. Rule version is
-`l-rules-24`; replay rejects earlier reports and reruns the trusted verifier.
+`l-rules-25`; replay rejects earlier reports and reruns the trusted verifier.
 Reports retain `certificate_checked: false`. The proof rules, substitution,
 domain translation, solver, frontend, and execution backends remain trusted.
 Lean/Rocq semantics remain deferred.
@@ -117,7 +117,7 @@ _build/inductive-proofs
 ```
 
 [inductive_proofs.ml](../tests/inductive_proofs.ml) checks true and false
-base/successor obligations, dependent-context rejection, nested cases,
+base/successor obligations, false dependent claims, nested cases,
 branch-local facts, explicit membership and domain failures, cyclic
 dependencies, imported induction, replay, CLI functional policy, and native
 proof erasure with ASan/UBSan. Independent host loops check prefix sums and

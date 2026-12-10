@@ -15,6 +15,7 @@
   failure_contracts
   match_proofs
   content_loops
+  guarded_induction
   closures
   modules
   records

@@ -207,6 +207,9 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[Guarded induction](docs/guarded-induction.md) proves Nat-indexed properties
+under local premises, including exact Integer bounds for fixed-array prefixes.
+
 [Content loop proofs](docs/content-loops.md) verify exact buffer contents for
 `iota` construction and prefix copying, including borrowed scalar slices.
 

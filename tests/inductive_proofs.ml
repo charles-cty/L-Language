@@ -50,6 +50,9 @@ let execute executable arguments =
 
 let good =
   [
+    "theorem nestedCases(n:Nat):sum(iota(n))+1>=n proof case n==0 do show sum(iota(n))+1>=n by \
+     arithmetic else induct n do case zero do show sum(iota(n))+1>=n by arithmetic end case \
+     successor do show sum(iota(n))+1>=n by induction end end end end";
     "theorem both():exists bit in [true]. bit proof witness true end";
     "theorem nestedWitness():exists i in [3]. exists j in [7]. i<j proof witness 3 witness 7 show \
      3<7 by arithmetic end";
@@ -100,9 +103,6 @@ let bad =
      cycle(n) end end";
     "theorem needsInduction(n:Nat):sum(iota(n))+3>=2*n proof show sum(iota(n))+3>=2*n by \
      arithmetic end";
-    "theorem nestedCases(n:Nat):sum(iota(n))+1>=n proof case n==0 do show sum(iota(n))+1>=n by \
-     arithmetic else induct n do case zero do show sum(iota(n))+1>=n by arithmetic end case \
-     successor do show sum(iota(n))+1>=n by induction end end end end";
     "theorem wrongPoint(n:Nat):sum(iota(n))+1>=n proof induct n do case zero do show \
      sum(iota(n))+1>=n by arithmetic end case successor do show sum(iota(n-1))+1>=n-1 by induction \
      end end end";
