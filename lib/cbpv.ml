@@ -35,6 +35,7 @@ and instruction =
   | Binary of string * value * value
   | Index of value * value
   | Primitive of string * value list
+  | Rank of int list * value * value list
   | Call of string * value list
   | Perform of Core.binding * string * value list
 
@@ -49,7 +50,7 @@ let rec compatible a b =
   ||
   match (a, b) with
   | Core.Array (s, ds), Core.Array (t, es) ->
-      s = t
+      compatible s t
       && List.length ds = List.length es
       && List.for_all2
            (fun d e -> match (d, e) with Core.Known x, Core.Known y -> Z.equal x y | _ -> true)
@@ -145,7 +146,7 @@ let validate root =
     | Quantify (_, b, domain, body) ->
         value scope domain;
         (match domain.typ with
-        | Core.Array (s, [ _ ]) -> require (b.typ = Core.Scalar s)
+        | Core.Array (s, [ _ ]) -> require (compatible b.typ s)
         | _ -> require false);
         computation scope body;
         require (compatible Core.bool body.typ && c.typ = Core.bool)
@@ -180,7 +181,7 @@ let validate root =
             match c.typ with
             | Core.Array (s, [ Core.Known n ]) ->
                 require (Z.equal n (Z.of_int (List.length vs)));
-                List.iter (fun (v : value) -> require (v.typ = Core.Scalar s)) vs
+                List.iter (fun (v : value) -> require (compatible v.typ s)) vs
             | _ -> require false)
         | Tuple vs ->
             List.iter (value scope) vs;
@@ -210,6 +211,9 @@ let validate root =
             | Core.Record (_, fields) when i >= 0 && i < List.length fields ->
                 require (compatible c.typ (snd (List.nth fields i)))
             | _ -> require false)
+        | Rank (ranks, f, args) ->
+            require (List.length ranks = List.length args && List.for_all (fun r -> r >= 0) ranks);
+            List.iter (value scope) (f :: args)
         | Primitive (_, vs) | Call (_, vs) | Perform (_, _, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
             value scope v;
@@ -283,6 +287,10 @@ let normalize program =
           | Core.Binary (op, a, b) -> binary a b (fun a b -> execute (Binary (op, a, b)))
           | Core.Index (a, b) -> binary a b (fun a b -> execute (Index (a, b)))
           | Core.Primitive (name, args) -> operands args (fun vs -> execute (Primitive (name, vs)))
+          | Core.Rank (ranks, f, args) ->
+              operands (f :: args) (function
+                | f :: args -> execute (Rank (ranks, f, args))
+                | _ -> assert false)
           | Core.Call (name, args) -> operands args (fun vs -> execute (Call (name, vs)))
           | Core.Perform (instance, op, args) ->
               operands args (fun vs -> execute (Perform (instance, op, vs)))
@@ -350,7 +358,8 @@ let captures parameters body =
   let found = ref Temps.empty in
   let add bound uid typ = if not (Temps.mem uid bound) then found := Temps.add uid typ !found in
   let rec typ bound = function
-    | Core.Array (_, ds) ->
+    | Core.Array (element, ds) ->
+        typ bound element;
         List.iter
           (function Core.Symbol (uid, _) -> add bound uid (Core.Scalar Syntax.Nat) | _ -> ())
           ds
@@ -417,6 +426,7 @@ let captures parameters body =
         | Read b -> binding bound b
         | Text _ -> ()
         | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, vs) -> List.iter (value bound) vs
+        | Rank (_, f, args) -> List.iter (value bound) (f :: args)
         | Record (_, fields) -> List.iter (fun (_, v) -> value bound v) fields
         | Perform (b, _, vs) ->
             binding bound b;
@@ -488,5 +498,9 @@ and format fmt (c : computation) =
       | Binary (op, a, b) -> fprintf fmt "%s(%a,%a)" op format_value a format_value b
       | Index (a, b) -> fprintf fmt "index(%a,%a)" format_value a format_value b
       | Primitive (name, vs) -> fprintf fmt "%s(%a)" name values vs
+      | Rank (ranks, f, args) ->
+          fprintf fmt "rank[%s](%a;%a)"
+            (String.concat "," (List.map string_of_int ranks))
+            format_value f values args
       | Call (name, vs) -> fprintf fmt "call %s(%a)" name values vs
       | Perform (b, op, vs) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op values vs)

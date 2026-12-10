@@ -20,6 +20,9 @@ bounded quantification, entry snapshots, scoped handlers, and atomic
 instructions. Instructions include mutable reads, allocation, arithmetic,
 array primitives, direct calls, and effect requests. Instruction arguments are
 values. High-level array primitive names remain available until native lowering.
+Rank instructions retain explicit cell ranks as static metadata. General array
+elements can themselves be arrays, so a callback parameter type cannot supply
+that metadata. No runtime array allocation is needed to retain it.
 String, vector, product, record, Result, and sum construction remain computations because
 they can fail during allocation. Source mutable bindings occur through `Read`.
 

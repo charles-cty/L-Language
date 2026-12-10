@@ -74,7 +74,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | Source | ASCII names, byte spans, UTF-8 strings, source modules/imports/signatures, nominal records and fields, vector/product literals, generic sums, Result and exhaustive matching, functions, quantifiers, contracts/calc, local variables, loops, branches, and existential unpacking |
 | Core and admission | Abstract checked/admitted program types, unique binding IDs, typed source structure, shared normalized values/computations, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
 | Interpreter | Trampolined evaluation and calls, exact integers, checked I64, value arrays, closures over immutable values, local mutation, failures, and execution budgets |
-| Arrays | Scalar lifting, general fixed-rank cell/frame lifting, tabulate, value update/scatter, eager select, map, folds/scanl, right-fold sum/sums, stable selection, grade, gather, sorting, slices, concat, reshape, shape/rankOf, transpose, and static axis permutations |
+| Arrays | General value elements, scalar lifting, fixed-rank cell/frame lifting with explicit cell ranks, tabulate, value update/scatter, eager select, map, folds/scanl, right-fold sum/sums, stable selection, grade, gather, sorting, slices, concat, reshape, shape/rankOf, transpose, and static axis permutations |
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
 | SCI and regions | Explicit lexical regions, promotion of values assigned outward, nested cleanup, scoped buffers with append/reserve/snapshot, scoped split borrows, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
@@ -86,7 +86,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 Multidimensional and rank-zero arrays execute in both backends, including empty
 dimensions. Native return values carry owned copies of their shape metadata.
 The [rank operator](docs/rank.md) supports unary and multiple cell ranks,
-equal frames, empty-frame replication, and uniform scalar/array results. Native
+equal frames, empty-frame replication, and uniform value/array results. Native
 recursion uses a checked call-depth limit; the interpreter uses its trampoline.
 The current native runtime targets Linux/POSIX. Native builds enforce an 8 KiB
 compiler frame limit, a 128-frame generated-call limit, and a startup stack-limit
@@ -125,6 +125,11 @@ copying across a region exit.
 [Generic sums](docs/sums.md) support nominal type applications, nullary and
 payload constructors, exhaustive matches, module exports, and active-payload
 shape checks. [sums.l](examples/sums.l) shows nested Option and Status values.
+
+[Value arrays](docs/value-arrays.md) use `Array[T,d0,...]` for records, sums,
+products, closures, and nested arrays. Element shapes remain checked, including
+at higher-order calls. [value_arrays.l](examples/value_arrays.l) shows structured
+tabulation and mapping across a region exit.
 
 The host binds `files` for functions that declare `effects { files }`. A caller
 must declare its callee's external effects. `perform files.read(path)` returns

@@ -7,7 +7,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 
 | Plan area | Implemented and tested |
 |---|---|
-| Stage 0 | Source parser, module/import resolution and checked function interfaces, nominal records with dimensions, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
+| Stage 0 | Source parser, module/import resolution and checked function interfaces, nominal records with dimensions, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
 | Stage 1 | General fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
@@ -37,7 +37,7 @@ The wider plan is not complete. These items need further implementation:
   cases now execute in both backends for their accepted subsets. Structured
   statements retain checked source bindings. General continuation and resource
   transfer forms from the design still require their source and runtime rules.
-- Generalize the source type system, arrays of ADTs, type-generic records,
+- Generalize the source type system, type-generic records,
   type-polymorphic functions, effect rows and instance parameters, higher-order
   behavioral contracts, and abstract type exports for the [module/interface system](modules.md).
   Source module linking, qualified exports, interface conformance, and opaque
@@ -47,13 +47,15 @@ The wider plan is not complete. These items need further implementation:
   value promotion, concrete exports, and field contracts.
   [Generic sums](sums.md) now support nominal type applications, constructors,
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
+  [Value arrays](value-arrays.md) now admit products, records, sums, closures,
+  and nested arrays with recursive shape checks and destination-arena copies.
 - Complete stored rank-polymorphic derived functions and generic rank interfaces.
   [Cell/frame lifting](rank.md) now supports multiple arguments, equal or empty
-  frames, scalar/array results, named pure callbacks, and empty-frame shape
+  frames, value/array results, named pure callbacks, and empty-frame shape
   inference. The dedicated `rank(sum,1)` implementation has been removed.
   [Tabulation and value updates](array-operations.md) now execute with checked
-  dimensions and initialized construction. General coordinate scatter, arrays
-  of coordinate products, and the wider derived array library remain open.
+  dimensions and initialized construction. Arrays of coordinate products now
+  execute. General coordinate scatter and the wider derived array library remain open.
 - Extend the [relational projection](analysis.md) as new resource and effect
   constructs are implemented. Current summaries cover the accepted source subset
   and preserve unknown calls. They do not authorize optimization or replace SCI.
@@ -117,6 +119,9 @@ module visibility, CLI adapters, specification domains, and proof replay.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.
+General array tests check nested element shapes, rank-zero element/cell
+boundaries, snapshots, region and closure lifetimes, source interfaces,
+allocation boundaries, and independent structured index/update/filter models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

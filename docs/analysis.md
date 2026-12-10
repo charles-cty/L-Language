@@ -41,6 +41,9 @@ Kinds 22 and 23 are sum construction and matching. Constructors retain payload
 flow. Each match binder receives conservative flow from its scrutinee, and
 each arm contributes result flow. Sum type arguments and payload types retain
 captured dimension dependencies.
+Kind 24 is rank lifting. It retains callback and argument child edges and the
+same indirect-call facts as the earlier rank primitive. Array element types
+contribute captured dimension dependencies recursively.
 
 Initialization and assignment create distinct versions. An immutable alias
 retains its value after a later write. Borrow exit creates a new parent version

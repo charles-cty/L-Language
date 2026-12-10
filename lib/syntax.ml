@@ -28,7 +28,7 @@ and expr_node =
 
 and typ =
   | Scalar of scalar
-  | Array of scalar * expr list
+  | Array of typ * expr list
   | Product of typ list
   | Result of typ * typ
   | Bytes
@@ -511,7 +511,14 @@ and suffix ?(fields = true) p minimum left =
 
 and parse_type p =
   let typ =
-    if accept p "Bytes" then Bytes
+    if accept p "Array" then (
+      expect p "[";
+      let element = parse_type p in
+      if accept p "]" then Array (element, [])
+      else (
+        expect p ",";
+        Array (element, separated p "]" (fun p -> expression p 0))))
+    else if accept p "Bytes" then Bytes
     else if accept p "Result" then (
       expect p "[";
       let ok = parse_type p in
@@ -538,7 +545,8 @@ and parse_type p =
       let name = match scalar with None -> qualified token.text | Some _ -> token.text in
       match scalar with
       | Some s ->
-          if accept p "[" then Array (s, separated p "]" (fun p -> expression p 0)) else Scalar s
+          if accept p "[" then Array (Scalar s, separated p "]" (fun p -> expression p 0))
+          else Scalar s
       | None ->
           let argument p =
             let first = peek p in

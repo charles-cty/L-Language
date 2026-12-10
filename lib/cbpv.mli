@@ -41,6 +41,7 @@ and instruction = private
   | Binary of string * value * value
   | Index of value * value
   | Primitive of string * value list
+  | Rank of int list * value * value list
   | Call of string * value list
   | Perform of Core.binding * string * value list
 

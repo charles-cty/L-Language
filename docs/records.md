@@ -105,9 +105,10 @@ and for shape checks, even when a later projection selects one field.
 Function postconditions describe successful execution; runtime failures keep
 their checked execution paths.
 
-Reports use `l-rules-7`. Replay checks the source artifact and reruns the trusted
+Reports use `l-rules-8`. Replay checks the source artifact and reruns the trusted
 verifier. Record declarations participate in source fingerprints. Recursive
-record storage and arrays of records remain open.
+record storage remains open. [Arrays of records](value-arrays.md) now execute
+with recursive shape checks and value promotion.
 Lean/Rocq semantic mechanization remains deferred.
 
 [records.l](../examples/records.l) runs and builds from the repository root:

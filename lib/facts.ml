@@ -68,6 +68,7 @@ let project program =
     | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) -> [ x ]
     | Binary (_, a, b) | Index (a, b) -> [ a; b ]
     | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) -> xs
+    | Rank (_, f, args) -> f :: args
     | RecordLiteral (_, fields) -> List.map snd fields
     | Variant (_, payload) -> Option.to_list payload
     | MatchSum (x, arms) -> x :: List.map (fun (_, _, t) -> t) arms
@@ -76,13 +77,13 @@ let project program =
     | Handle (_, a, _, b, _, c) -> [ a; b; c ]
   in
   let rec type_variables bound = function
-    | Array (_, ds) ->
+    | Array (element, ds) ->
         List.fold_left
           (fun ids d ->
             match d with
             | Symbol (uid, _) when not (IntSet.mem uid bound) -> IntSet.add uid ids
             | _ -> ids)
-          IntSet.empty ds
+          (type_variables bound element) ds
     | Product ts ->
         List.fold_left (fun ids t -> IntSet.union ids (type_variables bound t)) IntSet.empty ts
     | Record (_, fields) ->
@@ -191,6 +192,7 @@ let project program =
     | RecordLiteral _ -> 21
     | Variant _ -> 22
     | MatchSum _ -> 23
+    | Rank _ -> 24
   in
   let rec visit scope state (term : Core.term) =
     point scope term.id (kind term) term.span;
@@ -322,7 +324,7 @@ let project program =
         | Primitive ("tabulate", _), [ _; fn ] ->
             add "IndirectCall" [ term.id; scope.owner; fn ];
             add "Actual" [ term.id; 0; fresh "element" "tabulate index" term.span ]
-        | Primitive ("rank", _), fn :: arguments ->
+        | Rank _, fn :: arguments ->
             add "IndirectCall" [ term.id; scope.owner; fn ];
             List.iteri
               (fun ordinal _ ->
@@ -360,7 +362,7 @@ let project program =
         | RecordLiteral _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | _ -> ());
         (match term.node with
-        | Call _
+        | Call _ | Rank _
         | Primitive (("apply" | "map" | "foldl" | "foldr" | "scanl" | "tabulate" | "rank"), _) ->
             add "CallResult" [ term.id; term.id ]
         | _ -> ());

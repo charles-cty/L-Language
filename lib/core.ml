@@ -4,7 +4,7 @@ type dim = Known of Z.t | Symbol of int * string | Dynamic of int
 
 type typ =
   | Scalar of Syntax.scalar
-  | Array of Syntax.scalar * dim list
+  | Array of typ * dim list
   | Product of typ list
   | Record of string * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
@@ -30,6 +30,7 @@ and node =
   | Unary of string * term
   | Binary of string * term * term
   | Primitive of string * term list
+  | Rank of int list * term * term list
   | Call of string * term list
   | Index of term * term
   | Conditional of term * term * term
@@ -144,7 +145,7 @@ and dimension_member uid ts =
     ts
 
 let rec map_dimensions f = function
-  | Array (s, ds) -> Array (s, List.map f ds)
+  | Array (s, ds) -> Array (map_dimensions f s, List.map f ds)
   | Product ts -> Product (List.map (map_dimensions f) ts)
   | Record (name, fields) -> Record (name, List.map (fun (n, t) -> (n, map_dimensions f t)) fields)
   | Sum (name, args, variants) ->
@@ -189,8 +190,8 @@ let source_type program at typ =
   let rec reify = function
     | Scalar s -> Syntax.Scalar s
     | Array (s, ds) when List.for_all (function Dynamic _ -> false | _ -> true) ds ->
-        Syntax.Array (s, List.map dimension ds)
-    | Array (Syntax.Nat, [ _ ]) -> Syntax.Bytes
+        Syntax.Array (reify s, List.map dimension ds)
+    | Array (Scalar Syntax.Nat, [ _ ]) -> Syntax.Bytes
     | Array _ -> error at "aggregate result needs stable array dimension witnesses"
     | Record (name, fields) ->
         Syntax.Named
@@ -210,12 +211,15 @@ let source_type program at typ =
 let rec type_name = function
   | Scalar s -> scalar_name s
   | Array (s, dims) ->
-      Printf.sprintf "%s[%s]" (scalar_name s)
-        (String.concat ","
-           (List.map
-              (function
-                | Known n -> Z.to_string n | Symbol (_, s) -> s | Dynamic n -> "?" ^ string_of_int n)
-              dims))
+      Printf.sprintf "Array[%s%s]" (type_name s)
+        ( String.concat ","
+            (List.map
+               (function
+                 | Known n -> Z.to_string n
+                 | Symbol (_, s) -> s
+                 | Dynamic n -> "?" ^ string_of_int n)
+               dims)
+        |> fun s -> if s = "" then "" else "," ^ s )
   | Product ts -> "(" ^ String.concat "," (List.map type_name ts) ^ ")"
   | Record (name, _) -> name
   | Sum (name, args, _) ->
@@ -229,7 +233,8 @@ let rec type_name = function
   | Buffer s -> "Buffer[" ^ scalar_name s ^ "]"
 
 let numeric = function Syntax.Nat | I64 | Integer -> true | _ -> false
-let element = function Scalar s | Array (s, _) -> Some s | _ -> None
+let element = function Scalar s | Array (Scalar s, _) -> Some s | _ -> None
+let array_element = function Array (t, _) -> Some t | _ -> None
 let dimensions_of = function Array (_, ds) -> ds | Scalar _ -> [] | _ -> []
 let bool = Scalar Syntax.Bool
 let unit = Scalar Syntax.Unit
@@ -247,6 +252,7 @@ let rec term_has_effects term =
       term_has_effects x
   | Binary (_, a, b) | Index (a, b) -> term_has_effects a || term_has_effects b
   | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists term_has_effects xs
+  | Rank (_, f, args) -> List.exists term_has_effects (f :: args)
   | RecordLiteral (_, members) -> List.exists (fun (_, x) -> term_has_effects x) members
   | Variant (_, payload) -> List.exists term_has_effects (Option.to_list payload)
   | MatchSum (x, arms) ->
@@ -281,6 +287,7 @@ let check (syntax : Syntax.program) =
     | Sum (_, args, variants) ->
         List.exists contains_permission args
         || List.exists (fun (_, t) -> List.exists contains_permission (Option.to_list t)) variants
+    | Array (t, _) -> contains_permission t
     | Result (a, b) -> contains_permission a || contains_permission b
     | _ -> false
   in
@@ -383,9 +390,9 @@ let check (syntax : Syntax.program) =
     | Syntax.Scalar s -> Scalar s
     | Syntax.Product ts -> Product (List.map recurse ts)
     | Syntax.Result (a, b) -> Result (recurse a, recurse b)
-    | Syntax.Bytes -> Array (Syntax.Nat, [ Dynamic (fresh ()) ])
+    | Syntax.Bytes -> Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
     | Syntax.Function (ps, r) -> Function (List.map recurse ps, recurse r)
-    | Syntax.Array (s, ds) -> Array (s, List.map (translate_dimension dimensions env at) ds)
+    | Syntax.Array (s, ds) -> Array (recurse s, List.map (translate_dimension dimensions env at) ds)
   and translate_dimension dimensions env at (e : Syntax.expr) =
     match e.node with
     | Syntax.Number n when Z.sign n >= 0 -> Known n
@@ -401,6 +408,12 @@ let check (syntax : Syntax.program) =
     (fun (r : Syntax.record_decl) ->
       unique r.at r.record_dimensions;
       unique r.at (List.map fst r.fields);
+      require r.at
+        (not
+           (List.mem
+              (List.hd (List.rev (String.split_on_char ':' r.record_name)))
+              [ "Array"; "Result"; "Bool"; "Nat"; "I64"; "Integer"; "Unit"; "String"; "Bytes" ]))
+        "built-in type cannot be redeclared";
       let dimensions = List.map (fun name -> bind name (Scalar Syntax.Nat)) r.record_dimensions in
       let env = List.map (fun (b : binding) -> (b.name, b)) dimensions in
       let typ =
@@ -424,7 +437,9 @@ let check (syntax : Syntax.program) =
       unique d.at d.type_parameters;
       unique d.at (List.map fst d.variants);
       let base name = List.hd (List.rev (String.split_on_char ':' name)) in
-      let builtins = [ "Result"; "Bool"; "I64"; "Nat"; "Integer"; "Unit"; "String"; "Bytes" ] in
+      let builtins =
+        [ "Array"; "Result"; "Bool"; "I64"; "Nat"; "Integer"; "Unit"; "String"; "Bytes" ]
+      in
       require d.at (not (List.mem (base d.sum_name) builtins)) "built-in type cannot be redeclared";
       require d.at
         (List.for_all (fun n -> not (List.mem n builtins)) d.type_parameters)
@@ -489,7 +504,8 @@ let check (syntax : Syntax.program) =
     in
     match (expected, actual) with
     | _, Bottom -> ()
-    | Array (s, ds), Array (t, es) when s = t && List.length ds = List.length es ->
+    | Array (s, ds), Array (t, es) when List.length ds = List.length es ->
+        compatible at s t;
         List.iter2
           (fun d e ->
             match (d, e) with
@@ -523,17 +539,19 @@ let check (syntax : Syntax.program) =
   in
   let lifted at a b =
     match (a, b) with
-    | (Scalar s, Array (t, ds) | Array (s, ds), Scalar t) when s = t -> Array (s, ds)
-    | Array (s, ds), Array (t, es) when s = t && List.length ds = List.length es ->
+    | Array (t, ds), x when x = t -> Array (t, ds)
+    | x, Array (t, ds) when x = t -> Array (t, ds)
+    | Array (s, ds), Array (_, es) when List.length ds = List.length es ->
         compatible at a b;
         Array (s, ds)
-    | Scalar s, Scalar t when s = t -> a
+    | _ when a = b -> a
     | _ -> error at "incompatible lifted operands %s and %s" (type_name a) (type_name b)
   in
   let rec match_dimensions at substitutions expected actual =
     let descend = match_dimensions at substitutions in
     match (expected, actual) with
-    | Array (s, ds), Array (t, es) when s = t && List.length ds = List.length es ->
+    | Array (s, ds), Array (t, es) when List.length ds = List.length es ->
+        descend s t;
         List.iter2
           (fun d v ->
             match d with
@@ -548,6 +566,23 @@ let check (syntax : Syntax.program) =
     | Record (n, ts), Record (m, us) when n = m && List.map fst ts = List.map fst us ->
         List.iter2 (fun (_, t) (_, u) -> descend t u) ts us
     | _ -> compatible at expected actual
+  in
+  let rec shapes_established expected actual =
+    match (expected, actual) with
+    | Array (t, ds), Array (u, es) ->
+        shapes_established t u
+        && List.length ds = List.length es
+        && List.for_all2 (fun d e -> d = e || match d with Dynamic _ -> true | _ -> false) ds es
+    | Record (_, ts), Record (_, us) ->
+        List.for_all2 (fun (_, t) (_, u) -> shapes_established t u) ts us
+    | Product ts, Product us -> List.for_all2 shapes_established ts us
+    | Result (a, b), Result (x, y) -> shapes_established a x && shapes_established b y
+    | Sum (_, _, ts), Sum (_, _, us) ->
+        List.for_all2
+          (fun (_, t) (_, u) ->
+            match (t, u) with Some t, Some u -> shapes_established t u | _ -> true)
+          ts us
+    | _ -> true
   in
   let rec infer env context caller ?expected (e : Syntax.expr) =
     let make = term e.span in
@@ -635,9 +670,7 @@ let check (syntax : Syntax.program) =
         | _ -> ());
         make b.typ (Variable b)
     | Syntax.Vector xs ->
-        let expected_element =
-          match expected with Some (Array (s, _)) -> Some (Scalar s) | _ -> None
-        in
+        let expected_element = match expected with Some (Array (s, _)) -> Some s | _ -> None in
         let xs =
           match xs with
           | [] ->
@@ -649,19 +682,43 @@ let check (syntax : Syntax.program) =
               first
               :: List.map
                    (fun x ->
-                     let x = recurse ~expected:first.typ x in
-                     compatible x.span first.typ x.typ;
+                     let expected = Option.value expected_element ~default:first.typ in
+                     let x = recurse ~expected x in
+                     compatible x.span expected x.typ;
                      x)
                    rest
         in
         let s =
           match (xs, expected_element) with
-          | x :: _, _ -> (
-              match x.typ with
-              | Scalar s -> s
-              | _ -> error e.span "nested array literals require an explicit constructor")
-          | [], Some (Scalar s) -> s
+          | x :: _, Some s ->
+              compatible x.span s x.typ;
+              s
+          | x :: _, None -> x.typ
+          | [], Some s -> s
           | _ -> assert false
+        in
+        require e.span
+          (not (contains_permission s))
+          "resource permissions cannot be stored in an array";
+        let substitutions = ref [] in
+        List.iter (fun x -> match_dimensions x.span substitutions s x.typ) xs;
+        let unknowns = Hashtbl.create 4 in
+        let s =
+          map_dimensions
+            (function
+              | Symbol (uid, _) when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env)
+                -> (
+                  match List.assoc_opt uid !substitutions with
+                  | Some d -> d
+                  | None -> (
+                      match Hashtbl.find_opt unknowns uid with
+                      | Some d -> d
+                      | None ->
+                          let d = Dynamic (fresh ()) in
+                          Hashtbl.add unknowns uid d;
+                          d))
+              | d -> d)
+            s
         in
         guard e.span "array allocation budget";
         make (Array (s, [ Known (Z.of_int (List.length xs)) ])) (Vector xs)
@@ -707,13 +764,14 @@ let check (syntax : Syntax.program) =
           let expected_b =
             match (a.typ, b.Syntax.node) with
             | Array _, Syntax.Vector _ -> a.typ
-            | Array (s, _), _ -> Scalar s
+            | Array (s, _), _ -> s
             | t, _ -> t
           in
           let b = recurse ~expected:expected_b b in
           if op = "==" || op = "!=" then (
             let rec comparable = function
-              | Scalar _ | Array _ -> true
+              | Scalar _ -> true
+              | Array (t, _) -> comparable t
               | Product ts -> List.for_all comparable ts
               | Record (_, fields) -> List.for_all (fun (_, t) -> comparable t) fields
               | Sum (_, _, variants) ->
@@ -725,7 +783,7 @@ let check (syntax : Syntax.program) =
               (comparable a.typ && comparable b.typ)
               "structural equality is unavailable for functions, views, and capabilities";
             (match (a.typ, b.typ) with
-            | Array (s, _), Array (t, _) when s = t -> ()
+            | Array (s, _), Array (t, _) -> compatible e.span s t
             | _ -> compatible e.span a.typ b.typ);
             make bool (Binary (op, a, b)))
           else (
@@ -735,7 +793,7 @@ let check (syntax : Syntax.program) =
             let out = lifted e.span a.typ b.typ in
             if List.mem op [ "<"; "<="; ">"; ">=" ] then
               make
-                (match out with Array (_, ds) -> Array (Syntax.Bool, ds) | _ -> bool)
+                (match out with Array (_, ds) -> Array (Scalar Syntax.Bool, ds) | _ -> bool)
                 (Binary (op, a, b))
             else (
               guard e.span
@@ -818,15 +876,15 @@ let check (syntax : Syntax.program) =
         match (x.typ, i.typ) with
         | Array (s, [ _ ]), Scalar t when numeric t ->
             guard e.span "index bounds";
-            make (Scalar s) (Index (x, i))
-        | Array (s, [ _ ]), Array (t, ds) when numeric t ->
+            make s (Index (x, i))
+        | Array (s, [ _ ]), Array (Scalar t, ds) when numeric t ->
             guard e.span "gather bounds and allocation";
             make (Array (s, ds)) (Index (x, i))
         | Array (s, ds), Product ts
           when List.length ds = List.length ts && List.for_all numeric_type ts ->
             guard e.span "multidimensional index bounds";
-            make (Scalar s) (Index (x, i))
-        | Array (s, []), Scalar Syntax.Unit -> make (Scalar s) (Index (x, i))
+            make s (Index (x, i))
+        | Array (s, []), Scalar Syntax.Unit -> make s (Index (x, i))
         | _ -> error e.span "indexing currently requires a vector and integer scalar/vector index")
     | Syntax.Old x ->
         require e.span !specification "old is available only in specifications";
@@ -849,9 +907,11 @@ let check (syntax : Syntax.program) =
             | ("write" | "tryWrite"), [ path; bytes ] ->
                 let path = recurse ~expected:(Scalar Syntax.String) path in
                 compatible path.span (Scalar Syntax.String) path.typ;
-                let bytes = recurse ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) bytes in
+                let bytes =
+                  recurse ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) bytes
+                in
                 (match bytes.typ with
-                | Array (Syntax.Nat, [ _ ]) -> ()
+                | Array (Scalar Syntax.Nat, [ _ ]) -> ()
                 | _ -> error bytes.span "file write requires Bytes (Nat vector)");
                 [ path; bytes ]
             | _ ->
@@ -863,7 +923,7 @@ let check (syntax : Syntax.program) =
           guard e.span "file protocol, byte range, and allocation";
           let value_type =
             if operation = "read" || operation = "tryRead" then
-              Array (Syntax.Nat, [ Dynamic (fresh ()) ])
+              Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
             else unit
           in
           let result_type =
@@ -906,7 +966,7 @@ let check (syntax : Syntax.program) =
           | Array (s, [ _ ]) -> s
           | _ -> error domain.span "quantifier domain must be a vector"
         in
-        let binding = bind name (Scalar s) in
+        let binding = bind name s in
         let body = infer ((name, binding) :: env) context caller ~expected:bool body in
         compatible body.span bool body.typ;
         make bool (Quantify (q, binding, domain, body))
@@ -942,6 +1002,7 @@ let check (syntax : Syntax.program) =
               let source, _, _, _, _ = find_function e.span name in
               source.effects <> [] || List.exists captures_mutable xs
           | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists captures_mutable xs
+          | Rank (_, f, args) -> List.exists captures_mutable (f :: args)
           | RecordLiteral (_, members) -> List.exists (fun (_, x) -> captures_mutable x) members
           | Variant (_, x) -> List.exists captures_mutable (Option.to_list x)
           | MatchSum (x, arms) ->
@@ -960,7 +1021,7 @@ let check (syntax : Syntax.program) =
         let rec hide_local_dimensions = function
           | Array (s, ds) ->
               Array
-                ( s,
+                ( hide_local_dimensions s,
                   List.map
                     (function
                       | Symbol (uid, _) when List.exists (fun (b : binding) -> b.uid = uid) params
@@ -1030,8 +1091,10 @@ let check (syntax : Syntax.program) =
           | _ -> None
         in
         let input_expected =
-          match expected with
-          | Some (Scalar s | Array (s, _)) -> Some (Array (s, [ Dynamic (fresh ()) ]))
+          match (callback.node, expected) with
+          | Syntax.Name "eq", _ -> None
+          | _, Some (Array (s, _)) -> Some (Array (s, [ Dynamic (fresh ()) ]))
+          | _, Some t -> Some (Array (t, [ Dynamic (fresh ()) ]))
           | _ -> None
         in
         let arguments =
@@ -1042,7 +1105,11 @@ let check (syntax : Syntax.program) =
                 | Some ps when List.length ps = List.length arguments ->
                     Option.map
                       (fun scalar -> Array (scalar, [ Dynamic (fresh ()) ]))
-                      (element (List.nth ps ordinal))
+                      (Some
+                         (match (List.nth ranks ordinal, List.nth ps ordinal) with
+                         | 0, t -> t
+                         | _, Array (t, _) -> t
+                         | _, t -> t))
                 | _ -> input_expected
               in
               recurse ?expected argument)
@@ -1051,16 +1118,11 @@ let check (syntax : Syntax.program) =
         let cells_and_frames =
           List.map2
             (fun rank (x : term) ->
-              let scalar, ds =
-                match x.typ with
-                | Scalar s -> (s, [])
-                | Array (s, ds) -> (s, ds)
-                | _ -> error x.span "rank arguments must be scalars or arrays"
-              in
+              let scalar, ds = match x.typ with Array (s, ds) -> (s, ds) | t -> (t, []) in
               require x.span (rank <= List.length ds) "cell rank exceeds argument rank";
               let frame = List.filteri (fun i _ -> i < List.length ds - rank) ds in
               let cell = List.filteri (fun i _ -> i >= List.length ds - rank) ds in
-              ((if rank = 0 then Scalar scalar else Array (scalar, cell)), frame))
+              ((if rank = 0 then scalar else Array (scalar, cell)), frame))
             ranks arguments
         in
         let frame =
@@ -1069,7 +1131,9 @@ let check (syntax : Syntax.program) =
               if next = [] then before
               else if before = [] then next
               else (
-                compatible e.span (Array (Syntax.Unit, before)) (Array (Syntax.Unit, next));
+                compatible e.span
+                  (Array (Scalar Syntax.Unit, before))
+                  (Array (Scalar Syntax.Unit, next));
                 before))
             [] cells_and_frames
         in
@@ -1089,7 +1153,7 @@ let check (syntax : Syntax.program) =
         in
         let result =
           match cell_result with
-          | Scalar s -> if frame = [] then Scalar s else Array (s, frame)
+          | Scalar s -> if frame = [] then Scalar s else Array (Scalar s, frame)
           | Array (s, ds) ->
               List.iter
                 (function
@@ -1104,10 +1168,10 @@ let check (syntax : Syntax.program) =
                   | Dynamic _ -> error e.span "rank callback needs a uniform declared result shape")
                 ds;
               Array (s, frame @ ds)
-          | _ -> error e.span "rank callback must return a scalar or a uniformly shaped array"
+          | t -> if frame = [] then t else Array (t, frame)
         in
         guard e.span "rank frame agreement, cell shapes, callback domain, and result allocation";
-        make result (Primitive ("rank", callback :: arguments))
+        make result (Rank (ranks, callback, arguments))
     | Syntax.Call ({ node = Syntax.Name name; _ }, args)
       when (not (List.mem_assoc name env))
            && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces) ->
@@ -1144,7 +1208,7 @@ let check (syntax : Syntax.program) =
         let rec instantiate = function
           | Array (s, ds) ->
               Array
-                ( s,
+                ( instantiate s,
                   List.map
                     (function
                       | Symbol (uid, _) as d -> (
@@ -1193,7 +1257,7 @@ let check (syntax : Syntax.program) =
     in
     let arithmetic_context =
       match expected with
-      | Some (Scalar s) when numeric s -> Some (Array (s, [ Dynamic (fresh ()) ]))
+      | Some (Scalar s) when numeric s -> Some (Array (Scalar s, [ Dynamic (fresh ()) ]))
       | Some (Array _ as t) -> Some t
       | _ -> None
     in
@@ -1231,8 +1295,8 @@ let check (syntax : Syntax.program) =
           | _ -> false
         in
         require index.span valid "update needs a scalar vector index or one coordinate per axis";
-        let value = infer_arg ~expected:(Scalar scalar) (List.nth args 2) in
-        compatible value.span (Scalar scalar) value.typ;
+        let value = infer_arg ~expected:scalar (List.nth args 2) in
+        compatible value.span scalar value.typ;
         guard e.span "update coordinate bounds and value allocation";
         make x.typ (Primitive (name, [ x; index; value ]))
     | "scatter" ->
@@ -1240,30 +1304,24 @@ let check (syntax : Syntax.program) =
         let x = infer_arg ?expected (List.nth args 0) in
         let scalar = vector x in
         let indices =
-          infer_arg ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 1)
+          infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 1)
         in
-        require indices.span (vector indices = Syntax.Nat) "scatter needs Nat vector indices";
+        require indices.span (vector indices = Scalar Syntax.Nat) "scatter needs Nat vector indices";
         let values =
           infer_arg ~expected:(Array (scalar, dimensions_of indices.typ)) (List.nth args 2)
         in
-        require values.span
-          (vector values = scalar)
-          "scatter values must have the input element type";
+        compatible values.span scalar (vector values);
         compatible values.span (Array (scalar, dimensions_of indices.typ)) values.typ;
         guard e.span "scatter shape, bounds, unique indices, and value allocation";
         make x.typ (Primitive (name, [ x; indices; values ]))
     | "select" ->
         arity 3;
         let mask =
-          infer_arg ~expected:(Array (Syntax.Bool, [ Dynamic (fresh ()) ])) (List.nth args 0)
+          infer_arg ~expected:(Array (Scalar Syntax.Bool, [ Dynamic (fresh ()) ])) (List.nth args 0)
         in
         require mask.span (element mask.typ = Some Syntax.Bool) "select mask needs Bool elements";
         let yes = infer_arg ?expected (List.nth args 1) in
-        let scalar =
-          match yes.typ with
-          | Scalar s | Array (s, _) -> s
-          | _ -> error yes.span "select needs scalar or array alternatives"
-        in
+        let scalar = match yes.typ with Array (s, _) -> s | t -> t in
         let no =
           infer_arg
             ~expected:
@@ -1276,7 +1334,7 @@ let check (syntax : Syntax.program) =
         let result =
           match mask.typ with
           | Scalar Syntax.Bool -> alternatives
-          | Array (Syntax.Bool, ds) -> lifted e.span (Array (scalar, ds)) alternatives
+          | Array (Scalar Syntax.Bool, ds) -> lifted e.span (Array (scalar, ds)) alternatives
           | _ -> assert false
         in
         guard e.span "select shape and result allocation";
@@ -1284,9 +1342,9 @@ let check (syntax : Syntax.program) =
     | "tabulate" ->
         arity 2;
         let shape =
-          infer_arg ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 0)
+          infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 0)
         in
-        require shape.span (vector shape = Syntax.Nat) "tabulate shape needs Nat dimensions";
+        require shape.span (vector shape = Scalar Syntax.Nat) "tabulate shape needs Nat dimensions";
         let dimensions = explicit_shape shape in
         let index_type =
           match dimensions with
@@ -1295,13 +1353,11 @@ let check (syntax : Syntax.program) =
           | ds -> Product (List.map (fun _ -> Scalar Syntax.Nat) ds)
         in
         let callback =
-          function_argument env context caller e.span (List.nth args 1) [ index_type ]
+          function_argument
+            ?result:(Option.bind expected array_element)
+            env context caller e.span (List.nth args 1) [ index_type ]
         in
-        let scalar =
-          match callback.typ with
-          | Function (_, Scalar s) -> s
-          | _ -> error callback.span "tabulate callback must return a scalar"
-        in
+        let scalar = match callback.typ with Function (_, s) -> s | _ -> assert false in
         guard e.span "tabulate shape product, initialized construction, and callback domain";
         make (Array (scalar, dimensions)) (Primitive (name, [ shape; callback ]))
     | "transpose" ->
@@ -1316,7 +1372,7 @@ let check (syntax : Syntax.program) =
     | "permuteAxes" ->
         arity 2;
         let order =
-          infer_arg ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
+          infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
         in
         let x = infer_arg ?expected (List.nth args 1) in
         let scalar, dimensions =
@@ -1343,7 +1399,7 @@ let check (syntax : Syntax.program) =
     | "reshape" ->
         arity 2;
         let shape =
-          infer_arg ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
+          infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
         in
         let dims =
           match shape.node with
@@ -1374,7 +1430,7 @@ let check (syntax : Syntax.program) =
             in
             guard e.span "shape vector allocation";
             make
-              (Array (Syntax.Nat, [ Known (Z.of_int (List.length ds)) ]))
+              (Array (Scalar Syntax.Nat, [ Known (Z.of_int (List.length ds)) ]))
               (Primitive (name, [ x ])))
     | "tryAppend" | "bufferReserve" | "bufferValues" | "bufferLength" | "bufferCapacity" ->
         require e.span (not !specification) "buffer operations need an execution state";
@@ -1389,10 +1445,12 @@ let check (syntax : Syntax.program) =
           match name with
           | "tryAppend" ->
               let values =
-                infer_arg ~expected:(Array (scalar, [ Dynamic (fresh ()) ])) (List.nth args 1)
+                infer_arg
+                  ~expected:(Array (Scalar scalar, [ Dynamic (fresh ()) ]))
+                  (List.nth args 1)
               in
               (match values.typ with
-              | Array (s, [ _ ]) when s = scalar -> ()
+              | Array (Scalar s, [ _ ]) when s = scalar -> ()
               | _ -> error e.span "tryAppend requires a vector with the buffer element type");
               [ buffer; values ]
           | "bufferReserve" ->
@@ -1408,7 +1466,7 @@ let check (syntax : Syntax.program) =
           | "bufferReserve" -> unit
           | "bufferValues" ->
               guard e.span "buffer snapshot allocation";
-              Array (scalar, [ Dynamic (fresh ()) ])
+              Array (Scalar scalar, [ Dynamic (fresh ()) ])
           | _ -> Scalar Syntax.Nat
         in
         make result (Primitive (name, arguments))
@@ -1431,7 +1489,7 @@ let check (syntax : Syntax.program) =
               | _ -> error e.span "values needs a borrowed slice"
             in
             guard e.span "slice snapshot allocation";
-            make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ view ])))
+            make (Array (Scalar s, [ Dynamic (fresh ()) ])) (Primitive (name, [ view ])))
     | "independent" -> (
         arity 2;
         let xs = List.map infer_arg args in
@@ -1441,15 +1499,20 @@ let check (syntax : Syntax.program) =
         | _ -> error e.span "independence requires the two children of one split")
     | "sum" | "product" | "minimum" | "maximum" | "sums" ->
         unary ?expected:arithmetic_context (fun x ->
-            let s = vector x in
-            require e.span (numeric s) "numeric reduction requires numeric elements";
+            let s =
+              match vector x with
+              | Scalar s when numeric s -> s
+              | _ -> error e.span "numeric reduction requires numeric elements"
+            in
             guard e.span "reduction arithmetic, domain, and allocation";
             make (if name = "sums" then x.typ else Scalar s) (Primitive (name, [ x ])))
     | "all" | "any" ->
         unary
-          ~expected:(Array (Syntax.Bool, [ Dynamic (fresh ()) ]))
+          ~expected:(Array (Scalar Syntax.Bool, [ Dynamic (fresh ()) ]))
           (fun x ->
-            require e.span (vector x = Syntax.Bool) "boolean reduction requires Bool elements";
+            require e.span
+              (vector x = Scalar Syntax.Bool)
+              "boolean reduction requires Bool elements";
             make bool (Primitive (name, [ x ])))
     | "size" | "length" ->
         unary (fun x ->
@@ -1466,37 +1529,41 @@ let check (syntax : Syntax.program) =
               | Variable _ -> Dynamic (fresh ())
               | _ -> Dynamic (fresh ())
             in
-            make (Array (Syntax.Nat, [ d ])) (Primitive (name, [ x ])))
+            make (Array (Scalar Syntax.Nat, [ d ])) (Primitive (name, [ x ])))
     | "grade" | "sort" | "reverse" ->
         unary ?expected (fun x ->
             let s = vector x in
-            if name <> "reverse" then require e.span (numeric s) "sort requires integer ordering";
+            if name <> "reverse" then
+              require e.span
+                (match s with Scalar s -> numeric s | _ -> false)
+                "sort requires scalar integer ordering";
             guard e.span "array allocation";
             make
-              (if name = "grade" then Array (Syntax.Nat, dimensions_of x.typ) else x.typ)
+              (if name = "grade" then Array (Scalar Syntax.Nat, dimensions_of x.typ) else x.typ)
               (Primitive (name, [ x ])))
     | "sorted" ->
         unary (fun x ->
             let s = vector x in
-            require e.span (numeric s) "sorted requires numeric elements";
+            require e.span
+              (match s with Scalar s -> numeric s | _ -> false)
+              "sorted requires scalar numeric elements";
             make bool (Primitive (name, [ x ])))
     | "compress" ->
         arity 2;
         let mask = infer_arg (List.nth args 0) in
         let x = infer_arg ?expected (List.nth args 1) in
-        require e.span (vector mask = Syntax.Bool) "compress mask must be Bool";
+        require e.span (vector mask = Scalar Syntax.Bool) "compress mask must be Bool";
         ignore (vector x);
-        compatible e.span (Array (Syntax.Bool, dimensions_of x.typ)) mask.typ;
+        compatible e.span (Array (Scalar Syntax.Bool, dimensions_of x.typ)) mask.typ;
         guard e.span "compress shape and allocation";
-        make
-          (Array (Option.get (element x.typ), [ Dynamic (fresh ()) ]))
-          (Primitive (name, [ mask; x ]))
+        make (Array (vector x, [ Dynamic (fresh ()) ])) (Primitive (name, [ mask; x ]))
     | "max" | "min" | "add" | "sub" | "mul" | "eq" ->
         arity 2;
         let expected =
           match ((List.nth args 0).Syntax.node, (List.nth args 1).Syntax.node) with
           | Syntax.Number _, Syntax.Name name when List.mem_assoc name env ->
               Some (lookup e.span env name).typ
+          | _ when name = "eq" -> None
           | _ -> expected
         in
         let a = infer_arg ?expected (List.nth args 0) in
@@ -1511,7 +1578,8 @@ let check (syntax : Syntax.program) =
           (numeric_type out || name = "eq")
           "numeric primitive requires numeric operands";
         let out =
-          if name = "eq" then match out with Array (_, ds) -> Array (Syntax.Bool, ds) | _ -> bool
+          if name = "eq" then
+            match out with Array (_, ds) -> Array (Scalar Syntax.Bool, ds) | _ -> bool
           else out
         in
         guard e.span "lifted operation domain and allocation";
@@ -1529,14 +1597,24 @@ let check (syntax : Syntax.program) =
         let b = infer_arg ?expected (List.nth args 1) in
         let a = infer_arg ~expected:b.typ (List.nth args 0) in
         let s = vector a in
-        require e.span (vector b = s) "concat element type mismatch";
+        compatible e.span s (vector b);
         guard e.span "concat allocation";
         make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ a; b ]))
     | "map" ->
         arity 2;
-        let x = infer_arg ?expected (List.nth args 1) in
+        let input_expected =
+          match (List.hd args).Syntax.node with
+          | Syntax.Lambda ([ (_, t) ], _) ->
+              Some (Array (translate_type env e.span t, [ Dynamic (fresh ()) ]))
+          | _ -> None
+        in
+        let x = infer_arg ?expected:input_expected (List.nth args 1) in
         let s = vector x in
-        let f = function_argument env context caller e.span (List.hd args) [ Scalar s ] in
+        let f =
+          function_argument
+            ?result:(Option.bind expected array_element)
+            env context caller e.span (List.hd args) [ s ]
+        in
         let rec total t =
           match t.node with
           | Number _ | StringLiteral _ | Boolean _ -> true
@@ -1552,47 +1630,72 @@ let check (syntax : Syntax.program) =
               | Number n -> Z.sign n <> 0 && element t.typ = Some Syntax.Integer
               | _ -> false)
           | Binary (_, a, b) -> total a && total b
-          | Primitive (("max" | "min" | "eq" | "toInteger" | "boolNot" | "boolAnd" | "boolOr"), xs)
-            ->
+          | Primitive
+              ( ( "max" | "min" | "eq" | "toInteger" | "boolNot" | "boolAnd" | "boolOr" | "size"
+                | "shape" | "rankOf" ),
+                xs ) ->
               List.for_all total xs
           | Conditional (c, a, b) -> total c && total a && total b
-          | Lambda (_, body) -> total body
-          | RecordLiteral (_, fields) -> List.for_all (fun (_, x) -> total x) fields
+          | Lambda _ -> true
+          | Projection (x, _) -> total x
+          | Constructor (ok, x) -> (
+              total x
+              &&
+              match t.typ with
+              | Result (a, b) -> shapes_established (if ok then a else b) x.typ
+              | _ -> false)
+          | Variant (name, payload) -> (
+              List.for_all total (Option.to_list payload)
+              &&
+              match (t.typ, payload) with
+              | Sum (_, _, variants), Some x ->
+                  shapes_established (Option.get (List.assoc name variants)) x.typ
+              | _ -> true)
+          | MatchSum (x, arms) -> total x && List.for_all (fun (_, _, t) -> total t) arms
+          | MatchResult (x, _, a, _, b) -> total x && total a && total b
+          | Tuple xs -> List.for_all total xs
+          | Vector xs ->
+              List.for_all
+                (fun x -> total x && shapes_established (Option.get (array_element t.typ)) x.typ)
+                xs
+          | Rank _ -> false
+          | RecordLiteral (_, fields) -> (
+              match t.typ with
+              | Record (_, types) ->
+                  List.for_all
+                    (fun (n, x) -> total x && shapes_established (List.assoc n types) x.typ)
+                    fields
+              | _ -> false)
           | _ -> false
         in
-        require f.span (total f)
+        require f.span
+          (match f.node with Lambda (_, body) -> total body | _ -> false)
           "map requires a pure total callback; this callback's domain or termination is not \
            established";
-        let out =
-          match f.typ with
-          | Function (_, Scalar s) -> s
-          | _ -> error e.span "map function must return a scalar"
-        in
+        let out = match f.typ with Function (_, s) -> s | _ -> assert false in
         guard e.span "map allocation";
         make (Array (out, dimensions_of x.typ)) (Primitive (name, [ f; x ]))
     | "foldl" | "foldr" | "scanl" ->
         arity 3;
-        let seed = infer_arg ?expected (List.nth args 1) in
+        let seed_expected =
+          if name = "scanl" then Option.bind expected array_element else expected
+        in
+        let seed = infer_arg ?expected:seed_expected (List.nth args 1) in
         let x =
           let expected =
-            Option.map (fun scalar -> Array (scalar, [ Dynamic (fresh ()) ])) (element seed.typ)
+            Option.map
+              (fun scalar -> Array (Scalar scalar, [ Dynamic (fresh ()) ]))
+              (element seed.typ)
           in
           infer_arg ?expected (List.nth args 2)
         in
         let s = vector x in
-        let ts = if name = "foldr" then [ Scalar s; seed.typ ] else [ seed.typ; Scalar s ] in
+        let ts = if name = "foldr" then [ s; seed.typ ] else [ seed.typ; s ] in
         let f = function_argument env context caller e.span (List.hd args) ts in
         (match f.typ with Function (_, out) -> compatible e.span seed.typ out | _ -> assert false);
         guard e.span "fold arithmetic and allocation";
         let result =
-          if name = "scanl" then
-            let scalar =
-              match seed.typ with
-              | Scalar scalar -> scalar
-              | _ -> error e.span "scanl currently requires a scalar accumulator"
-            in
-            Array (scalar, [ Dynamic (fresh ()) ])
-          else seed.typ
+          if name = "scanl" then Array (seed.typ, [ Dynamic (fresh ()) ]) else seed.typ
         in
         make result (Primitive (name, [ f; seed; x ]))
     | "toInteger" ->
@@ -1605,7 +1708,7 @@ let check (syntax : Syntax.program) =
               "toInteger requires boolean or numeric elements";
             make
               (match x.typ with
-              | Array (_, ds) -> Array (Syntax.Integer, ds)
+              | Array (_, ds) -> Array (Scalar Syntax.Integer, ds)
               | _ -> Scalar Syntax.Integer)
               (Primitive (name, [ x ])))
     | "boolNot" ->
@@ -1671,7 +1774,7 @@ let check (syntax : Syntax.program) =
     in
     guard e.span "sum construction allocation and payload shape";
     term e.span typ (Variant (name, payload))
-  and function_argument env context caller at e parameters =
+  and function_argument ?result env context caller at e parameters =
     match e.Syntax.node with
     | Syntax.Name name
       when (List.mem name
@@ -1710,10 +1813,13 @@ let check (syntax : Syntax.program) =
         let ps = List.mapi (fun i ty -> bind ("arg" ^ string_of_int i) ty) parameters in
         let args = List.map (fun b -> Syntax.expr at (Syntax.Name b.name)) ps in
         let call = Syntax.expr at (Syntax.Call (Syntax.expr at (Syntax.Name name), args)) in
-        let body = infer (List.map (fun b -> (b.name, b)) ps @ env) context caller call in
+        let body =
+          infer (List.map (fun b -> (b.name, b)) ps @ env) context caller ?expected:result call
+        in
         term at (Function (parameters, body.typ)) (Lambda (ps, body))
     | _ -> (
-        let f = infer env context caller e in
+        let expected = Option.map (fun r -> Function (parameters, r)) result in
+        let f = infer env context caller ?expected e in
         match f.typ with
         | Function (ps, _) when List.length ps = List.length parameters ->
             List.iter2 (compatible at) ps parameters;
@@ -1850,8 +1956,8 @@ let check (syntax : Syntax.program) =
                     require s.span parent.mutable_ "split borrow requires an owned mutable vector";
                     let scalar =
                       match parent.typ with
-                      | Array (s, [ _ ]) -> s
-                      | _ -> error s.span "split borrow requires a vector"
+                      | Array (Scalar s, [ _ ]) -> s
+                      | _ -> error s.span "split borrow requires a scalar-element vector"
                     in
                     require s.span
                       (left <> right && left <> name && right <> name)
@@ -1942,6 +2048,10 @@ let rec format_term fmt t =
   | Unary (op, x) -> fprintf fmt "%s(%a)" op format_term x
   | Binary (op, a, b) -> fprintf fmt "(%a %s %a)" format_term a op format_term b
   | Primitive (n, xs) | Call (n, xs) -> fprintf fmt "%s(%a)" n terms xs
+  | Rank (ranks, f, args) ->
+      fprintf fmt "rank[%s](%a;%a)"
+        (String.concat "," (List.map string_of_int ranks))
+        format_term f terms args
   | Index (x, i) -> fprintf fmt "%a[%a]" format_term x format_term i
   | Conditional (c, a, b) ->
       fprintf fmt "if %a then %a else %a" format_term c format_term a format_term b

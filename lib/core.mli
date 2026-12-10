@@ -3,7 +3,7 @@ type dim = Known of Z.t | Symbol of int * string | Dynamic of int
 
 type typ =
   | Scalar of Syntax.scalar
-  | Array of Syntax.scalar * dim list
+  | Array of typ * dim list
   | Product of typ list
   | Record of string * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
@@ -29,6 +29,7 @@ and node = private
   | Unary of string * term
   | Binary of string * term * term
   | Primitive of string * term list
+  | Rank of int list * term * term list
   | Call of string * term list
   | Index of term * term
   | Conditional of term * term * term
@@ -91,6 +92,7 @@ type t
 type admitted
 
 val dimension_path : int -> typ -> (int list * int) option
+val array_element : typ -> typ option
 val source_type : t -> Diagnostic.span -> typ -> Syntax.typ
 val check : Syntax.program -> t
 val functions : t -> function_decl list

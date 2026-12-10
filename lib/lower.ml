@@ -106,9 +106,10 @@ let lower admitted ~entry =
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
       | Bottom -> ()
-      | Scalar Syntax.Integer | Array (Syntax.Integer, _) ->
+      | Scalar Syntax.Integer | Array (Scalar Syntax.Integer, _) ->
           Diagnostic.error at "native Integer execution is unsupported; use I64 or the interpreter"
-      | Array (_, dimensions) ->
+      | Array (element, dimensions) ->
+          check (depth + 1) element;
           List.iter
             (function
               | Known n when not (Z.fits_int64 n) ->
@@ -135,21 +136,24 @@ let lower admitted ~entry =
   let result_type = ref Core.unit in
   let rec shape_check typ value =
     match typ with
-    | Array (_, dimensions) ->
+    | Array (element, dimensions) ->
+        let index = temporary "shapeIndex" in
+        let inner = shape_check element (item value (id index)) in
         Eval (call "l_check_rank" [ value; int (List.length dimensions) ])
-        :: List.concat
-             (List.mapi
-                (fun axis dimension ->
-                  let expected =
-                    match dimension with
-                    | Known n -> Some (Int n)
-                    | Symbol (uid, _) -> Some (Field (Id ("v" ^ string_of_int uid), "number"))
-                    | Dynamic _ -> None
-                  in
-                  match expected with
-                  | Some expected -> [ Eval (call "l_check_axis" [ value; int axis; expected ]) ]
-                  | None -> [])
-                dimensions)
+        :: (List.concat
+              (List.mapi
+                 (fun axis dimension ->
+                   let expected =
+                     match dimension with
+                     | Known n -> Some (Int n)
+                     | Symbol (uid, _) -> Some (Field (Id ("v" ^ string_of_int uid), "number"))
+                     | Dynamic _ -> None
+                   in
+                   match expected with
+                   | Some expected -> [ Eval (call "l_check_axis" [ value; int axis; expected ]) ]
+                   | None -> [])
+                 dimensions)
+           @ if inner = [] then [] else [ For (index, length value, inner) ])
     | Product ts ->
         List.concat
           (List.mapi (fun index typ -> shape_check typ (call "l_project" [ value; int index ])) ts)
@@ -451,8 +455,10 @@ let lower admitted ~entry =
               unit )
     | Vector xs ->
         let before, values = operands xs in
+        let element = Option.get (Core.array_element t.typ) in
+        let checks = List.concat_map (shape_check element) values in
         let alloc, out = value (call "l_array" [ ctx; !arena; int (List.length xs); id "true" ]) in
-        (before @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
+        (before @ checks @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
     | Unary ("not", x) ->
         let before, x = operand x in
         let after, out = value (call "l_bool" [ Not (truth x) ]) in
@@ -504,11 +510,12 @@ let lower admitted ~entry =
         let after, out = value (call "l_project" [ x; int index ]) in
         (before @ after, out)
     | Primitive (name, args) -> primitive t name args
+    | Rank (ranks, f, args) -> primitive ~ranks t "rank" (f :: args)
     | Call (name, args) ->
         let before, xs = operands args in
         let after, out = value (call (find name) (ctx :: !arena :: xs)) in
         (before @ after, out)
-  and primitive t name args =
+  and primitive ?(ranks = []) t name args =
     let unary helper args =
       let before, xs = operands args in
       let after, out = value (call helper xs) in
@@ -532,7 +539,6 @@ let lower admitted ~entry =
         let before, inputs = operands arguments in
         let outer = !arena in
         let declaration, frame = value (call "l_array" [ ctx; outer; int 0; id "false" ]) in
-        let rank typ = match typ with Array (_, ds) -> List.length ds | _ -> 0 in
         let dimension = function
           | Known n -> Int n
           | Symbol (uid, _) -> Field (id ("v" ^ string_of_int uid), "number")
@@ -540,13 +546,12 @@ let lower admitted ~entry =
         in
         let setup, frames =
           List.fold_left2
-            (fun (code, frames) parameter input ->
-              let setup, own_frame =
-                value (call "l_rank_frame" [ ctx; outer; input; int (rank parameter) ])
-              in
+            (fun (code, frames) (rank, parameter) input ->
+              let setup, own_frame = value (call "l_rank_frame" [ ctx; outer; input; int rank ]) in
               let checks =
-                match parameter with
-                | Array (_, ds) ->
+                match (rank, parameter) with
+                | 0, _ -> []
+                | _, Array (_, ds) ->
                     List.concat
                       (List.mapi
                          (fun axis d ->
@@ -556,7 +561,7 @@ let lower admitted ~entry =
                                [
                                  Eval
                                    (call "l_rank_check_axis"
-                                      [ input; int (rank parameter); int axis; dimension d ]);
+                                      [ input; int rank; int axis; dimension d ]);
                                ])
                          ds)
                 | _ -> []
@@ -564,13 +569,15 @@ let lower admitted ~entry =
               ( code @ setup @ checks
                 @ [ Assign (frame, call "l_rank_merge_frame" [ frame; own_frame ]) ],
                 frames @ [ own_frame ] ))
-            ([], []) parameter_types inputs
+            ([], [])
+            (List.combine ranks parameter_types)
+            inputs
         in
         let scalar, ds =
           match cell_result with
           | Scalar _ -> (true, [])
           | Array (_, ds) -> (false, ds)
-          | _ -> assert false
+          | _ -> (true, [])
         in
         let shape_code, shape =
           value (call "l_array" [ ctx; outer; int (List.length ds); id "false" ])
@@ -595,16 +602,12 @@ let lower admitted ~entry =
         arena_stack := scratch :: stack;
         let cell_code, cells =
           List.fold_left2
-            (fun (code, cells) (parameter, input) own_frame ->
+            (fun (code, cells) (rank, input) own_frame ->
               let next, cell =
-                value
-                  (call "l_rank_cell"
-                     [ ctx; scratch; input; int (rank parameter); own_frame; id index ])
+                value (call "l_rank_cell" [ ctx; scratch; input; int rank; own_frame; id index ])
               in
               (code @ next, cells @ [ cell ]))
-            ([], [])
-            (List.combine parameter_types inputs)
-            frames
+            ([], []) (List.combine ranks inputs) frames
         in
         let body_code, body_value =
           match (callback.form, callable) with
@@ -615,7 +618,11 @@ let lower admitted ~entry =
                   parameters cells
               in
               let code, result = compute body in
-              (cell_code @ bindings @ code, result)
+              let checks =
+                List.concat
+                  (List.map2 (fun (b : binding) cell -> shape_check b.typ cell) parameters cells)
+              in
+              (cell_code @ bindings @ checks @ code, result)
           | _, Some callable ->
               let code, result = apply_values callable cells in
               (cell_code @ code, result)
@@ -654,8 +661,20 @@ let lower admitted ~entry =
         let before, x = operand x in
         let after, result = value (call "l_number" [ id "L_NAT"; call "l_rank" [ x ] ]) in
         (before @ after, result)
-    | "update", _ -> allocated "l_update" args
-    | "scatter", _ -> allocated "l_scatter" args
+    | "update", [ input; index; replacement ] ->
+        let before, vs = operands [ input; index; replacement ] in
+        let element = Option.get (Core.array_element input.typ) in
+        let checks = shape_check element (List.nth vs 2) in
+        let allocation, out = value (call "l_update" (ctx :: !arena :: vs)) in
+        (before @ checks @ allocation, out)
+    | "scatter", [ input; indices; replacements ] ->
+        let before, vs = operands [ input; indices; replacements ] in
+        let typ =
+          Core.Array (Option.get (Core.array_element input.typ), Core.dimensions_of replacements.typ)
+        in
+        let checks = shape_check typ (List.nth vs 2) in
+        let allocation, out = value (call "l_scatter" (ctx :: !arena :: vs)) in
+        (before @ checks @ allocation, out)
     | "select", _ -> allocated "l_select" args
     | "tabulate", [ shape; { Cbpv.form = Thunk ([ parameter ], body); _ } ] ->
         let before, shape = operand shape in
@@ -672,6 +691,7 @@ let lower admitted ~entry =
                       binding_name parameter,
                       Some (call "l_tabulate_index" [ ctx; !arena; shape; id index ]) )
                   :: body_code
+                  @ shape_check (Option.get (Core.array_element t.typ)) body_value
                   @ [ Assign (item result (id index), body_value) ] );
             ],
           result )
@@ -689,7 +709,9 @@ let lower admitted ~entry =
               For
                 ( index,
                   length result,
-                  coordinate_code @ code @ [ Assign (item result (id index), element) ] );
+                  coordinate_code @ code
+                  @ shape_check (Option.get (Core.array_element t.typ)) element
+                  @ [ Assign (item result (id index), element) ] );
             ],
           result )
     | "tryAppend", _ -> unary "l_buffer_append" args
@@ -862,7 +884,8 @@ let lower admitted ~entry =
                 ( index,
                   length xs,
                   Declare ("LValue", binding_name (List.hd params), Some (item xs (id index)))
-                  :: code
+                  :: (shape_check (List.hd params).typ (item xs (id index)) @ code)
+                  @ shape_check (Option.get (Core.array_element t.typ)) result
                   @ [ Assign (item out (id index), result) ] );
             ],
           out )

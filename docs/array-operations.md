@@ -8,7 +8,8 @@ runtime checks. Ordinary lexical bindings can shadow the primitive names.
 
 `tabulate(shape,callback)` constructs a fixed-rank array in row-major order.
 The shape is an explicit Nat vector. Its entries can be runtime values. The
-callback has one argument and returns a scalar element.
+callback has one argument and returns an element value. Elements can be records,
+sums, products, closures, and nested arrays; see [value arrays](value-arrays.md).
 
 | Shape rank | Callback argument |
 |---|---|
@@ -67,14 +68,15 @@ let scattered=scatter(replaced,[2,0],[13,2])
 Here `original` is `[3,7,11]`, `replaced` is `[3,5,11]`, and `scattered` is
 `[2,5,13]`. This operation does not issue a mutable view or split permission.
 The native uniqueness check uses a budgeted quadratic comparison loop. General
-coordinate-vector scatter needs arrays of product elements and remains open.
+coordinate-product scatter remains open. Arrays of coordinate products now
+execute through the general value-array representation.
 
 ## Eager selection
 
 `select(mask,yes,no)` evaluates all three arguments. Alternatives have matching
-scalar element types. Any array frames must match exactly; scalar arguments
+element types. Any array frames must match exactly; non-array arguments
 replicate over that frame. A scalar Bool mask can select between arrays.
-A Bool array can select between arrays or scalar alternatives. A rank-zero
+A Bool array can select between arrays or non-array alternatives. A rank-zero
 array retains its array identity; it is distinct from a scalar.
 
 `select(true,3,1/0)` fails with division by zero. Branch expressions use `if` when
@@ -92,7 +94,7 @@ shape has the same mathematical value as `iota`.
 
 These are trusted proof rules. They do not remove runtime checks or establish
 general tabulation induction and scatter laws. Proof reports use rule version
-`l-rules-7`; reports from earlier versions fail replay. The relation projection
+`l-rules-8`; reports from earlier versions fail replay. The relation projection
 records tabulation's callback and coordinate argument. Updated arrays receive
 no inherited ordering fact merely because their input was sorted.
 

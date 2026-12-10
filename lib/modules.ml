@@ -60,7 +60,7 @@ let rec expression resolve bound (e : expr) =
   { e with node }
 
 and typ resolve bound = function
-  | Array (s, ds) -> Array (s, List.map (expression resolve bound) ds)
+  | Array (s, ds) -> Array (typ resolve bound s, List.map (expression resolve bound) ds)
   | Product ts -> Product (List.map (typ resolve bound) ts)
   | Result (a, b) -> Result (typ resolve bound a, typ resolve bound b)
   | Function (ps, r) -> Function (List.map (typ resolve bound) ps, typ resolve bound r)
@@ -200,7 +200,7 @@ and type_key = function
             | String -> 5);
         ]
   | Bytes -> `List [ `String "bytes" ]
-  | Array (s, ds) -> `List (type_key (Scalar s) :: List.map expression_key ds)
+  | Array (s, ds) -> `List (type_key s :: List.map expression_key ds)
   | Product ts -> `List (`String "product" :: List.map type_key ts)
   | Result (a, b) -> `List [ `String "result"; type_key a; type_key b ]
   | Function (ps, r) -> `List [ `String "function"; `List (List.map type_key ps); type_key r ]

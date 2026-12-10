@@ -88,8 +88,9 @@ sum value and follows the existing arena cleanup path. Native copy-depth,
 call-depth, and stack limits also apply to sums.
 
 Recursive declarations are rejected, including recursion through records,
-functions, and generic applications. Explicit recursive storage and arrays of
-ADTs still require their representation and ownership rules.
+functions, arrays, and generic applications. Explicit recursive storage still
+requires its representation and ownership rules. [Arrays of ADTs](value-arrays.md)
+now use the general array element representation.
 
 ## Modules, proofs, and execution
 
@@ -109,7 +110,7 @@ reduce through matching and equality rules. Payload evaluation and shape
 obligations remain visible in specifications, including when an arm discards
 the payload. General symbolic sum case analysis remains unproved when the
 current rules cannot establish it. Function postconditions describe successful
-execution. Reports use rule version `l-rules-7` and replay through the trusted
+execution. Reports use rule version `l-rules-8` and replay through the trusted
 verifier. Semantic mechanization remains deferred.
 
 The normalized Core has sum construction instructions and sum elimination

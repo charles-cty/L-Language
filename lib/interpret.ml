@@ -210,7 +210,7 @@ let rec validate at dims typ value =
       Option.iter
         (fun n -> if not (Z.equal n (Z.of_int (Array.length xs))) then fail at "ShapeMismatch")
         length;
-      Array.iter (validate at dims (Scalar s)) xs
+      Array.iter (validate at dims s) xs
   | Array (s, ds), Matrix (shape, xs) when List.length ds = List.length shape ->
       List.iter2
         (fun d actual ->
@@ -224,7 +224,7 @@ let rec validate at dims typ value =
             (fun n -> if not (Z.equal n (Z.of_int actual)) then fail at "ShapeMismatch")
             expected)
         ds shape;
-      Array.iter (validate at dims (Scalar s)) xs
+      Array.iter (validate at dims s) xs
   | Product ts, Tuple vs when List.length ts = List.length vs -> List.iter2 (validate at dims) ts vs
   | Core.Record (n, fields), Record (m, vs) when n = m && List.map fst fields = List.map fst vs ->
       List.iter2 (fun (_, t) (_, v) -> validate at dims t v) fields vs
@@ -243,15 +243,16 @@ let snapshot env = IntMap.map (fun cell -> ref !cell) env
 
 let validate_local env at typ value =
   let rec dimensions = function
-    | Array (_, ds) ->
-        List.filter_map
-          (function
-            | Symbol (id, _) -> (
-                match IntMap.find_opt id env with
-                | Some cell -> Some (id, number at !cell)
-                | None -> fail at "missing shape witness")
-            | _ -> None)
-          ds
+    | Array (element, ds) ->
+        dimensions element
+        @ List.filter_map
+            (function
+              | Symbol (id, _) -> (
+                  match IntMap.find_opt id env with
+                  | Some cell -> Some (id, number at !cell)
+                  | None -> fail at "missing shape witness")
+              | _ -> None)
+            ds
     | Result (a, b) -> dimensions a @ dimensions b
     | Product ts -> List.concat_map dimensions ts
     | Core.Record (_, fields) -> List.concat_map (fun (_, t) -> dimensions t) fields
@@ -392,8 +393,10 @@ and execute state env (c : Cbpv.computation) instruction k =
       k (Text text)
   | Vector vs ->
       let vs = values vs in
+      let value = Vector (Array.of_list vs) in
+      validate_local env at c.typ value;
       allocate state at (List.length vs);
-      k (Vector (Array.of_list vs))
+      k value
   | Tuple vs ->
       let vs = values vs in
       allocate state at (List.length vs);
@@ -498,11 +501,11 @@ and execute state env (c : Cbpv.computation) instruction k =
               allocate state at (Array.length indices);
               k (Vector (Array.map get indices))
           | _ -> k (get i)))
-  | Primitive ("rank", callback :: arguments) ->
+  | Rank (ranks, callback, arguments) ->
       let parameters, result =
         match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
       in
-      rank_apply state env at parameters result (value callback) (values arguments) k
+      rank_apply state env at ranks parameters result (value callback) (values arguments) k
   | Primitive ("apply", callback :: arguments) ->
       let fn = value callback and arguments = values arguments in
       let parameters, result =
@@ -523,7 +526,7 @@ and apply state at fn args k =
       compute state env (snapshot env) body k
   | _ -> fail at "invalid function application"
 
-and rank_apply state env at parameters result_type callback arguments k =
+and rank_apply state env at ranks parameters result_type callback arguments k =
   let product dimensions =
     count at (List.fold_left (fun n d -> Z.mul n (Z.of_int d)) Z.one dimensions)
   in
@@ -542,19 +545,14 @@ and rank_apply state env at parameters result_type callback arguments k =
   in
   let inputs =
     List.map2
-      (fun parameter argument ->
-        let rank =
-          match parameter with
-          | Array (_, ds) -> List.length ds
-          | Scalar _ -> 0
-          | _ -> fail at "invalid rank cell type"
-        in
+      (fun (rank, parameter) argument ->
         let shape =
           match argument with Vector _ | Matrix _ -> fst (array_parts at argument) | _ -> []
         in
         let frame, cell = split rank shape in
-        (match parameter with
-        | Array (_, ds) ->
+        (match (rank, parameter) with
+        | 0, _ -> ()
+        | _, Array (_, ds) ->
             List.iter2
               (fun d actual ->
                 match d with
@@ -563,7 +561,7 @@ and rank_apply state env at parameters result_type callback arguments k =
               ds cell
         | _ -> ());
         (argument, rank, frame, cell))
-      parameters arguments
+      (List.combine ranks parameters) arguments
   in
   let frame =
     List.fold_left
@@ -579,7 +577,7 @@ and rank_apply state env at parameters result_type callback arguments k =
     match result_type with
     | Scalar _ -> (true, [])
     | Array (_, ds) -> (false, dimensions ds)
-    | _ -> fail at "invalid rank result type"
+    | _ -> (true, [])
   in
   let output_shape = frame @ cell_shape in
   let direct = frame = [] && scalar in
@@ -639,6 +637,7 @@ and primitive state env at typ name args k =
       let shape, _ = array_parts at x in
       k (Num (Syntax.Nat, Z.of_int (List.length shape)))
   | "update", [ x; index; value ] ->
+      validate_local env at (Option.get (Core.array_element typ)) value;
       let shape, elements = array_parts at x in
       let offset = index_offset at shape index in
       allocate state at (Array.length elements);
@@ -646,6 +645,7 @@ and primitive state env at typ name args k =
       output.(offset) <- value;
       k (array_value shape output)
   | "scatter", [ Vector xs; Vector indices; Vector values ] ->
+      Array.iter (validate_local env at (Option.get (Core.array_element typ))) values;
       if Array.length indices <> Array.length values then fail at "ShapeMismatch";
       let seen = Hashtbl.create (Array.length indices) in
       Array.iter
@@ -723,6 +723,7 @@ and primitive state env at typ name args k =
               apply state at callback
                 [ coordinate i ]
                 (fun value ->
+                  validate_local env at (Option.get (Core.array_element typ)) value;
                   output.(i) <- value;
                   loop (i + 1)))
       in
@@ -864,6 +865,7 @@ and primitive state env at typ name args k =
               apply state at fn
                 [ xs.(i) ]
                 (fun value ->
+                  validate_local env at (Option.get (Core.array_element typ)) value;
                   output.(i) <- value;
                   loop (i + 1)))
       in
@@ -879,7 +881,9 @@ and primitive state env at typ name args k =
             else
               let args = if name = "foldr" then [ xs.(n - 1 - i); acc ] else [ acc; xs.(i) ] in
               apply state at fn args (fun value ->
-                  if name <> "scanl" then validate_local env at typ value;
+                  validate_local env at
+                    (if name = "scanl" then Option.get (Core.array_element typ) else typ)
+                    value;
                   if name = "scanl" then output.(i + 1) <- value;
                   loop (i + 1) value))
       in

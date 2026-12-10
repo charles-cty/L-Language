@@ -9,8 +9,8 @@ Local functions can shadow `rank` and the callback primitive names.
 ## Shape rule
 
 For each argument, split its shape into a leading frame and r trailing cell
-axes. Cell rank 0 passes a scalar element. A scalar argument has an empty frame
-and cell rank 0. A rank-zero array also supplies one scalar element. Positive
+axes. Cell rank 0 passes an element value. A non-array argument has an empty frame
+and cell rank 0. A rank-zero array also supplies one element value. Positive
 cell ranks pass array values with exactly those trailing axes.
 
 All nonempty frames must match. Empty frames replicate the same cell over the
@@ -30,9 +30,12 @@ second argument has an empty frame and is reused for each row. Cells execute in
 row-major frame order. Function position and arguments evaluate before the
 lifting operation, from left to right.
 
-The result frame is followed by the callback result's cell axes. Scalar results
-have no result cell axes. With an empty frame shape, a scalar callback result
-is a scalar value. An array result with shape `[]` remains a rank-zero array.
+The result frame is followed by the callback result's cell axes. Non-array results
+have no result cell axes. With an empty frame shape, a non-array callback result
+is a value of that type. An array result with shape `[]` remains a rank-zero array.
+The execution Core retains explicit cell ranks. This distinguishes a nested
+array element at cell rank zero from a positive-rank cell. See
+[value arrays](value-arrays.md) for structured elements and nested-array examples.
 
 The callback must have a uniform result shape available before execution.
 Array result dimensions can be constants or immutable outer Nat bindings.
@@ -95,7 +98,7 @@ The trusted verifier supports rank identity value laws. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-7`.
+be equated with the original array. Reports use rule version `l-rules-8`.
 General rank induction and callback behavioral contracts remain open.
 
 [rank.ml](../tests/rank.ml) compares interpreter and sanitized native outcomes

@@ -30,11 +30,12 @@ let rec expression_type = function
         | _ -> []
       in
       List.nth_opt fields (Z.to_int index)
+  | Op ("gather", [ value; N _ ]) -> Option.bind (expression_type value) Core.array_element
   | _ -> None
 
 let rec needs_shape_check expected actual =
   match (expected, actual) with
-  | Array (_, ds), Array (_, es) -> ds <> es
+  | Array (t, ds), Array (u, es) -> ds <> es || needs_shape_check t u
   | Record (_, ts), Record (_, us) ->
       List.exists2 (fun (_, t) (_, u) -> needs_shape_check t u) ts us
   | Product ts, Product us -> List.exists2 needs_shape_check ts us
@@ -48,6 +49,12 @@ let rec needs_shape_check expected actual =
 
 let rec expression t =
   match t.node with
+  | Rank (ranks, f, args) ->
+      Op
+        ( "rank",
+          expression f
+          :: Op ("cell-ranks", List.map (fun n -> N (Z.of_int n)) ranks)
+          :: List.map expression args )
   | Variant (name, payload) ->
       let nominal = match t.typ with Sum (n, _, _) -> n | _ -> assert false in
       Op
@@ -167,15 +174,23 @@ let rec normalize = function
       | "tabulate", [ Op ("vector", [ n ]); Op ("lambda", [ V (id, _); V (other, _) ]) ]
         when id = other ->
           Op ("iota", [ n ])
-      | "rank", [ Op ("lambda", [ V (id, Array _); V (other, _) ]); x ] when id = other -> x
+      | ( "rank",
+          [ Op ("lambda", [ V (id, Array _); V (other, _) ]); Op ("cell-ranks", [ N rank ]); x ] )
+        when id = other && Z.sign rank > 0 ->
+          x
       | ( "rank",
           [
             Op ("lambda", [ V (id, Scalar _); V (other, _) ]);
+            Op ("cell-ranks", [ N rank ]);
             ((V (_, Array (_, _ :: _)) | Op ("vector", _)) as x);
           ] )
-        when id = other ->
+        when id = other && Z.sign rank = 0 ->
           x
-      | "size", [ Op ("gather", [ _; i ]) ] -> normalize (Op ("size", [ i ]))
+      | "size", [ Op ("gather", [ _; i ]) ]
+        when match (expression_type i, i) with
+             | Some (Array _), _ | _, Op ("vector", _) -> true
+             | _ -> false ->
+          normalize (Op ("size", [ i ]))
       | "size", [ V (_, Array (_, [ Known n ])) ] -> N n
       | "size", [ x ]
         when match expression_type x with Some (Array (_, [ Known _ ])) -> true | _ -> false -> (
@@ -428,7 +443,7 @@ let rec establish context goal =
                 Op ("sum", [ Op ("max", [ N zero; Op ("take", [ Op ("+", [ j; N one ]); y ]) ]) ]);
               ] )
           when x = y && i = j && Z.equal z Z.zero && Z.equal zero Z.zero && Z.equal one Z.one
-               && match x with V (_, Array (Syntax.Integer, _)) -> true | _ -> false ->
+               && match x with V (_, Array (Scalar Syntax.Integer, _)) -> true | _ -> false ->
             let prefix =
               Op ("==", [ s; Op ("sum", [ Op ("max", [ N Z.zero; Op ("take", [ i; x ]) ]) ]) ])
             in
@@ -600,7 +615,14 @@ let rec domain_goals env context t =
             in
             domain_goals env context body
         | _ -> [ Op ("defined", [ value ]) ])
-    | Vector xs | Tuple xs -> List.concat_map domains xs
+    | Vector xs ->
+        List.concat_map domains xs
+        @
+        let element = Option.get (Core.array_element t.typ) in
+        if List.exists (fun x -> needs_shape_check element x.typ) xs then
+          [ Op ("defined", [ value ]) ]
+        else []
+    | Tuple xs -> List.concat_map domains xs
     | RecordLiteral (_, fields) ->
         List.concat_map (fun (_, x) -> domains x) fields
         @
@@ -668,7 +690,7 @@ let rec domain_goals env context t =
           ]
     | Primitive ("compress", [ mask; x ]) -> domains mask @ domains x @ shape_domains mask x
     | Primitive (("rankOf" | "shape"), [ x ]) -> domains x
-    | Primitive ("rank", [ { node = Lambda ([ b ], { node = Variable v; _ }); _ }; x ])
+    | Rank ([ rank ], { node = Lambda ([ b ], { node = Variable v; _ }); _ }, [ x ])
       when b.uid = v.uid ->
         let dimension = function
           | Known n -> N n
@@ -678,6 +700,8 @@ let rec domain_goals env context t =
         let cell_domains =
           match (b.typ, x.typ) with
           | Scalar _, _ -> []
+          | _, Array (element, _) when rank = 0 ->
+              if needs_shape_check b.typ element then [ Op ("defined", [ value ]) ] else []
           | Array (_, cell), Array (_, ds) when List.length cell <= List.length ds ->
               let actual = List.filteri (fun i _ -> i >= List.length ds - List.length cell) ds in
               List.filter_map
@@ -692,6 +716,9 @@ let rec domain_goals env context t =
         domains x @ cell_domains
     | Primitive ("update", [ x; i; v ]) -> (
         domains x @ domains i @ domains v
+        @ (if needs_shape_check (Option.get (Core.array_element x.typ)) v.typ then
+             [ Op ("defined", [ value ]) ]
+           else [])
         @
         match (x.typ, i.typ) with
         | Array (_, [ _ ]), Scalar _ ->
@@ -717,7 +744,8 @@ let rec domain_goals env context t =
           | "permuteAxes" ),
           xs ) ->
         List.concat_map domains xs
-    | Primitive _ | Call _ | Perform _ | Handle _ | Quantify _ -> [ Op ("defined", [ value ]) ]
+    | Rank _ | Primitive _ | Call _ | Perform _ | Handle _ | Quantify _ ->
+        [ Op ("defined", [ value ]) ]
 
 let prove_function ?(termination = false) ?(contracts = []) p fn =
   let goals = ref [] and fresh = ref (-1) in
@@ -854,6 +882,7 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
               let patches = ref IntMap.empty in
               let rec inspect term =
                 match term.node with
+                | Rank (_, f, args) -> List.iter inspect (f :: args)
                 | Variant (_, x) -> List.iter inspect (Option.to_list x)
                 | MatchSum (x, arms) ->
                     inspect x;
@@ -939,6 +968,7 @@ let theorem_goals records sums functions (theorem : Syntax.theorem) =
     match t.node with
     | Binary (_, a, b) | Index (a, b) -> partial a || partial b
     | Unary (_, x) | Old x -> partial x
+    | Rank (_, f, args) -> List.exists partial (f :: args)
     | Variant (_, x) -> List.exists partial (Option.to_list x)
     | MatchSum (x, arms) -> partial x || List.exists (fun (_, _, t) -> partial t) arms
     | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs -> List.exists partial xs
@@ -1029,6 +1059,7 @@ let run p =
     | Variant (_, x) -> List.for_all finite (Option.to_list x)
     | MatchSum (x, arms) -> finite x && List.for_all (fun (_, _, t) -> finite t) arms
     | Call (name, args) -> List.for_all finite args && terminating path name
+    | Rank (_, f, args) -> List.for_all finite args && finite_callback path f
     | Primitive (("apply" | "rank" | "map" | "foldl" | "foldr" | "scanl"), callback :: args) ->
         List.for_all finite args && finite_callback path callback
     | Primitive ("tabulate", [ shape; callback ]) -> finite shape && finite_callback path callback
@@ -1113,7 +1144,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-7");
+      ("rules_version", `String "l-rules-8");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
