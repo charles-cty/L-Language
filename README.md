@@ -122,6 +122,10 @@ domain and intermediate overflow obligations.
 established user theorems with explicit or inferred arguments. Modules export
 theorems with `export theorem`; unresolved and cyclic claims remain unproved.
 
+[Inductive proofs](docs/inductive-proofs.md) add checked Nat base/successor
+branches, Boolean cases, and explicit existential witnesses. Each branch
+retains its local assumptions and expression-domain obligations.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See

@@ -80,8 +80,10 @@ The wider plan is not complete. These items need further implementation:
   [Structured proofs](structured-proofs.md) now support scoped implication
   assumptions, checked intermediate claims, goal closure, explicit/inferred
   user theorem applications, acyclic established dependencies, and exported
-  module theorems. General induction/case and function-body proof commands
-  remain open.
+  module theorems. [Induction, cases, and witnesses](inductive-proofs.md) now
+  check independent Nat induction, Boolean branches, explicit bounded
+  membership, nested proof scopes, and module dependency traversal.
+  General dependent/array induction and function-body proof commands remain open.
 - Generalize resource ownership, region/interval parameters, and transfer rules.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
@@ -184,6 +186,10 @@ Structured proof tests check local assumptions, failed-claim isolation,
 theorem substitution, static shape premises, forward/cyclic dependencies,
 bound-variable capture, module exports, stale replay, CLI policy, native
 proof erasure, and an independent asymmetric implication model.
+Induction tests check base/successor obligations, hypothesis scope, dependent
+context rejection, branch-local claims, witness membership/domain boundaries,
+module imports, CLI policy, replay, native proof erasure, and independent
+prefix-sum and quantified-membership models.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

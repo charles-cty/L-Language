@@ -78,6 +78,9 @@ type proof_command =
   | Assume of expr
   | Have of expr * proof_reference
   | Show of expr * proof_reference
+  | Cases of expr * proof_command list * proof_command list
+  | Witness of expr
+  | Induct of string * proof_command list * proof_command list * span
 
 type theorem = {
   theorem_name : string;
@@ -302,6 +305,9 @@ let identifier p =
         "assume";
         "have";
         "show";
+        "induct";
+        "case";
+        "witness";
         "forall";
         "exists";
         "in";
@@ -835,20 +841,46 @@ let theorem p public_ =
   expect p ":";
   let proposition = expression p 0 in
   expect p "proof";
-  let rec commands acc =
+  let rec commands stops acc =
     match peek p with
-    | "end" ->
-        ignore (take p);
-        List.rev acc
+    | token when List.mem token stops -> List.rev acc
     | "assume" ->
         ignore (take p);
-        commands (Assume (expression p 0) :: acc)
+        commands stops (Assume (expression p 0) :: acc)
+    | "witness" ->
+        ignore (take p);
+        commands stops (Witness (expression p 0) :: acc)
+    | "case" ->
+        ignore (take p);
+        let condition = expression p 0 in
+        expect p "do";
+        let yes = commands [ "else" ] [] in
+        expect p "else";
+        let no = commands [ "end" ] [] in
+        expect p "end";
+        commands stops (Cases (condition, yes, no) :: acc)
+    | "induct" ->
+        let at = (take p).at in
+        let name = identifier p in
+        expect p "do";
+        expect p "case";
+        expect p "zero";
+        expect p "do";
+        let zero = commands [ "end" ] [] in
+        expect p "end";
+        expect p "case";
+        expect p "successor";
+        expect p "do";
+        let successor = commands [ "end" ] [] in
+        expect p "end";
+        expect p "end";
+        commands stops (Induct (name, zero, successor, at) :: acc)
     | ("have" | "show") as kind ->
         ignore (take p);
         let claim = expression p 0 in
         expect p "by";
         let reference = proof_reference p in
-        commands
+        commands stops
           ((if kind = "have" then Have (claim, reference) else Show (claim, reference)) :: acc)
     | "calc" ->
         ignore (take p);
@@ -864,10 +896,11 @@ let theorem p public_ =
             let reference = proof_reference p in
             steps ({ relation = token.text; term; reference; span = token.at } :: acc)
         in
-        commands (Calc (first, steps []) :: acc)
-    | _ -> error (current p).at "expected assume, have, show, calc, or end"
+        commands stops (Calc (first, steps []) :: acc)
+    | _ -> error (current p).at "expected a proof command or its closing delimiter"
   in
-  let proof = commands [] in
+  let proof = commands [ "end" ] [] in
+  expect p "end";
   { theorem_name; dimensions; parameters; proposition; proof; public_; span }
 
 let record_decl p public_ =

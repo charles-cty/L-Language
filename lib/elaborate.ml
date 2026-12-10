@@ -1,4 +1,6 @@
-let builtin_proof_rules = [ "maskSum"; "pointwiseMax"; "arithmetic"; "reflexivity"; "gradeSort" ]
+let builtin_proof_rules =
+  [ "maskSum"; "pointwiseMax"; "arithmetic"; "reflexivity"; "gradeSort"; "induction" ]
+
 let theorem_function_name name = "$theorem$" ^ name
 
 let theorem_declaration (theorem : Syntax.theorem) =
@@ -19,8 +21,8 @@ let theorem_declaration (theorem : Syntax.theorem) =
     body = [ { Syntax.statement = Syntax.Return theorem.proposition; span = theorem.span } ];
   }
 
-let theorem_environment ?(records = []) ?(sums = []) ?(theorems = []) functions
-    (theorem : Syntax.theorem) proposition =
+let theorem_environment ?(records = []) ?(sums = []) ?(theorems = [])
+    ?(result_type = Syntax.Scalar Syntax.Bool) functions (theorem : Syntax.theorem) proposition =
   let declarations = List.map theorem_declaration theorems in
   let rec unused_name suffix =
     let name = "proof_subject_" ^ string_of_int suffix in
@@ -37,6 +39,7 @@ let theorem_environment ?(records = []) ?(sums = []) ?(theorems = []) functions
     {
       (theorem_declaration theorem) with
       Syntax.name = unused_name 0;
+      result_type;
       body = [ { Syntax.statement = Syntax.Return proposition; span = theorem.span } ];
     }
   in
@@ -105,22 +108,37 @@ let check (syntax : Syntax.program) =
             r.arguments
       in
       formula theorem.proposition;
-      List.iter
-        (function
-          | Syntax.Assume claim -> formula claim
-          | Syntax.Have (claim, r) | Syntax.Show (claim, r) ->
-              formula claim;
-              reference r
-          | Syntax.Calc (first, steps) ->
-              let previous = ref first in
-              List.iter
-                (fun (step : Syntax.proof_step) ->
-                  formula
-                    (Syntax.expr step.span (Syntax.Binary (step.relation, !previous, step.term)));
-                  reference step.reference;
-                  previous := step.term)
-                steps)
-        theorem.proof)
+      let rec proof commands =
+        List.iter
+          (function
+            | Syntax.Assume claim -> formula claim
+            | Syntax.Witness value ->
+                formula (Syntax.expr value.span (Syntax.Binary ("==", value, value)))
+            | Syntax.Cases (condition, yes, no) ->
+                formula condition;
+                proof yes;
+                proof no
+            | Syntax.Induct (name, zero, successor, at) ->
+                (match List.assoc_opt name theorem.parameters with
+                | Some (Syntax.Scalar Syntax.Nat) -> ()
+                | _ -> Diagnostic.error at "induction needs a Nat value parameter");
+                proof zero;
+                proof successor
+            | Syntax.Have (claim, r) | Syntax.Show (claim, r) ->
+                formula claim;
+                reference r
+            | Syntax.Calc (first, steps) ->
+                let previous = ref first in
+                List.iter
+                  (fun (step : Syntax.proof_step) ->
+                    formula
+                      (Syntax.expr step.span (Syntax.Binary (step.relation, !previous, step.term)));
+                    reference step.reference;
+                    previous := step.term)
+                  steps)
+          commands
+      in
+      proof theorem.proof)
     syntax.theorems;
   checked
 

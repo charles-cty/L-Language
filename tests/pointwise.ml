@@ -53,7 +53,7 @@ let good =
     "fn range(n:Nat) ensures forall i in iota(n). i<n do end";
     "fn values[n:Nat](input:I64[n]) ensures forall value in input. value==value do end";
     "fn bits[n:Nat](input:Bool[n]) ensures forall bit in input. bit or not bit do end";
-    "fn witness(n:Nat,k:Nat) requires k<n ensures exists i in iota(n). i==k do end";
+    "fn selected(n:Nat,k:Nat) requires k<n ensures exists i in iota(n). i==k do end";
     "fn inhabited(n:Nat) requires n>0 ensures exists i in iota(n). i<n do end";
     "fn absent(n:Nat) ensures not exists i in iota(n). i>=n do end";
     "fn nested(n:Nat,m:Nat) ensures forall i in iota(n). forall j in iota(m). i+j==j+i do end";

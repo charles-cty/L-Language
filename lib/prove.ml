@@ -268,6 +268,7 @@ let rec normalize = function
           normalize (Op ("gather", [ contents; index ]))
       | "+", [ N zero; x ] when Z.equal zero Z.zero -> x
       | "+", [ x; N zero ] when Z.equal zero Z.zero -> x
+      | "-", [ Op ("+", [ x; N a ]); N b ] -> normalize (Op ("+", [ x; N (Z.sub a b) ]))
       | "segment", [ contents; N start; length ]
         when Z.equal start Z.zero && length = normalize (Op ("size", [ contents ])) ->
           contents
@@ -513,6 +514,9 @@ let rec normalize = function
           Op ("vector", [])
       | "max", [ _; Op ("vector", []) ] -> Op ("vector", [])
       | "sum", [ Op ("vector", []) ] -> N Z.zero
+      | "sum", [ Op ("iota", [ N n ]) ] when Z.equal n Z.zero -> N Z.zero
+      | "sum", [ Op ("iota", [ Op ("+", [ n; N one ]) ]) ] when Z.equal one Z.one ->
+          normalize (Op ("+", [ Op ("sum", [ Op ("iota", [ n ]) ]); n ]))
       | "sum", [ Op ("vector", xs) ] when List.for_all (function N _ -> true | _ -> false) xs ->
           N
             (List.fold_left
@@ -731,6 +735,7 @@ let smt context goal =
         match expression_type value with
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> raise Unsupported)
+    | Op ("sum", [ Op ("iota", [ _ ]) ]) as value -> atom value Syntax.Nat
     | Op ("axis", [ V (_, Array (_, dimensions)); N axis ]) as value
       when Z.sign axis >= 0 && Z.lt axis (Z.of_int (List.length dimensions)) ->
         atom value Syntax.Nat
@@ -1185,7 +1190,8 @@ let make_evidence subject goal assumptions proposition solved =
       | Some
           ( "single-element update frame" | "scatter coordinate frame" | "borrowed interval frame"
           | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
-          | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists" ) ->
+          | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists"
+          | "natural induction" | "induction hypothesis" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -2178,6 +2184,11 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
   let conclusions = ref []
   and context = ref dimension_facts
   and pending = ref (expression proposition) in
+  let proof_env = ref IntMap.empty in
+  let value term =
+    contract_expression ~reduce:false ~entry:!proof_env !proof_env (expression term)
+  in
+  let domains term = domain_goals ~translate:value IntMap.empty !context term in
   let add label assumptions proposition solved dependencies =
     let evidence = make_evidence theorem.theorem_name label assumptions proposition solved in
     let evidence =
@@ -2187,9 +2198,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
     evidence.status = "proved"
   in
   let domain label claim =
-    List.map
-      (fun goal -> add label !context goal (establish !context goal) [])
-      (domain_goals IntMap.empty !context claim)
+    List.map (fun goal -> add label !context goal (establish !context goal) []) (domains claim)
     |> List.for_all Fun.id
   in
   ignore (domain "theorem expression domain" proposition);
@@ -2220,7 +2229,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
               Elaborate.theorem_application ~records:syntax.records ~sums:syntax.sums
                 ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments
             in
-            let values = List.map expression actuals in
+            let values = List.map value actuals in
             let env =
               List.fold_left2
                 (fun env (parameter : binding) value -> IntMap.add parameter.uid value env)
@@ -2234,7 +2243,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
                   | None -> env)
                 env fn.dimensions
             in
-            let value = contract_expression ~entry:env env (expression formula) in
+            let instantiated = contract_expression ~entry:env env (expression formula) in
             let rec shape_domains expected actual value =
               match (expected, actual) with
               | Array (_, dimensions), Array (_, other)
@@ -2274,19 +2283,19 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
               | _ -> []
             in
             let actual_domains =
-              List.concat_map (domain_goals IntMap.empty !context) actuals
+              List.concat_map domains actuals
               @ List.concat
                   (List.map2
                      (fun (parameter : binding) actual ->
-                       shape_domains parameter.typ actual.typ (expression actual))
+                       shape_domains parameter.typ actual.typ (value actual))
                      fn.parameters actuals)
             in
             if
               List.for_all (fun domain -> Option.is_some (establish !context domain)) actual_domains
             then
               Option.map
-                (fun (_, premises) -> (value, actual_domains @ premises, lemma.dependencies))
-                (apply [] value)
+                (fun (_, premises) -> (instantiated, actual_domains @ premises, lemma.dependencies))
+                (apply [] instantiated)
             else None
         | None ->
             let ids = List.map (fun (b : binding) -> b.uid) (lemma.parameters @ lemma.dimensions) in
@@ -2383,7 +2392,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
   in
   let prove (r : Syntax.proof_reference) label claim =
     let domains = domain (label ^ " expression domain") claim in
-    let goal = expression claim in
+    let goal = value claim in
     let user = List.exists (fun (t : Syntax.theorem) -> t.theorem_name = r.lemma) syntax.theorems in
     let assumptions, solved, dependencies =
       if user then
@@ -2395,75 +2404,217 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
         | None -> (!context, None, [])
       else
         ( !context,
-          (if List.mem r.lemma Elaborate.builtin_proof_rules then establish !context goal else None),
+          (if r.lemma = "induction" then
+             if
+               not
+                 (List.exists
+                    (function Op ("induction-hypothesis", _) -> true | _ -> false)
+                    !context)
+             then None
+             else if
+               List.exists
+                 (function
+                   | Op ("induction-hypothesis", [ hypothesis ]) -> same_formula hypothesis goal
+                   | _ -> false)
+                 !context
+             then Some "induction hypothesis"
+             else establish !context goal
+           else if List.mem r.lemma Elaborate.builtin_proof_rules then establish !context goal
+           else None),
           [] )
     in
     let proved = add label assumptions goal solved dependencies in
     domains && proved
   in
-  List.iter
-    (function
-      | Syntax.Assume claim -> (
-          let claim = typed claim in
-          match normalize !pending with
-          | Op ("implies", [ antecedent; consequent ])
-            when same_formula (expression claim) antecedent ->
-              let valid = domain "assumption expression domain" claim in
+  let rec run commands =
+    List.iter
+      (function
+        | Syntax.Assume claim -> (
+            let claim = typed claim in
+            match normalize !pending with
+            | Op ("implies", [ antecedent; consequent ]) when same_formula (value claim) antecedent
+              ->
+                let valid = domain "assumption expression domain" claim in
+                ignore
+                  (add "assume implication premise" !context
+                     (Op ("==", [ value claim; antecedent ]))
+                     (Some "implication introduction") []);
+                if valid then (
+                  context := value claim :: !context;
+                  pending := consequent)
+            | _ ->
+                ignore
+                  (add "assume needs the current implication premise" !context (B false) None []))
+        | Syntax.Have (claim, r) ->
+            let claim = typed claim in
+            if prove r ("have by " ^ r.lemma) claim then (
+              context := value claim :: !context;
+              if List.exists (fun (t : Syntax.theorem) -> t.theorem_name = r.lemma) syntax.theorems
+              then context := Op ("theorem:" ^ r.lemma, []) :: !context)
+        | Syntax.Show (claim, r) ->
+            let claim = typed claim in
+            let matches = same_formula (value claim) !pending in
+            ignore
+              (add "show matches the current goal" !context (B matches)
+                 (if matches then Some "goal identity" else None)
+                 []);
+            if prove r ("show by " ^ r.lemma) claim && matches then pending := B true
+        | Syntax.Calc (first, steps) ->
+            let previous = ref first in
+            let relations = List.map (fun (step : Syntax.proof_step) -> step.relation) steps in
+            let homogeneous =
+              match relations with [] -> false | first :: rest -> List.for_all (( = ) first) rest
+            in
+            let valid =
+              List.map
+                (fun (step : Syntax.proof_step) ->
+                  let claim =
+                    typed
+                      (Syntax.expr step.span (Syntax.Binary (step.relation, !previous, step.term)))
+                  in
+                  previous := step.term;
+                  prove step.reference ("calc by " ^ step.reference.lemma) claim)
+                steps
+            in
+            let endpoint =
+              match relations with
+              | relation :: _ ->
+                  value
+                    (typed (Syntax.expr theorem.span (Syntax.Binary (relation, first, !previous))))
+              | [] -> B false
+            in
+            let matches = homogeneous && same_formula endpoint !pending in
+            ignore
+              (add "calc endpoints match the theorem" !context (B matches)
+                 (if matches then Some "homogeneous chain endpoints" else None)
+                 []);
+            if matches && List.for_all Fun.id valid then pending := B true
+        | Syntax.Cases (condition, yes, no) ->
+            let condition = typed condition in
+            let defined = domain "case condition domain" condition in
+            let before = !context and goal = !pending and env = !proof_env in
+            let branch assumption commands =
+              context := assumption :: before;
+              pending := goal;
+              proof_env := env;
+              run commands;
+              let closed = normalize !pending = B true in
               ignore
-                (add "assume implication premise" !context
-                   (Op ("==", [ expression claim; antecedent ]))
-                   (Some "implication introduction") []);
-              if valid then (
-                context := expression claim :: !context;
-                pending := consequent)
-          | _ ->
-              ignore (add "assume needs the current implication premise" !context (B false) None [])
-          )
-      | Syntax.Have (claim, r) ->
-          let claim = typed claim in
-          if prove r ("have by " ^ r.lemma) claim then (
-            context := expression claim :: !context;
-            if List.exists (fun (t : Syntax.theorem) -> t.theorem_name = r.lemma) syntax.theorems
-            then context := Op ("theorem:" ^ r.lemma, []) :: !context)
-      | Syntax.Show (claim, r) ->
-          let claim = typed claim in
-          let matches = same_formula (expression claim) !pending in
-          ignore
-            (add "show matches the current goal" !context (B matches)
-               (if matches then Some "goal identity" else None)
-               []);
-          if prove r ("show by " ^ r.lemma) claim && matches then pending := B true
-      | Syntax.Calc (first, steps) ->
-          let previous = ref first in
-          let relations = List.map (fun (step : Syntax.proof_step) -> step.relation) steps in
-          let homogeneous =
-            match relations with [] -> false | first :: rest -> List.for_all (( = ) first) rest
-          in
-          let valid =
-            List.map
-              (fun (step : Syntax.proof_step) ->
-                let claim =
-                  typed
-                    (Syntax.expr step.span (Syntax.Binary (step.relation, !previous, step.term)))
+                (add "case branch closes the goal" !context (B closed)
+                   (if closed then Some "case elimination" else None)
+                   []);
+              closed
+            in
+            let yes = branch (value condition) yes in
+            context := before;
+            pending := goal;
+            proof_env := env;
+            let no = branch (Op ("not", [ value condition ])) no in
+            context := before;
+            proof_env := env;
+            pending := if defined && yes && no then B true else goal
+        | Syntax.Witness source -> (
+            match normalize !pending with
+            | Op ("exists", [ V (id, typ); range; body ]) ->
+                let _, term =
+                  Elaborate.theorem_environment ~records:syntax.records ~sums:syntax.sums
+                    ~theorems:syntax.theorems
+                    ~result_type:(Core.source_type source.span typ)
+                    syntax.functions theorem source
                 in
-                previous := step.term;
-                prove step.reference ("calc by " ^ step.reference.lemma) claim)
-              steps
-          in
-          let endpoint =
-            match relations with
-            | relation :: _ ->
-                expression
-                  (typed (Syntax.expr theorem.span (Syntax.Binary (relation, first, !previous))))
-            | [] -> B false
-          in
-          let matches = homogeneous && same_formula endpoint !pending in
-          ignore
-            (add "calc endpoints match the theorem" !context (B matches)
-               (if matches then Some "homogeneous chain endpoints" else None)
-               []);
-          if matches && List.for_all Fun.id valid then pending := B true)
-    theorem.proof;
+                let defined = domain "witness expression domain" term in
+                let witness = value term in
+                let member =
+                  match normalize range with
+                  | Op ("iota", [ length ]) -> range_condition witness length
+                  | Op ("vector", items) ->
+                      List.fold_right
+                        (fun item rest -> Op ("or", [ Op ("==", [ witness; item ]); rest ]))
+                        items (B false)
+                  | range ->
+                      let index = fresh_symbol !context !pending (Scalar Syntax.Nat) in
+                      Op
+                        ( "exists",
+                          [
+                            index;
+                            Op ("iota", [ Op ("size", [ range ]) ]);
+                            Op ("==", [ Op ("gather", [ range; index ]); witness ]);
+                          ] )
+                in
+                let valid =
+                  add "existential witness membership" !context member (establish !context member)
+                    []
+                in
+                if defined && valid then pending := substitute (IntMap.singleton id witness) body
+            | _ -> ignore (add "witness needs an existential goal" !context (B false) None []))
+        | Syntax.Induct (name, zero, successor, _) ->
+            let parameter = List.find (fun (b : binding) -> b.name = name) owner.parameters in
+            let rec contains = function
+              | V (id, _) -> id = parameter.uid
+              | Op (_, args) -> List.exists contains args
+              | _ -> false
+            in
+            let dependent_type typ =
+              let found = ref false in
+              ignore
+                (Core.map_dimensions
+                   (function
+                     | Symbol (id, _) as d ->
+                         if id = parameter.uid then found := true;
+                         d
+                     | d -> d)
+                   typ);
+              !found
+            in
+            if
+              IntMap.mem parameter.uid !proof_env
+              || List.exists contains !context
+              || List.exists
+                   (fun (b : binding) -> b.uid <> parameter.uid && dependent_type b.typ)
+                   owner.parameters
+            then
+              ignore
+                (add "induction needs a generalized Nat parameter and independent context" !context
+                   (B false) None [])
+            else
+              let before = !context and goal = !pending and env = !proof_env in
+              let branch replacement assumptions commands label =
+                proof_env := IntMap.add parameter.uid replacement env;
+                context := assumptions @ before;
+                pending := substitute (IntMap.singleton parameter.uid replacement) goal;
+                run commands;
+                let closed = normalize !pending = B true in
+                ignore
+                  (add label !context (B closed)
+                     (if closed then Some "natural induction" else None)
+                     []);
+                closed
+              in
+              let zero = branch (N Z.zero) [] zero "induction zero case" in
+              context := before;
+              pending := goal;
+              proof_env := env;
+              let index =
+                fresh_symbol (List.map snd (IntMap.bindings env) @ before) goal (Scalar Syntax.Nat)
+              in
+              let hypothesis = substitute (IntMap.singleton parameter.uid index) goal in
+              let successor =
+                branch
+                  (Op ("+", [ index; N Z.one ]))
+                  [ hypothesis; Op ("induction-hypothesis", [ hypothesis ]) ]
+                  successor "induction successor case"
+              in
+              context := before;
+              proof_env := env;
+              let valid =
+                add ("induction on " ^ name) before goal
+                  (if zero && successor then Some "natural induction" else None)
+                  []
+              in
+              pending := if valid then B true else goal)
+      commands
+  in
+  run theorem.proof;
   ignore
     (add "proof closes the theorem" !context
        (B (normalize !pending = B true))
@@ -2501,14 +2652,16 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
 let prove_theorems p =
   let established = ref [] and checked = Hashtbl.create 16 and visiting = Hashtbl.create 16 in
   let theorems = (Core.syntax p).theorems in
-  let references (theorem : Syntax.theorem) =
+  let rec references commands =
     List.concat_map
       (function
         | Syntax.Have (_, reference) | Syntax.Show (_, reference) -> [ reference ]
         | Syntax.Calc (_, steps) ->
             List.map (fun (step : Syntax.proof_step) -> step.reference) steps
-        | Syntax.Assume _ -> [])
-      theorem.proof
+        | Syntax.Cases (_, yes, no) | Syntax.Induct (_, yes, no, _) ->
+            references yes @ references no
+        | Syntax.Assume _ | Syntax.Witness _ -> [])
+      commands
   in
   let rec verify (theorem : Syntax.theorem) =
     if Hashtbl.mem checked theorem.theorem_name || Hashtbl.mem visiting theorem.theorem_name then []
@@ -2520,7 +2673,7 @@ let prove_theorems p =
             match List.find_opt (fun (t : Syntax.theorem) -> t.theorem_name = r.lemma) theorems with
             | Some target -> verify target
             | None -> [])
-          (references theorem)
+          (references theorem.proof)
       in
       let goals, exported = theorem_goals p ~established:!established theorem in
       Option.iter (fun theorem -> established := theorem :: !established) exported;
@@ -2668,7 +2821,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-18");
+      ("rules_version", `String "l-rules-19");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

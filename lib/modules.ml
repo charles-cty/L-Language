@@ -545,30 +545,36 @@ let load_source ~file source =
                   let r = resolve_reference loaded r in
                   { r with arguments = Option.map (List.map (expression resolve env)) r.arguments }
                 in
+                let rec proof commands =
+                  List.map
+                    (function
+                      | Assume claim -> Assume (expression resolve env claim)
+                      | Have (claim, r) -> Have (expression resolve env claim, reference r)
+                      | Show (claim, r) -> Show (expression resolve env claim, reference r)
+                      | Witness value -> Witness (expression resolve env value)
+                      | Cases (c, yes, no) -> Cases (expression resolve env c, proof yes, proof no)
+                      | Induct (n, zero, successor, at) ->
+                          Induct (n, proof zero, proof successor, at)
+                      | Calc (first, steps) ->
+                          Calc
+                            ( expression resolve env first,
+                              List.map
+                                (fun (step : proof_step) ->
+                                  {
+                                    step with
+                                    term = expression resolve env step.term;
+                                    reference = reference step.reference;
+                                  })
+                                steps ))
+                    commands
+                in
                 {
                   t with
                   theorem_name = qualify loaded t.theorem_name;
                   parameters =
                     List.map (fun (n, ty) -> (n, typ statement_resolve env ty)) t.parameters;
                   proposition = expression statement_resolve env t.proposition;
-                  proof =
-                    List.map
-                      (function
-                        | Assume claim -> Assume (expression resolve env claim)
-                        | Have (claim, r) -> Have (expression resolve env claim, reference r)
-                        | Show (claim, r) -> Show (expression resolve env claim, reference r)
-                        | Calc (first, steps) ->
-                            Calc
-                              ( expression resolve env first,
-                                List.map
-                                  (fun (step : proof_step) ->
-                                    {
-                                      step with
-                                      term = expression resolve env step.term;
-                                      reference = reference step.reference;
-                                    })
-                                  steps ))
-                      t.proof;
+                  proof = proof t.proof;
                 })
               loaded.unit.implementation.theorems
           in
