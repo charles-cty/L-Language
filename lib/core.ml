@@ -73,6 +73,7 @@ type function_decl = {
   witness : binding option;
   requires : term list;
   ensures : term list;
+  failures : (binding * term) list;
   body : statement list;
 }
 
@@ -181,6 +182,10 @@ let rec map_dimensions f = function
   | Function (ps, r) -> Function (List.map (map_dimensions f) ps, map_dimensions f r)
   | Ranked (rs, t) -> Ranked (rs, map_dimensions f t)
   | t -> t
+
+let same_failure_type a b =
+  let canonical = map_dimensions (function Dynamic _ -> Dynamic (-1) | d -> d) in
+  canonical a = canonical b
 
 let source_type at typ =
   let dimension = function
@@ -708,6 +713,7 @@ let check (syntax : Syntax.program) =
             witness = None;
             requires = [];
             ensures = [];
+            failures = [];
             body = [];
             total = false;
             effects = [];
@@ -2441,6 +2447,40 @@ let check (syntax : Syntax.program) =
                   t)
                 source.ensures)
         in
+        let failures =
+          List.map
+            (fun (name, annotation, (condition : Syntax.expr)) ->
+              require condition.Syntax.span
+                (not
+                   (List.mem_assoc name env || name = source.result || Some name = source.witness))
+                "failure binder must be distinct from function header bindings";
+              let payload = translate_local source.name env condition.span annotation in
+              require condition.span
+                (List.exists
+                   (fun (instance : binding) ->
+                     match instance.typ with
+                     | Capability ("Fail", typ) -> same_failure_type payload typ
+                     | _ -> false)
+                   instances)
+                "fails requires a matching Fail instance parameter";
+              let failure = bind name payload in
+              let condition =
+                in_specification (fun () ->
+                    infer ((name, failure) :: env) requires source.name ~expected:bool condition)
+              in
+              compatible condition.span bool condition.typ;
+              (failure, condition))
+            source.failures
+        in
+        List.iteri
+          (fun ordinal ((failure : binding), condition) ->
+            require condition.span
+              (not
+                 (List.exists
+                    (fun ((other : binding), _) -> same_failure_type failure.typ other.typ)
+                    (List.filteri (fun i _ -> i < ordinal) failures)))
+              "duplicate fails payload type")
+          failures;
         let result_expected =
           match result.typ with
           | Array (s, _) when Option.is_some witness -> Array (s, [ Dynamic (fresh ()) ])
@@ -2700,6 +2740,7 @@ let check (syntax : Syntax.program) =
           witness;
           requires;
           ensures;
+          failures;
           body;
         })
       runtime_interfaces
@@ -2853,6 +2894,7 @@ let check (syntax : Syntax.program) =
           witness = Option.map binding f.witness;
           requires = List.map term f.requires;
           ensures = List.map term f.ensures;
+          failures = List.map (fun (b, t) -> (binding b, term t)) f.failures;
           body = block f.body;
         })
       checked_functions

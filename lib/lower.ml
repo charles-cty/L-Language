@@ -10,6 +10,7 @@ type expression =
   | Address of expression
   | Binary of string * expression * expression
   | Not of expression
+  | Void of expression
 
 type statement =
   | Declare of string * string * expression option
@@ -1147,7 +1148,9 @@ let lower admitted ~entry =
             let code, x = term x in
             code @ [ If (Not (truth x), [ fail "AssertionFailed" ], []) ]
         | Have _ -> []
-        | Eval x -> fst (term x)
+        | Eval x ->
+            let code, result = term x in
+            code @ [ Eval (Void result) ]
         | Branch (c, a, b) ->
             let code, c = term c in
             code @ [ If (truth c, statements a, statements b) ]

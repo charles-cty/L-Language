@@ -72,6 +72,7 @@ type function_decl = private {
   witness : binding option;
   requires : term list;
   ensures : term list;
+  failures : (binding * term) list;
   body : statement list;
 }
 
@@ -129,6 +130,7 @@ val bool : typ
 val unit : typ
 val numeric_type : typ -> bool
 val same_type : typ -> typ -> bool
+val same_failure_type : typ -> typ -> bool
 val term_has_effects : term -> bool
 val format_term : Format.formatter -> term -> unit
 val term_string : term -> string

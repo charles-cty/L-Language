@@ -110,9 +110,15 @@ The wider plan is not complete. These items need further implementation:
   [Borrowed state contracts](borrowed-contracts.md) now check normal exit states,
   freeze `old(...)` at function entry, admit resource calls against their current
   states, export established contracts, and preserve disjoint intervals and
-  untouched buffers. Higher-order and exceptional state contracts remain open.
+  untouched buffers. [Abortive failure contracts](failure-contracts.md) now
+  check escaping `Fail[E]` exits, payload domains, callee entry snapshots,
+  borrowed exit states, and fixed handler routing. General exceptional
+  protocols and higher-order state contracts remain open.
 - Add the general effect/cleanup protocol machinery. Current Reader and Fail
   handlers are fixed, scoped templates with explicit instance forwarding.
+  Their inspected symbolic paths now support direct requests and established
+  normal/failure call summaries. Uninspected effectful matches and quantifiers
+  keep explicit protocol obligations when failure verification depends on them.
   Source continuations cannot escape or
   be duplicated. Current file operations acquire and close their handles inside
   trusted primitives; the source cannot own an open file handle.
@@ -214,6 +220,10 @@ generic interfaces and renamed module signatures, aggregate storage, closure
 capture promotion, one-time construction, SCI rejection, native Integer
 rejection, empty-frame guards, static claim domains, replay, relational closure
 targets, sanitized native execution, and independent rectangular models.
+Failure-contract tests check normal/abortive path separation, payload and
+entry-state domains, omitted/unproved clauses, direct/summarized Reader
+requests, fixed handler routing, exceptional borrowed states and slice frames,
+module renaming, replay, CLI policy, and native result discards.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

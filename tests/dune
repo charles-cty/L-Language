@@ -12,6 +12,7 @@
   array_operations
   rank
   ranked_values
+  failure_contracts
   closures
   modules
   records

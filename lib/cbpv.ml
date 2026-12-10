@@ -368,6 +368,7 @@ let normalize program =
   List.iter
     (fun (f : Core.function_decl) ->
       List.iter expression (f.requires @ f.ensures);
+      List.iter (fun (_, term) -> expression term) f.failures;
       block f.body)
     (Core.functions program);
   terms

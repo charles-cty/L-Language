@@ -2210,13 +2210,13 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     let solved = establish context proposition in
     goals := make_evidence fn.source.name label context proposition solved :: !goals
   in
-  let emit_term env context goal =
+  let emit_term ?(prefix = "") env context goal =
     let translate t = logical_raw env (expression t) in
     let entry_translate t = logical_raw initial_env (expression t) in
     List.iter
-      (emit ("domain of " ^ Core.term_string goal) context)
+      (emit (prefix ^ "domain of " ^ Core.term_string goal) context)
       (domain_goals ~translate ~entry_translate IntMap.empty context goal);
-    emit (Core.term_string goal) context (logical env (expression goal))
+    emit (prefix ^ Core.term_string goal) context (logical env (expression goal))
   in
   let check_invariants env context invariants =
     let before = List.length !goals in
@@ -2310,7 +2310,19 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         | None -> env)
       env callee.dimensions
   in
-  let call env context (t : term) name arguments values finish =
+  let failure_exit env context (instance : binding) payload =
+    List.iter
+      (fun ((error : binding), condition) ->
+        match instance.typ with
+        | Capability ("Fail", typ) when Core.same_failure_type error.typ typ ->
+            emit_term
+              ~prefix:("fails " ^ error.name ^ ": ")
+              (IntMap.add error.uid payload env)
+              context condition
+        | _ -> ())
+      fn.failures
+  in
+  let call ~request env context (t : term) name arguments values finish =
     let callee = find_function p name in
     (* Resource observations occur after all operands have completed. *)
     let before = instantiate callee (List.map2 (snapshot env) arguments values) in
@@ -2332,7 +2344,16 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
       on_call t valid;
       List.iter (emit ("call precondition: " ^ name) context) preconditions);
     let first_post_id = !fresh in
-    let after = if callee.source.effects = [] then env else forget_buffers env in
+    let abortive_effect name =
+      List.exists
+        (fun (instance : binding) ->
+          instance.name = name
+          && match instance.typ with Capability ("Fail", _) -> true | _ -> false)
+        callee.instances
+    in
+    let after =
+      if List.for_all abortive_effect callee.source.effects then env else forget_buffers env
+    in
     let after, facts =
       List.fold_left
         (fun (after, facts) (argument : term) ->
@@ -2380,36 +2401,76 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     in
     (* Eliminate fresh post-state variables only with established equalities.
        This allows the array rules to consume an exact contents contract. *)
-    let rec contains id = function
-      | V (other, _) -> id = other
-      | Op (_, xs) -> List.exists (contains id) xs
-      | _ -> false
+    let resolve_post postconditions =
+      let rec contains id = function
+        | V (other, _) -> id = other
+        | Op (_, xs) -> List.exists (contains id) xs
+        | _ -> false
+      in
+      let rec equalities = function
+        | Op ("and", [ a; b ]) -> equalities a @ equalities b
+        | Op ("==", [ a; b ]) -> [ (a, b) ]
+        | _ -> []
+      in
+      let replacements =
+        List.fold_left
+          (fun replacements (a, b) ->
+            let a = normalize (substitute replacements a)
+            and b = normalize (substitute replacements b) in
+            match (a, b) with
+            | V (id, _), value when id <= first_post_id && not (contains id value) ->
+                IntMap.add id value replacements
+            | value, V (id, _) when id <= first_post_id && not (contains id value) ->
+                IntMap.add id value replacements
+            | _ -> replacements)
+          IntMap.empty
+          (List.concat_map equalities postconditions)
+      in
+      fun value -> logical_expression ~entry:IntMap.empty replacements value
     in
-    let rec equalities = function
-      | Op ("and", [ a; b ]) -> equalities a @ equalities b
-      | Op ("==", [ a; b ]) -> [ (a, b) ]
-      | _ -> []
-    in
-    let replacements =
-      List.fold_left
-        (fun replacements (a, b) ->
-          let a = normalize (substitute replacements a)
-          and b = normalize (substitute replacements b) in
-          match (a, b) with
-          | V (id, _), value when id <= first_post_id && not (contains id value) ->
-              IntMap.add id value replacements
-          | value, V (id, _) when id <= first_post_id && not (contains id value) ->
-              IntMap.add id value replacements
-          | _ -> replacements)
-        IntMap.empty
-        (List.concat_map equalities postconditions)
-    in
-    let resolve value = logical_expression ~entry:IntMap.empty replacements value in
-    finish (IntMap.map resolve after)
-      (List.map resolve (postconditions @ facts) @ context)
-      (resolve result)
+    let resolve = resolve_post postconditions in
+    let normal_context = List.map resolve (postconditions @ facts) @ context in
+    if not (List.exists (fun condition -> normalize condition = B false) normal_context) then
+      finish (IntMap.map resolve after) normal_context (resolve result);
+    List.iter2
+      (fun (formal : binding) (actual : binding) ->
+        match formal.typ with
+        | Capability ("Fail", payload_type) when List.mem formal.name callee.source.effects ->
+            let actual_payload =
+              match actual.typ with Capability ("Fail", typ) -> typ | _ -> assert false
+            in
+            let payload = fresh_value actual_payload in
+            let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
+            let conditions =
+              if List.mem name contracts then
+                List.filter_map
+                  (fun ((error : binding), condition) ->
+                    if Core.same_failure_type error.typ payload_type then
+                      Some
+                        (contract_expression ~entry:before
+                           (IntMap.add error.uid payload instantiated)
+                           (expression condition))
+                    else None)
+                  callee.failures
+              else []
+            in
+            let resolve = resolve_post conditions in
+            let failure_context =
+              List.map resolve (conditions @ facts)
+              @ context
+              @ if List.mem name contracts then [ Op ("contract:" ^ name, []) ] else []
+            in
+            if not (List.exists (fun condition -> normalize condition = B false) failure_context)
+            then
+              request (IntMap.map resolve after) failure_context actual
+                [ resolve payload ]
+                (fun _ _ _ -> assert false)
+        | Capability ("Reader", _) when List.mem formal.name callee.source.effects ->
+            request after context actual [] (fun _ _ _ -> ())
+        | _ -> ())
+      callee.instances (Core.call_instances p t)
   in
-  let rec evaluate ?(verify = false) env context (t : term) finish =
+  let rec evaluate ?(verify = false) ?(handlers = []) env context (t : term) finish =
     let context = buffer_facts env @ context in
     let source_value = logical_raw env (expression t) in
     let done_ env context value =
@@ -2417,7 +2478,15 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         (Op ("defined", [ source_value ]) :: Op ("defined", [ value ]) :: context)
         (normalize value)
     in
-    let recurse = evaluate ~verify in
+    let recurse = evaluate ~verify ~handlers in
+    let request env context (instance : binding) arguments finish =
+      match List.assoc_opt instance.uid handlers with
+      | Some handler -> handler env context arguments finish
+      | None -> (
+          match (instance.typ, arguments) with
+          | Capability ("Fail", _), [ payload ] -> failure_exit env context instance payload
+          | _ -> finish (forget_buffers env) context (Unknown t.id))
+    in
     match t.node with
     | Conditional (c, a, b) ->
         recurse env context c (fun env context condition ->
@@ -2516,14 +2585,41 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     | Call (name, arguments) ->
         let rec operands env context values = function
           | [] ->
-              call env context t name arguments (List.rev values) (fun env context value ->
+              call ~request env context t name arguments (List.rev values) (fun env context value ->
                   done_ env context value)
           | argument :: rest ->
               recurse env context argument (fun env context value ->
                   operands env context (value :: values) rest)
         in
         operands env context [] arguments
-    | Handle _ | Perform _ -> done_ (forget_buffers env) context (Unknown t.id)
+    | Perform (instance, _, arguments) ->
+        let rec operands env context values = function
+          | [] -> request env context instance (List.rev values) done_
+          | argument :: rest ->
+              recurse env context argument (fun env context value ->
+                  operands env context (value :: values) rest)
+        in
+        operands env context [] arguments
+    | Handle (instance, body, result, returned, argument, clause) ->
+        let handler env context arguments resume =
+          let env =
+            match (argument, arguments) with
+            | Some binder, [ payload ] -> IntMap.add binder.uid payload env
+            | None, [] -> env
+            | _ -> assert false
+          in
+          evaluate ~verify ~handlers env context clause (fun env context value ->
+              match instance.typ with
+              | Capability ("Fail", _) -> done_ env context value
+              | _ -> resume env context value)
+        in
+        evaluate ~verify ~handlers:((instance.uid, handler) :: handlers) env context body
+          (fun env context value ->
+            evaluate ~verify ~handlers (IntMap.add result.uid value env) context returned done_)
+    | (MatchSum _ | MatchResult _ | Quantify _) when Core.term_has_effects t ->
+        if fn.failures <> [] || handlers <> [] then
+          emit "failure paths through this expression require a protocol" context (B false);
+        done_ (forget_buffers env) context (Unknown t.id)
     | _ ->
         let children =
           match t.node with
@@ -2779,7 +2875,16 @@ let run_with_calls p =
   in
   let rec terminating path name =
     let fn = find_function p name in
-    (not (List.mem name path)) && fn.source.effects = [] && finite_block (name :: path) fn.body
+    let abortive_effect name =
+      List.exists
+        (fun (instance : binding) ->
+          instance.name = name
+          && match instance.typ with Capability ("Fail", _) -> true | _ -> false)
+        fn.instances
+    in
+    (not (List.mem name path))
+    && List.for_all abortive_effect fn.source.effects
+    && finite_block (name :: path) fn.body
   and finite_callback path = function
     | { node = Lambda (_, body); _ } -> finite_term path body
     | _ -> false
@@ -2912,12 +3017,27 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-21");
+      ("rules_version", `String "l-rules-22");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
       );
       ("certificate_checked", `Bool false);
+      ( "failure_contracts",
+        `List
+          (List.concat_map
+             (fun (fn : Core.function_decl) ->
+               List.map
+                 (fun ((binder : binding), condition) ->
+                   `Assoc
+                     [
+                       ("function", `String fn.source.name);
+                       ("binder", `String binder.name);
+                       ("payload", `String (Core.type_name binder.typ));
+                       ("condition", expression_json (expression condition));
+                     ])
+                 fn.failures)
+             (Core.functions p)) );
       ("status", `String (if success report then "proved (trusted backend)" else "unproved"));
       ( "safety",
         `Assoc

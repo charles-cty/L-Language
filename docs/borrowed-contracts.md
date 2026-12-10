@@ -79,22 +79,24 @@ backend; this feature adds proof metadata and keeps the runtime guards.
 
 ## Supported boundary
 
-Handlers, higher-order operations, matches, and effectful quantifiers that the
+Higher-order operations, matches, and effectful quantifiers that the
 symbolic execution path cannot inspect still invalidate tracked state conservatively.
 Pure quantifier observations preserve tracked state and support
 [pointwise postconditions](pointwise-proofs.md).
-Named calls with declared external or instance effects also invalidate the
-wider state before their explicit borrowed postconditions are applied.
+Named calls with Reader or external effects also invalidate the wider state
+before their explicit borrowed postconditions are applied. Fail-only calls
+retain the disjoint resource frames. [Failure contracts](failure-contracts.md)
+now propagate established buffer/slice exit states to fixed Fail handlers.
 A borrowed call with preconditions inside an uninspected expression remains
 rejected. A call without resource parameters cannot mutate caller-owned
 resources through ordinary value parameters; declared effects still apply.
 
-General handler protocols, exceptional state contracts, resource transfer,
+General handler protocols, exceptional external protocols, resource transfer,
 resource-bearing closures, region/interval binders, higher-order borrowed
 arrows, and general array induction need further rules. Lean/Rocq semantics
 and rule mechanization remain deferred.
 
-Reports use `l-rules-21`. They list established callee contracts, buffer-state
+Reports use `l-rules-22`. They list established callee contracts, buffer-state
 rules, and scalar solver dependencies. Replay reruns the trusted verifier and
 rejects older rule versions. VC generation, state transitions, frame rules,
 the solver, SCI, primitive implementations, lowering, and cleanup remain in

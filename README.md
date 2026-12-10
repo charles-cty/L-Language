@@ -207,6 +207,11 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[Failure contracts](docs/failure-contracts.md) use `fails e:E ensures P` for
+escaping `Fail[E]` requests. The verifier separates normal and abortive exits,
+tracks borrowed state at failure, and applies established call contracts in
+the existing fixed handlers. See [failure_contracts.l](examples/failure_contracts.l).
+
 The executable examples cover positive sums, sorted selection, prefix balances,
 local-state loops, parent-vector jumps, split mutation, fixed effect handlers,
 row totals, Result matching, decimal digit parsing, and binary file copying.

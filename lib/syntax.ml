@@ -68,6 +68,7 @@ type function_decl = {
   witness : string option;
   requires : expr list;
   ensures : expr list;
+  failures : (string * typ * expr) list;
   body : stmt list;
   total : bool;
   effects : string list;
@@ -317,6 +318,7 @@ let identifier p =
         "invariant";
         "decreases";
         "assert";
+        "fails";
         "old";
         "handle";
         "perform";
@@ -801,7 +803,7 @@ let function_decl ?(signature = false) p total =
       (witness, result, ty))
     else (None, "unit_result", Scalar Unit)
   in
-  let effects = ref [] in
+  let effects = ref [] and failures = ref [] in
   let rec contracts req ens =
     match peek p with
     | "requires" ->
@@ -814,6 +816,15 @@ let function_decl ?(signature = false) p total =
         ignore (take p);
         expect p "{";
         effects := !effects @ separated p "}" identifier;
+        contracts req ens
+    | "fails" ->
+        ignore (take p);
+        let name = identifier p in
+        expect p ":";
+        let typ = parse_type p in
+        expect p "ensures";
+        let condition = expression p 0 in
+        failures := (name, typ, condition) :: !failures;
         contracts req ens
     | "do" when not signature -> (List.rev req, List.rev ens)
     | "end" when signature -> (List.rev req, List.rev ens)
@@ -838,6 +849,7 @@ let function_decl ?(signature = false) p total =
     witness;
     requires;
     ensures;
+    failures = List.rev !failures;
     body;
     total;
     effects = !effects;

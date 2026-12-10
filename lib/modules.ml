@@ -184,6 +184,21 @@ let function_decl resolve rename name (fn : function_decl) =
     result_type = typ resolve post fn.result_type;
     requires = List.map (expression resolve env) fn.requires;
     ensures = List.map (expression resolve post) fn.ensures;
+    failures =
+      List.map
+        (fun (name, t, (condition : expr)) ->
+          if List.mem_assoc name env || name = fn.result || Some name = fn.witness then
+            error condition.span "failure binder must be distinct from function header bindings";
+          let rec fresh index =
+            let candidate = "$failure$" ^ string_of_int index in
+            if List.exists (fun (_, bound) -> bound = candidate) post then fresh (index + 1)
+            else candidate
+          in
+          let binder =
+            if List.exists (fun (_, bound) -> bound = name) post then fresh 0 else name
+          in
+          (binder, typ resolve env t, expression resolve ((name, binder) :: env) condition))
+        fn.failures;
     body = block resolve env fn.body;
     effects =
       List.map
@@ -309,12 +324,23 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
   in
   contracts "requires" definition.requires signature.requires;
   contracts "ensures" definition.ensures signature.ensures;
+  let failure_keys clauses =
+    List.map
+      (fun (name, typ, condition) ->
+        let identity = { resolve with lookup_name = (fun _ n -> n) } in
+        (type_key typ, expression_key (expression identity [ (name, "$failure") ] condition)))
+      clauses
+  in
+  if
+    definition.failures <> [] && failure_keys definition.failures <> failure_keys signature.failures
+  then error definition.span "implementation of %s has different fails clauses" definition.name;
   if definition.total && not signature.total then
     error definition.span "total implementation of %s needs a total signature" definition.name;
   {
     definition with
     requires = signature.requires;
     ensures = signature.ensures;
+    failures = signature.failures;
     total = signature.total;
   }
 

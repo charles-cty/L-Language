@@ -25,6 +25,7 @@ let rec expression fmt = function
   | Address x -> fprintf fmt "(&%a)" expression x
   | Binary (op, a, b) -> fprintf fmt "(%a %s %a)" expression a op expression b
   | Not x -> fprintf fmt "(!%a)" expression x
+  | Void x -> fprintf fmt "(void)(%a)" expression x
 
 let rec statements fmt body = List.iter (statement fmt) body
 

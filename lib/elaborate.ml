@@ -15,6 +15,7 @@ let theorem_declaration (theorem : Syntax.theorem) =
     witness = None;
     requires = [];
     ensures = [];
+    failures = [];
     total = false;
     effects = [];
     span = theorem.span;

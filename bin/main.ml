@@ -104,6 +104,7 @@ let () =
             witness = None;
             requires = [];
             ensures = [];
+            failures = [];
             total = false;
             body = [ { Syntax.statement = Syntax.Eval call; span = fn.span } ];
           }
@@ -151,6 +152,7 @@ let () =
             witness;
             requires = [];
             ensures = [];
+            failures = [];
             total = false;
             effects = fn.effects;
             body = [ { Syntax.statement = Syntax.Return call; span = fn.span } ];
