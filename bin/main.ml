@@ -66,8 +66,10 @@ let () =
         in
         let rec fresh_entry index =
           let name = "cli_entry_" ^ string_of_int index in
-          if List.exists (fun f -> f.Syntax.name = name) syntax.functions then
-            fresh_entry (index + 1)
+          if
+            List.exists (fun f -> f.Syntax.name = name) syntax.functions
+            || List.exists (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
+          then fresh_entry (index + 1)
           else name
         in
         let entry_name = fresh_entry 0 in
@@ -115,7 +117,7 @@ let () =
               (Syntax.Array (s, [ Syntax.expr fn.span (Syntax.Name "cli_size") ]), Some "cli_size")
           | Core.Array _ ->
               Diagnostic.error fn.span "CLI result needs concrete multidimensional shape witnesses"
-          | _ -> (fn.result_type, None)
+          | _ -> (Core.source_type checked_probe fn.span inferred, None)
         in
         let adapter =
           {

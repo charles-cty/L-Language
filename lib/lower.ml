@@ -99,6 +99,7 @@ let lower admitted ~entry =
           check (depth + 1) a;
           check (depth + 1) b
       | Product ts -> List.iter (check (depth + 1)) ts
+      | Record (_, fields) -> List.iter (fun (_, t) -> check (depth + 1) t) fields
       | Function (ps, result) ->
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
@@ -150,6 +151,9 @@ let lower admitted ~entry =
     | Product ts ->
         List.concat
           (List.mapi (fun index typ -> shape_check typ (call "l_project" [ value; int index ])) ts)
+    | Record (_, fields) ->
+        List.concat
+          (List.mapi (fun i (_, t) -> shape_check t (call "l_project" [ value; int i ])) fields)
     | Result (ok, err) ->
         let payload = call "l_project" [ value; int 0 ] in
         [ If (call "l_is_ok" [ value ], shape_check ok payload, shape_check err payload) ]
@@ -412,6 +416,19 @@ let lower admitted ~entry =
         let before, values = operands xs in
         let allocation, out = value (call "l_product" [ ctx; !arena; int (List.length xs) ]) in
         (before @ allocation @ List.mapi (fun i x -> Assign (item out (int i), x)) values, out)
+    | Cbpv.Record (name, fields) ->
+        let before, vs = operands (List.map snd fields) in
+        let declared = match t.typ with Core.Record (_, types) -> types | _ -> assert false in
+        let fields = List.combine (List.map fst fields) vs in
+        let names = String.concat "," (List.map fst declared) in
+        let allocation, out =
+          value (call "l_record" [ ctx; !arena; Text name; Text names; int (List.length declared) ])
+        in
+        ( before
+          @ List.concat_map (fun (n, t) -> shape_check t (List.assoc n fields)) declared
+          @ allocation
+          @ List.mapi (fun i (n, _) -> Assign (item out (int i), List.assoc n fields)) declared,
+          out )
     | Constructor (ok, payload) ->
         let before, payload = operand payload in
         let after, out =
@@ -973,27 +990,24 @@ let lower admitted ~entry =
         let dimension_decls =
           List.map
             (fun (b : binding) ->
-              let parameter, axis =
+              let source, axis =
                 List.find_map
                   (fun (p : binding) ->
-                    match p.typ with
-                    | Array (_, dimensions) ->
-                        List.find_map
-                          (fun (axis, dimension) ->
-                            match dimension with
-                            | Symbol (n, _) when n = b.uid -> Some (p, axis)
-                            | _ -> None)
-                          (List.mapi (fun i d -> (i, d)) dimensions)
-                    | _ -> None)
+                    Option.map
+                      (fun (path, axis) ->
+                        ( List.fold_left
+                            (fun v i -> call "l_project" [ v; int i ])
+                            (id (binding_name p))
+                            path,
+                          axis ))
+                      (Core.dimension_path b.uid p.typ))
                   fn.parameters
                 |> Option.get
               in
               Declare
                 ( "LValue",
                   binding_name b,
-                  Some
-                    (call "l_number"
-                       [ id "L_NAT"; call "l_axis" [ id (binding_name parameter); int axis ] ]) ))
+                  Some (call "l_number" [ id "L_NAT"; call "l_axis" [ source; int axis ] ]) ))
             fn.dimensions
         in
         let requirements =

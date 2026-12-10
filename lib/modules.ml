@@ -37,6 +37,9 @@ let rec expression resolve bound (e : expr) =
             argument,
             expression resolve (match argument with None -> bound | Some name -> add name) clause )
     | Projection (x, index) -> Projection (recurse x, index)
+    | Field (x, name) -> Field (recurse x, name)
+    | RecordLiteral (name, members) ->
+        RecordLiteral (resolve e.span name, List.map (fun (n, x) -> (n, recurse x)) members)
     | MatchResult (x, ok, yes, err, no) ->
         MatchResult
           ( recurse x,
@@ -52,6 +55,8 @@ and typ resolve bound = function
   | Product ts -> Product (List.map (typ resolve bound) ts)
   | Result (a, b) -> Result (typ resolve bound a, typ resolve bound b)
   | Function (ps, r) -> Function (List.map (typ resolve bound) ps, typ resolve bound r)
+  | Named (name, ds) ->
+      Named (resolve Diagnostic.nowhere name, List.map (expression resolve bound) ds)
   | (Scalar _ | Bytes) as t -> t
 
 let rec block resolve bound = function
@@ -125,6 +130,14 @@ let rec expression_key (e : expr) =
   | If (c, a, b) -> `List [ `String "if"; recurse c; recurse a; recurse b ]
   | Old x -> `List [ `String "old"; recurse x ]
   | Projection (x, i) -> `List [ `String "projection"; recurse x; `Int i ]
+  | Field (x, name) -> `List [ `String "field"; recurse x; `String name ]
+  | RecordLiteral (name, members) ->
+      `List
+        [
+          `String "record";
+          `String name;
+          `List (List.map (fun (n, x) -> `List [ `String n; recurse x ]) members);
+        ]
   | Lambda (ps, body) ->
       `List
         [
@@ -138,6 +151,7 @@ let rec expression_key (e : expr) =
   | Perform _ | Handle _ -> error e.span "effectful expressions cannot occur in module interfaces"
 
 and type_key = function
+  | Named (name, ds) -> `List (`String ("record:" ^ name) :: List.map expression_key ds)
   | Scalar s ->
       `List
         [
@@ -241,6 +255,11 @@ let load_source ~file source =
         unique at "function"
           (List.map (fun (f : function_decl) -> f.name) unit.implementation.functions);
         unique at "signature" (List.map (fun (f : function_decl) -> f.name) unit.signatures);
+        unique at "record"
+          (List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records);
+        unique at "declaration"
+          (List.map (fun (f : function_decl) -> f.name) unit.implementation.functions
+          @ List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records);
         List.iter
           (fun (signature : function_decl) ->
             unique signature.span "signature binding"
@@ -297,11 +316,27 @@ let load_source ~file source =
           in
           if
             not
-              (List.exists (fun (f : function_decl) -> f.name = member) dependency.unit.signatures)
+              (List.exists (fun (f : function_decl) -> f.name = member) dependency.unit.signatures
+              || List.exists
+                   (fun (r : record_decl) -> r.record_name = member && r.public_)
+                   dependency.unit.implementation.records)
           then error at "%s is not exported by module %s" member alias;
           qualify dependency member
       | [ _ ] ->
           if
+            List.exists
+              (fun (r : record_decl) -> r.record_name = name)
+              loaded.unit.implementation.records
+          then (
+            if
+              public_only
+              && not
+                   (List.exists
+                      (fun (r : record_decl) -> r.record_name = name && r.public_)
+                      loaded.unit.implementation.records)
+            then error at "module interface cannot expose private record %s" name;
+            qualify loaded name)
+          else if
             List.exists
               (fun (f : function_decl) -> f.name = name)
               loaded.unit.implementation.functions
@@ -373,7 +408,24 @@ let load_source ~file source =
           (fs @ functions, ts @ theorems))
         ([], []) (List.rev !order)
     in
+    let records =
+      List.concat_map
+        (fun loaded ->
+          List.map
+            (fun (r : record_decl) ->
+              origins := (qualify loaded r.record_name, loaded.file) :: !origins;
+              let resolve = resolve loaded r.public_ in
+              let bound = List.map (fun n -> (n, n)) r.record_dimensions in
+              {
+                r with
+                record_name = qualify loaded r.record_name;
+                fields = List.map (fun (n, t) -> (n, typ resolve bound t)) r.fields;
+              })
+            loaded.unit.implementation.records)
+        (List.rev !order)
+    in
     {
+      records;
       functions;
       theorems;
       module_origins = List.rev !origins;
@@ -384,7 +436,13 @@ let load_source ~file source =
             List.map
               (fun (signature : function_decl) ->
                 (import.alias ^ "::" ^ signature.name, qualify dependency signature.name))
-              dependency.unit.signatures)
+              dependency.unit.signatures
+            @ List.filter_map
+                (fun (r : record_decl) ->
+                  if r.public_ then
+                    Some (import.alias ^ "::" ^ r.record_name, qualify dependency r.record_name)
+                  else None)
+                dependency.unit.implementation.records)
           root.dependencies;
       source_files = List.map (fun loaded -> (loaded.file, loaded.digest)) (List.rev !order);
     }
@@ -398,8 +456,12 @@ let public_name program at name =
     | Some resolved -> resolved
     | None when String.contains name ':' -> error at "unknown or private module member %s" name
     | None
-      when List.mem_assoc name program.module_origins && not (List.mem name program.module_exports)
-      ->
+      when List.mem_assoc name program.module_origins
+           && (not (List.mem name program.module_exports))
+           && not
+                (List.exists
+                   (fun (r : record_decl) -> r.record_name = name && r.public_)
+                   program.records) ->
         error at "entry %s is private or absent from the module interface" name
     | None -> name
 

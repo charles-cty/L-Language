@@ -71,7 +71,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 
 | Area | Current implementation |
 |---|---|
-| Source | ASCII names, byte spans, UTF-8 strings, source modules/imports/signatures, vector/product literals, Result and exhaustive matching, functions, quantifiers, contracts/calc, local variables, loops, branches, and existential unpacking |
+| Source | ASCII names, byte spans, UTF-8 strings, source modules/imports/signatures, nominal records and fields, vector/product literals, Result and exhaustive matching, functions, quantifiers, contracts/calc, local variables, loops, branches, and existential unpacking |
 | Core and admission | Abstract checked/admitted program types, unique binding IDs, typed source structure, shared normalized values/computations, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
 | Interpreter | Trampolined evaluation and calls, exact integers, checked I64, value arrays, closures over immutable values, local mutation, failures, and execution budgets |
 | Arrays | Scalar lifting, general fixed-rank cell/frame lifting, tabulate, value update/scatter, eager select, map, folds/scanl, right-fold sum/sums, stable selection, grade, gather, sorting, slices, concat, reshape, shape/rankOf, transpose, and static axis permutations |
@@ -80,7 +80,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | SCI and regions | Explicit lexical regions, promotion of values assigned outward, nested cleanup, scoped buffers with append/reserve/snapshot, scoped split borrows, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
 | Effects subset | Fresh inline Reader and Fail instances, fixed tail-once/abortive handler clauses, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
-| Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, Result, immutable closures and dynamic calls, bounded recursion, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
+| Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, Result, immutable closures and dynamic calls, bounded recursion, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
 
 `Integer` is executable in the interpreter. The native backend rejects it.
 Multidimensional and rank-zero arrays execute in both backends, including empty
@@ -98,7 +98,7 @@ The implementation is a staged subset of the
 [implementation plan](docs/language-implementation.md). Both execution backends
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
 contracts, general effect rows and instance
-parameters, user-defined handlers, buffer state contracts and pools, generic records and
+parameters, user-defined handlers, buffer state contracts and pools, type-generic records and
 sum types, network capabilities, and resource-capturing closures
 remain open. Stored rank-polymorphic derived functions, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source
@@ -116,6 +116,11 @@ function values. Scatter currently accepts vector indices.
 checked function signatures. Cross-module proofs use established export
 contracts. The current compiler links source modules into one admitted program;
 separate object compilation and abstract type exports remain open.
+
+[Named records](docs/records.md) support dimension parameters, nested values,
+field contracts, and concrete module exports. Shape witnesses pass through
+record and product fields. [records.l](examples/records.l) shows checked record
+copying across a region exit.
 
 The host binds `files` for functions that declare `effects { files }`. A caller
 must declare its callee's external effects. `perform files.read(path)` returns

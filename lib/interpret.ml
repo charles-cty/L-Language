@@ -7,6 +7,7 @@ type value =
   | Unit
   | Vector of value array
   | Tuple of value list
+  | Record of string * (string * value) list
   | Matrix of int list * value array
   | ResultValue of bool * value
   | Text of string
@@ -105,6 +106,10 @@ let rec equal a b =
   | Matrix (s, xs), Matrix (t, ys) ->
       s = t && Array.length xs = Array.length ys && Array.for_all2 equal xs ys
   | Tuple xs, Tuple ys -> List.length xs = List.length ys && List.for_all2 equal xs ys
+  | Record (n, xs), Record (m, ys) ->
+      n = m
+      && List.map fst xs = List.map fst ys
+      && List.for_all2 (fun (_, x) (_, y) -> equal x y) xs ys
   | ResultValue (a, x), ResultValue (b, y) -> a = b && equal x y
   | Text a, Text b -> a = b
   | _ -> false
@@ -119,6 +124,8 @@ let rec display = function
       ^ String.concat "," (List.map string_of_int shape)
       ^ "]," ^ display (Vector xs) ^ ")"
   | Tuple xs -> "(" ^ String.concat "," (List.map display xs) ^ ")"
+  | Record (name, fields) ->
+      name ^ "{" ^ String.concat "," (List.map (fun (n, v) -> n ^ "=" ^ display v) fields) ^ "}"
   | Text value -> Yojson.Basic.to_string (`String value)
   | ResultValue (ok, value) -> (if ok then "Ok(" else "Err(") ^ display value ^ ")"
   | Closure _ -> "<function>"
@@ -208,6 +215,8 @@ let rec validate at dims typ value =
         ds shape;
       Array.iter (validate at dims (Scalar s)) xs
   | Product ts, Tuple vs when List.length ts = List.length vs -> List.iter2 (validate at dims) ts vs
+  | Core.Record (n, fields), Record (m, vs) when n = m && List.map fst fields = List.map fst vs ->
+      List.iter2 (fun (_, t) (_, v) -> validate at dims t v) fields vs
   | Function _, Closure _ -> ()
   | Result (a, b), ResultValue (ok, value) -> validate at dims (if ok then a else b) value
   | Scalar Syntax.String, Text _ -> ()
@@ -234,6 +243,7 @@ let validate_local env at typ value =
           ds
     | Result (a, b) -> dimensions a @ dimensions b
     | Product ts -> List.concat_map dimensions ts
+    | Core.Record (_, fields) -> List.concat_map (fun (_, t) -> dimensions t) fields
     | _ -> []
   in
   validate at (dimensions typ) typ value
@@ -357,6 +367,14 @@ and execute state env (c : Cbpv.computation) instruction k =
       let vs = values vs in
       allocate state at (List.length vs);
       k (Tuple vs)
+  | Cbpv.Record (name, fields) ->
+      let fields = List.map (fun (n, v) -> (n, value v)) fields in
+      let declared = match c.typ with Core.Record (_, types) -> types | _ -> assert false in
+      let fields = List.map (fun (n, _) -> (n, List.assoc n fields)) declared in
+      let record = Record (name, fields) in
+      validate_local env at c.typ record;
+      allocate state at (List.length fields);
+      k record
   | Constructor (ok, v) ->
       let v = value v in
       allocate state at 1;
@@ -364,6 +382,7 @@ and execute state env (c : Cbpv.computation) instruction k =
   | Projection (v, index) -> (
       match value v with
       | Tuple xs when index < List.length xs -> k (List.nth xs index)
+      | Record (_, fields) when index < List.length fields -> k (snd (List.nth fields index))
       | _ -> fail at "invalid product projection")
   | Perform (instance, operation, args) ->
       let args = values args in
@@ -962,24 +981,28 @@ and invoke state at name args k =
       in
       if List.length args <> List.length fn.parameters then fail at "entry argument count mismatch";
       let dims = ref [] in
-      List.iter2
-        (fun (p : binding) v ->
-          match p.typ with
-          | Array (_, ds) ->
-              let shape, _ = array_parts at v in
-              if List.length ds <> List.length shape then fail at "ShapeMismatch";
-              List.iter2
-                (fun d actual ->
-                  match d with
-                  | Symbol (id, _) -> (
-                      let n = Z.of_int actual in
-                      match List.assoc_opt id !dims with
-                      | Some previous when previous <> n -> fail at "ShapeMismatch"
-                      | _ -> dims := (id, n) :: !dims)
-                  | _ -> ())
-                ds shape
-          | _ -> ())
-        fn.parameters args;
+      let rec discover typ v =
+        match (typ, v) with
+        | Array (_, ds), _ ->
+            let shape, _ = array_parts at v in
+            if List.length ds <> List.length shape then fail at "ShapeMismatch";
+            List.iter2
+              (fun d actual ->
+                match d with
+                | Symbol (id, _) -> (
+                    let n = Z.of_int actual in
+                    match List.assoc_opt id !dims with
+                    | Some previous when previous <> n -> fail at "ShapeMismatch"
+                    | _ -> dims := (id, n) :: !dims)
+                | _ -> ())
+              ds shape
+        | Product ts, Tuple vs -> List.iter2 discover ts vs
+        | Core.Record (_, fields), Record (_, values) ->
+            List.iter2 (fun (_, t) (_, v) -> discover t v) fields values
+        | Result (a, b), ResultValue (ok, v) -> discover (if ok then a else b) v
+        | _ -> ()
+      in
+      List.iter2 (fun (p : binding) v -> discover p.typ v) fn.parameters args;
       List.iter2 (fun (p : binding) v -> validate at !dims p.typ v) fn.parameters args;
       let env = List.fold_left2 bind IntMap.empty fn.parameters args in
       let env =

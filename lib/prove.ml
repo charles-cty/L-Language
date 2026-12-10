@@ -20,6 +20,27 @@ type evidence = {
 
 type report = { goals : evidence list }
 
+let rec expression_type = function
+  | V (_, typ) -> Some typ
+  | Op ("projection", [ value; N index ]) when Z.fits_int index && Z.sign index >= 0 ->
+      let fields =
+        match expression_type value with
+        | Some (Record (_, fields)) -> List.map snd fields
+        | Some (Product ts) -> ts
+        | _ -> []
+      in
+      List.nth_opt fields (Z.to_int index)
+  | _ -> None
+
+let rec needs_shape_check expected actual =
+  match (expected, actual) with
+  | Array (_, ds), Array (_, es) -> ds <> es
+  | Record (_, ts), Record (_, us) ->
+      List.exists2 (fun (_, t) (_, u) -> needs_shape_check t u) ts us
+  | Product ts, Product us -> List.exists2 needs_shape_check ts us
+  | Result (a, b), Result (x, y) -> needs_shape_check a x || needs_shape_check b y
+  | _ -> false
+
 let rec expression t =
   match t.node with
   | Number n -> N n
@@ -44,6 +65,11 @@ let rec expression t =
   | Call (name, args) ->
       Op ("call:" ^ name, Op ("callsite", [ N (Z.of_int t.id) ]) :: List.map expression args)
   | Tuple xs -> Op ("tuple", List.map expression xs)
+  | RecordLiteral (name, fields) ->
+      let declared = match t.typ with Record (_, types) -> types | _ -> assert false in
+      Op
+        ( "record:" ^ name,
+          List.map (fun (label, _) -> expression (List.assoc label fields)) declared )
   | Perform _ | Handle _ -> Unknown t.id
   | Constructor (ok, x) -> Op ((if ok then "Ok" else "Err"), [ expression x ])
   | Projection (x, index) -> Op ("projection", [ expression x; N (Z.of_int index) ])
@@ -58,6 +84,11 @@ let rec normalize = function
   | Op (name, args) -> (
       let args = List.map normalize args in
       match (name, args) with
+      | "projection", [ Op (constructor, fields); N index ]
+        when (constructor = "tuple" || String.starts_with ~prefix:"record:" constructor)
+             && Z.sign index >= 0
+             && Z.lt index (Z.of_int (List.length fields)) ->
+          List.nth fields (Z.to_int index)
       | "sort", [ x ] -> normalize (Op ("gather", [ x; Op ("grade", [ x ]) ]))
       | "transpose", [ Op ("transpose", [ x ]) ] -> x
       | "sum", [ Op ("compress", [ Op (">", [ x; N z ]); y ]) ] when x = y && Z.equal z Z.zero ->
@@ -106,6 +137,9 @@ let rec normalize = function
           x
       | "size", [ Op ("gather", [ _; i ]) ] -> normalize (Op ("size", [ i ]))
       | "size", [ V (_, Array (_, [ Known n ])) ] -> N n
+      | "size", [ x ]
+        when match expression_type x with Some (Array (_, [ Known _ ])) -> true | _ -> false -> (
+          match expression_type x with Some (Array (_, [ Known n ])) -> N n | _ -> assert false)
       | "size", [ Op ("writeRange", [ x; _; _; _ ]) ] -> normalize (Op ("size", [ x ]))
       | "drop", [ cut; Op ("writeRange", [ x; boundary; B true; _ ]) ] when cut = boundary ->
           normalize (Op ("drop", [ cut; x ]))
@@ -163,6 +197,37 @@ let rec normalize = function
       | _ -> Op (name, args))
   | x -> x
 
+let dimension_argument uid parameters arguments =
+  List.find_map
+    (fun ((parameter : binding), argument) ->
+      Option.map
+        (fun (path, axis) ->
+          let projected =
+            normalize
+              (List.fold_left (fun x i -> Op ("projection", [ x; N (Z.of_int i) ])) argument path)
+          in
+          match expression_type projected with
+          | Some (Array (_, ds)) -> (
+              match List.nth ds axis with
+              | Known n -> N n
+              | Symbol (id, _) -> V (id, Scalar Syntax.Nat)
+              | Dynamic _ -> Op ("gather", [ Op ("shape", [ projected ]); N (Z.of_int axis) ]))
+          | _ -> (
+              let leaf =
+                List.fold_left
+                  (fun t i ->
+                    match t with
+                    | Product ts -> List.nth ts i
+                    | Record (_, fields) -> snd (List.nth fields i)
+                    | _ -> assert false)
+                  parameter.typ path
+              in
+              match leaf with
+              | Array (_, [ _ ]) -> Op ("size", [ projected ])
+              | _ -> Op ("gather", [ Op ("shape", [ projected ]); N (Z.of_int axis) ])))
+        (Core.dimension_path uid parameter.typ))
+    (List.combine parameters arguments)
+
 let rec sorted = function
   | Op ("gather", [ x; Op ("grade", [ y ]) ]) when x = y -> true
   | Op ("compress", [ _; x ]) -> sorted x
@@ -209,6 +274,11 @@ let smt context goal =
   let declarations = Hashtbl.create 16 in
   let variable id = if id < 0 then "v_m" ^ string_of_int (-id) else "v_" ^ string_of_int id in
   let add name ty = Hashtbl.replace declarations name ty in
+  let rec projection_name = function
+    | V (id, _) -> variable id
+    | Op ("projection", [ base; N index ]) -> projection_name base ^ "_" ^ Z.to_string index
+    | _ -> raise Unsupported
+  in
   let rec encode = function
     | N n -> if Z.sign n < 0 then Printf.sprintf "(- %s)" (Z.to_string (Z.neg n)) else Z.to_string n
     | B b -> string_of_bool b
@@ -216,6 +286,13 @@ let smt context goal =
         let name = variable id in
         add name ty;
         name
+    | Op ("projection", _) as value -> (
+        match expression_type value with
+        | Some (Scalar (Syntax.Bool | Nat | I64 | Integer) as ty) ->
+            let name = "field_" ^ projection_name value in
+            add name ty;
+            name
+        | _ -> raise Unsupported)
     | Op ("size", [ V (id, Array (_, [ Symbol (symbol, _) ])) ]) -> (
         match
           List.find_map
@@ -230,6 +307,14 @@ let smt context goal =
             let name = "len_" ^ variable id in
             add name (Scalar Syntax.Nat);
             name)
+    | Op ("size", [ value ]) -> (
+        match expression_type value with
+        | Some (Array (_, [ Symbol (uid, _) ]))
+          when List.exists
+                 (function Op ("dimension", [ V (id, _); _ ]) -> id = uid | _ -> false)
+                 context ->
+            encode (V (uid, Scalar Syntax.Nat))
+        | _ -> raise Unsupported)
     | Op (op, args) ->
         let op =
           match op with
@@ -340,22 +425,9 @@ let call_context p call =
   let env =
     List.fold_left
       (fun env b ->
-        let actual =
-          List.find_map
-            (fun ((parameter : binding), (argument : term)) ->
-              match (parameter.typ, argument.typ) with
-              | Array (_, [ Symbol (n, _) ]), Array (_, [ d ]) when n = b.uid -> Some d
-              | _ -> None)
-            (List.combine callee.parameters call.arguments)
-        in
-        match actual with
-        | Some (Known n) -> IntMap.add b.uid (N n) env
-        | Some (Symbol (id, _)) -> (
-            let caller = find_function p call.caller in
-            match List.find_opt (fun b -> b.uid = id) caller.dimensions with
-            | Some v -> IntMap.add b.uid (V (v.uid, v.typ)) env
-            | None -> env)
-        | _ -> env)
+        match dimension_argument b.uid callee.parameters (List.map expression call.arguments) with
+        | Some value -> IntMap.add b.uid value env
+        | None -> env)
       env callee.dimensions
   in
   ( List.map expression call.context,
@@ -395,16 +467,8 @@ let inline_calls p ~caller subject =
           let env =
             List.fold_left
               (fun env dimension ->
-                let source =
-                  List.find_map
-                    (fun ((parameter : binding), argument) ->
-                      match parameter.typ with
-                      | Array (_, [ Symbol (uid, _) ]) when uid = dimension.uid -> Some argument
-                      | _ -> None)
-                    (List.combine fn.parameters args)
-                in
-                match source with
-                | Some argument -> IntMap.add dimension.uid (Op ("size", [ argument ])) env
+                match dimension_argument dimension.uid fn.parameters args with
+                | Some argument -> IntMap.add dimension.uid argument env
                 | None -> env)
               env fn.dimensions
           in
@@ -478,6 +542,13 @@ let rec domain_goals env context t =
     match t.node with
     | Number _ | StringLiteral _ | Boolean _ | Variable _ | Lambda _ -> []
     | Vector xs | Tuple xs -> List.concat_map domains xs
+    | RecordLiteral (_, fields) ->
+        List.concat_map (fun (_, x) -> domains x) fields
+        @
+        let declared = match t.typ with Record (_, ts) -> ts | _ -> assert false in
+        if List.exists (fun (n, x) -> needs_shape_check (List.assoc n declared) x.typ) fields then
+          [ Op ("defined", [ value ]) ]
+        else []
     | Constructor (_, x) | Projection (x, _) -> domains x
     | MatchResult _ -> [ Op ("defined", [ value ]) ]
     | Unary ("-", x) -> domains x @ arithmetic ()
@@ -618,13 +689,8 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
           List.fold_left
             (fun substitution dimension ->
               let length =
-                List.find_map
-                  (fun ((parameter : binding), (argument : term)) ->
-                    match parameter.typ with
-                    | Array (_, [ Symbol (uid, _) ]) when uid = dimension.uid ->
-                        Some (Op ("size", [ substitute env (expression argument) ]))
-                    | _ -> None)
-                  (List.combine callee.parameters args)
+                dimension_argument dimension.uid callee.parameters
+                  (List.map (fun argument -> substitute env (expression argument)) args)
               in
               match length with
               | Some n -> IntMap.add dimension.uid n substitution
@@ -742,6 +808,7 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
                     inspect b
                 | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) ->
                     List.iter inspect xs
+                | RecordLiteral (_, fields) -> List.iter (fun (_, x) -> inspect x) fields
                 | Conditional (c, a, b) | MatchResult (c, _, a, _, b) ->
                     List.iter inspect [ c; a; b ]
                 | Quantify (_, _, d, p) ->
@@ -791,8 +858,8 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
   walk IntMap.empty initial_context fn.body (fun _ _ -> ());
   List.rev !goals
 
-let theorem_goals functions (theorem : Syntax.theorem) =
-  let typed = Elaborate.theorem_formula functions theorem in
+let theorem_goals records functions (theorem : Syntax.theorem) =
+  let typed = Elaborate.theorem_formula ~records functions theorem in
   let proposition = typed theorem.proposition in
   let rec partial t =
     let checked_arithmetic =
@@ -810,6 +877,7 @@ let theorem_goals functions (theorem : Syntax.theorem) =
     | Binary (_, a, b) | Index (a, b) -> partial a || partial b
     | Unary (_, x) | Old x -> partial x
     | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs -> List.exists partial xs
+    | RecordLiteral (_, fields) -> List.exists (fun (_, x) -> partial x) fields
     | Conditional (c, a, b) -> List.exists partial [ c; a; b ]
     | Lambda (_, body) -> partial body
     | Quantify (_, _, d, p) -> partial d || partial p
@@ -899,6 +967,7 @@ let run p =
     | Primitive ("tabulate", [ shape; callback ]) -> finite shape && finite_callback path callback
     | Primitive (_, args) | Vector args | Tuple args | Perform (_, _, args) ->
         List.for_all finite args
+    | RecordLiteral (_, fields) -> List.for_all (fun (_, x) -> finite x) fields
     | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) -> finite x
     | Binary (_, a, b) | Index (a, b) -> finite a && finite b
     | Conditional (a, b, c) | MatchResult (a, _, b, _, c) | Handle (_, a, _, b, _, c) ->
@@ -955,7 +1024,10 @@ let run p =
   let goals = List.concat_map verify functions in
   {
     goals =
-      goals @ List.concat_map (theorem_goals (Core.syntax p).functions) (Core.syntax p).theorems;
+      goals
+      @ List.concat_map
+          (theorem_goals (Core.syntax p).records (Core.syntax p).functions)
+          (Core.syntax p).theorems;
   }
 
 let rec expression_json = function
@@ -974,7 +1046,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-5");
+      ("rules_version", `String "l-rules-6");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

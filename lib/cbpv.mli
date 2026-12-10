@@ -32,6 +32,7 @@ and instruction = private
   | Text of string
   | Vector of value list
   | Tuple of value list
+  | Record of string * (string * value) list
   | Constructor of bool * value
   | Projection of value * int
   | Unary of string * value

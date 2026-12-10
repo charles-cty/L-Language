@@ -32,7 +32,10 @@ capability. These IDs have no runtime meaning.
 Node kinds 0–19 are number, string, Bool, variable, vector, product, unary,
 binary, primitive, direct call, index, conditional, lambda, quantifier, old,
 perform, handle, constructor, projection, and Result match. Kind 20 is a
-statement. Core binding resolution determines primitive identity.
+statement. Kind 21 is a named record constructor. Its ordered children follow
+source field order. Record fields contribute conservative value flow, and
+contained types contribute captured dimension witnesses. Core binding
+resolution determines primitive identity.
 
 Initialization and assignment create distinct versions. An immutable alias
 retains its value after a later write. Borrow exit creates a new parent version

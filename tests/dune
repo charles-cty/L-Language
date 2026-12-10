@@ -12,7 +12,8 @@
   array_operations
   rank
   closures
-  modules)
+  modules
+  records)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

@@ -68,6 +68,7 @@ let project program =
     | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) -> [ x ]
     | Binary (_, a, b) | Index (a, b) -> [ a; b ]
     | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) -> xs
+    | RecordLiteral (_, fields) -> List.map snd fields
     | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
     | Quantify (_, _, d, p) -> [ d; p ]
     | Handle (_, a, _, b, _, c) -> [ a; b; c ]
@@ -82,6 +83,10 @@ let project program =
           IntSet.empty ds
     | Product ts ->
         List.fold_left (fun ids t -> IntSet.union ids (type_variables bound t)) IntSet.empty ts
+    | Record (_, fields) ->
+        List.fold_left
+          (fun ids (_, t) -> IntSet.union ids (type_variables bound t))
+          IntSet.empty fields
     | Result (a, b) -> IntSet.union (type_variables bound a) (type_variables bound b)
     | Function (ps, r) ->
         List.fold_left
@@ -167,6 +172,7 @@ let project program =
     | Constructor _ -> 17
     | Projection _ -> 18
     | MatchResult _ -> 19
+    | RecordLiteral _ -> 21
   in
   let rec visit scope state (term : Core.term) =
     point scope term.id (kind term) term.span;
@@ -315,6 +321,7 @@ let project program =
             add "ValueFlow" [ term.id; b ]
         | Constructor _, [ x ] | Projection _, [ x ] -> add "ValueFlow" [ term.id; x ]
         | Tuple _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
+        | RecordLiteral _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | _ -> ());
         (match term.node with
         | Call _

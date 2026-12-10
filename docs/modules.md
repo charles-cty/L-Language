@@ -37,11 +37,17 @@ fn main() returns (answer:I64) do
 end
 ```
 
-Qualification uses `::`; numeric product projection still uses `.`. Imports
+Qualification uses `::`; numeric product projection and named record fields use `.`. Imports
 never open another file's unqualified names. A local binding or local function
 continues to shadow an unqualified standard primitive. A qualified reference
 resolves through its imported alias and the declared export table. Imported
 functions can also be used as checked array callbacks.
+
+`export record Point do x:I64,y:I64 end` publishes a concrete record type and
+constructor. Clients use `Alias::Point` and `Alias::Point{x=3,y=7}`. Records
+have module-qualified nominal identities. Exported records and function
+signatures must use public record types. See [named records](records.md) for
+dimension parameters and storage rules.
 
 The executable examples are in [examples/modules](../examples/modules/main.l).
 Run these commands from the repository root:
@@ -124,7 +130,7 @@ sources need the resolver. `Elaborate.check` accepts an already resolved AST.
 The checked source artifact contains function origins, exported names, root
 aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
 that artifact. Editing an imported source, including private code or comments,
-invalidates the old report. Reports use rule version `l-rules-5` and list the
+invalidates the old report. Reports use rule version `l-rules-6` and list the
 module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.

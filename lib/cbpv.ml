@@ -26,6 +26,7 @@ and instruction =
   | Text of string
   | Vector of value list
   | Tuple of value list
+  | Record of string * (string * value) list
   | Constructor of bool * value
   | Projection of value * int
   | Unary of string * value
@@ -54,6 +55,10 @@ let rec compatible a b =
   | Core.Result (a, b), Core.Result (x, y) -> compatible a x && compatible b y
   | Core.Product ts, Core.Product us ->
       List.length ts = List.length us && List.for_all2 compatible ts us
+  | Core.Record (n, fields), Core.Record (m, values) ->
+      n = m
+      && List.map fst fields = List.map fst values
+      && List.for_all2 (fun (_, t) (_, u) -> compatible t u) fields values
   | Core.Function (ps, r), Core.Function (qs, s) ->
       List.length ps = List.length qs && List.for_all2 compatible ps qs && compatible r s
   | _ -> false
@@ -138,6 +143,18 @@ let validate root =
         | Tuple vs ->
             List.iter (value scope) vs;
             require (c.typ = Core.Product (List.map (fun (v : value) -> v.typ) vs))
+        | Record (name, fields) -> (
+            List.iter (fun (_, v) -> value scope v) fields;
+            match c.typ with
+            | Core.Record (n, types) ->
+                require
+                  (n = name
+                  && List.sort compare (List.map fst fields)
+                     = List.sort compare (List.map fst types));
+                List.iter
+                  (fun (n, (v : value)) -> require (compatible (List.assoc n types) v.typ))
+                  fields
+            | _ -> require false)
         | Constructor (ok, v) -> (
             value scope v;
             match c.typ with
@@ -148,6 +165,8 @@ let validate root =
             match v.typ with
             | Core.Product ts when i >= 0 && i < List.length ts ->
                 require (compatible c.typ (List.nth ts i))
+            | Core.Record (_, fields) when i >= 0 && i < List.length fields ->
+                require (compatible c.typ (snd (List.nth fields i)))
             | _ -> require false)
         | Primitive (_, vs) | Call (_, vs) | Perform (_, _, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
@@ -202,6 +221,9 @@ let normalize program =
           | Core.Tuple [] -> return Unit
           | Core.Vector xs -> operands xs (fun vs -> execute (Vector vs))
           | Core.Tuple xs -> operands xs (fun vs -> execute (Tuple vs))
+          | Core.RecordLiteral (name, fields) ->
+              operands (List.map snd fields) (fun vs ->
+                  execute (Record (name, List.map2 (fun (n, _) v -> (n, v)) fields vs)))
           | Core.Lambda (parameters, body) -> return (Thunk (parameters, term body))
           | Core.Constructor (ok, x) -> unary x (fun v -> execute (Constructor (ok, v)))
           | Core.Projection (x, i) -> unary x (fun v -> execute (Projection (v, i)))
@@ -284,6 +306,7 @@ let captures parameters body =
           (function Core.Symbol (uid, _) -> add bound uid (Core.Scalar Syntax.Nat) | _ -> ())
           ds
     | Core.Product ts -> List.iter (typ bound) ts
+    | Core.Record (_, fields) -> List.iter (fun (_, t) -> typ bound t) fields
     | Core.Result (a, b) ->
         typ bound a;
         typ bound b
@@ -336,6 +359,7 @@ let captures parameters body =
         | Read b -> binding bound b
         | Text _ -> ()
         | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, vs) -> List.iter (value bound) vs
+        | Record (_, fields) -> List.iter (fun (_, v) -> value bound v) fields
         | Perform (b, _, vs) ->
             binding bound b;
             List.iter (value bound) vs
@@ -383,6 +407,12 @@ and format fmt (c : computation) =
       | Text s -> fprintf fmt "text %S" s
       | Vector vs -> fprintf fmt "vector [%a]" values vs
       | Tuple vs -> fprintf fmt "tuple (%a)" values vs
+      | Record (name, fields) ->
+          fprintf fmt "%s{%a}" name
+            (pp_print_list
+               ~pp_sep:(fun f () -> fprintf f ",")
+               (fun f (label, value) -> fprintf f "%s=%a" label format_value value))
+            fields
       | Constructor (ok, v) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_value v
       | Projection (v, i) -> fprintf fmt "project %a.%d" format_value v i
       | Unary (op, v) -> fprintf fmt "%s(%a)" op format_value v

@@ -6,6 +6,7 @@ type typ =
   | Scalar of Syntax.scalar
   | Array of Syntax.scalar * dim list
   | Product of typ list
+  | Record of string * (string * typ) list
   | Function of typ list * typ
   | Slice of Syntax.scalar * int * bool
   | Capability of string * typ
@@ -24,6 +25,7 @@ and node =
   | Variable of binding
   | Vector of term list
   | Tuple of term list
+  | RecordLiteral of string * (string * term) list
   | Unary of string * term
   | Binary of string * term * term
   | Primitive of string * term list
@@ -121,6 +123,74 @@ let scalar_name = function
   | Unit -> "Unit"
   | String -> "String"
 
+(* Dimension binders need a witness that exists in every value of the type.
+   A sum branch and a function signature cannot supply such a witness. *)
+let rec dimension_path uid = function
+  | Array (_, ds) ->
+      List.find_mapi
+        (fun axis -> function Symbol (id, _) when id = uid -> Some ([], axis) | _ -> None)
+        ds
+  | Product ts -> dimension_member uid ts
+  | Record (_, fields) -> dimension_member uid (List.map snd fields)
+  | _ -> None
+
+and dimension_member uid ts =
+  List.find_mapi
+    (fun index typ ->
+      Option.map (fun (path, axis) -> (index :: path, axis)) (dimension_path uid typ))
+    ts
+
+let rec map_dimensions f = function
+  | Array (s, ds) -> Array (s, List.map f ds)
+  | Product ts -> Product (List.map (map_dimensions f) ts)
+  | Record (name, fields) -> Record (name, List.map (fun (n, t) -> (n, map_dimensions f t)) fields)
+  | Result (a, b) -> Result (map_dimensions f a, map_dimensions f b)
+  | Function (ps, r) -> Function (List.map (map_dimensions f) ps, map_dimensions f r)
+  | t -> t
+
+let source_type program at typ =
+  let rec record_dimensions name fields =
+    let declaration =
+      List.find (fun (r : Syntax.record_decl) -> r.record_name = name) program.syntax.records
+    in
+    let found = ref [] in
+    let note (source : Syntax.expr) actual =
+      match source.node with
+      | Syntax.Name name when List.mem name declaration.record_dimensions ->
+          if not (List.mem_assoc name !found) then found := (name, actual) :: !found
+      | _ -> ()
+    in
+    let rec collect source actual =
+      match (source, actual) with
+      | Syntax.Array (_, ds), Array (_, es) -> List.iter2 note ds es
+      | Syntax.Product ts, Product us -> List.iter2 collect ts us
+      | Syntax.Named (name, ds), Record (_, fields) ->
+          List.iter2 note ds (record_dimensions name fields)
+      | _ -> ()
+    in
+    List.iter (fun (n, t) -> collect t (List.assoc n fields)) declaration.fields;
+    List.map (fun name -> List.assoc name !found) declaration.record_dimensions
+  in
+  let dimension = function
+    | Known n -> Syntax.expr at (Syntax.Number n)
+    | Symbol (_, name) -> Syntax.expr at (Syntax.Name name)
+    | Dynamic _ -> error at "named record result needs stable dimension witnesses"
+  in
+  let rec reify = function
+    | Scalar s -> Syntax.Scalar s
+    | Array (s, ds) when List.for_all (function Dynamic _ -> false | _ -> true) ds ->
+        Syntax.Array (s, List.map dimension ds)
+    | Array (Syntax.Nat, [ _ ]) -> Syntax.Bytes
+    | Array _ -> error at "aggregate result needs stable array dimension witnesses"
+    | Record (name, fields) ->
+        Syntax.Named (name, List.map dimension (record_dimensions name fields))
+    | Product ts -> Syntax.Product (List.map reify ts)
+    | Result (a, b) -> Syntax.Result (reify a, reify b)
+    | Function (ps, r) -> Syntax.Function (List.map reify ps, reify r)
+    | _ -> error at "result cannot be represented as a source value type"
+  in
+  reify typ
+
 let rec type_name = function
   | Scalar s -> scalar_name s
   | Array (s, dims) ->
@@ -131,6 +201,7 @@ let rec type_name = function
                 | Known n -> Z.to_string n | Symbol (_, s) -> s | Dynamic n -> "?" ^ string_of_int n)
               dims))
   | Product ts -> "(" ^ String.concat "," (List.map type_name ts) ^ ")"
+  | Record (name, _) -> name
   | Function (args, r) -> "(" ^ String.concat "," (List.map type_name args) ^ ") -> " ^ type_name r
   | Slice (s, r, left) ->
       Printf.sprintf "MutSlice[%d,%s,%s]" r (scalar_name s) (if left then "left" else "right")
@@ -158,6 +229,7 @@ let rec term_has_effects term =
       term_has_effects x
   | Binary (_, a, b) | Index (a, b) -> term_has_effects a || term_has_effects b
   | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists term_has_effects xs
+  | RecordLiteral (_, members) -> List.exists (fun (_, x) -> term_has_effects x) members
   | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> List.exists term_has_effects [ c; a; b ]
   | Quantify (_, _, d, p) -> term_has_effects d || term_has_effects p
   | Number _ | StringLiteral _ | Boolean _ | Variable _ -> false
@@ -184,6 +256,7 @@ let check (syntax : Syntax.program) =
   let rec contains_permission = function
     | Slice _ | Capability _ | Buffer _ -> true
     | Product ts -> List.exists contains_permission ts
+    | Record (_, members) -> List.exists (fun (_, t) -> contains_permission t) members
     | Result (a, b) -> contains_permission a || contains_permission b
     | _ -> false
   in
@@ -196,6 +269,11 @@ let check (syntax : Syntax.program) =
       names
   in
   unique nowhere (List.map (fun (f : Syntax.function_decl) -> f.name) syntax.functions);
+  unique nowhere (List.map (fun (r : Syntax.record_decl) -> r.record_name) syntax.records);
+  unique nowhere
+    (List.map (fun (f : Syntax.function_decl) -> f.name) syntax.functions
+    @ List.map (fun (r : Syntax.record_decl) -> r.record_name) syntax.records);
+  let expanding = ref [] in
   let lookup at (env : (string * binding) list) name : binding =
     match List.assoc_opt name env with
     | Some binding ->
@@ -205,6 +283,68 @@ let check (syntax : Syntax.program) =
     | None -> error at "unbound name %s" name
   in
   let rec translate_type env at = function
+    | Syntax.Named (name, ds) ->
+        let declaration =
+          match
+            List.find_opt (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
+          with
+          | Some r -> r
+          | None -> error at "unknown record type %s" name
+        in
+        require at
+          (not (List.mem name !expanding))
+          "recursive record storage needs an explicit indirection";
+        require at
+          (List.length ds = List.length declaration.record_dimensions)
+          "record dimension argument count mismatch";
+        let actuals = List.map (translate_dimension env at) ds in
+        let fields =
+          List.map (fun (n, t) ->
+              let source_dimensions =
+                List.map
+                  (fun (name, d) -> (name, d))
+                  (List.combine declaration.record_dimensions actuals)
+              in
+              let rec substitute_type = function
+                | Syntax.Array (s, ds) ->
+                    Array
+                      ( s,
+                        List.map
+                          (fun (e : Syntax.expr) ->
+                            match e.node with
+                            | Syntax.Name name when List.mem_assoc name source_dimensions ->
+                                List.assoc name source_dimensions
+                            | _ -> translate_dimension env at e)
+                          ds )
+                | Syntax.Named (n, ds) ->
+                    let replacements =
+                      List.map
+                        (fun (e : Syntax.expr) ->
+                          match e.node with
+                          | Syntax.Name name when List.mem_assoc name source_dimensions -> (
+                              match List.assoc name source_dimensions with
+                              | Known n -> { e with node = Syntax.Number n }
+                              | Symbol (_, name) -> { e with node = Syntax.Name name }
+                              | Dynamic _ -> error at "record dimensions need stable witnesses")
+                          | _ -> e)
+                        ds
+                    in
+                    translate_type env at (Syntax.Named (n, replacements))
+                | Syntax.Product ts -> Product (List.map substitute_type ts)
+                | Syntax.Result (a, b) -> Result (substitute_type a, substitute_type b)
+                | Syntax.Function (ps, r) ->
+                    Function (List.map substitute_type ps, substitute_type r)
+                | t -> translate_type env at t
+              in
+              (n, substitute_type t))
+        in
+        expanding := name :: !expanding;
+        let members =
+          Fun.protect
+            ~finally:(fun () -> expanding := List.tl !expanding)
+            (fun () -> fields declaration.fields)
+        in
+        Record (name, members)
     | Syntax.Scalar s -> Scalar s
     | Syntax.Product ts -> Product (List.map (translate_type env at) ts)
     | Syntax.Result (ok, err) -> Result (translate_type env at ok, translate_type env at err)
@@ -212,24 +352,37 @@ let check (syntax : Syntax.program) =
     | Syntax.Function (args, result) ->
         Function (List.map (translate_type env at) args, translate_type env at result)
     | Syntax.Array (s, ds) ->
-        let dims =
-          List.map
-            (fun (e : Syntax.expr) ->
-              match e.node with
-              | Syntax.Number n when Z.sign n >= 0 -> Known n
-              | Syntax.Name name ->
-                  let b = lookup e.span env name in
-                  require e.span
-                    (b.typ = Scalar Syntax.Nat && not b.mutable_)
-                    "shape index must be a stable Nat";
-                  Symbol (b.uid, name)
-              | _ ->
-                  error e.span
-                    "shape expressions currently require a constant or a Nat dimension parameter")
-            ds
-        in
+        let dims = List.map (translate_dimension env at) ds in
         Array (s, dims)
+  and translate_dimension env at (e : Syntax.expr) =
+    match e.node with
+    | Syntax.Number n when Z.sign n >= 0 -> Known n
+    | Syntax.Name name ->
+        let b = lookup e.span env name in
+        require at (b.typ = Scalar Syntax.Nat && not b.mutable_) "shape index must be a stable Nat";
+        Symbol (b.uid, name)
+    | _ ->
+        error e.span "shape expressions currently require a constant or a Nat dimension parameter"
   in
+  List.iter
+    (fun (r : Syntax.record_decl) ->
+      unique r.at r.record_dimensions;
+      unique r.at (List.map fst r.fields);
+      let dimensions = List.map (fun name -> bind name (Scalar Syntax.Nat)) r.record_dimensions in
+      let env = List.map (fun (b : binding) -> (b.name, b)) dimensions in
+      let typ =
+        translate_type env r.at
+          (Syntax.Named
+             ( r.record_name,
+               List.map (fun (b : binding) -> Syntax.expr r.at (Syntax.Name b.name)) dimensions ))
+      in
+      List.iter
+        (fun (b : binding) ->
+          require r.at
+            (Option.is_some (dimension_path b.uid typ))
+            "record dimension needs a stored array witness")
+        dimensions)
+    syntax.records;
   let interfaces =
     List.map
       (fun (source : Syntax.function_decl) ->
@@ -247,6 +400,14 @@ let check (syntax : Syntax.program) =
             (fun (name, ty) -> bind name (translate_type env source.span ty))
             source.parameters
         in
+        List.iter
+          (fun (b : binding) ->
+            require source.span
+              (List.exists
+                 (fun (p : binding) -> Option.is_some (dimension_path b.uid p.typ))
+                 parameters)
+              "function dimension needs a stored array witness in its parameters")
+          dimensions;
         let witness = Option.map (fun name -> bind name (Scalar Syntax.Nat)) source.witness in
         let result_env = env @ List.map (fun b -> (b.name, b)) (Option.to_list witness) in
         let result =
@@ -279,6 +440,9 @@ let check (syntax : Syntax.program) =
         compatible at b y
     | Product ts, Product us when List.length ts = List.length us ->
         List.iter2 (compatible at) ts us
+    | Record (name, fields), Record (other, values)
+      when name = other && List.map fst fields = List.map fst values ->
+        List.iter2 (fun (_, t) (_, u) -> compatible at t u) fields values
     | Function (ps, r), Function (qs, s) when List.length ps = List.length qs ->
         List.iter2 (compatible at) ps qs;
         compatible at r s
@@ -294,6 +458,25 @@ let check (syntax : Syntax.program) =
     | Scalar s, Scalar t when s = t -> a
     | _ -> error at "incompatible lifted operands %s and %s" (type_name a) (type_name b)
   in
+  let rec match_dimensions at substitutions expected actual =
+    let descend = match_dimensions at substitutions in
+    match (expected, actual) with
+    | Array (s, ds), Array (t, es) when s = t && List.length ds = List.length es ->
+        List.iter2
+          (fun d v ->
+            match d with
+            | Symbol (uid, _) -> (
+                match List.assoc_opt uid !substitutions with
+                | None -> substitutions := (uid, v) :: !substitutions
+                | Some old when old = v -> ()
+                | Some _ -> guard at "function dimension agreement")
+            | _ -> compatible at (Array (s, [ d ])) (Array (t, [ v ])))
+          ds es
+    | Product ts, Product us when List.length ts = List.length us -> List.iter2 descend ts us
+    | Record (n, ts), Record (m, us) when n = m && List.map fst ts = List.map fst us ->
+        List.iter2 (fun (_, t) (_, u) -> descend t u) ts us
+    | _ -> compatible at expected actual
+  in
   let rec infer env context caller ?expected (e : Syntax.expr) =
     let make = term e.span in
     let recurse ?expected x = infer env context caller ?expected x in
@@ -303,6 +486,57 @@ let check (syntax : Syntax.program) =
       | _ -> None
     in
     match e.node with
+    | Syntax.RecordLiteral (name, members) ->
+        unique e.span (List.map fst members);
+        let record_type =
+          match expected with
+          | Some (Record (other, _) as t) when name = other -> t
+          | _ -> translate_type env e.span (Syntax.Named (name, []))
+        in
+        let fields = match record_type with Record (_, fields) -> fields | _ -> assert false in
+        require e.span
+          (List.sort compare (List.map fst members) = List.sort compare (List.map fst fields))
+          "record constructor must initialize each declared field exactly once";
+        let members =
+          List.map
+            (fun (name, x) ->
+              let typ = List.assoc name fields in
+              let x = recurse ~expected:typ x in
+              compatible x.span typ x.typ;
+              require x.span
+                (not (contains_permission x.typ))
+                "resource permissions cannot be stored in a record";
+              (name, x))
+            members
+        in
+        let substitutions = ref [] in
+        List.iter
+          (fun (n, x) -> match_dimensions x.span substitutions (List.assoc n fields) x.typ)
+          members;
+        let record_type =
+          map_dimensions
+            (function
+              | Symbol (uid, _) as d
+                when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env) ->
+                  Option.value (List.assoc_opt uid !substitutions) ~default:d
+              | d -> d)
+            record_type
+        in
+        guard e.span "record field allocation and complete initialization";
+        make record_type (RecordLiteral (name, members))
+    | Syntax.Field (x, name) ->
+        let x = recurse x in
+        let fields =
+          match x.typ with
+          | Record (_, fields) -> fields
+          | _ -> error e.span "named field access needs a record"
+        in
+        let index =
+          match List.find_index (fun (n, _) -> n = name) fields with
+          | Some i -> i
+          | None -> error e.span "unknown record field %s" name
+        in
+        make (snd (List.nth fields index)) (Projection (x, index))
     | Syntax.StringLiteral value ->
         guard e.span "string allocation";
         make (Scalar Syntax.String) (StringLiteral value)
@@ -353,7 +587,12 @@ let check (syntax : Syntax.program) =
         make (Array (s, [ Known (Z.of_int (List.length xs)) ])) (Vector xs)
     | Syntax.Tuple [] -> make unit (Tuple [])
     | Syntax.Tuple xs ->
-        let xs = List.map (recurse ?expected:None) xs in
+        let xs =
+          match expected with
+          | Some (Product ts) when List.length ts = List.length xs ->
+              List.map2 (fun typ x -> recurse ~expected:typ x) ts xs
+          | _ -> List.map (recurse ?expected:None) xs
+        in
         require e.span
           (not (List.exists (fun x -> contains_permission x.typ) xs))
           "resource permissions cannot be stored in a product";
@@ -395,6 +634,7 @@ let check (syntax : Syntax.program) =
             let rec comparable = function
               | Scalar _ | Array _ -> true
               | Product ts -> List.for_all comparable ts
+              | Record (_, fields) -> List.for_all (fun (_, t) -> comparable t) fields
               | Result (a, b) -> comparable a && comparable b
               | _ -> false
             in
@@ -561,7 +801,18 @@ let check (syntax : Syntax.program) =
             "closures inside a resource scope or handler are unsupported; capabilities cannot \
              escape";
         let params = List.map (fun (name, ty) -> bind name (translate_type env e.span ty)) params in
-        let body = infer (List.map (fun b -> (b.name, b)) params @ env) context caller body in
+        let result_context =
+          match expected with
+          | Some (Function (ps, r)) when List.length ps = List.length params ->
+              List.iter2 (fun t (p : binding) -> compatible e.span t p.typ) ps params;
+              Some r
+          | _ -> None
+        in
+        let body =
+          infer
+            (List.map (fun b -> (b.name, b)) params @ env)
+            context caller ?expected:result_context body
+        in
         let rec captures_mutable t =
           match t.node with
           | Variable b -> b.mutable_
@@ -571,6 +822,7 @@ let check (syntax : Syntax.program) =
               let source, _, _, _, _ = find_function e.span name in
               source.effects <> [] || List.exists captures_mutable xs
           | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists captures_mutable xs
+          | RecordLiteral (_, members) -> List.exists (fun (_, x) -> captures_mutable x) members
           | Conditional (c, a, b) -> List.exists captures_mutable [ c; a; b ]
           | Quantify (_, _, d, p) -> captures_mutable d || captures_mutable p
           | Constructor (_, x) | Projection (x, _) -> captures_mutable x
@@ -594,6 +846,8 @@ let check (syntax : Syntax.program) =
                       | d -> d)
                     ds )
           | Product ts -> Product (List.map hide_local_dimensions ts)
+          | Record (n, fields) ->
+              Record (n, List.map (fun (n, t) -> (n, hide_local_dimensions t)) fields)
           | Result (a, b) -> Result (hide_local_dimensions a, hide_local_dimensions b)
           | Function (ps, r) -> Function (List.map hide_local_dimensions ps, hide_local_dimensions r)
           | t -> t
@@ -750,24 +1004,13 @@ let check (syntax : Syntax.program) =
         let substitutions = ref [] in
         List.iter2
           (fun (p : binding) (a : term) ->
-            match (p.typ, a.typ) with
-            | Array (s, ds), Array (t, es) when s = t && List.length ds = List.length es ->
-                List.iter2
-                  (fun d v ->
-                    match d with
-                    | Symbol (_, n) -> (
-                        match List.assoc_opt n !substitutions with
-                        | None -> substitutions := (n, v) :: !substitutions
-                        | Some previous when previous = v -> ()
-                        | Some _ -> guard e.span "function dimension agreement")
-                    | _ -> compatible e.span (Array (s, [ d ])) (Array (t, [ v ])))
-                  ds es
-            | _ -> compatible e.span p.typ a.typ)
+            compatible e.span p.typ a.typ;
+            match_dimensions e.span substitutions p.typ a.typ)
           parameters args;
         List.iter
           (fun (d : binding) ->
             require e.span
-              (List.mem_assoc d.name !substitutions)
+              (List.mem_assoc d.uid !substitutions)
               "cannot infer an unused dimension parameter")
           dims;
         let rec instantiate = function
@@ -776,14 +1019,15 @@ let check (syntax : Syntax.program) =
                 ( s,
                   List.map
                     (function
-                      | Symbol (_, n) as d -> (
+                      | Symbol (uid, _) as d -> (
                           match witness with
-                          | Some w when w.name = n -> Dynamic (fresh ())
-                          | _ -> Option.value (List.assoc_opt n !substitutions) ~default:d)
+                          | Some w when w.uid = uid -> Dynamic (fresh ())
+                          | _ -> Option.value (List.assoc_opt uid !substitutions) ~default:d)
                       | d -> d)
                     ds )
           | Result (a, b) -> Result (instantiate a, instantiate b)
           | Product ts -> Product (List.map instantiate ts)
+          | Record (n, fields) -> Record (n, List.map (fun (n, t) -> (n, instantiate t)) fields)
           | Function (ps, r) -> Function (List.map instantiate ps, instantiate r)
           | t -> t
         in
@@ -1180,6 +1424,7 @@ let check (syntax : Syntax.program) =
               List.for_all total xs
           | Conditional (c, a, b) -> total c && total a && total b
           | Lambda (_, body) -> total body
+          | RecordLiteral (_, fields) -> List.for_all (fun (_, x) -> total x) fields
           | _ -> false
         in
         require f.span (total f)
@@ -1525,6 +1770,12 @@ let rec format_term fmt t =
   | Handle (b, body, _, _, _, _) -> fprintf fmt "handle %s#%d in %a" b.name b.uid format_term body
   | Constructor (ok, x) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_term x
   | Projection (x, index) -> fprintf fmt "%a.%d" format_term x index
+  | RecordLiteral (name, members) ->
+      fprintf fmt "%s{%a}" name
+        (pp_print_list
+           ~pp_sep:(fun f () -> fprintf f ", ")
+           (fun f (n, x) -> fprintf f "%s=%a" n format_term x))
+        members
   | MatchResult (x, _, _, _, _) -> fprintf fmt "match %a" format_term x
 
 let term_string t = Format.asprintf "%a" format_term t

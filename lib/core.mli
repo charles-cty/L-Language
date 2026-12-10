@@ -5,6 +5,7 @@ type typ =
   | Scalar of Syntax.scalar
   | Array of Syntax.scalar * dim list
   | Product of typ list
+  | Record of string * (string * typ) list
   | Function of typ list * typ
   | Slice of Syntax.scalar * int * bool
   | Capability of string * typ
@@ -23,6 +24,7 @@ and node = private
   | Variable of binding
   | Vector of term list
   | Tuple of term list
+  | RecordLiteral of string * (string * term) list
   | Unary of string * term
   | Binary of string * term * term
   | Primitive of string * term list
@@ -85,6 +87,8 @@ type safety_obligation = private {
 type t
 type admitted
 
+val dimension_path : int -> typ -> (int list * int) option
+val source_type : t -> Diagnostic.span -> typ -> Syntax.typ
 val check : Syntax.program -> t
 val functions : t -> function_decl list
 val syntax : t -> Syntax.program

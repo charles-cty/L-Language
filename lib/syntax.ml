@@ -22,6 +22,8 @@ and expr_node =
   | Perform of string * string * expr list
   | Handle of string * string * typ * expr * string * expr * string option * expr
   | Projection of expr * int
+  | Field of expr * string
+  | RecordLiteral of string * (string * expr) list
   | MatchResult of expr * string * expr * string * expr
 
 and typ =
@@ -31,6 +33,7 @@ and typ =
   | Result of typ * typ
   | Bytes
   | Function of typ list * typ
+  | Named of string * expr list
 
 and stmt = { statement : stmt_node; span : span }
 
@@ -74,7 +77,16 @@ type theorem = {
   span : span;
 }
 
+type record_decl = {
+  record_name : string;
+  record_dimensions : string list;
+  fields : (string * typ) list;
+  public_ : bool;
+  at : span;
+}
+
 type program = {
+  records : record_decl list;
   functions : function_decl list;
   theorems : theorem list;
   module_origins : (string * string) list;
@@ -92,8 +104,9 @@ type compilation_unit = {
   implementation : program;
 }
 
-let program functions theorems =
+let program ?(records = []) functions theorems =
   {
+    records;
     functions;
     theorems;
     module_origins = [];
@@ -271,6 +284,8 @@ let identifier p =
         "module";
         "import";
         "signature";
+        "record";
+        "export";
       ]
   then error token.at "reserved keyword %s cannot bind a name" token.text;
   token.text
@@ -296,7 +311,7 @@ let binding_power = function
 
 let is_comparison = function "==" | "!=" | "<" | "<=" | ">" | ">=" | "iff" -> true | _ -> false
 
-let rec expression p minimum =
+let rec expression ?(fields = true) p minimum =
   let token = take p in
   let make = expr token.at in
   let left =
@@ -326,7 +341,7 @@ let rec expression p minimum =
     | ("forall" | "exists") as q ->
         let name = identifier p in
         expect p "in";
-        let domain = expression p 0 in
+        let domain = expression ~fields:false p 0 in
         expect p ".";
         make (Quantify (q, name, domain, expression p 0))
     | "old" ->
@@ -402,9 +417,9 @@ let rec expression p minimum =
     | s when match s.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false -> make (Name s)
     | _ -> error token.at "expected expression, found %s" token.text
   in
-  suffix p minimum left
+  suffix ~fields p minimum left
 
-and suffix p minimum left =
+and suffix ?(fields = true) p minimum left =
   if minimum <= 9 && accept p "::" then
     let member = identifier p in
     let name =
@@ -412,7 +427,20 @@ and suffix p minimum left =
       | Name name -> name ^ "::" ^ member
       | _ -> error left.span "module qualification requires an alias and member name"
     in
-    suffix p minimum (expr left.span (Name name))
+    suffix ~fields p minimum (expr left.span (Name name))
+  else if minimum <= 9 && accept p "{" then
+    let name =
+      match left.node with
+      | Name n -> n
+      | _ -> error left.span "record constructor needs a type name"
+    in
+    let members =
+      separated p "}" (fun p ->
+          let name = identifier p in
+          expect p "=";
+          (name, expression p 0))
+    in
+    suffix ~fields p minimum (expr left.span (RecordLiteral (name, members)))
   else if
     minimum <= 9
     && peek p = "."
@@ -426,14 +454,17 @@ and suffix p minimum left =
     let index =
       try int_of_string field.text with Failure _ -> error field.at "invalid product projection"
     in
-    suffix p minimum (expr left.span (Projection (left, index))))
+    suffix ~fields p minimum (expr left.span (Projection (left, index))))
+  else if fields && minimum <= 9 && accept p "." then
+    let name = identifier p in
+    suffix ~fields p minimum (expr left.span (Field (left, name)))
   else if minimum <= 9 && accept p "(" then
     let args = separated p ")" (fun p -> expression p 0) in
-    suffix p minimum (expr left.span (Call (left, args)))
+    suffix ~fields p minimum (expr left.span (Call (left, args)))
   else if minimum <= 9 && accept p "[" then
     let indices = separated p "]" (fun p -> expression p 0) in
     let i = match indices with [ i ] -> i | _ -> expr left.span (Tuple indices) in
-    suffix p minimum (expr left.span (Index (left, i)))
+    suffix ~fields p minimum (expr left.span (Index (left, i)))
   else
     match binding_power (peek p) with
     | Some (lbp, rbp) when lbp >= minimum ->
@@ -442,8 +473,8 @@ and suffix p minimum left =
         | Binary (previous, _, _) when is_comparison op && is_comparison previous ->
             error left.span "comparison chains require explicit boolean connectives"
         | _ -> ());
-        let right = expression p rbp in
-        suffix p minimum (expr left.span (Binary (op, left, right)))
+        let right = expression ~fields p rbp in
+        suffix ~fields p minimum (expr left.span (Binary (op, left, right)))
     | _ -> left
 
 and parse_type p =
@@ -461,16 +492,25 @@ and parse_type p =
       let token = take p in
       let scalar =
         match token.text with
-        | "Bool" -> Bool
-        | "Nat" -> Nat
-        | "I64" -> I64
-        | "Integer" -> Integer
-        | "Unit" -> Unit
-        | "String" -> String
-        | _ -> error token.at "unsupported type %s" token.text
+        | "Bool" -> Some Bool
+        | "Nat" -> Some Nat
+        | "I64" -> Some I64
+        | "Integer" -> Some Integer
+        | "Unit" -> Some Unit
+        | "String" -> Some String
+        | _ -> None
       in
-      if accept p "[" then Array (scalar, separated p "]" (fun p -> expression p 0))
-      else Scalar scalar
+      let rec qualified name =
+        if accept p "::" then qualified (name ^ "::" ^ identifier p) else name
+      in
+      let name = match scalar with None -> qualified token.text | Some _ -> token.text in
+      let dimensions =
+        if accept p "[" then Some (separated p "]" (fun p -> expression p 0)) else None
+      in
+      match (scalar, dimensions) with
+      | Some s, None -> Scalar s
+      | Some s, Some ds -> Array (s, ds)
+      | None, ds -> Named (name, Option.value ds ~default:[])
   in
   if accept p "->" then
     let parameters = match typ with Product ts -> ts | Scalar Unit -> [] | typ -> [ typ ] in
@@ -687,10 +727,20 @@ let theorem p =
   expect p "end";
   { theorem_name; dimensions; parameters; proposition; first; steps; span }
 
+let record_decl p public_ =
+  let at = (current p).at in
+  expect p "record";
+  let record_name = identifier p in
+  let record_dimensions = dimensions p in
+  expect p "do";
+  let fields = separated p "end" parameter in
+  { record_name; record_dimensions; fields; public_; at }
+
 let parse_unit ~file source =
   let p = { tokens = Lexer.scan ~file source; position = 0 } in
   let module_name = if accept p "module" then Some (identifier p) else None in
   let imports = ref [] and signatures = ref [] in
+  let records = ref [] in
   let rec declarations fs ts =
     match peek p with
     | "<eof>" ->
@@ -698,8 +748,15 @@ let parse_unit ~file source =
           module_name;
           imports = List.rev !imports;
           signatures = List.rev !signatures;
-          implementation = program (List.rev fs) (List.rev ts);
+          implementation = program ~records:(List.rev !records) (List.rev fs) (List.rev ts);
         }
+    | "record" ->
+        records := record_decl p false :: !records;
+        declarations fs ts
+    | "export" ->
+        ignore (take p);
+        records := record_decl p true :: !records;
+        declarations fs ts
     | "import" ->
         let at = (take p).at in
         let token = take p in

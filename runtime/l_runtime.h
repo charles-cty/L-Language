@@ -11,9 +11,18 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 
-typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER, L_CLOSURE } LTag;
+typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER, L_CLOSURE, L_RECORD } LTag;
 typedef struct LValue LValue;
-struct LValue { LTag tag; int64_t number; size_t length; LValue *items; size_t rank; LValue *shape; };
+struct LValue {
+  LTag tag;
+  int64_t number;
+  size_t length;
+  LValue *items;
+  size_t rank;
+  LValue *shape;
+  const char *record_name;
+  const char *field_names;
+};
 typedef struct LAllocation LAllocation;
 struct LAllocation { LAllocation *previous; LValue *items; };
 typedef struct LArena LArena;
@@ -119,9 +128,11 @@ static LValue l_array(LContext *ctx, LArena *arena, size_t n, bool charge) {
 static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t depth) {
   if(depth>32) l_fail("ResourceExhausted: value nesting");
   if (value.tag==L_BUFFER) l_fail("buffer permission cannot be copied");
-  if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag != L_RESULT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE) return value;
+  if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag != L_RESULT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE && value.tag!=L_RECORD) return value;
   LValue result = l_array(ctx, dst, value.length, false);
   result.tag=value.tag; result.number=value.number;result.rank=value.rank;
+  result.record_name=value.record_name;
+  result.field_names=value.field_names;
   if(value.tag==L_MATRIX) {
     LValue shape=l_array(ctx,dst,value.rank,false);
     for(size_t i=0;i<value.rank;i++) shape.items[i]=value.shape[i];
@@ -151,11 +162,18 @@ static LValue l_capture(LValue closure, size_t index) {
 static LValue l_product(LContext *ctx, LArena *arena, size_t count) {
   LValue result=l_array(ctx,arena,count,true);result.tag=L_PRODUCT;return result;
 }
+static LValue l_record(LContext *ctx, LArena *arena, const char *name, const char *fields, size_t count) {
+  LValue result=l_array(ctx,arena,count,true);
+  result.tag=L_RECORD;
+  result.record_name=name;
+  result.field_names=fields;
+  return result;
+}
 static LValue l_result(LContext *ctx, LArena *arena, bool ok, LValue payload) {
   LValue result=l_array(ctx,arena,1,true);result.tag=L_RESULT;result.number=ok;result.items[0]=payload;return result;
 }
 static LValue l_project(LValue value, size_t index) {
-  if ((value.tag!=L_PRODUCT && value.tag!=L_RESULT) || index>=value.length) l_fail("invalid aggregate projection");
+  if ((value.tag!=L_PRODUCT && value.tag!=L_RESULT && value.tag!=L_RECORD) || index>=value.length) l_fail("invalid aggregate projection");
   return value.items[index];
 }
 static bool l_is_ok(LValue value) {
@@ -302,7 +320,8 @@ static LValue l_fill(LValue view, LValue value) {
 }
 static bool l_equal(LValue a, LValue b) {
   if (a.tag != b.tag) return false;
-  if (a.tag != L_VECTOR && a.tag!=L_PRODUCT && a.tag!=L_RESULT && a.tag!=L_STRING && a.tag!=L_MATRIX) return a.number == b.number;
+  if (a.tag != L_VECTOR && a.tag!=L_PRODUCT && a.tag!=L_RESULT && a.tag!=L_STRING && a.tag!=L_MATRIX && a.tag!=L_RECORD) return a.number == b.number;
+  if (a.tag==L_RECORD && strcmp(a.record_name,b.record_name)!=0) return false;
   if (a.tag==L_MATRIX && !l_same_shape(a,b)) return false;
   if (a.tag==L_RESULT && a.number!=b.number) return false;
   if (a.length != b.length) return false;
@@ -675,6 +694,20 @@ static void l_print(LValue v) {
     putchar('(');
     for (size_t i=0;i<v.length;i++) {if(i)putchar(',');l_print(v.items[i]);}
     putchar(')');break;
+  case L_RECORD: {
+    fputs(v.record_name,stdout);
+    putchar('{');
+    const char *field=v.field_names;
+    for (size_t i=0;i<v.length;i++) {
+      if (i) putchar(',');
+      while (*field && *field!=',') putchar(*field++);
+      if (*field==',') field++;
+      putchar('=');
+      l_print(v.items[i]);
+    }
+    putchar('}');
+    break;
+  }
   case L_RESULT:
     fputs(v.number ? "Ok(" : "Err(",stdout);l_print(v.items[0]);putchar(')');break;
   case L_MATRIX:
