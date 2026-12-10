@@ -448,7 +448,21 @@ and execute state env (c : Cbpv.computation) instruction k =
               allocate state at (Array.length indices);
               k (Vector (Array.map get indices))
           | _ -> k (get i)))
-  | Primitive (name, args) -> primitive state at c.typ name (values args) k
+  | Primitive ("rank", callback :: arguments) ->
+      let parameters, result =
+        match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
+      in
+      rank_apply state env at parameters result (value callback) (values arguments) k
+  | Primitive ("apply", callback :: arguments) ->
+      let fn = value callback and arguments = values arguments in
+      let parameters, result =
+        match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
+      in
+      List.iter2 (validate_local env at) parameters arguments;
+      apply state at fn arguments (fun v ->
+          validate_local env at result v;
+          k v)
+  | Primitive (name, args) -> primitive state env at c.typ name (values args) k
   | Call (name, args) -> invoke state at name (values args) k
 
 and apply state at fn args k =
@@ -459,12 +473,7 @@ and apply state at fn args k =
       compute state env (snapshot env) body k
   | _ -> fail at "invalid function application"
 
-and rank_apply state at callback arguments k =
-  let parameters, result_type, captured =
-    match callback with
-    | Closure (parameters, body, captured) -> (parameters, body.Cbpv.typ, captured)
-    | _ -> fail at "invalid rank callback"
-  in
+and rank_apply state env at parameters result_type callback arguments k =
   let product dimensions =
     count at (List.fold_left (fun n d -> Z.mul n (Z.of_int d)) Z.one dimensions)
   in
@@ -477,15 +486,15 @@ and rank_apply state at callback arguments k =
     List.map
       (function
         | Known n -> count at n
-        | Symbol (uid, _) -> count at (number at !(IntMap.find uid captured))
+        | Symbol (uid, _) -> count at (number at !(IntMap.find uid env))
         | Dynamic _ -> fail at "rank callback result shape is not uniform")
       ds
   in
   let inputs =
     List.map2
-      (fun (parameter : binding) argument ->
+      (fun parameter argument ->
         let rank =
-          match parameter.typ with
+          match parameter with
           | Array (_, ds) -> List.length ds
           | Scalar _ -> 0
           | _ -> fail at "invalid rank cell type"
@@ -494,7 +503,7 @@ and rank_apply state at callback arguments k =
           match argument with Vector _ | Matrix _ -> fst (array_parts at argument) | _ -> []
         in
         let frame, cell = split rank shape in
-        (match parameter.typ with
+        (match parameter with
         | Array (_, ds) ->
             List.iter2
               (fun d actual ->
@@ -547,7 +556,7 @@ and rank_apply state at callback arguments k =
         if index = frames then k (array_value output_shape output)
         else
           apply state at callback (cell_arguments index) (fun result ->
-              validate_local captured at result_type result;
+              validate_local env at result_type result;
               if direct then k result
               else (
                 (if scalar then output.(index) <- result
@@ -561,7 +570,7 @@ and rank_apply state at callback arguments k =
   in
   loop 0
 
-and primitive state at typ name args k =
+and primitive state env at typ name args k =
   let array_result xs =
     allocate state at (Array.length xs);
     k (Vector xs)
@@ -576,7 +585,6 @@ and primitive state at typ name args k =
     !acc
   in
   match (name, args) with
-  | "rank", callback :: arguments -> rank_apply state at callback arguments k
   | "rankOf", [ x ] ->
       let shape, _ = array_parts at x in
       k (Num (Syntax.Nat, Z.of_int (List.length shape)))
@@ -821,6 +829,7 @@ and primitive state at typ name args k =
             else
               let args = if name = "foldr" then [ xs.(n - 1 - i); acc ] else [ acc; xs.(i) ] in
               apply state at fn args (fun value ->
+                  if name <> "scanl" then validate_local env at typ value;
                   if name = "scanl" then output.(i + 1) <- value;
                   loop (i + 1) value))
       in

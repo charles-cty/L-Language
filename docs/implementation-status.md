@@ -11,7 +11,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 1 | General fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
-| Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match with nested shape guards, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
+| Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
 
 Execution admission is required by the interpreter and native build paths.
@@ -35,12 +35,12 @@ The wider plan is not complete. These items need further implementation:
 - Extend the [normalized execution Core](cbpv.md) when new source constructs are
   added. Values, computations, operand sequencing, thunks, and short-circuit
   cases now execute in both backends for their accepted subsets. Structured
-  statements retain checked source bindings. General region, continuation, and
-  recursive forms from the design still require their source and runtime rules.
+  statements retain checked source bindings. General continuation and resource
+  transfer forms from the design still require their source and runtime rules.
 - Generalize the source type system, arrays of ADTs, named records, generic sum
   types, effect rows and instance parameters, higher-order behavioral contracts,
   and the source module/interface system. Pure arrow-typed parameters and
-  immutable closures currently execute in the interpreter.
+  [immutable closures](closures.md) now execute in both backends.
 - Complete stored rank-polymorphic derived functions and generic rank interfaces.
   [Cell/frame lifting](rank.md) now supports multiple arguments, equal or empty
   frames, scalar/array results, named pure callbacks, and empty-frame shape
@@ -67,9 +67,11 @@ The wider plan is not complete. These items need further implementation:
   handlers are fixed, scoped templates. Source continuations cannot escape or
   be duplicated. Current file operations acquire and close their handles inside
   trusted primitives; the source cannot own an open file handle.
-- Complete native closure and recursive-call lowering with enforceable stack
-  bounds. Current native builds use a checked acyclic call graph, a compiler
-  frame limit, and a declared runtime stack envelope.
+- Extend closure usage to resource captures when their ownership rules exist.
+  Native immutable closures and direct/indirect recursion now use checked call
+  and copy-depth limits, a compiler frame limit, and a declared stack envelope.
+  An explicit-frame backend would be needed to remove the current native call
+  depth restriction while preserving stack safety.
 - Add broader external protocols and owned external handles. File operations
   now provide both terminal errors and recoverable `Result` outcomes. Their
   handles remain private to a primitive call. File writes expose their actual
@@ -97,6 +99,9 @@ Recoverable I/O tests check descriptor counts, repeated failures under a
 32-descriptor limit, close errors, and allocation failures after file cleanup.
 Region tests check value lifetime across nested exits and actual native storage
 reclamation under a 64 MiB address-space limit.
+Closure tests check captured data and dimension witnesses after return/region
+exit, higher-order shape guards, finite dispatch, direct/indirect recursion,
+native stack/copy limits, and rejection of unsupported termination claims.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

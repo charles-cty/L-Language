@@ -85,31 +85,12 @@ let lower admitted ~entry =
   let functions = Core.functions p in
   let names = List.mapi (fun i f -> (f.source.name, "l_fn" ^ string_of_int i)) functions in
   let find name = List.assoc name names in
-  let entry_fn =
+  let () =
     match List.find_opt (fun f -> f.source.name = entry) functions with
-    | Some f when f.parameters = [] -> f
+    | Some f when f.parameters = [] -> ()
     | _ ->
         Diagnostic.error Diagnostic.nowhere "native entry must name a function with no parameters"
   in
-  let rec acyclic path name =
-    if List.mem name path then
-      Diagnostic.error entry_fn.source.span
-        "native recursion needs an explicit-frame lowering; use the interpreter";
-    List.iter
-      (fun (c : Core.call_obligation) -> if c.caller = name then acyclic (name :: path) c.callee)
-      (Core.calls p)
-  in
-  List.iter (fun f -> acyclic [] f.source.name) functions;
-  let rec call_depth name =
-    1
-    + List.fold_left
-        (fun depth (edge : Core.call_obligation) ->
-          if edge.caller = name then max depth (call_depth edge.callee) else depth)
-        0 (Core.calls p)
-  in
-  let depth = call_depth entry in
-  if depth > 128 then
-    Diagnostic.error entry_fn.source.span "native call depth exceeds the supported stack envelope";
   let ensure_type at ty =
     let rec check depth ty =
       if depth > 32 then Diagnostic.error at "native aggregate nesting exceeds 32 levels";
@@ -118,6 +99,9 @@ let lower admitted ~entry =
           check (depth + 1) a;
           check (depth + 1) b
       | Product ts -> List.iter (check (depth + 1)) ts
+      | Function (ps, result) ->
+          List.iter (check (depth + 1)) ps;
+          check (depth + 1) result
       | Bottom -> ()
       | Scalar Syntax.Integer | Array (Syntax.Integer, _) ->
           Diagnostic.error at "native Integer execution is unsupported; use I64 or the interpreter"
@@ -172,6 +156,8 @@ let lower admitted ~entry =
     | _ -> []
   in
   let temporaries = ref [] in
+  let lifted = ref [] and closures = Hashtbl.create 16 in
+  let closure_count = ref 0 in
   let rec term (t : term) = compute (Cbpv.find normalized t)
   and operand (v : Cbpv.value) =
     match v.form with
@@ -184,7 +170,89 @@ let lower admitted ~entry =
     | Unit -> value unit
     | Variable b -> ([], id (binding_name b))
     | Temporary uid -> ([], List.assoc uid !temporaries)
-    | Thunk _ -> Diagnostic.error Diagnostic.nowhere "unsupported native first-class function value"
+    | Thunk (parameters, body) -> make_closure parameters body
+  and make_closure parameters (body : Cbpv.computation) =
+    let code, captures =
+      match Hashtbl.find_opt closures body.source with
+      | Some descriptor -> descriptor
+      | None ->
+          let code = !closure_count in
+          incr closure_count;
+          let captures = Cbpv.captures parameters body in
+          List.iter (fun (_, typ) -> ensure_type body.span typ) captures;
+          Hashtbl.add closures body.source (code, captures);
+          let outer_arena = !arena and outer_stack = !arena_stack in
+          let outer_temporaries = !temporaries and outer_handlers = !handlers in
+          arena := function_arena;
+          arena_stack := [ function_arena ];
+          temporaries := [];
+          handlers := [];
+          let declarations =
+            List.mapi
+              (fun ordinal (uid, _) ->
+                Declare
+                  ( "LValue",
+                    "v" ^ string_of_int uid,
+                    Some (call "l_capture" [ id "closure"; int ordinal ]) ))
+              captures
+            @ List.mapi
+                (fun ordinal (b : binding) ->
+                  Declare ("LValue", binding_name b, Some (item (id "arguments") (int ordinal))))
+                parameters
+          in
+          let checks =
+            List.concat_map
+              (fun (b : binding) -> shape_check b.typ (id (binding_name b)))
+              parameters
+          in
+          let code_body, result = compute body in
+          let copy, returned = value (call "l_copy" [ ctx; id "dst"; result ]) in
+          let fn =
+            {
+              name = "l_closure" ^ string_of_int code;
+              parameters = [ "closure"; "arguments" ];
+              body =
+                Eval (call "l_enter" [ ctx ])
+                :: Declare ("LArena", "scratch", None)
+                :: Eval (call "l_arena_open" [ function_arena ])
+                :: declarations
+                @ checks @ code_body @ shape_check body.typ result @ copy
+                @ [
+                    Eval (call "l_arena_clear" [ function_arena ]);
+                    Eval (call "l_leave" [ ctx ]);
+                    Return returned;
+                  ];
+            }
+          in
+          lifted := fn :: !lifted;
+          arena := outer_arena;
+          arena_stack := outer_stack;
+          temporaries := outer_temporaries;
+          handlers := outer_handlers;
+          (code, captures)
+    in
+    let before, environment =
+      value (call "l_array" [ ctx; !arena; int (List.length captures); id "false" ])
+    in
+    let assignments =
+      List.mapi
+        (fun ordinal (uid, _) ->
+          Assign (item environment (int ordinal), id ("v" ^ string_of_int uid)))
+        captures
+    in
+    let after, result =
+      value (call "l_closure" [ ctx; !arena; int code; int (List.length parameters); environment ])
+    in
+    (before @ assignments @ after, result)
+  and apply_values callback arguments =
+    let allocation, packed =
+      value (call "l_array" [ ctx; !arena; int (List.length arguments); id "false" ])
+    in
+    let assignments =
+      List.mapi (fun ordinal argument -> Assign (item packed (int ordinal), argument)) arguments
+    in
+    let after, result = value (call "l_apply" [ ctx; !arena; callback; packed ]) in
+    (allocation @ assignments @ after, result)
   and operands xs =
     List.fold_left
       (fun (before, values) x ->
@@ -371,13 +439,19 @@ let lower admitted ~entry =
       (before @ after, out)
     in
     match (name, args) with
-    | ( "rank",
-        { Cbpv.form = Thunk (parameters, body); typ = Function (_, cell_result); _ } :: arguments )
+    | "rank", ({ Cbpv.typ = Function (parameter_types, cell_result); _ } as callback) :: arguments
       ->
+        let callback_code, callable =
+          match callback.form with
+          | Thunk _ -> ([], None)
+          | _ ->
+              let code, value = operand callback in
+              (code, Some value)
+        in
         let before, inputs = operands arguments in
         let outer = !arena in
         let declaration, frame = value (call "l_array" [ ctx; outer; int 0; id "false" ]) in
-        let rank (b : binding) = match b.typ with Array (_, ds) -> List.length ds | _ -> 0 in
+        let rank typ = match typ with Array (_, ds) -> List.length ds | _ -> 0 in
         let dimension = function
           | Known n -> Int n
           | Symbol (uid, _) -> Field (id ("v" ^ string_of_int uid), "number")
@@ -390,7 +464,7 @@ let lower admitted ~entry =
                 value (call "l_rank_frame" [ ctx; outer; input; int (rank parameter) ])
               in
               let checks =
-                match parameter.typ with
+                match parameter with
                 | Array (_, ds) ->
                     List.concat
                       (List.mapi
@@ -409,7 +483,7 @@ let lower admitted ~entry =
               ( code @ setup @ checks
                 @ [ Assign (frame, call "l_rank_merge_frame" [ frame; own_frame ]) ],
                 frames @ [ own_frame ] ))
-            ([], []) parameters inputs
+            ([], []) parameter_types inputs
         in
         let scalar, ds =
           match cell_result with
@@ -438,26 +512,41 @@ let lower admitted ~entry =
         let stack = !arena_stack in
         arena := scratch;
         arena_stack := scratch :: stack;
-        let body_code, body_value = compute body in
+        let cell_code, cells =
+          List.fold_left2
+            (fun (code, cells) (parameter, input) own_frame ->
+              let next, cell =
+                value
+                  (call "l_rank_cell"
+                     [ ctx; scratch; input; int (rank parameter); own_frame; id index ])
+              in
+              (code @ next, cells @ [ cell ]))
+            ([], [])
+            (List.combine parameter_types inputs)
+            frames
+        in
+        let body_code, body_value =
+          match (callback.form, callable) with
+          | Thunk (parameters, body), None ->
+              let bindings =
+                List.map2
+                  (fun (b : binding) cell -> Declare ("LValue", binding_name b, Some cell))
+                  parameters cells
+              in
+              let code, result = compute body in
+              (cell_code @ bindings @ code, result)
+          | _, Some callable ->
+              let code, result = apply_values callable cells in
+              (cell_code @ code, result)
+          | _ -> assert false
+        in
         arena := outer;
         arena_stack := stack;
-        let bindings =
-          List.map2
-            (fun (parameter, input) own_frame ->
-              Declare
-                ( "LValue",
-                  binding_name parameter,
-                  Some
-                    (call "l_rank_cell"
-                       [ ctx; scratch; input; int (rank parameter); own_frame; id index ]) ))
-            (List.combine parameters inputs) frames
-        in
         let loop =
           Scope
             (Declare ("LArena", scratch_name, None)
              :: Eval (call "l_arena_open" [ scratch ])
-             :: bindings
-            @ body_code
+             :: body_code
             @ [
                 Assign
                   ( out,
@@ -475,7 +564,7 @@ let lower admitted ~entry =
                 Eval (call "l_arena_clear" [ scratch ]);
               ])
         in
-        ( before @ declaration @ setup @ shape_code
+        ( callback_code @ before @ declaration @ setup @ shape_code
           @ [ Declare ("size_t", count, Some (call "l_shape_size" [ frame ])) ]
           @ allocation
           @ [ For (index, id count, [ loop ]) ],
@@ -505,6 +594,23 @@ let lower admitted ~entry =
                   @ [ Assign (item result (id index), body_value) ] );
             ],
           result )
+    | "tabulate", [ shape; callback ] ->
+        let before, shape = operand shape in
+        let callback_code, callback = operand callback in
+        let allocation, result = value (call "l_tabulate_array" [ ctx; !arena; shape ]) in
+        let index = temporary "index" in
+        let coordinate_code, coordinate =
+          value (call "l_tabulate_index" [ ctx; !arena; shape; id index ])
+        in
+        let code, element = apply_values callback [ coordinate ] in
+        ( before @ callback_code @ allocation
+          @ [
+              For
+                ( index,
+                  length result,
+                  coordinate_code @ code @ [ Assign (item result (id index), element) ] );
+            ],
+          result )
     | "tryAppend", _ -> unary "l_buffer_append" args
     | "bufferLength", _ -> unary "l_buffer_length" args
     | "bufferCapacity", _ -> unary "l_buffer_capacity" args
@@ -523,19 +629,15 @@ let lower admitted ~entry =
         (before @ after, out)
     | "reshape", _ -> allocated "l_reshape" args
     | "shape", _ -> allocated "l_shape" args
-    | "apply", { Cbpv.form = Thunk (parameters, body); _ } :: args ->
-        let before, values = operands args in
-        let bindings =
-          List.map2
-            (fun b value -> Declare ("LValue", binding_name b, Some value))
-            parameters values
+    | "apply", callback :: arguments ->
+        let before, fn = operand callback in
+        let arguments_code, values = operands arguments in
+        let types, result_type =
+          match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
         in
-        let code, result = compute body in
-        let checks =
-          List.concat
-            (List.map2 (fun (b : binding) value -> shape_check b.typ value) parameters values)
-        in
-        (before @ checks @ bindings @ code, result)
+        let checks = List.concat (List.map2 shape_check types values) in
+        let code, result = apply_values fn values in
+        (before @ arguments_code @ checks @ code @ shape_check result_type result, result)
     | "fill", _ -> unary "l_fill" args
     | "values", _ -> allocated "l_snapshot" args
     | "independent", _ -> value (call "l_bool" [ int 1 ])
@@ -711,6 +813,37 @@ let lower admitted ~entry =
                 ( i,
                   length xs,
                   checks @ bindings @ code
+                  @ (if name = "scanl" then [] else shape_check t.typ result)
+                  @ [ Assign (acc, result) ]
+                  @
+                  if name = "scanl" then [ Assign (item out (Binary ("+", id i, int 1)), acc) ]
+                  else [] );
+            ],
+          out )
+    | ("foldl" | "foldr" | "scanl"), [ callback; seed; xs ] ->
+        let seed_type = seed.Cbpv.typ in
+        let callback_code, callback = operand callback in
+        let before, values = operands [ seed; xs ] in
+        let seed = List.hd values and xs = List.nth values 1 in
+        let declaration, acc = value seed in
+        let allocation, out =
+          if name = "scanl" then
+            value (call "l_array" [ ctx; !arena; Binary ("+", length xs, int 1); id "true" ])
+          else ([], acc)
+        in
+        let i = temporary "index" in
+        let index =
+          if name = "foldr" then Binary ("-", Binary ("-", length xs, int 1), id i) else id i
+        in
+        let args = if name = "foldr" then [ item xs index; acc ] else [ acc; item xs index ] in
+        let code, result = apply_values callback args in
+        ( callback_code @ before @ declaration @ allocation
+          @ (if name = "scanl" then [ Assign (item out (int 0), seed) ] else [])
+          @ [
+              For
+                ( i,
+                  length xs,
+                  code @ shape_check seed_type result
                   @ [ Assign (acc, result) ]
                   @
                   if name = "scanl" then [ Assign (item out (Binary ("+", id i, int 1)), acc) ]
@@ -760,7 +893,7 @@ let lower admitted ~entry =
             let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
             code @ shape_check !result_type x @ copy
             @ List.map (fun arena -> Eval (call "l_arena_clear" [ arena ])) !arena_stack
-            @ [ Return result ]
+            @ [ Eval (call "l_leave" [ ctx ]); Return result ]
         | Assert x ->
             let code, x = term x in
             code @ [ If (Not (truth x), [ fail "AssertionFailed" ], []) ]
@@ -879,10 +1012,47 @@ let lower admitted ~entry =
           name = find fn.source.name;
           parameters = List.map binding_name fn.parameters;
           body =
-            [ Declare ("LArena", "scratch", None); Eval (call "l_arena_open" [ !arena ]) ]
+            [
+              Eval (call "l_enter" [ ctx ]);
+              Declare ("LArena", "scratch", None);
+              Eval (call "l_arena_open" [ !arena ]);
+            ]
             @ dimension_decls @ argument_checks @ requirements @ statements fn.body
-            @ [ Eval (call "l_arena_clear" [ !arena ]); Return unit ];
+            @ [ Eval (call "l_arena_clear" [ !arena ]); Eval (call "l_leave" [ ctx ]); Return unit ];
         })
       functions
   in
-  { functions = lowered; entry = find entry; stack_required = ((depth + 64) * 8192) + 524288 }
+  let dispatches =
+    List.init !closure_count (fun code ->
+        let result = "dispatch" ^ string_of_int code in
+        If
+          ( Binary ("==", Field (id "closure", "number"), int code),
+            [
+              Declare
+                ( "LValue",
+                  result,
+                  Some
+                    (call
+                       ("l_closure" ^ string_of_int code)
+                       [ ctx; id "dst"; id "closure"; id "arguments" ]) );
+              Eval (call "l_leave" [ ctx ]);
+              Return (id result);
+            ],
+            [] ))
+  in
+  let dispatcher =
+    {
+      name = "l_apply";
+      parameters = [ "closure"; "arguments" ];
+      body =
+        Eval (call "l_enter" [ ctx ])
+        :: Eval (call "l_check_call" [ id "closure"; id "arguments" ])
+        :: dispatches
+        @ [ fail "invalid closure code"; Return unit ];
+    }
+  in
+  {
+    functions = lowered @ List.rev !lifted @ [ dispatcher ];
+    entry = find entry;
+    stack_required = ((128 + 64) * 8192) + 524288;
+  }

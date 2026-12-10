@@ -34,8 +34,8 @@ captures; tabulation can still terminate with a domain or resource failure.
 
 The cumulative element budget charges the shape vector and output elements.
 For rank two or more it also charges each coordinate product. Native lowering
-currently inlines literal callbacks. The interpreter also accepts checked pure
-function values. General native closure support remains separate work.
+inlines literal callbacks and dispatches other checked pure function values
+through the [closure ABI](closures.md).
 
 `rankOf(x)` evaluates x and returns its number of axes. Rank-zero arrays have
 rank 0 and one element. Arrays with a zero dimension retain their full rank.
@@ -92,7 +92,7 @@ shape has the same mathematical value as `iota`.
 
 These are trusted proof rules. They do not remove runtime checks or establish
 general tabulation induction and scatter laws. Proof reports use rule version
-`l-rules-3`; reports from earlier versions fail replay. The relation projection
+`l-rules-4`; reports from earlier versions fail replay. The relation projection
 records tabulation's callback and coordinate argument. Updated arrays receive
 no inherited ordering fact merely because their input was sorted.
 

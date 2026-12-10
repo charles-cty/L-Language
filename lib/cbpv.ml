@@ -54,6 +54,8 @@ let rec compatible a b =
   | Core.Result (a, b), Core.Result (x, y) -> compatible a x && compatible b y
   | Core.Product ts, Core.Product us ->
       List.length ts = List.length us && List.for_all2 compatible ts us
+  | Core.Function (ps, r), Core.Function (qs, s) ->
+      List.length ps = List.length qs && List.for_all2 compatible ps qs && compatible r s
   | _ -> false
 
 (* Source bindings have already passed Core's scope and resource checks. Check
@@ -272,6 +274,78 @@ let normalize program =
   terms
 
 let find program (term : Core.term) = Hashtbl.find program term.id
+
+let captures parameters body =
+  let found = ref Temps.empty in
+  let add bound uid typ = if not (Temps.mem uid bound) then found := Temps.add uid typ !found in
+  let rec typ bound = function
+    | Core.Array (_, ds) ->
+        List.iter
+          (function Core.Symbol (uid, _) -> add bound uid (Core.Scalar Syntax.Nat) | _ -> ())
+          ds
+    | Core.Product ts -> List.iter (typ bound) ts
+    | Core.Result (a, b) ->
+        typ bound a;
+        typ bound b
+    | Core.Function (ps, r) ->
+        List.iter (typ bound) ps;
+        typ bound r
+    | _ -> ()
+  in
+  let binding bound (b : Core.binding) =
+    add bound b.uid b.typ;
+    typ bound b.typ
+  in
+  let bind bound (b : Core.binding) = Temps.add b.uid b.typ bound in
+  let rec value bound (v : value) =
+    typ bound v.typ;
+    match v.form with
+    | Variable b -> binding bound b
+    | Thunk (ps, body) -> thunk bound ps body
+    | Temporary uid ->
+        if not (Temps.mem uid bound) then invalid_arg "free CBPV temporary in closure"
+    | Number _ | Boolean _ | Unit -> ()
+  and thunk bound ps body =
+    List.iter (fun (b : Core.binding) -> typ bound b.typ) ps;
+    computation (List.fold_left bind bound ps) body
+  and computation bound (c : computation) =
+    typ bound c.typ;
+    match c.operation with
+    | Return v -> value bound v
+    | Bind (uid, producer, body) ->
+        computation bound producer;
+        computation (Temps.add uid producer.typ bound) body
+    | Case (v, a, b) ->
+        value bound v;
+        computation bound a;
+        computation bound b
+    | MatchResult (v, a, yes, b, no) ->
+        value bound v;
+        computation (bind bound a) yes;
+        computation (bind bound b) no
+    | Quantify (_, b, domain, body) ->
+        value bound domain;
+        computation (bind bound b) body
+    | Snapshot body -> computation bound body
+    | Handle (instance, body, result, returned, argument, clause) ->
+        computation (bind bound instance) body;
+        computation (bind bound result) returned;
+        computation (List.fold_left bind bound (Option.to_list argument)) clause
+    | Execute instruction -> (
+        match instruction with
+        | Read b -> binding bound b
+        | Text _ -> ()
+        | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, vs) -> List.iter (value bound) vs
+        | Perform (b, _, vs) ->
+            binding bound b;
+            List.iter (value bound) vs
+        | Constructor (_, v) | Projection (v, _) | Unary (_, v) -> value bound v
+        | Binary (_, a, b) | Index (a, b) ->
+            value bound a;
+            value bound b)
+  in
+  thunk Temps.empty parameters body;
+  Temps.bindings !found
 
 let rec format_value fmt (v : value) =
   match v.form with

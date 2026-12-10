@@ -880,12 +880,38 @@ let run p =
       [] functions
   in
   let rec terminating path name =
-    if List.mem name path || (find_function p name).source.effects <> [] then false
-    else
-      List.for_all
-        (fun (call : Core.call_obligation) ->
-          call.caller <> name || terminating (name :: path) call.callee)
-        (Core.calls p)
+    let fn = find_function p name in
+    (not (List.mem name path)) && fn.source.effects = [] && finite_block (name :: path) fn.body
+  and finite_callback path = function
+    | { node = Lambda (_, body); _ } -> finite_term path body
+    | _ -> false
+  and finite_term path term =
+    let finite = finite_term path in
+    match term.node with
+    | Lambda _ | Number _ | StringLiteral _ | Boolean _ | Variable _ -> true
+    | Call (name, args) -> List.for_all finite args && terminating path name
+    | Primitive (("apply" | "rank" | "map" | "foldl" | "foldr" | "scanl"), callback :: args) ->
+        List.for_all finite args && finite_callback path callback
+    | Primitive ("tabulate", [ shape; callback ]) -> finite shape && finite_callback path callback
+    | Primitive (_, args) | Vector args | Tuple args | Perform (_, _, args) ->
+        List.for_all finite args
+    | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) -> finite x
+    | Binary (_, a, b) | Index (a, b) -> finite a && finite b
+    | Conditional (a, b, c) | MatchResult (a, _, b, _, c) | Handle (_, a, _, b, _, c) ->
+        List.for_all finite [ a; b; c ]
+    | Quantify (_, _, domain, body) -> finite domain && finite body
+  and finite_block path body =
+    List.for_all
+      (fun statement ->
+        match statement.operation with
+        | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) ->
+            finite_term path x
+        | Branch (c, a, b) -> finite_term path c && finite_block path a && finite_block path b
+        | Loop (c, _, _, body) -> finite_term path c && finite_block path body
+        | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) ->
+            finite_term path cut && finite_block path body
+        | Region (_, body) -> finite_block path body)
+      body
   in
   let checked = Hashtbl.create 16 and visiting = Hashtbl.create 16 in
   let contracts = ref [] in
@@ -911,7 +937,7 @@ let run p =
               make_evidence fn.source.name "call graph termination" []
                 (B (terminating [] fn.source.name))
                 (if terminating [] fn.source.name then
-                   Some "finite primitives, loop measures, acyclic calls"
+                   Some "finite primitives, loop measures, established callback termination"
                  else None);
             ]
         else goals
@@ -944,7 +970,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-3");
+      ("rules_version", `String "l-rules-4");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

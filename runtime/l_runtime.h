@@ -11,7 +11,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 
-typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER } LTag;
+typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER, L_CLOSURE } LTag;
 typedef struct LValue LValue;
 struct LValue { LTag tag; int64_t number; size_t length; LValue *items; size_t rank; LValue *shape; };
 typedef struct LAllocation LAllocation;
@@ -54,6 +54,12 @@ static void l_tick(LContext *ctx) {
   if (ctx->steps == ctx->step_limit) l_fail("ResourceExhausted: step budget");
   ctx->steps++;
 }
+static void l_enter(LContext *ctx) {
+  if (ctx->depth>=128) l_fail("ResourceExhausted: native call depth");
+  ctx->depth++;
+}
+static void l_leave(LContext *ctx) { ctx->depth--; }
+static LValue l_apply(LContext *ctx, LArena *dst, LValue closure, LValue arguments);
 static void l_check_stack(size_t required) {
   struct rlimit limit;
   if (getrlimit(RLIMIT_STACK,&limit)!=0) l_fail("ResourceExhausted: cannot establish native stack limit");
@@ -110,20 +116,37 @@ static LValue l_array(LContext *ctx, LArena *arena, size_t n, bool charge) {
   result.items = entry->items;
   return result;
 }
-static LValue l_copy(LContext *ctx, LArena *dst, LValue value) {
+static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t depth) {
+  if(depth>32) l_fail("ResourceExhausted: value nesting");
   if (value.tag==L_BUFFER) l_fail("buffer permission cannot be copied");
-  if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag != L_RESULT && value.tag!=L_STRING && value.tag!=L_MATRIX) return value;
+  if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag != L_RESULT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE) return value;
   LValue result = l_array(ctx, dst, value.length, false);
-  result.tag=value.tag; result.number=value.number;
+  result.tag=value.tag; result.number=value.number;result.rank=value.rank;
   if(value.tag==L_MATRIX) {
     LValue shape=l_array(ctx,dst,value.rank,false);
     for(size_t i=0;i<value.rank;i++) shape.items[i]=value.shape[i];
     result.rank=value.rank; result.shape=shape.items;
   }
   for (size_t i = 0; i < value.length; i++) {
-    result.items[i] = l_copy(ctx,dst,value.items[i]);
+    result.items[i] = l_copy_depth(ctx,dst,value.items[i],depth+1);
   }
   return result;
+}
+static LValue l_copy(LContext *ctx, LArena *dst, LValue value) {
+  return l_copy_depth(ctx,dst,value,0);
+}
+static LValue l_closure(LContext *ctx, LArena *arena, int64_t code, size_t arity, LValue captures) {
+  LValue result=l_copy(ctx,arena,captures);
+  result.tag=L_CLOSURE;result.number=code;result.rank=arity;
+  return result;
+}
+static void l_check_call(LValue closure, LValue arguments) {
+  if(closure.tag!=L_CLOSURE || arguments.tag!=L_VECTOR || closure.rank!=arguments.length)
+    l_fail("invalid function application");
+}
+static LValue l_capture(LValue closure, size_t index) {
+  if(closure.tag!=L_CLOSURE || index>=closure.length) l_fail("invalid closure capture");
+  return closure.items[index];
 }
 static LValue l_product(LContext *ctx, LArena *arena, size_t count) {
   LValue result=l_array(ctx,arena,count,true);result.tag=L_PRODUCT;return result;
@@ -640,6 +663,7 @@ static LValue l_order(LContext *ctx, LArena *arena, LValue xs, bool grade) {
 static void l_print(LValue v) {
   switch(v.tag) {
   case L_BUFFER: l_fail("buffer permission cannot be published"); break;
+  case L_CLOSURE: fputs("<function>",stdout);break;
   case L_UNIT: fputs("()",stdout); break;
   case L_BOOL: fputs(v.number ? "true" : "false",stdout); break;
   case L_I64: case L_NAT: printf("%lld",(long long)v.number); break;

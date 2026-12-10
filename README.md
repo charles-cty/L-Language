@@ -80,25 +80,26 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | SCI and regions | Explicit lexical regions, promotion of values assigned outward, nested cleanup, scoped buffers with append/reserve/snapshot, scoped split borrows, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
 | Effects subset | Fresh inline Reader and Fail instances, fixed tail-once/abortive handler clauses, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
-| Native backend | Explicit C statement AST, left-to-right temporaries, checked I64/Nat/Bool arrays of fixed rank, shape metadata and coordinate bounds, strings, products, Result, array loops, scoped borrows, fixed handlers, caller result arenas, and failure cleanup |
+| Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, Result, immutable closures and dynamic calls, bounded recursion, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
 
 `Integer` is executable in the interpreter. The native backend rejects it.
 Multidimensional and rank-zero arrays execute in both backends, including empty
 dimensions. Native return values carry owned copies of their shape metadata.
 The [rank operator](docs/rank.md) supports unary and multiple cell ranks,
-equal frames, empty-frame replication, and uniform scalar/array results. Arbitrary
-native recursion is rejected. The interpreter uses its trampoline for recursion.
+equal frames, empty-frame replication, and uniform scalar/array results. Native
+recursion uses a checked call-depth limit; the interpreter uses its trampoline.
 The current native runtime targets Linux/POSIX. Native builds enforce an 8 KiB
-compiler frame limit, bound the acyclic call depth, and check the process stack
-limit before entering L code. The stack envelope includes a platform/runtime
-reserve and remains part of the trusted backend policy.
+compiler frame limit, a 128-frame generated-call limit, and a startup stack-limit
+check. The 2 MiB stack envelope includes a platform/runtime reserve. Deep value
+copies check a 32-level nesting bound. See [closures](docs/closures.md) for
+capture lifetime, dynamic shape checks, and the native resource policy.
 
 The implementation is a staged subset of the
 [implementation plan](docs/language-implementation.md). Both execution backends
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
 contracts, general effect rows and instance
 parameters, user-defined handlers, buffer state contracts and pools, generic records and
-sum types, network capabilities, and a general native closure ABI
+sum types, network capabilities, and resource-capturing closures
 remain open. Stored rank-polymorphic derived functions, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source
 constructs are rejected; unresolved proof goals stay unproved.
@@ -108,8 +109,8 @@ remove runtime checks. The verifier independently applies the small trusted
 array rules. No allocation-changing optimization is enabled.
 
 See [array operations](docs/array-operations.md) for tabulation order, coordinate
-types, value-update checks, and eager selection. Native tabulation currently
-requires a literal callback. Scatter currently accepts vector indices.
+types, value-update checks, and eager selection. Native tabulation accepts pure
+function values. Scatter currently accepts vector indices.
 
 The host binds `files` for functions that declare `effects { files }`. A caller
 must declare its callee's external effects. `perform files.read(path)` returns

@@ -11,9 +11,9 @@ these computations. `lc dump-core` prints the normalized expression bodies.
 Values contain numbers, booleans, unit, immutable source bindings,
 administrative temporaries, and function thunks. A thunk pairs parameters with
 a computation body. The interpreter closes it over an immutable environment
-snapshot. Application forces that body with arguments. The C backend currently
-inlines literal thunks for application and array combinators; its restrictions
-on general closures remain in force.
+snapshot. Application forces that body with arguments. The C backend lifts
+escaping thunks into [native closures](closures.md), uses a finite dispatcher
+for dynamic applications, and retains literal inlining for array combinators.
 
 Computations contain `Return`, `Bind`, boolean `Case`, Result elimination,
 bounded quantification, entry snapshots, scoped handlers, and atomic

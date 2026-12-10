@@ -58,11 +58,11 @@ Rank does not change the direction of a callback's reduction. In particular,
 `sum` remains its checked right fold.
 
 The interpreter uses the normalized callback body and its immutable captures.
-It executes through the trampoline. The native backend currently accepts
-literal callbacks and wrappers for named functions or standard operations.
-General native closure values and separately stored rank-polymorphic derived
-functions still need further implementation. The current source form applies
-the derived operation immediately, with fixed argument ranks at each call.
+It executes through the trampoline. The native backend accepts literal
+callbacks, wrappers for named functions/standard operations, and pure closure
+values through the [closure ABI](closures.md). Separately stored rank-polymorphic
+derived functions still need further implementation. The current source form
+applies the derived operation immediately, with fixed argument ranks at each call.
 
 The dedicated row-sum Core/runtime path has been removed. `rank(sum,1)` uses
 the same cell extraction, callback application, shape checks, and result
@@ -95,7 +95,7 @@ The trusted verifier supports rank identity value laws. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-3`.
+be equated with the original array. Reports use rule version `l-rules-4`.
 General rank induction and callback behavioral contracts remain open.
 
 [rank.ml](../tests/rank.ml) compares interpreter and sanitized native outcomes

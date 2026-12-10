@@ -55,34 +55,54 @@ let project program =
     | Quantify (_, _, d, p) -> [ d; p ]
     | Handle (_, a, _, b, _, c) -> [ a; b; c ]
   in
+  let rec type_variables bound = function
+    | Array (_, ds) ->
+        List.fold_left
+          (fun ids d ->
+            match d with
+            | Symbol (uid, _) when not (IntSet.mem uid bound) -> IntSet.add uid ids
+            | _ -> ids)
+          IntSet.empty ds
+    | Product ts ->
+        List.fold_left (fun ids t -> IntSet.union ids (type_variables bound t)) IntSet.empty ts
+    | Result (a, b) -> IntSet.union (type_variables bound a) (type_variables bound b)
+    | Function (ps, r) ->
+        List.fold_left
+          (fun ids t -> IntSet.union ids (type_variables bound t))
+          (type_variables bound r) ps
+    | _ -> IntSet.empty
+  in
   let rec free_variables bound term =
     let free = free_variables bound in
     let union xs = List.fold_left IntSet.union IntSet.empty xs in
-    match term.node with
-    | Variable b | Perform (b, _, _) ->
-        let own = if IntSet.mem b.uid bound then IntSet.empty else IntSet.singleton b.uid in
-        union (own :: List.map free (children term))
-    | Lambda (parameters, body) ->
-        free_variables (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound parameters) body
-    | Quantify (_, b, domain, body) ->
-        IntSet.union (free domain) (free_variables (IntSet.add b.uid bound) body)
-    | MatchResult (x, a, yes, b, no) ->
-        union
-          [
-            free x;
-            free_variables (IntSet.add a.uid bound) yes;
-            free_variables (IntSet.add b.uid bound) no;
-          ]
-    | Handle (instance, body, result, returned, argument, clause) ->
-        union
-          [
-            free_variables (IntSet.add instance.uid bound) body;
-            free_variables (IntSet.add result.uid bound) returned;
-            free_variables
-              (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound (Option.to_list argument))
-              clause;
-          ]
-    | _ -> union (List.map free (children term))
+    let syntax_variables =
+      match term.node with
+      | Variable b | Perform (b, _, _) ->
+          let own = if IntSet.mem b.uid bound then IntSet.empty else IntSet.singleton b.uid in
+          union (own :: List.map free (children term))
+      | Lambda (parameters, body) ->
+          free_variables (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound parameters) body
+      | Quantify (_, b, domain, body) ->
+          IntSet.union (free domain) (free_variables (IntSet.add b.uid bound) body)
+      | MatchResult (x, a, yes, b, no) ->
+          union
+            [
+              free x;
+              free_variables (IntSet.add a.uid bound) yes;
+              free_variables (IntSet.add b.uid bound) no;
+            ]
+      | Handle (instance, body, result, returned, argument, clause) ->
+          union
+            [
+              free_variables (IntSet.add instance.uid bound) body;
+              free_variables (IntSet.add result.uid bound) returned;
+              free_variables
+                (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound (Option.to_list argument))
+                clause;
+            ]
+      | _ -> union (List.map free (children term))
+    in
+    IntSet.union (type_variables bound term.typ) syntax_variables
   in
   let rec assigned body =
     List.fold_left
@@ -150,7 +170,6 @@ let project program =
         add "Function" [ term.id ];
         add "Closure" [ term.id; term.id ];
         add "FunctionRegion" [ term.id; scope.region ];
-        let bound = List.fold_left (fun set b -> IntSet.add b.uid set) IntSet.empty parameters in
         IntSet.iter
           (fun uid ->
             let current = Option.value (IntMap.find_opt uid state.values) ~default:uid in
@@ -158,7 +177,7 @@ let project program =
             Option.iter
               (fun resource -> add "Capture" [ term.id; resource ])
               (IntMap.find_opt uid state.resources))
-          (free_variables bound body);
+          (free_variables IntSet.empty term);
         let state =
           List.fold_left
             (fun state (ordinal, b) ->

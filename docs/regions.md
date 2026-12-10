@@ -47,8 +47,9 @@ returned, or captured by a closure.
 The interpreter uses host-managed storage for owned values. Its region block
 has the same binding scope and value behavior. An immutable closure snapshot
 can retain owned values; its host representation keeps those values live.
-General native closures remain unsupported. The source exposes no raw region
-reference or reset operation.
+Native closure conversion copies captured values into owned arena storage;
+see [closures](closures.md). The source exposes no raw region reference or reset
+operation.
 
 Regions are statement blocks. A handler expression operates inside its
 enclosing statement region. Its abortive clause completes that expression;

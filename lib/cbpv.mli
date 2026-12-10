@@ -46,3 +46,4 @@ type t
 val normalize : Core.t -> t
 val find : t -> Core.term -> computation
 val format : Format.formatter -> computation -> unit
+val captures : Core.binding list -> computation -> (int * Core.typ) list

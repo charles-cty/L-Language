@@ -10,7 +10,8 @@
   regions
   buffers
   array_operations
-  rank)
+  rank
+  closures)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

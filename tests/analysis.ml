@@ -331,6 +331,21 @@ let () =
       ensure
         (List.mem [ owner ] (derived "UnknownEffect"))
         "open rank function parameter lost its unknown effects");
+  analyze "fn make[n:Nat](x:I64[n]) returns (r:I64[n] -> I64) do return fn(y:I64[n])=>3 end"
+    (fun projection _ ->
+      let dimension = symbol projection "binding" "n" in
+      let captures = tuples "CaptureValue" projection.facts in
+      ensure
+        (List.exists
+           (function
+             | [ closure; value ] ->
+                 value = dimension
+                 && List.mem
+                      { Facts.relation = "Closure"; fields = [ closure; closure ] }
+                      projection.facts
+             | _ -> false)
+           captures)
+        "closure capture projection omitted a parameter-only dimension witness");
   let program = checked "fn main() returns (r:I64) do return 7 end" in
   ensure
     (Facts.project program = Facts.project program)

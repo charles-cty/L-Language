@@ -279,6 +279,9 @@ let check (syntax : Syntax.program) =
         compatible at b y
     | Product ts, Product us when List.length ts = List.length us ->
         List.iter2 (compatible at) ts us
+    | Function (ps, r), Function (qs, s) when List.length ps = List.length qs ->
+        List.iter2 (compatible at) ps qs;
+        compatible at r s
     | _ when expected = actual -> ()
     | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
   in
@@ -579,8 +582,24 @@ let check (syntax : Syntax.program) =
           error e.span
             "closure capture of a mutable location requires a usage discipline not supported yet; \
              bind an immutable snapshot";
+        let rec hide_local_dimensions = function
+          | Array (s, ds) ->
+              Array
+                ( s,
+                  List.map
+                    (function
+                      | Symbol (uid, _) when List.exists (fun (b : binding) -> b.uid = uid) params
+                        ->
+                          Dynamic (fresh ())
+                      | d -> d)
+                    ds )
+          | Product ts -> Product (List.map hide_local_dimensions ts)
+          | Result (a, b) -> Result (hide_local_dimensions a, hide_local_dimensions b)
+          | Function (ps, r) -> Function (List.map hide_local_dimensions ps, hide_local_dimensions r)
+          | t -> t
+        in
         make
-          (Function (List.map (fun (b : binding) -> b.typ) params, body.typ))
+          (Function (List.map (fun (b : binding) -> b.typ) params, hide_local_dimensions body.typ))
           (Lambda (params, body))
     | Syntax.Call ({ node = Syntax.Name (("Ok" | "Err") as constructor); _ }, [ payload ])
       when (not (List.mem_assoc constructor env))
@@ -765,6 +784,7 @@ let check (syntax : Syntax.program) =
                     ds )
           | Result (a, b) -> Result (instantiate a, instantiate b)
           | Product ts -> Product (List.map instantiate ts)
+          | Function (ps, r) -> Function (List.map instantiate ps, instantiate r)
           | t -> t
         in
         let out = instantiate result.typ in

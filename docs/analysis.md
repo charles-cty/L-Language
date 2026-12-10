@@ -100,6 +100,9 @@ The checker currently rejects closures that capture mutable locations or borrow
 permissions. Immutable owned captures use `CaptureValue`; that fact creates
 neither a raw reference nor a region-escape error. Capture-lifetime rules must
 be extended when the source supports more captures.
+Capture projection includes dimension witnesses used by parameter and result
+types, including witnesses absent from the executable body. These correspond
+to the values retained by native closure conversion for shape checks.
 
 Explicit region blocks emit their source region ID and lexical parent. Scoped
 buffers add owned storage in a fresh region. Append and reserve contribute
