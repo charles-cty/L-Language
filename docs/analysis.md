@@ -96,6 +96,7 @@ or as proof that all invocation results have an array property.
 | `LocalRead`, `LocalWrite`, `ReadValue`, `WriteValue` | Direct accesses and accesses through values |
 | `MayRead`, `MayWrite`, `MayOverlap` | Conservative storage summaries |
 | `EffectRequest`, `Handler`, `MayRequest` | Requests, handled instances, outward requests |
+| `InstanceParameter`, `InstanceActual`, `RequestAt` | Formal instances, explicit call arguments, substituted requests at calls |
 | `CaptureRegion` | Region dependencies of captured permissions |
 
 A callee's private allocation site receives a distinct abstract identity in its
@@ -103,6 +104,10 @@ caller. Read/write propagation substitutes through `ResourceOrigin` and
 `ResourceIn`. Repeated/recursive activations share an allocation-site
 abstraction, which conservatively approximates overlap. The file capability
 keeps its shared identity across calls.
+Effect requests substitute formal instance parameters at each call before
+handler removal. This preserves the distinction between two supplied instances
+of the same family. Runtime recursive installations remain fresh; the finite
+projection groups them by their source binders.
 Both `read` and `tryRead` contribute reads of that capability. Both `write` and
 `tryWrite` contribute writes, including operations whose result reports an I/O
 error. Recovering an error does not remove the external effect summary.

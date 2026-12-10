@@ -78,7 +78,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
 | SCI and regions | Explicit lexical regions, promotion of values assigned outward, nested cleanup, scoped buffers with append/reserve/snapshot, scoped split borrows, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
-| Effects subset | Fresh inline Reader and Fail instances, fixed tail-once/abortive handler clauses, nested instances, return clauses, and abortive result transformation |
+| Effects subset | Explicit Reader/Fail instance parameters and finite rows, fresh runtime identities, fixed tail-once/abortive clauses, cross-call forwarding and cleanup, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
 | Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, generic sums, Result, immutable closures and dynamic calls, bounded recursion, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
 
@@ -97,8 +97,7 @@ capture lifetime, dynamic shape checks, and the native resource policy.
 The implementation is a staged subset of the
 [implementation plan](docs/language-implementation.md). Both execution backends
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
-contracts, general effect rows and instance
-parameters, user-defined handlers, buffer state contracts and pools,
+contracts, polymorphic effect rows, user-defined handlers, buffer state contracts and pools,
 network capabilities, and resource-capturing closures
 remain open. Stored rank-polymorphic derived functions, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source
@@ -107,6 +106,11 @@ constructs are rejected; unresolved proof goals stay unproved.
 The relational facts currently support inspection and analysis. They do not
 remove runtime checks. The verifier independently applies the small trusted
 array rules. No allocation-changing optimization is enabled.
+
+[Effect instance parameters](docs/effect-instances.md) let named functions
+request a caller's Reader or Fail instance. Calls pass explicit instance names,
+and failures unwind temporary storage to the matching handler. See
+[effect_instances.l](examples/effect_instances.l).
 
 See [array operations](docs/array-operations.md) for tabulation order, coordinate
 types, value-update checks, and eager selection. Native tabulation accepts pure

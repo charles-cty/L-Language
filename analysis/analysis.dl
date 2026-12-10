@@ -34,6 +34,8 @@
 .decl Closure(value:Id, fn:Id)
 .decl OpenFunctionValue(value:Id)
 .decl Parameter(fn:Id, ordinal:Id, binding:Id)
+.decl InstanceParameter(fn:Id, ordinal:Id, binding:Id)
+.decl InstanceActual(site:Id, ordinal:Id, instance:Id)
 .decl Actual(site:Id, ordinal:Id, value:Id)
 .decl DirectCall(site:Id, caller:Id, callee:Id)
 .decl IndirectCall(site:Id, caller:Id, functionValue:Id)
@@ -79,6 +81,8 @@
 .input Closure
 .input OpenFunctionValue
 .input Parameter
+.input InstanceParameter
+.input InstanceActual
 .input Actual
 .input DirectCall
 .input IndirectCall
@@ -100,7 +104,12 @@
 .decl MayRequest(fn:Id, instance:Id)
 Handled(fn,instance) :- Handler(node,instance), Owner(node,fn).
 MayRequest(fn,instance) :- EffectRequest(fn,instance), !Handled(fn,instance).
-MayRequest(caller,instance) :- Call(caller,callee), MayRequest(callee,instance), !Handled(caller,instance).
+.decl ParametricInstance(fn:Id, instance:Id)
+.decl RequestAt(site:Id, caller:Id, instance:Id)
+ParametricInstance(fn,instance) :- InstanceParameter(fn,_,instance).
+RequestAt(site,caller,instance) :- CallTarget(site,caller,callee), MayRequest(callee,formal), InstanceParameter(callee,ordinal,formal), InstanceActual(site,ordinal,instance).
+RequestAt(site,caller,instance) :- CallTarget(site,caller,callee), MayRequest(callee,instance), !ParametricInstance(callee,instance).
+MayRequest(caller,instance) :- RequestAt(_,caller,instance), !Handled(caller,instance).
 Flow(out,source) :- ValueFlow(out,source).
 Flow(parameter,argument) :- CallTarget(site,_,callee), Parameter(callee,ordinal,parameter), Actual(site,ordinal,argument).
 Flow(out,value) :- CallResult(site,out), CallTarget(site,_,callee), ReturnValue(callee,value).
@@ -179,6 +188,7 @@ Subsequence(out,source) :- Subsequence(out,middle), Subsequence(middle,source).
 .output Call
 .output UnknownEffect
 .output MayRequest
+.output RequestAt
 .output MayRead
 .output MayWrite
 .output MayOverlap

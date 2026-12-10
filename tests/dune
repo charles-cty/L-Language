@@ -18,7 +18,8 @@
   value_arrays
   scatter
   generic_records
-  generic_functions)
+  generic_functions
+  effect_instances)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

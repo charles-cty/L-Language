@@ -68,6 +68,11 @@ instantiated operands before the call and its result after return. Capture
 analysis includes the dimensions in this metadata, so a closure retains every
 witness used by its call guards.
 
+Calls also carry their explicit effect-instance bindings. The execution
+backends pass these bindings separately from value arguments. Handler
+installation binds fresh runtime evidence, and requests select that evidence.
+See [effect instances](effect-instances.md) for cross-call failure cleanup.
+
 Source IDs, types, and spans remain attached to computations. Administrative
 temporaries use a separate negative ID range. Several administrative steps can
 have the same source origin. Proof and analysis records continue to refer to

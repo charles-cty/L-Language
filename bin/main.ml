@@ -45,6 +45,12 @@ let () =
       failwith "budgets must be nonnegative; steps must be positive";
     let syntax = Modules.load ~file in
     if command = "run" || command = "build" then entry := Modules.entry syntax !entry;
+    if command = "run" || command = "build" then
+      List.iter
+        (fun (fn : Syntax.function_decl) ->
+          if fn.name = !entry && fn.instances <> [] then
+            Diagnostic.error fn.span "entry effect instances must be supplied by an L handler")
+        syntax.functions;
     let syntax =
       if !arguments = [] then syntax
       else
@@ -84,6 +90,7 @@ let () =
             fn with
             Syntax.name = entry_name;
             type_parameters = [];
+            instances = [];
             dimensions = [];
             parameters = [];
             result = "cli_result";
@@ -130,6 +137,7 @@ let () =
             fn with
             Syntax.name = entry_name;
             type_parameters = [];
+            instances = [];
             dimensions = [];
             parameters = [];
             result = "cli_result";

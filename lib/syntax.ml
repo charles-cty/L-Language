@@ -54,6 +54,7 @@ and stmt_node =
 type function_decl = {
   name : string;
   type_parameters : string list;
+  instances : (string * typ) list;
   dimensions : string list;
   parameters : (string * typ) list;
   result : string;
@@ -591,23 +592,24 @@ let generic_parameters p =
     if accept p "[" then
       separated p "]" (fun p ->
           let name = identifier p in
-          let dimension =
-            if accept p ":" then (
-              expect p "Nat";
-              true)
-            else false
+          let annotation =
+            if accept p ":" then if accept p "Nat" then `Dimension else `Instance (parse_type p)
+            else `Type
           in
-          (name, dimension))
+          (name, annotation))
     else []
   in
   let seen_dimension = ref false in
   List.iter
-    (fun (_, d) ->
-      if d then seen_dimension := true
-      else if !seen_dimension then error at "type parameters must precede dimensions")
+    (fun (_, annotation) ->
+      match annotation with
+      | `Dimension | `Instance _ -> seen_dimension := true
+      | `Type ->
+          if !seen_dimension then error at "type parameters must precede dimensions and instances")
     binders;
-  ( List.filter_map (fun (n, d) -> if d then None else Some n) binders,
-    List.filter_map (fun (n, d) -> if d then Some n else None) binders )
+  ( List.filter_map (function n, `Type -> Some n | _ -> None) binders,
+    List.filter_map (function n, `Dimension -> Some n | _ -> None) binders,
+    List.filter_map (function n, `Instance t -> Some (n, t) | _ -> None) binders )
 
 let annotation p = if accept p ":" then Some (parse_type p) else None
 
@@ -716,7 +718,7 @@ let function_decl ?(signature = false) p total =
   let span = (current p).at in
   expect p "fn";
   let name = identifier p in
-  let type_parameters, dimensions = generic_parameters p in
+  let type_parameters, dimensions, instances = generic_parameters p in
   expect p "(";
   let parameters = separated p ")" parameter in
   let witness, result, result_type =
@@ -765,6 +767,7 @@ let function_decl ?(signature = false) p total =
   {
     name;
     type_parameters;
+    instances;
     dimensions;
     parameters;
     result;

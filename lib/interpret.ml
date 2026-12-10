@@ -15,6 +15,7 @@ type value =
   | Closure of binding list * Cbpv.computation * environment
   | Slice of slice
   | Buffer of buffer
+  | Instance of int
 
 and environment = value ref IntMap.t
 and slice = { storage : value array; lo : int; hi : int; resource : int; mutable active : bool }
@@ -34,6 +35,7 @@ type step = Done of value | More of (unit -> step)
 
 type handler = {
   instance : int;
+  payload : typ;
   kind : string;
   env : environment;
   old : environment;
@@ -41,6 +43,7 @@ type handler = {
   clause : Cbpv.computation;
   outer : handler list;
   finish : value -> step;
+  cleanups : (unit -> unit) list;
 }
 
 type state = {
@@ -50,7 +53,18 @@ type state = {
   mutable steps : int;
   mutable allocated : int;
   mutable handlers : handler list;
+  mutable next_instance : int;
+  mutable cleanups : (unit -> unit) list;
 }
+
+let unwind state target =
+  while state.cleanups != target do
+    match state.cleanups with
+    | cleanup :: rest ->
+        state.cleanups <- rest;
+        cleanup ()
+    | [] -> invalid_arg "effect cleanup boundary is no longer active"
+  done
 
 let number at = function Num (_, n) -> n | _ -> fail at "expected numeric value"
 let boolean at = function Bool b -> b | _ -> fail at "expected Bool"
@@ -119,6 +133,7 @@ let rec equal a b =
   | _ -> false
 
 let rec display = function
+  | Instance _ -> "<effect instance>"
   | VariantValue (_, name, payload) -> (
       match payload with None -> name | Some v -> name ^ "(" ^ display v ^ ")")
   | Num (_, n) -> Z.to_string n
@@ -194,6 +209,7 @@ let lift state at op a b =
 let rec validate at dims typ value =
   match (typ, value) with
   | TypeParameter _, _ -> ()
+  | Capability _, Instance _ -> ()
   | Sum (n, _, variants), VariantValue (m, name, payload) when n = m -> (
       match (List.assoc_opt name variants, payload) with
       | Some (Some t), Some v -> validate at dims t v
@@ -352,13 +368,30 @@ and compute state env old (c : Cbpv.computation) continuation =
           | _ -> fail at "match requires a Result")
       | Snapshot body -> compute state old old body k
       | Handle (instance, body, result, returned, argument, clause) ->
+          let identity = state.next_instance in
+          state.next_instance <- identity + 1;
           let outer = state.handlers in
-          let kind = match instance.typ with Capability (kind, _) -> kind | _ -> assert false in
+          let kind, payload =
+            match instance.typ with
+            | Capability (kind, payload) -> (kind, payload)
+            | _ -> assert false
+          in
           let handler =
-            { instance = instance.uid; kind; env; old; argument; clause; outer; finish = k }
+            {
+              instance = identity;
+              payload;
+              kind;
+              env;
+              old;
+              argument;
+              clause;
+              outer;
+              finish = k;
+              cleanups = state.cleanups;
+            }
           in
           state.handlers <- handler :: outer;
-          compute state env old body (fun v ->
+          compute state (bind env instance (Instance identity)) old body (fun v ->
               state.handlers <- outer;
               compute state (bind env result v) old returned k)
       | Quantify (q, b, domain, body) ->
@@ -439,8 +472,13 @@ and execute state env (c : Cbpv.computation) instruction k =
             allocate state at 1;
             k (ResultValue (false, error)))
       else
+        let identity =
+          match lookup env at instance with
+          | Instance id -> id
+          | _ -> fail at "invalid effect instance"
+        in
         let handler =
-          match List.find_opt (fun h -> h.instance = instance.uid) state.handlers with
+          match List.find_opt (fun h -> h.instance = identity) state.handlers with
           | Some h -> h
           | None -> fail at "UnhandledEffect"
         in
@@ -448,14 +486,23 @@ and execute state env (c : Cbpv.computation) instruction k =
         state.handlers <- handler.outer;
         if operation = "get" then
           compute state handler.env handler.old handler.clause (fun value ->
+              validate_local handler.env at handler.payload value;
+              validate_local env at c.typ value;
               state.handlers <- suspended;
               k value)
         else
+          let () =
+            match instance.typ with
+            | Capability (_, payload) -> List.iter (validate_local env at payload) args
+            | _ -> assert false
+          in
+          let () = unwind state handler.cleanups in
           let clause_env =
             match (handler.argument, args) with
             | Some b, [ value ] -> bind handler.env b value
             | _ -> fail at "invalid failure payload"
           in
+          List.iter (validate_local handler.env at handler.payload) args;
           compute state clause_env handler.old handler.clause handler.finish
   | Unary (op, x) -> (
       let value = value x in
@@ -520,10 +567,13 @@ and execute state env (c : Cbpv.computation) instruction k =
           validate_local env at result v;
           k v)
   | Primitive (name, args) -> primitive state env at c.typ name (values args) k
-  | Call (name, types, args) ->
+  | Call (name, instances, types, args) ->
       let args = values args in
       List.iter2 (validate_local env at) types args;
-      invoke state at name args (fun v ->
+      invoke
+        ~instances:(List.map (lookup env at) instances)
+        state at name args
+        (fun v ->
           validate_local env at c.typ v;
           k v)
 
@@ -981,12 +1031,14 @@ and block state env old stmts k finish =
                   allocate state statement.span capacity;
                   let owned = { data = Array.make capacity Unit; used = 0; active = true } in
                   let release () = owned.active <- false in
+                  let outer = state.cleanups in
+                  state.cleanups <- release :: outer;
                   block state (bind env b (Buffer owned)) old body
                     (fun value ->
-                      release ();
+                      unwind state outer;
                       k value)
                     (fun () ->
-                      release ();
+                      unwind state outer;
                       next env))
           | Borrow (parent, cut, left, right, body) ->
               eval state env old cut (fun cut ->
@@ -1005,15 +1057,17 @@ and block state env old stmts k finish =
                     b.active <- false;
                     IntMap.find parent.uid env := Vector storage
                   in
+                  let outer = state.cleanups in
+                  state.cleanups <- restore :: outer;
                   block state child_env old body
                     (fun value ->
-                      restore ();
+                      unwind state outer;
                       k value)
                     (fun () ->
-                      restore ();
+                      unwind state outer;
                       next env))))
 
-and invoke state at name args k =
+and invoke ?(instances = []) state at name args k =
   More
     (fun () ->
       let fn =
@@ -1022,6 +1076,8 @@ and invoke state at name args k =
         | None -> fail at ("unknown entry " ^ name)
       in
       if List.length args <> List.length fn.parameters then fail at "entry argument count mismatch";
+      if List.length instances <> List.length fn.instances then
+        fail at "entry requires effect instances";
       let dims = ref [] in
       let rec discover typ v =
         match (typ, v) with
@@ -1051,6 +1107,7 @@ and invoke state at name args k =
       List.iter2 (fun (p : binding) v -> discover p.typ v) fn.parameters args;
       List.iter2 (fun (p : binding) v -> validate at !dims p.typ v) fn.parameters args;
       let env = List.fold_left2 bind IntMap.empty fn.parameters args in
+      let env = List.fold_left2 bind env fn.instances instances in
       let env =
         List.fold_left
           (fun env (b : binding) -> bind env b (Num (Syntax.Nat, List.assoc b.uid !dims)))
@@ -1096,10 +1153,16 @@ let run ?(limits = default_limits) admitted ~entry arguments =
       steps = 0;
       allocated = 0;
       handlers = [];
+      next_instance = 0;
+      cleanups = [];
     }
   in
   try
-    Ok (drive state (invoke state Diagnostic.nowhere entry arguments (fun value -> Done value)))
+    Ok
+      (Fun.protect
+         ~finally:(fun () -> unwind state [])
+         (fun () ->
+           drive state (invoke state Diagnostic.nowhere entry arguments (fun value -> Done value))))
   with
   | Failure failure -> Error failure
   | Out_of_memory ->
@@ -1114,7 +1177,14 @@ let eval_closed ?(limits = default_limits) admitted term =
       steps = 0;
       allocated = 0;
       handlers = [];
+      next_instance = 0;
+      cleanups = [];
     }
   in
-  try Ok (drive state (eval state IntMap.empty IntMap.empty term (fun value -> Done value)))
+  try
+    Ok
+      (Fun.protect
+         ~finally:(fun () -> unwind state [])
+         (fun () ->
+           drive state (eval state IntMap.empty IntMap.empty term (fun value -> Done value))))
   with Failure failure -> Error failure

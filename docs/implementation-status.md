@@ -10,7 +10,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 0 | Source parser, module/import resolution and checked generic function interfaces, generic records with explicit type/dimension arguments, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
 | Stage 1 | General fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
-| Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
+| Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail handlers with explicit instance parameters and cross-call failure cleanup |
 | Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, records and generic sums, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
 
@@ -37,8 +37,7 @@ The wider plan is not complete. These items need further implementation:
   cases now execute in both backends for their accepted subsets. Structured
   statements retain checked source bindings. General continuation and resource
   transfer forms from the design still require their source and runtime rules.
-- Generalize the source type system, effect rows
-  and instance parameters, higher-order
+- Generalize the source type system, polymorphic effect rows, higher-order
   behavioral contracts, and abstract type exports for the [module/interface system](modules.md).
   Source module linking, qualified exports, interface conformance, and opaque
   cross-module proof use now execute through the existing Core. Pure arrow-typed parameters and
@@ -50,6 +49,9 @@ The wider plan is not complete. These items need further implementation:
   [Generic functions](generic-functions.md) now use rigid definition checking,
   per-call inference, mixed type/dimension binders, shared erased execution,
   instantiated shape guards, and alpha-renamed module signatures.
+  [Effect instance parameters](effect-instances.md) now support explicit Reader
+  and Fail arguments, finite instance rows, fresh runtime identities, module
+  signature renaming, cross-call cleanup, and relational request substitution.
   [Generic sums](sums.md) now support nominal type applications, constructors,
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
   [Value arrays](value-arrays.md) now admit products, records, sums, closures,
@@ -78,7 +80,8 @@ The wider plan is not complete. These items need further implementation:
   of arbitrary linear values, and their partial-construction protocols remain
   open. Current aggregate elements have value semantics and no user destructor.
 - Add the general effect/cleanup protocol machinery. Current Reader and Fail
-  handlers are fixed, scoped templates. Source continuations cannot escape or
+  handlers are fixed, scoped templates with explicit instance forwarding.
+  Source continuations cannot escape or
   be duplicated. Current file operations acquire and close their handles inside
   trusted primitives; the source cannot own an open file handle.
 - Extend closure usage to resource captures when their ownership rules exist.
@@ -129,6 +132,10 @@ Generic function tests cover rigid body checking, result and argument inference,
 nested calls, recursive and higher-order use, instantiated shape guards,
 allocation boundaries, module signatures, proof domains/replay, SCI rejection,
 native Integer rejection, and independent value-selection/reversal models.
+Effect-instance tests cover dynamic freshness, argument substitution, outer
+requests, recursive failure unwinding, active buffer/slice captures, payload
+shape/lifetime, module renaming, CLI entry policy, proof replay, Souffle request
+summaries, independent models, and discarded-arena reclamation.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

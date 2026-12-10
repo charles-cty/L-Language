@@ -340,6 +340,11 @@ let project program =
         | Call (name, _), args ->
             let callee = find_function name in
             add "DirectCall" [ term.id; scope.owner; callee.owner ];
+            List.iteri
+              (fun ordinal (b : binding) ->
+                binding b;
+                add "InstanceActual" [ term.id; ordinal; b.uid ])
+              (Core.call_instances program term);
             List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
         | Index (_, index), [ x; i ] when match index.typ with Array _ -> true | _ -> false ->
             add "Gather" [ term.id; x; i ]
@@ -539,6 +544,21 @@ let project program =
         List.fold_left
           (fun state (ordinal, b) ->
             binding b;
+            add "InstanceParameter" [ scope.owner; ordinal; b.uid ];
+            add "Def" [ b.uid; scope.owner ];
+            resource 2 b.uid scope.region b.uid;
+            Hashtbl.replace resource_owners b.uid scope.owner;
+            {
+              values = IntMap.add b.uid b.uid state.values;
+              resources = IntMap.add b.uid b.uid state.resources;
+            })
+          initial
+          (List.mapi (fun i b -> (i, b)) fn.instances)
+      in
+      let initial =
+        List.fold_left
+          (fun state (ordinal, b) ->
+            binding b;
             add "Parameter" [ scope.owner; ordinal; b.uid ];
             (match b.typ with Function _ -> add "OpenFunctionValue" [ b.uid ] | _ -> ());
             add "Def" [ b.uid; scope.owner ];
@@ -652,6 +672,8 @@ let schemas =
     ("Closure", 2);
     ("OpenFunctionValue", 1);
     ("Parameter", 3);
+    ("InstanceParameter", 3);
+    ("InstanceActual", 3);
     ("Actual", 3);
     ("DirectCall", 3);
     ("IndirectCall", 3);

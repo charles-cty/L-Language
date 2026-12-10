@@ -11,7 +11,8 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 
-typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER, L_CLOSURE, L_RECORD, L_SUM } LTag;
+typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER, L_CLOSURE, L_RECORD, L_SUM, L_EFFECT } LTag;
+typedef struct LHandler LHandler;
 typedef struct LValue LValue;
 struct LValue {
   LTag tag;
@@ -22,16 +23,29 @@ struct LValue {
   LValue *shape;
   const char *record_name;
   const char *field_names;
+  LHandler *handler;
 };
 typedef struct LAllocation LAllocation;
 struct LAllocation { LAllocation *previous; LValue *items; };
 typedef struct LArena LArena;
 struct LArena { LAllocation *top; LArena *previous; };
+struct LHandler {
+  int64_t code;
+  bool abortive;
+  LValue **references;
+  LArena **owners;
+  size_t count;
+  LArena *destination;
+};
 static LArena *l_active_arenas;
 typedef struct LFile LFile;
 struct LFile { FILE *handle; LFile *previous; };
 static LFile *l_active_files;
-typedef struct { size_t steps, allocated, step_limit, element_limit, depth; } LContext;
+typedef struct {
+  size_t steps, allocated, step_limit, element_limit, depth;
+  LHandler *pending;
+  LValue payload;
+} LContext;
 typedef enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_LT, OP_LE, OP_GT, OP_GE,
   OP_EQ, OP_MAX, OP_MIN, OP_AND, OP_OR } LOp;
 
@@ -69,6 +83,7 @@ static void l_enter(LContext *ctx) {
 }
 static void l_leave(LContext *ctx) { ctx->depth--; }
 static LValue l_apply(LContext *ctx, LArena *dst, LValue closure, LValue arguments);
+static LValue l_effect_apply(LContext *ctx, LArena *dst, LValue evidence);
 static void l_check_stack(size_t required) {
   struct rlimit limit;
   if (getrlimit(RLIMIT_STACK,&limit)!=0) l_fail("ResourceExhausted: cannot establish native stack limit");
@@ -127,7 +142,7 @@ static LValue l_array(LContext *ctx, LArena *arena, size_t n, bool charge) {
 }
 static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t depth) {
   if(depth>32) l_fail("ResourceExhausted: value nesting");
-  if (value.tag==L_BUFFER) l_fail("buffer permission cannot be copied");
+  if (value.tag==L_BUFFER || value.tag==L_EFFECT) l_fail("resource permission cannot be copied");
   if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag != L_RESULT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE && value.tag!=L_RECORD && value.tag!=L_SUM) return value;
   LValue result = l_array(ctx, dst, value.length, false);
   result.tag=value.tag; result.number=value.number;result.rank=value.rank;
@@ -145,6 +160,46 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
 }
 static LValue l_copy(LContext *ctx, LArena *dst, LValue value) {
   return l_copy_depth(ctx,dst,value,0);
+}
+static LValue l_effect(LHandler *handler) {
+  return (LValue){.tag=L_EFFECT,.handler=handler};
+}
+static LHandler *l_effect_handler(LValue evidence) {
+  if(evidence.tag!=L_EFFECT || !evidence.handler) l_fail("invalid effect evidence");
+  return evidence.handler;
+}
+static int64_t l_effect_code(LValue evidence) {
+  LHandler *handler=l_effect_handler(evidence);
+  if(handler->abortive) l_fail("abortive effect cannot resume");
+  return handler->code;
+}
+static LValue l_effect_capture(LValue evidence, size_t index) {
+  LHandler *handler=l_effect_handler(evidence);
+  if(index>=handler->count) l_fail("invalid effect capture");
+  return *handler->references[index];
+}
+static LArena *l_effect_owner(LValue evidence, size_t index) {
+  LHandler *handler=l_effect_handler(evidence);
+  if(index>=handler->count || !handler->owners[index]) l_fail("invalid effect resource owner");
+  return handler->owners[index];
+}
+static void l_effect_fail(LContext *ctx, LValue evidence, LValue payload) {
+  LHandler *handler=l_effect_handler(evidence);
+  if(!handler->abortive || ctx->pending) l_fail("invalid abortive effect");
+  LValue saved=l_copy(ctx,handler->destination,payload);
+  ctx->payload=saved;
+  ctx->pending=handler;
+}
+static bool l_effect_pending(LContext *ctx) { return ctx->pending!=NULL; }
+static bool l_effect_matches(LContext *ctx, LValue evidence) {
+  return ctx->pending==l_effect_handler(evidence);
+}
+static LValue l_effect_take(LContext *ctx, LValue evidence) {
+  if(!l_effect_pending(ctx) || !l_effect_matches(ctx,evidence)) l_fail("invalid effect target");
+  LValue payload=ctx->payload;
+  ctx->pending=NULL;
+  ctx->payload=l_unit();
+  return payload;
 }
 static LValue l_closure(LContext *ctx, LArena *arena, int64_t code, size_t arity, LValue captures) {
   LValue result=l_copy(ctx,arena,captures);
@@ -702,6 +757,7 @@ static void l_print(LValue v) {
   switch(v.tag) {
   case L_BUFFER: l_fail("buffer permission cannot be published"); break;
   case L_CLOSURE: fputs("<function>",stdout);break;
+  case L_EFFECT: l_fail("effect permission cannot be printed");break;
   case L_UNIT: fputs("()",stdout); break;
   case L_BOOL: fputs(v.number ? "true" : "false",stdout); break;
   case L_I64: case L_NAT: printf("%lld",(long long)v.number); break;

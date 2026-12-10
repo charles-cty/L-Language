@@ -93,7 +93,8 @@ Signatures can refer to exported functions in their own module and to exports
 through imported aliases. They cannot expose a private helper in a contract.
 The present module interface carries function declarations over existing source
 types. Generic function signatures and concrete generic type exports are
-supported. Abstract types, effect-instance parameters, and separate `.li`
+supported. Reader/Fail instance parameters also support header renaming; see
+[effect instances](effect-instances.md). Abstract types and separate `.li`
 interface files remain further work.
 
 The resolver does not trust a signature as an axiom. Its contracts replace the
@@ -142,7 +143,7 @@ sources need the resolver. `Elaborate.check` accepts an already resolved AST.
 The checked source artifact contains function origins, exported names, root
 aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
 that artifact. Editing an imported source, including private code or comments,
-invalidates the old report. Reports use rule version `l-rules-11` and list the
+invalidates the old report. Reports use rule version `l-rules-12` and list the
 module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.

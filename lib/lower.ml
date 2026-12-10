@@ -13,6 +13,7 @@ type expression =
 
 type statement =
   | Declare of string * string * expression option
+  | DeclareArray of string * string * int
   | Assign of expression * expression
   | Eval of expression
   | If of expression * statement list * statement list
@@ -29,11 +30,9 @@ type program = { functions : fn list; entry : string; stack_required : int }
 
 type handler = {
   instance : int;
-  result : expression;
   label : string;
   argument : binding option;
-  clause : Cbpv.computation;
-  outer : handler list;
+  arenas : expression list;
 }
 
 let id s = Id s
@@ -87,7 +86,7 @@ let lower admitted ~entry =
   let find name = List.assoc name names in
   let () =
     match List.find_opt (fun f -> f.source.name = entry) functions with
-    | Some f when f.parameters = [] -> ()
+    | Some f when f.parameters = [] && f.instances = [] -> ()
     | _ ->
         Diagnostic.error Diagnostic.nowhere "native entry must name a function with no parameters"
   in
@@ -108,6 +107,7 @@ let lower admitted ~entry =
       | Function (ps, result) ->
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
+      | Capability (("Reader" | "Fail"), payload) -> check (depth + 1) payload
       | Bottom | TypeParameter _ -> ()
       | Scalar Syntax.Integer | Array (Scalar Syntax.Integer, _) ->
           Diagnostic.error at "native Integer execution is unsupported; use I64 or the interpreter"
@@ -187,6 +187,7 @@ let lower admitted ~entry =
   let temporaries = ref [] in
   let lifted = ref [] and closures = Hashtbl.create 16 in
   let closure_count = ref 0 in
+  let effect_count = ref 0 in
   let rec term (t : term) = compute (Cbpv.find normalized t)
   and operand (v : Cbpv.value) =
     match v.form with
@@ -281,7 +282,123 @@ let lower admitted ~entry =
       List.mapi (fun ordinal argument -> Assign (item packed (int ordinal), argument)) arguments
     in
     let after, result = value (call "l_apply" [ ctx; !arena; callback; packed ]) in
-    (allocation @ assignments @ after, result)
+    (allocation @ assignments @ after @ propagate (), result)
+  and propagate () =
+    let cleanup arenas = List.map (fun arena -> Eval (call "l_arena_clear" [ arena ])) arenas in
+    let branches =
+      List.filter_map
+        (fun handler ->
+          match handler.argument with
+          | None -> None
+          | Some _ ->
+              let rec abandoned = function
+                | arenas when arenas = handler.arenas -> []
+                | arena :: rest -> arena :: abandoned rest
+                | [] -> invalid_arg "handler arena is outside its native function"
+              in
+              Some
+                (If
+                   ( call "l_effect_matches" [ ctx; id ("v" ^ string_of_int handler.instance) ],
+                     cleanup (abandoned !arena_stack) @ [ Goto handler.label ],
+                     [] )))
+        !handlers
+    in
+    [
+      If
+        ( call "l_effect_pending" [ ctx ],
+          branches @ cleanup !arena_stack @ [ Eval (call "l_leave" [ ctx ]); Return unit ],
+          [] );
+    ]
+  and effect_evidence (instance : binding) argument (clause : Cbpv.computation) =
+    let abortive = Option.is_some argument in
+    let payload =
+      match instance.typ with Capability (_, payload) -> payload | _ -> assert false
+    in
+    let captures = if abortive then [] else Cbpv.captures ~types:[ payload ] [] clause in
+    let code = if abortive then -1 else !effect_count in
+    if not abortive then (
+      incr effect_count;
+      let outer_arena = !arena and outer_stack = !arena_stack in
+      let outer_temporaries = !temporaries and outer_handlers = !handlers in
+      let saved_owners = Hashtbl.copy binding_arenas in
+      arena := function_arena;
+      arena_stack := [ function_arena ];
+      temporaries := [];
+      handlers := [];
+      let declarations =
+        List.mapi
+          (fun ordinal (uid, typ) ->
+            ensure_type clause.span typ;
+            (match typ with
+            | Buffer _ ->
+                Hashtbl.replace binding_arenas uid
+                  (call "l_effect_owner" [ id "evidence"; int ordinal ])
+            | _ -> ());
+            Declare
+              ( "LValue",
+                "v" ^ string_of_int uid,
+                Some (call "l_effect_capture" [ id "evidence"; int ordinal ]) ))
+          captures
+      in
+      let body, result = compute clause in
+      let copy, returned = value (call "l_copy" [ ctx; id "dst"; result ]) in
+      lifted :=
+        {
+          name = "l_effect" ^ string_of_int code;
+          parameters = [ "evidence" ];
+          body =
+            [
+              Eval (call "l_enter" [ ctx ]);
+              Declare ("LArena", "scratch", None);
+              Eval (call "l_arena_open" [ function_arena ]);
+            ]
+            @ declarations @ body @ shape_check payload result @ copy
+            @ [
+                Eval (call "l_arena_clear" [ function_arena ]);
+                Eval (call "l_leave" [ ctx ]);
+                Return returned;
+              ];
+        }
+        :: !lifted;
+      Hashtbl.clear binding_arenas;
+      Hashtbl.iter (Hashtbl.add binding_arenas) saved_owners;
+      arena := outer_arena;
+      arena_stack := outer_stack;
+      temporaries := outer_temporaries;
+      handlers := outer_handlers);
+    let name = temporary "effect" in
+    let references = temporary "effectRefs" and owners = temporary "effectOwners" in
+    let declarations =
+      if captures = [] then []
+      else
+        [
+          DeclareArray ("LValue *", references, List.length captures);
+          DeclareArray ("LArena *", owners, List.length captures);
+        ]
+        @ List.concat
+            (List.mapi
+               (fun ordinal (uid, typ) ->
+                 [
+                   Assign
+                     (Subscript (id references, int ordinal), Address (id ("v" ^ string_of_int uid)));
+                   Assign
+                     ( Subscript (id owners, int ordinal),
+                       match typ with Buffer _ -> Hashtbl.find binding_arenas uid | _ -> id "NULL"
+                     );
+                 ])
+               captures)
+    in
+    declarations
+    @ [
+        Declare ("LHandler", name, None);
+        Assign (Field (id name, "code"), int code);
+        Assign (Field (id name, "abortive"), id (if abortive then "true" else "false"));
+        Assign (Field (id name, "references"), id (if captures = [] then "NULL" else references));
+        Assign (Field (id name, "owners"), id (if captures = [] then "NULL" else owners));
+        Assign (Field (id name, "count"), int (List.length captures));
+        Assign (Field (id name, "destination"), !arena);
+        Declare ("LValue", binding_name instance, Some (call "l_effect" [ Address (id name) ]));
+      ]
   and operands xs =
     List.fold_left
       (fun (before, values) x ->
@@ -306,17 +423,35 @@ let lower admitted ~entry =
       | Handle (instance, body, result, returned, argument, clause) ->
           let declaration, out = value unit in
           let label = temporary "handled" in
+          let finished = temporary "effectDone" in
+          let evidence = effect_evidence instance argument clause in
           let outer = !handlers in
-          handlers :=
-            { instance = instance.uid; result = out; label; argument; clause; outer } :: outer;
+          handlers := { instance = instance.uid; label; argument; arenas = !arena_stack } :: outer;
           let body_code, body_value = compute body in
           handlers := outer;
           let return_code, return_value = compute returned in
-          ( (declaration @ body_code
+          let failure_code =
+            match argument with
+            | None -> []
+            | Some argument ->
+                let code, value = compute clause in
+                [
+                  Goto finished;
+                  Label label;
+                  Declare
+                    ( "LValue",
+                      binding_name argument,
+                      Some (call "l_effect_take" [ ctx; id (binding_name instance) ]) );
+                ]
+                @ shape_check argument.typ (id (binding_name argument))
+                @ code
+                @ [ Assign (out, value); Label finished ]
+          in
+          ( declaration @ evidence @ body_code
             @ [ Declare ("LValue", binding_name result, Some body_value) ]
             @ return_code
             @ [ Assign (out, return_value) ]
-            @ match instance.typ with Capability ("Fail", _) -> [ Label label ] | _ -> []),
+            @ failure_code,
             out )
       | Case (condition, yes, no) ->
           let before, condition = operand condition in
@@ -439,22 +574,19 @@ let lower admitted ~entry =
           in
           (before @ after, out)
         else
-          let handler = List.find (fun h -> h.instance = instance.uid) !handlers in
-          let out = handler.result and label = handler.label and argument = handler.argument in
-          let clause = handler.clause and outer = handler.outer in
+          let evidence = id (binding_name instance) in
           let before, values = operands args in
-          let suspended = !handlers in
-          handlers := outer;
-          let code, result = compute clause in
-          handlers := suspended;
-          if operation = "get" then (before @ code, result)
+          if operation = "get" then
+            let code, result = value (call "l_effect_apply" [ ctx; !arena; evidence ]) in
+            (before @ code @ propagate () @ shape_check t.typ result, result)
           else
+            let payload =
+              match instance.typ with Capability (_, payload) -> payload | _ -> assert false
+            in
             ( before
-              @ (match (argument, values) with
-                | Some b, [ v ] -> [ Declare ("LValue", binding_name b, Some v) ]
-                | _ -> [])
-              @ code
-              @ [ Assign (out, result); Goto label ],
+              @ List.concat_map (shape_check payload) values
+              @ [ Eval (call "l_effect_fail" (ctx :: evidence :: values)) ]
+              @ propagate (),
               unit )
     | Vector xs ->
         let before, values = operands xs in
@@ -516,12 +648,13 @@ let lower admitted ~entry =
         (before @ after, out)
     | Primitive (name, args) -> primitive t name args
     | Rank (ranks, f, args) -> primitive ~ranks t "rank" (f :: args)
-    | Call (name, types, args) ->
+    | Call (name, instances, types, args) ->
         List.iter (ensure_type t.span) (t.typ :: types);
         let before, xs = operands args in
         let checks = List.concat (List.map2 shape_check types xs) in
-        let after, out = value (call (find name) (ctx :: !arena :: xs)) in
-        (before @ checks @ after @ shape_check t.typ out, out)
+        let evidence = List.map (fun (b : binding) -> id (binding_name b)) instances in
+        let after, out = value (call (find name) ((ctx :: !arena :: evidence) @ xs)) in
+        (before @ checks @ after @ propagate () @ shape_check t.typ out, out)
   and primitive ?(ranks = []) t name args =
     let unary helper args =
       let before, xs = operands args in
@@ -1080,7 +1213,9 @@ let lower admitted ~entry =
             match fn.result.typ with Array (s, _) -> Array (s, [ Dynamic (-1) ]) | t -> t
           else fn.result.typ;
         ensure_type fn.source.span fn.result.typ;
-        List.iter (fun (b : binding) -> ensure_type fn.source.span b.typ) fn.parameters;
+        List.iter
+          (fun (b : binding) -> ensure_type fn.source.span b.typ)
+          (fn.instances @ fn.parameters);
         let dimension_decls =
           List.map
             (fun (b : binding) ->
@@ -1118,7 +1253,7 @@ let lower admitted ~entry =
         in
         {
           name = find fn.source.name;
-          parameters = List.map binding_name fn.parameters;
+          parameters = List.map binding_name (fn.instances @ fn.parameters);
           body =
             [
               Eval (call "l_enter" [ ctx ]);
@@ -1159,8 +1294,32 @@ let lower admitted ~entry =
         @ [ fail "invalid closure code"; Return unit ];
     }
   in
+  let effect_dispatches =
+    List.init !effect_count (fun code ->
+        let result = "effectResult" ^ string_of_int code in
+        If
+          ( Binary ("==", call "l_effect_code" [ id "evidence" ], int code),
+            [
+              Declare
+                ( "LValue",
+                  result,
+                  Some (call ("l_effect" ^ string_of_int code) [ ctx; id "dst"; id "evidence" ]) );
+              Eval (call "l_leave" [ ctx ]);
+              Return (id result);
+            ],
+            [] ))
+  in
+  let effect_dispatcher =
+    {
+      name = "l_effect_apply";
+      parameters = [ "evidence" ];
+      body =
+        (Eval (call "l_enter" [ ctx ]) :: effect_dispatches)
+        @ [ fail "invalid effect code"; Return unit ];
+    }
+  in
   {
-    functions = lowered @ List.rev !lifted @ [ dispatcher ];
+    functions = lowered @ List.rev !lifted @ [ dispatcher; effect_dispatcher ];
     entry = find entry;
     stack_required = ((128 + 64) * 8192) + 524288;
   }

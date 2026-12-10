@@ -96,7 +96,7 @@ shape has the same mathematical value as `iota`.
 These are trusted proof rules. They do not remove runtime checks or establish
 general tabulation and scatter induction. Known scatter collections support
 selected-element and frame rules with coordinate-domain obligations. Proof reports use rule version
-`l-rules-11`; reports from earlier versions fail replay. The relation projection
+`l-rules-12`; reports from earlier versions fail replay. The relation projection
 records tabulation's callback and coordinate argument. Updated arrays receive
 no inherited ordering fact merely because their input was sorted.
 

@@ -29,6 +29,7 @@ let rec expression fmt = function
 let rec statements fmt body = List.iter (statement fmt) body
 
 and statement fmt = function
+  | DeclareArray (ty, name, count) -> fprintf fmt "%s %s[%d];@\n" ty name count
   | Declare (ty, name, None) -> fprintf fmt "%s %s;@\n" ty name
   | Declare (ty, name, Some x) -> fprintf fmt "%s %s = %a;@\n" ty name expression x
   | Assign (a, b) -> fprintf fmt "%a = %a;@\n" expression a expression b
@@ -85,6 +86,7 @@ let write ~runtime ~output ?(limits = Interpret.default_limits) program =
         "LArena result;@\n\
          l_arena_open(&result);@\n\
          LValue value = %s(&context, &result);@\n\
+         if(l_effect_pending(&context)) l_fail(\"UnhandledEffect\");@\n\
          l_print(value);@\n\
          putchar('\\n');@\n\
          l_arena_clear(&result);@\n\

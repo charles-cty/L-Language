@@ -36,7 +36,7 @@ and instruction =
   | Index of value * value
   | Primitive of string * value list
   | Rank of int list * value * value list
-  | Call of string * Core.typ list * value list
+  | Call of string * Core.binding list * Core.typ list * value list
   | Perform of Core.binding * string * value list
 
 type t = (int, computation) Hashtbl.t
@@ -216,7 +216,11 @@ let validate root =
         | Rank (ranks, f, args) ->
             require (List.length ranks = List.length args && List.for_all (fun r -> r >= 0) ranks);
             List.iter (value scope) (f :: args)
-        | Call (_, types, vs) ->
+        | Call (_, instances, types, vs) ->
+            List.iter
+              (fun (b : Core.binding) ->
+                require (match b.typ with Core.Capability _ -> true | _ -> false))
+              instances;
             require (List.length types = List.length vs);
             let guarded t = Core.map_dimensions (fun _ -> Core.Dynamic (-1)) t in
             List.iter2
@@ -302,7 +306,9 @@ let normalize program =
                 | f :: args -> execute (Rank (ranks, f, args))
                 | _ -> assert false)
           | Core.Call (name, args) ->
-              operands args (fun vs -> execute (Call (name, Core.call_types program t, vs)))
+              operands args (fun vs ->
+                  execute
+                    (Call (name, Core.call_instances program t, Core.call_types program t, vs)))
           | Core.Perform (instance, op, args) ->
               operands args (fun vs -> execute (Perform (instance, op, vs)))
           | Core.Conditional (c, a, b) -> unary c (fun v -> make (Case (v, term a, term b)))
@@ -365,7 +371,7 @@ let normalize program =
 
 let find program (term : Core.term) = Hashtbl.find program term.id
 
-let captures parameters body =
+let captures ?(types = []) parameters body =
   let found = ref Temps.empty in
   let add bound uid typ = if not (Temps.mem uid bound) then found := Temps.add uid typ !found in
   let rec typ bound = function
@@ -388,6 +394,7 @@ let captures parameters body =
     | Core.Function (ps, r) ->
         List.iter (typ bound) ps;
         typ bound r
+    | Core.Capability (_, payload) -> typ bound payload
     | _ -> ()
   in
   let binding bound (b : Core.binding) =
@@ -439,7 +446,8 @@ let captures parameters body =
         | Variant (_, v) -> List.iter (value bound) (Option.to_list v)
         | Read b -> binding bound b
         | Text _ -> ()
-        | Call (_, types, vs) ->
+        | Call (_, instances, types, vs) ->
+            List.iter (binding bound) instances;
             List.iter (typ bound) types;
             List.iter (value bound) vs
         | Vector vs | Tuple vs | Primitive (_, vs) -> List.iter (value bound) vs
@@ -453,6 +461,7 @@ let captures parameters body =
             value bound a;
             value bound b)
   in
+  List.iter (typ Temps.empty) types;
   thunk Temps.empty parameters body;
   Temps.bindings !found
 
@@ -519,5 +528,8 @@ and format fmt (c : computation) =
           fprintf fmt "rank[%s](%a;%a)"
             (String.concat "," (List.map string_of_int ranks))
             format_value f values args
-      | Call (name, _, vs) -> fprintf fmt "call %s(%a)" name values vs
+      | Call (name, instances, _, vs) ->
+          fprintf fmt "call %s[%s](%a)" name
+            (String.concat "," (List.map (fun (b : Core.binding) -> b.name) instances))
+            values vs
       | Perform (b, op, vs) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op values vs)

@@ -63,6 +63,7 @@ and operation =
 
 type function_decl = {
   source : Syntax.function_decl;
+  instances : binding list;
   parameters : binding list;
   dimensions : binding list;
   result : binding;
@@ -97,6 +98,7 @@ type t = {
   calls : call_obligation list;
   obligations : safety_obligation list;
   call_types : (int * typ list) list;
+  call_instances : (int * binding list) list;
 }
 
 type admitted = Admitted of t
@@ -107,6 +109,7 @@ let guards p = p.guards
 let calls p = p.calls
 let obligations p = p.obligations
 let call_types p term = List.assoc term.id p.call_types
+let call_instances p term = List.assoc term.id p.call_instances
 let checked (Admitted p) = p
 
 let admit p ~establish ~establish_safety =
@@ -162,6 +165,7 @@ let rec map_dimensions f = function
           List.map (map_dimensions f) args,
           List.map (fun (n, t) -> (n, Option.map (map_dimensions f) t)) variants )
   | Result (a, b) -> Result (map_dimensions f a, map_dimensions f b)
+  | Capability (kind, payload) -> Capability (kind, map_dimensions f payload)
   | Function (ps, r) -> Function (List.map (map_dimensions f) ps, map_dimensions f r)
   | t -> t
 
@@ -251,6 +255,7 @@ let rec map_type_parameters f = function
           List.map (fun (n, t) -> (n, Option.map (map_type_parameters f) t)) variants )
   | Function (ps, r) -> Function (List.map (map_type_parameters f) ps, map_type_parameters f r)
   | Result (a, b) -> Result (map_type_parameters f a, map_type_parameters f b)
+  | Capability (kind, payload) -> Capability (kind, map_type_parameters f payload)
   | t -> t
 
 let rec term_has_effects term =
@@ -282,6 +287,7 @@ let check (syntax : Syntax.program) =
   in
   let guards = ref [] and calls = ref [] in
   let typed_calls = ref [] in
+  let instance_calls = ref [] in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let specification = ref false in
   let in_specification action =
@@ -497,16 +503,20 @@ let check (syntax : Syntax.program) =
       syntax.sums
   in
   let type_environments = Hashtbl.create 16 in
+  let effect_environments = Hashtbl.create 16 in
   let interfaces =
     List.map
       (fun (source : Syntax.function_decl) ->
+        unique source.span source.effects;
         List.iter
           (fun effect ->
-            require source.span (effect = "files") "only the files external capability is supported")
+            require source.span
+              (effect = "files" || List.mem_assoc effect source.instances)
+              "effect row must name an instance parameter or files")
           source.effects;
         unique source.span
-          (source.type_parameters @ source.dimensions @ List.map fst source.parameters
-         @ [ source.result ] @ Option.to_list source.witness);
+          (source.type_parameters @ source.dimensions @ List.map fst source.instances
+         @ List.map fst source.parameters @ [ source.result ] @ Option.to_list source.witness);
         let dimensions = List.map (fun name -> bind name (Scalar Syntax.Nat)) source.dimensions in
         let type_parameters =
           List.map
@@ -531,6 +541,23 @@ let check (syntax : Syntax.program) =
         in
         Hashtbl.add type_environments source.name type_parameters;
         let env = List.map (fun b -> (b.name, b)) dimensions in
+        let instances =
+          List.map
+            (fun (name, ty) ->
+              require source.span (name <> "files") "files is a reserved external capability";
+              match ty with
+              | Syntax.Named ((("Reader" | "Fail") as kind), [ Syntax.TypeArgument payload ]) ->
+                  let payload =
+                    translate_type ~parameters:type_parameters env source.span payload
+                  in
+                  require source.span
+                    (not (contains_permission payload))
+                    "effect payload cannot contain resource permissions";
+                  bind name (Capability (kind, payload))
+              | _ -> error source.span "instance parameter requires Reader[T] or Fail[T]")
+            source.instances
+        in
+        Hashtbl.add effect_environments source.name instances;
         let parameters =
           List.map
             (fun (name, ty) ->
@@ -626,6 +653,8 @@ let check (syntax : Syntax.program) =
     | Function (ps, r), Function (qs, s) when List.length ps = List.length qs ->
         List.iter2 (compatible at) ps qs;
         compatible at r s
+    | Capability (kind, payload), Capability (other, value) when kind = other ->
+        compatible at payload value
     | _ when expected = actual -> ()
     | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
   in
@@ -1041,6 +1070,14 @@ let check (syntax : Syntax.program) =
           make result_type (Perform (capability, operation, args)))
         else
           let instance = lookup e.span env name in
+          let source, _, _, _, _ = find_function e.span caller in
+          require e.span
+            ((not
+                (List.exists
+                   (fun (b : binding) -> b.uid = instance.uid)
+                   (Hashtbl.find effect_environments caller)))
+            || List.mem name source.effects)
+            "operation on an instance parameter requires its declared effect";
           match (instance.typ, operation, args) with
           | Capability ("Reader", payload), "get", [] ->
               make payload (Perform (instance, operation, []))
@@ -1050,9 +1087,14 @@ let check (syntax : Syntax.program) =
               make Bottom (Perform (instance, operation, [ argument ]))
           | _ -> error e.span "operation does not match its effect instance")
     | Syntax.Handle (name, kind, payload, body, result, returned, argument, clause) ->
+        require e.span (not !specification) "handlers cannot occur in a specification";
+        require e.span (name <> "files") "files is a reserved external capability";
         let payload = translate_local caller env e.span payload in
         let instance = bind name (Capability (kind, payload)) in
-        let body = infer ((name, instance) :: env) context caller ?expected body in
+        let body_expected =
+          match returned.node with Syntax.Name name when name = result -> expected | _ -> None
+        in
+        let body = infer ((name, instance) :: env) context caller ?expected:body_expected body in
         let result = bind result body.typ in
         let returned = infer ((result.name, result) :: env) context caller ?expected returned in
         let argument = Option.map (fun name -> bind name payload) argument in
@@ -1298,8 +1340,39 @@ let check (syntax : Syntax.program) =
       when (not (List.mem_assoc name env))
            && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces) ->
         primitive env context caller e name args expected
-    | Syntax.Call ({ node = Syntax.Name name; _ }, args) when not (List.mem_assoc name env) ->
+    | Syntax.Call
+        ( (( { node = Syntax.Name name; _ }
+           | { node = Syntax.Index ({ node = Syntax.Name name; _ }, _); _ } ) as target),
+          args )
+      when not (List.mem_assoc name env) ->
         let source, dims, parameters, result, witness = find_function e.span name in
+        let supplied_instances =
+          match target.node with
+          | Syntax.Name _ -> []
+          | Syntax.Index (_, arguments) ->
+              let arguments =
+                match arguments.node with Syntax.Tuple xs -> xs | _ -> [ arguments ]
+              in
+              List.map
+                (fun (a : Syntax.expr) ->
+                  match a.node with
+                  | Syntax.Name name ->
+                      let b = lookup a.span env name in
+                      require a.span
+                        (match b.typ with Capability _ -> true | _ -> false)
+                        "instance argument must name an effect instance";
+                      b
+                  | _ -> error a.span "instance argument must name an effect instance")
+                arguments
+          | _ -> assert false
+        in
+        let formal_instances = Hashtbl.find effect_environments name in
+        require e.span
+          (List.length formal_instances = List.length supplied_instances)
+          "function needs one explicit instance argument per instance parameter";
+        require e.span
+          ((not !specification) || supplied_instances = [])
+          "effect instances cannot be passed in specifications";
         let instances =
           List.map
             (fun (_, typ) ->
@@ -1317,13 +1390,31 @@ let check (syntax : Syntax.program) =
         in
         let formal_types = List.map (fun (b : binding) -> instantiate_types b.typ) parameters in
         let result_type = instantiate_types result.typ in
+        List.iter2
+          (fun (formal : binding) (actual : binding) ->
+            compatible e.span (instantiate_types formal.typ) actual.typ)
+          formal_instances supplied_instances;
         Option.iter (fun expected -> compatible e.span expected result_type) expected;
         let caller_source, _, _, _, _ = find_function e.span caller in
         require e.span
           ((not !specification) || source.effects = [])
           "effectful functions cannot occur in specifications";
         require e.span
-          (List.for_all (fun effect -> List.mem effect caller_source.effects) source.effects)
+          (List.for_all
+             (fun effect ->
+               if effect = "files" then List.mem "files" caller_source.effects
+               else
+                 let ordinal =
+                   List.find_index (fun (b : binding) -> b.name = effect) formal_instances
+                   |> Option.get
+                 in
+                 let actual = List.nth supplied_instances ordinal in
+                 (not
+                    (List.exists
+                       (fun (b : binding) -> b.uid = actual.uid)
+                       (Hashtbl.find effect_environments caller)))
+                 || List.mem actual.name caller_source.effects)
+             source.effects)
           "callee effects must be declared by the caller";
         require e.span
           (List.length args = List.length parameters)
@@ -1402,6 +1493,7 @@ let check (syntax : Syntax.program) =
         let call = make out (Call (name, args)) in
         typed_calls :=
           (call.id, List.map (fun t -> instantiate (resolve_type t)) formal_types) :: !typed_calls;
+        instance_calls := (call.id, supplied_instances) :: !instance_calls;
         call
     | Syntax.Call (fn, args) -> (
         let fn = recurse fn in
@@ -2009,14 +2101,16 @@ let check (syntax : Syntax.program) =
   let checked_functions =
     List.map
       (fun (source, dims, params, result, witness) ->
-        let env = List.map (fun b -> (b.name, b)) (params @ dims) in
+        let instances = Hashtbl.find effect_environments source.Syntax.name in
+        let env = List.map (fun b -> (b.name, b)) (instances @ params @ dims) in
         let requires =
-          List.map
-            (fun e ->
-              let t = infer env [] source.Syntax.name ~expected:bool e in
-              compatible e.span bool t.typ;
-              t)
-            source.requires
+          in_specification (fun () ->
+              List.map
+                (fun e ->
+                  let t = infer env [] source.Syntax.name ~expected:bool e in
+                  compatible e.span bool t.typ;
+                  t)
+                source.requires)
         in
         let post_env = List.map (fun b -> (b.name, b)) (result :: Option.to_list witness) @ env in
         let ensures =
@@ -2204,7 +2298,17 @@ let check (syntax : Syntax.program) =
         in
         if result.typ <> unit && not (returns body) then
           error source.span "function %s may finish without a result" source.name;
-        { source; parameters = params; dimensions = dims; result; witness; requires; ensures; body })
+        {
+          source;
+          instances;
+          parameters = params;
+          dimensions = dims;
+          result;
+          witness;
+          requires;
+          ensures;
+          body;
+        })
       interfaces
   in
   let checked_type typ =
@@ -2275,6 +2379,7 @@ let check (syntax : Syntax.program) =
       (fun f ->
         {
           f with
+          instances = List.map binding f.instances;
           parameters = List.map binding f.parameters;
           dimensions = List.map binding f.dimensions;
           result = binding f.result;
@@ -2300,6 +2405,7 @@ let check (syntax : Syntax.program) =
           { c with proposition = term c.proposition; context = List.map term c.context })
         (List.rev !obligations);
     call_types = List.map (fun (id, ts) -> (id, List.map checked_type ts)) (List.rev !typed_calls);
+    call_instances = List.map (fun (id, bs) -> (id, List.map binding bs)) (List.rev !instance_calls);
   }
 
 let rec format_term fmt t =

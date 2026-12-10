@@ -42,7 +42,7 @@ and instruction = private
   | Index of value * value
   | Primitive of string * value list
   | Rank of int list * value * value list
-  | Call of string * Core.typ list * value list
+  | Call of string * Core.binding list * Core.typ list * value list
   | Perform of Core.binding * string * value list
 
 type t
@@ -50,4 +50,4 @@ type t
 val normalize : Core.t -> t
 val find : t -> Core.term -> computation
 val format : Format.formatter -> computation -> unit
-val captures : Core.binding list -> computation -> (int * Core.typ) list
+val captures : ?types:Core.typ list -> Core.binding list -> computation -> (int * Core.typ) list

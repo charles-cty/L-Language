@@ -62,6 +62,7 @@ and operation = private
 
 type function_decl = private {
   source : Syntax.function_decl;
+  instances : binding list;
   parameters : binding list;
   dimensions : binding list;
   result : binding;
@@ -101,6 +102,7 @@ val syntax : t -> Syntax.program
 val guards : t -> guard list
 val calls : t -> call_obligation list
 val call_types : t -> term -> typ list
+val call_instances : t -> term -> binding list
 val map_dimensions : (dim -> dim) -> typ -> typ
 val obligations : t -> safety_obligation list
 val checked : admitted -> t
