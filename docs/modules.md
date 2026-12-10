@@ -74,20 +74,19 @@ dune exec lc -- run examples/modules/main.l --entry Arithmetic::next --arg 3
 ## Interface checks
 
 Signatures require a module declaration and an implementation in the same file.
-Arity, scalar types,
-array shapes, function/product/Result structure, existential result packaging,
-and declared external effects must match after header-binder renaming.
+Arity, scalar types, array shapes, function/product/Result structure, and
+existential result packaging
+must match after header-binder renaming. The implementation's declared effects
+must be a subset of the public effect row.
 Duplicate signature binders are rejected. `Bytes` and an explicit Nat vector
 remain distinct source type spellings for this interface comparison.
 
-An implementation can omit its contract clauses and use the signature's
-clauses. If it writes clauses, their source expression structure must match
-after the same header renaming. This first rule avoids silently choosing
-between two competing contracts. General behavioral interface refinement,
-including weaker preconditions or stronger postconditions, still needs further
-implementation. A total signature makes its implementation subject to the
-existing termination checks. An implementation cannot add `total` behind a
-signature that omits it.
+An omitted implementation clause group inherits the signature's clauses.
+[Behavioral interface refinement](module-refinement.md) permits weaker
+preconditions and stronger normal/failure postconditions when the verifier
+establishes the public forwarding call. The implementation is checked over its
+own full input domain. A total signature requires implementation termination;
+a total implementation can satisfy a partial signature.
 
 Signatures can refer to exported functions in their own module and to exports
 through imported aliases. They cannot expose a private helper in a contract.
@@ -101,9 +100,9 @@ Signatures can also declare [borrowed slice and buffer parameters](borrowed-para
 The family and scalar type must agree after parameter renaming. Call-site
 permissions and interference checks apply across module boundaries.
 
-The resolver does not trust a signature as an axiom. Its contracts replace the
-implementation's public interface and generate ordinary obligations for that
-implementation. Calls must establish its preconditions. The verifier exports
+The public interface generates ordinary obligations. Distinct implementation
+contracts produce a private implementation and a checked public forwarding
+function. Calls must establish the public preconditions. The verifier exports
 postconditions only after the callee's generated obligations pass. Across a
 module boundary it does not inline the hidden implementation to prove the
 client. A missing or false exported postcondition therefore cannot become a
@@ -153,7 +152,7 @@ sources need the resolver. `Elaborate.check` accepts an already resolved AST.
 The checked source artifact contains function origins, exported names, root
 aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
 that artifact. Editing an imported source, including private code or comments,
-invalidates the old report. Reports use rule version `l-rules-26` and list the
+invalidates the old report. Reports use rule version `l-rules-27` and list the
 module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.

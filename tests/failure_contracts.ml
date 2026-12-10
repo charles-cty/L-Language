@@ -413,21 +413,19 @@ let () =
             (matches (Ok "3") (interpreted dimensions))
             "failure payload dimensions interpreter";
           ensure (matches (Ok "3") (native dimensions)) "failure payload dimensions native";
+          write application "import \"library.l\" as E fn main() returns(r:Nat) do return 0 end";
           List.iter
             (fun library_source ->
               write library library_source;
               try
-                ignore (L_language.Modules.load ~file:application |> Elaborate.check);
-                failwith "accepted mismatched failure interface"
+                let program = L_language.Modules.load ~file:application |> Elaborate.check in
+                ensure (not (Prove.success (Prove.run program))) "accepted false failure refinement"
               with Diagnostic.Error _ -> incr checks)
             [
               "module Errors signature fn fail[e:Fail[Nat]](value:Nat) returns (r:Nat) effects {e} \
                fails error:Nat ensures error==value end fn fail[e:Fail[Nat]](value:Nat) returns \
                (r:Nat) effects {e} fails error:Nat ensures error>value do return perform \
                e.fail(value) end";
-              "module Errors signature fn fail[e:Fail[Nat]](value:Nat) returns (r:Nat) effects {e} \
-               end fn fail[e:Fail[Nat]](value:Nat) returns (r:Nat) effects {e} fails error:Nat \
-               ensures true do return perform e.fail(value) end";
               "module Errors type Secret=Hidden signature fn fail[e:Fail[Secret]]() effects {e} \
                fails error:Secret ensures true end fn fail[e:Fail[Secret]]() effects {e} do end";
             ]));

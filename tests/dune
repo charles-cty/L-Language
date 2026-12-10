@@ -19,6 +19,7 @@
   parent_vectors
   closures
   modules
+  module_refinement
   records
   sums
   value_arrays

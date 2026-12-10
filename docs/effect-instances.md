@@ -93,8 +93,10 @@ frame, stack, arithmetic, shape, and allocation checks remain enabled.
 
 ## Modules, analysis, and proofs
 
-Module signatures compare instance counts, payload types, and effect rows after
-renaming header binders. A signature can use `config` while its implementation
+Module signatures compare instance counts and payload types after renaming
+header binders. The implementation effect row can be a subset of its public
+row under [behavioral refinement](module-refinement.md).
+A signature can use `config` while its implementation
 uses `settings`. Exported payloads must use public types. Imported functions
 accept qualified calls such as `Configuration::get[settings](fallback)`.
 
@@ -104,12 +106,14 @@ at the call. `MayRequest` removes requests handled in the caller. These finite
 relations remain conservative analysis facts; they do not remove runtime checks.
 
 The verifier can prove an effectful function's established normal
-postconditions when its existing rules suffice. It does not assume a value for
-an arbitrary Reader request. [Failure contracts](failure-contracts.md) now
+postconditions when its existing rules suffice. Each arbitrary Reader response
+has a fresh typed symbol; separate requests carry no assumed equality.
+Reader requests still invalidate affected state facts.
+[Failure contracts](failure-contracts.md) now
 describe explicit escaping `Fail[E]` requests and their borrowed exit states.
 The symbolic evaluator inspects fixed templates and keeps unknown Reader
 responses for summarized calls. General handler protocols remain open.
-Reports use `l-rules-26` and retain the trusted verifier boundary.
+Reports use `l-rules-27` and retain the trusted verifier boundary.
 Lean/Rocq mechanization remains deferred.
 
 Run [effect_instances.l](../examples/effect_instances.l):

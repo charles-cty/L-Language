@@ -207,6 +207,9 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[Module refinement](docs/module-refinement.md) checks distinct public and
+implementation contracts, including normal and exceptional borrowed states.
+
 [Parent vector proofs](docs/parent-vectors.md) verify jump composition,
 renumbering, strict depth descent, and the root contract of a forest traversal.
 

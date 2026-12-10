@@ -312,18 +312,22 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
   in
   if
     (not same_types)
-    || List.sort_uniq compare signature.effects <> List.sort_uniq compare definition.effects
+    || not (List.for_all (fun effect -> List.mem effect signature.effects) definition.effects)
   then
     error definition.span "implementation of %s does not match its signature types or effects"
       definition.name;
-  let contracts label implementation declared =
-    if
-      implementation <> []
-      && List.map expression_key implementation <> List.map expression_key declared
-    then error definition.span "implementation of %s has different %s clauses" definition.name label
+  let inherited implementation declared =
+    if implementation = [] then declared else implementation
   in
-  contracts "requires" definition.requires signature.requires;
-  contracts "ensures" definition.ensures signature.ensures;
+  let implementation =
+    {
+      definition with
+      requires = inherited definition.requires signature.requires;
+      ensures = inherited definition.ensures signature.ensures;
+      failures = inherited definition.failures signature.failures;
+      total = signature.total || definition.total;
+    }
+  in
   let failure_keys clauses =
     List.map
       (fun (name, typ, condition) ->
@@ -331,18 +335,51 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
         (type_key typ, expression_key (expression identity [ (name, "$failure") ] condition)))
       clauses
   in
-  if
-    definition.failures <> [] && failure_keys definition.failures <> failure_keys signature.failures
-  then error definition.span "implementation of %s has different fails clauses" definition.name;
-  if definition.total && not signature.total then
-    error definition.span "total implementation of %s needs a total signature" definition.name;
-  {
-    definition with
-    requires = signature.requires;
-    ensures = signature.ensures;
-    failures = signature.failures;
-    total = signature.total;
-  }
+  let same_contracts =
+    List.map expression_key implementation.requires = List.map expression_key signature.requires
+    && List.map expression_key implementation.ensures = List.map expression_key signature.ensures
+    && failure_keys implementation.failures = failure_keys signature.failures
+    && implementation.total = signature.total
+    && List.sort_uniq compare implementation.effects = List.sort_uniq compare signature.effects
+  in
+  if same_contracts then [ implementation ]
+  else
+    (* A checked forwarding call proves refinement through the ordinary resource
+       and contract rules. Clients continue to name only the public signature. *)
+    let helper = definition.name ^ "$implementation" in
+    let at = definition.span in
+    let name value = Syntax.expr at (Name value) in
+    let target =
+      match List.map (fun (instance, _) -> name instance) implementation.instances with
+      | [] -> name helper
+      | [ instance ] -> Syntax.expr at (Index (name helper, instance))
+      | instances -> Syntax.expr at (Index (name helper, Syntax.expr at (Tuple instances)))
+    in
+    let call =
+      Syntax.expr at
+        (Call (target, List.map (fun (parameter, _) -> name parameter) implementation.parameters))
+    in
+    let identity =
+      {
+        resolve with
+        lookup_name = (fun _ name -> if name = definition.name then helper else name);
+        lookup_proof = (fun _ name -> name);
+      }
+    in
+    let bound =
+      List.map
+        (fun name -> (name, name))
+        (implementation.dimensions
+        @ List.map fst implementation.instances
+        @ List.map fst implementation.parameters)
+    in
+    let implementation =
+      { implementation with name = helper; body = block identity bound implementation.body }
+    in
+    [
+      implementation;
+      { signature with body = [ { statement = Return call; span = at } ]; span = at };
+    ]
 
 type loaded = {
   file : string;
@@ -544,6 +581,7 @@ let load_source ~file source =
           (fun at lemma -> (resolve_reference loaded { lemma; arguments = None; at }).lemma);
       }
     in
+    let refinements = ref [] in
     let functions, theorems =
       List.fold_left
         (fun (fs, ts) loaded ->
@@ -557,7 +595,7 @@ let load_source ~file source =
               then error signature.span "signature %s has no implementation" signature.name)
             loaded.unit.signatures;
           let functions =
-            List.map
+            List.concat_map
               (fun (definition : function_decl) ->
                 let name = qualify loaded definition.name in
                 origins := (name, loaded.file) :: !origins;
@@ -569,13 +607,24 @@ let load_source ~file source =
                 with
                 | Some signature ->
                     exports := name :: !exports;
-                    interface (resolve loaded true) signature definition_resolved
+                    let declarations =
+                      interface (resolve loaded true) signature definition_resolved
+                    in
+                    List.iter
+                      (fun (fn : function_decl) ->
+                        if fn.name <> name then origins := (fn.name, loaded.file) :: !origins)
+                      declarations;
+                    List.iter
+                      (fun (fn : function_decl) ->
+                        if fn.name <> name then refinements := (name, fn.name) :: !refinements)
+                      declarations;
+                    declarations
                 | None ->
                     if
                       loaded.file = root.file && loaded.unit.module_name = None
                       && loaded.unit.signatures = []
                     then exports := name :: !exports;
-                    definition_resolved)
+                    [ definition_resolved ])
               loaded.unit.implementation.functions
           in
           let theorems =
@@ -690,6 +739,7 @@ let load_source ~file source =
       theorems;
       module_origins = List.rev !origins;
       module_exports = List.rev !exports;
+      module_refinements = List.rev !refinements;
       module_aliases =
         List.concat_map
           (fun (import, dependency) ->

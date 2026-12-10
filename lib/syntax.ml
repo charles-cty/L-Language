@@ -121,6 +121,7 @@ type program = {
   module_origins : (string * string) list;
   module_exports : string list;
   module_aliases : (string * string) list;
+  module_refinements : (string * string) list;
   source_files : (string * string) list;
 }
 
@@ -142,6 +143,7 @@ let program ?(records = []) ?(sums = []) functions theorems =
     module_origins = [];
     module_exports = [];
     module_aliases = [];
+    module_refinements = [];
     source_files = [];
   }
 

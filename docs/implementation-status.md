@@ -52,6 +52,9 @@ The wider plan is not complete. These items need further implementation:
   [Effect instance parameters](effect-instances.md) now support explicit Reader
   and Fail arguments, finite instance rows, fresh runtime identities, module
   signature renaming, cross-call cleanup, and relational request substitution.
+  [Behavioral module refinement](module-refinement.md) now checks weaker
+  implementation preconditions, stronger normal/failure clauses, totality,
+  effect-row subsets, and public contract isolation through ordinary Core calls.
   [Generic sums](sums.md) now support nominal type applications, constructors,
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
   [Value arrays](value-arrays.md) now admit products, records, sums, closures,
@@ -255,6 +258,11 @@ n-1 forest saturation, rejected cycles and nonuniform jumps, range domains,
 module proofs, replay, CLI admission, sanitized native traversal, step budgets,
 independent reachability/renumbering models, and exhaustive forests up to four
 nodes.
+Module-refinement tests cover public/private contract isolation, full-domain
+implementation checks, generic/existential witnesses, borrowed entry snapshots
+and exit states, failure payloads, effect subsets, recursive self-calls, private
+proofs, closure lifetimes, replay, CLI admission, export/analysis identities,
+native sanitizers, and independent arithmetic boundary models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

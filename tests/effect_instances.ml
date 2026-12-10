@@ -459,8 +459,8 @@ let () =
             [
               "module Configuration signature fn get[c:Reader[Nat]]() returns (r:Nat) effects {c} \
                end fn get[c:Reader[I64]]() returns (r:Nat) effects {c} do return 0 end";
-              "module Configuration signature fn get[c:Reader[Nat]]() returns (r:Nat) effects {c} \
-               end fn get[c:Reader[Nat]]() returns (r:Nat) do return 0 end";
+              "module Configuration signature fn get[c:Reader[Nat]]() returns (r:Nat) end fn \
+               get[c:Reader[Nat]]() returns (r:Nat) effects {c} do return 0 end";
               "module Configuration record Hidden do value:Nat end signature fn \
                get[c:Reader[Hidden]]() returns (r:Unit) end fn get[c:Reader[Hidden]]() returns \
                (r:Unit) do return () end";

@@ -200,15 +200,17 @@ let () =
       reject
         "module Main signature fn main(x:I64) returns (r:I64) requires x>=0 end fn main(x:I64) \
          returns (r:I64) requires x>0 do return x end"
-        "implementation of main has different requires";
-      reject
-        "module Main signature fn main(x:I64) returns (r:I64) ensures r==x end fn main(x:I64) \
-         returns (r:I64) ensures r==x+1 do return x end"
-        "implementation of main has different ensures";
-      reject
-        "module Main signature fn main() returns (r:I64) end total fn main() returns (r:I64) do \
-         return 0 end"
-        "total implementation of main needs a total signature";
+        "call to main$implementation has an unproved precondition";
+      ignore
+        (put "main.l"
+           "module Main signature fn main(x:I64) returns (r:I64) ensures r==x end fn main(x:I64) \
+            returns (r:I64) ensures r==x+1 do return x end");
+      ensure (not (Prove.success (Prove.run (load ())))) "false implementation contract accepted";
+      ignore
+        (put "main.l"
+           "module Main signature fn main() returns (r:I64) end total fn main() returns (r:I64) do \
+            return 0 end");
+      ensure (Prove.success (Prove.run (load ()))) "total implementation of partial interface";
       reject
         "module Main signature fn main() returns (r:I64) ensures r==private() end fn private() \
          returns (r:I64) do return 3 end fn main() returns (r:I64) do return 3 end"

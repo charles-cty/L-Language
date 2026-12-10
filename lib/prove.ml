@@ -3025,7 +3025,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         (after, []) arguments
     in
     let result =
-      if has_resources then
+      if has_resources || (List.mem name contracts && callee.ensures <> []) then
         if t.typ = Scalar Syntax.Unit then Op ("tuple", []) else fresh_value t.typ
       else normalize (Op ("call:" ^ name, Op ("callsite", [ N (Z.of_int t.id) ]) :: values))
     in
@@ -3130,6 +3130,8 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
       | None -> (
           match (instance.typ, arguments) with
           | Capability ("Fail", _), [ payload ] -> failure_exit env context instance payload
+          | Capability ("Reader", payload), [] ->
+              finish (forget_buffers env) context (fresh_value payload)
           | _ -> finish (forget_buffers env) context (Unknown t.id))
     in
     match t.node with
@@ -3701,7 +3703,13 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-26");
+      ("rules_version", `String "l-rules-27");
+      ( "module_refinements",
+        `List
+          (List.map
+             (fun (public, implementation) ->
+               `Assoc [ ("public", `String public); ("implementation", `String implementation) ])
+             (Core.syntax p).module_refinements) );
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
