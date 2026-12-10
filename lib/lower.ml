@@ -1144,6 +1144,7 @@ let lower admitted ~entry =
         | Assert x ->
             let code, x = term x in
             code @ [ If (Not (truth x), [ fail "AssertionFailed" ], []) ]
+        | Have _ -> []
         | Eval x -> fst (term x)
         | Branch (c, a, b) ->
             let code, c = term c in

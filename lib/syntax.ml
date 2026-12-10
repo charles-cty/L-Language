@@ -44,6 +44,7 @@ and stmt_node =
   | Assign of string * expr
   | Return of expr
   | Assert of expr
+  | HaveProof of expr * proof_reference
   | While of expr * expr list * expr option * stmt list
   | Branch of expr * stmt list * stmt list
   | Borrow of bool * string * expr * string * string * stmt list
@@ -52,6 +53,8 @@ and stmt_node =
   | Buffer of string * scalar * expr * stmt list
   | Unpack of string * string * expr
   | Eval of expr
+
+and proof_reference = { lemma : string; arguments : expr list option; at : span }
 
 type function_decl = {
   name : string;
@@ -70,7 +73,6 @@ type function_decl = {
   span : span;
 }
 
-type proof_reference = { lemma : string; arguments : expr list option; at : span }
 type proof_step = { relation : string; term : expr; reference : proof_reference; span : span }
 
 type proof_command =
@@ -643,6 +645,13 @@ let generic_parameters p =
 
 let annotation p = if accept p ":" then Some (parse_type p) else None
 
+let proof_reference p =
+  let at = (current p).at in
+  let name = identifier p in
+  let lemma = if accept p "::" then name ^ "::" ^ identifier p else name in
+  let arguments = if accept p "(" then Some (separated p ")" (fun p -> expression p 0)) else None in
+  { lemma; arguments; at }
+
 let rec statements p stops =
   if List.mem (peek p) stops then []
   else if peek p = "<eof>" then error (current p).at "unterminated block"
@@ -676,6 +685,11 @@ and statement p =
     | "assert" ->
         ignore (take p);
         Assert (expression p 0)
+    | "have" ->
+        ignore (take p);
+        let claim = expression p 0 in
+        expect p "by";
+        HaveProof (claim, proof_reference p)
     | "while" ->
         ignore (take p);
         let c = expression p 0 in
@@ -823,13 +837,6 @@ let function_decl ?(signature = false) p total =
     effects = !effects;
     span;
   }
-
-let proof_reference p =
-  let at = (current p).at in
-  let name = identifier p in
-  let lemma = if accept p "::" then name ^ "::" ^ identifier p else name in
-  let arguments = if accept p "(" then Some (separated p ")" (fun p -> expression p 0)) else None in
-  { lemma; arguments; at }
 
 let theorem p public_ =
   let span = (current p).at in

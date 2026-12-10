@@ -1008,6 +1008,11 @@ and permute_array state at value order k =
   k (array_value output_shape output)
 
 and block state env old stmts k finish =
+  let rec executable = function
+    | { operation = Have _; _ } :: rest -> executable rest
+    | statements -> statements
+  in
+  let stmts = executable stmts in
   More
     (fun () ->
       match stmts with
@@ -1038,6 +1043,7 @@ and block state env old stmts k finish =
               eval state env old x (fun v ->
                   if not (boolean statement.span v) then fail statement.span "AssertionFailed";
                   next env)
+          | Have _ -> next env
           | Eval x -> eval state env old x (fun _ -> next env)
           | Branch (c, a, b) ->
               eval state env old c (fun c ->

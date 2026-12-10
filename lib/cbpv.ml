@@ -346,6 +346,7 @@ let normalize program =
         | Core.Eval x
         | Core.Unpack (_, _, x) ->
             expression x
+        | Core.Have _ -> ()
         | Core.Loop (c, invariants, decreases, body) ->
             List.iter expression (c :: invariants);
             Option.iter expression decreases;

@@ -110,7 +110,7 @@ reduce through matching and equality rules. Payload evaluation and shape
 obligations remain visible in specifications, including when an arm discards
 the payload. General symbolic sum case analysis remains unproved when the
 current rules cannot establish it. Function postconditions describe successful
-execution. Reports use rule version `l-rules-19` and replay through the trusted
+execution. Reports use rule version `l-rules-20` and replay through the trusted
 verifier. Semantic mechanization remains deferred.
 
 The normalized Core has sum construction instructions and sum elimination

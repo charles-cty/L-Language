@@ -1105,8 +1105,8 @@ let call_substitution p call =
   in
   (callee, env)
 
-let admit_with_calls p ~resource_call ~value_call =
-  Core.admit p
+let admit_with_calls p ~resource_call ~value_call ~proof =
+  Core.admit p ~establish_proof:proof
     ~establish:(fun call ->
       let callee = find_function p call.callee in
       if
@@ -1180,6 +1180,7 @@ let make_evidence subject goal assumptions proposition solved =
       (List.filter_map
          (function
            | Op ("buffer-state-rules", []) -> Some "trusted buffer state rules"
+           | Op ("proof-dependency", [ Op (name, []) ]) -> Some name
            | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
            | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
            | _ -> None)
@@ -1558,554 +1559,6 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         List.concat_map domains xs
     | Rank _ | Primitive _ | Call _ | Perform _ | Handle _ -> [ Op ("defined", [ value ]) ]
 
-let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ -> ()) p fn =
-  let goals = ref [] and fresh = ref (-1) in
-  let fresh_value typ =
-    let id = !fresh in
-    decr fresh;
-    V (id, typ)
-  in
-  let initial_env =
-    List.fold_left
-      (fun env (b : binding) ->
-        match b.typ with
-        | Buffer scalar ->
-            let capacity = fresh_value (Scalar Syntax.Nat) in
-            let contents = fresh_value (Array (Scalar scalar, [ Dynamic b.uid ])) in
-            IntMap.add b.uid (Op ("buffer-state", [ capacity; contents ])) env
-        | Slice (scalar, _, _) ->
-            let contents = fresh_value (Array (Scalar scalar, [ Dynamic b.uid ])) in
-            let root = !fresh in
-            decr fresh;
-            let length = Op ("size", [ contents ]) in
-            IntMap.add b.uid
-              (Op ("view-state", [ N (Z.of_int root); N Z.zero; length ]))
-              (IntMap.add root (Op ("buffer-state", [ length; contents ])) env)
-        | _ -> env)
-      IntMap.empty fn.parameters
-  in
-  let logical env value = logical_expression ~entry:initial_env env value in
-  let logical_raw env value = logical_expression ~reduce:false ~entry:initial_env env value in
-  let initial_context =
-    List.map (fun t -> logical initial_env (expression t)) fn.requires
-    @ (if IntMap.is_empty initial_env then [] else [ Op ("buffer-state-rules", []) ])
-    @ List.filter_map
-        (fun (b : binding) ->
-          match b.typ with
-          | Buffer _ ->
-              Some
-                (logical initial_env
-                   (Op
-                      ( "<=",
-                        [
-                          Op ("bufferLength", [ V (b.uid, b.typ) ]);
-                          Op ("bufferCapacity", [ V (b.uid, b.typ) ]);
-                        ] )))
-          | _ -> None)
-        fn.parameters
-    @ List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
-  in
-  let emit label context proposition =
-    let proposition = inline_calls p ~caller:fn.source.name proposition in
-    let solved = establish context proposition in
-    goals := make_evidence fn.source.name label context proposition solved :: !goals
-  in
-  let emit_term env context goal =
-    let translate t = logical_raw env (expression t) in
-    let entry_translate t = logical_raw initial_env (expression t) in
-    List.iter
-      (emit ("domain of " ^ Core.term_string goal) context)
-      (domain_goals ~translate ~entry_translate IntMap.empty context goal);
-    emit (Core.term_string goal) context (logical env (expression goal))
-  in
-  let rec assigned body =
-    List.concat_map
-      (fun s ->
-        match s.operation with
-        | Set (b, _) -> [ b ]
-        | Borrow (b, _, _, _, body) | BufferView (b, _, body) -> b :: assigned body
-        | Branch (_, a, b) -> assigned a @ assigned b
-        | Loop (_, _, _, b) | Region (_, b) | BufferScope (_, _, b) -> assigned b
-        | _ -> [])
-      body
-  in
-  let havoc env bindings =
-    List.fold_left
-      (fun env b ->
-        let id = !fresh in
-        decr fresh;
-        IntMap.add b.uid (V (id, b.typ)) env)
-      env bindings
-  in
-  let forget_buffers env =
-    IntMap.map
-      (fun value ->
-        let is_buffer =
-          match value with Op ("buffer-state", _) | V (_, Buffer _) -> true | _ -> false
-        in
-        if is_buffer then (
-          let id = !fresh in
-          decr fresh;
-          V (id, Buffer Syntax.Unit))
-        else value)
-      env
-  in
-  let buffer_facts env =
-    IntMap.fold
-      (fun _ value facts ->
-        match value with
-        | Op ("buffer-state", [ capacity; contents ]) ->
-            Op ("<=", [ Op ("size", [ contents ]); capacity ]) :: facts
-        | V (_, Buffer _) ->
-            Op ("<=", [ Op ("bufferLength", [ value ]); Op ("bufferCapacity", [ value ]) ]) :: facts
-        | _ -> facts)
-      env []
-  in
-  let view_state env (view : binding) =
-    match IntMap.find_opt view.uid env with
-    | Some (Op ("view-state", [ N root; offset; length ])) -> (
-        let root = Z.to_int root in
-        match IntMap.find_opt root env with
-        | Some (Op ("buffer-state", [ capacity; contents ])) ->
-            Some (root, capacity, contents, offset, length)
-        | Some state ->
-            Some
-              ( root,
-                Op ("bufferCapacity", [ state ]),
-                Op ("bufferValues", [ state ]),
-                offset,
-                length )
-        | None -> None)
-    | _ -> None
-  in
-  let snapshot env (argument : term) value =
-    match (argument.node, argument.typ) with
-    | Variable view, Slice _ -> (
-        match view_state env view with
-        | Some (_, _, contents, offset, length) ->
-            Op ("view-value", [ normalize (Op ("segment", [ contents; offset; length ])) ])
-        | None -> value)
-    | Variable buffer, Buffer _ -> Option.value (IntMap.find_opt buffer.uid env) ~default:value
-    | _ -> value
-  in
-  let instantiate callee values =
-    let env =
-      List.fold_left2
-        (fun env (b : binding) value -> IntMap.add b.uid value env)
-        IntMap.empty callee.parameters values
-    in
-    List.fold_left
-      (fun env (b : binding) ->
-        match dimension_argument b.uid callee.parameters values with
-        | Some value -> IntMap.add b.uid value env
-        | None -> env)
-      env callee.dimensions
-  in
-  let call env context (t : term) name arguments values finish =
-    let callee = find_function p name in
-    (* Resource observations occur after all operands have completed. *)
-    let before = instantiate callee (List.map2 (snapshot env) arguments values) in
-    let translate goal = contract_expression ~reduce:false ~entry:before before (expression goal) in
-    let preconditions =
-      List.concat_map
-        (fun goal -> domain_goals ~translate IntMap.empty context goal @ [ translate goal ])
-        callee.requires
-    in
-    let has_resources =
-      List.exists
-        (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
-        callee.parameters
-    in
-    if has_resources then (
-      let valid =
-        List.for_all (fun goal -> Option.is_some (establish context goal)) preconditions
-      in
-      on_call t valid;
-      List.iter (emit ("call precondition: " ^ name) context) preconditions);
-    let first_post_id = !fresh in
-    let after = if callee.source.effects = [] then env else forget_buffers env in
-    let after, facts =
-      List.fold_left
-        (fun (after, facts) (argument : term) ->
-          match (argument.node, argument.typ) with
-          | Variable buffer, Buffer scalar ->
-              let contents = fresh_value (Array (Scalar scalar, [ Dynamic buffer.uid ])) in
-              let capacity = fresh_value (Scalar Syntax.Nat) in
-              (IntMap.add buffer.uid (Op ("buffer-state", [ capacity; contents ])) after, facts)
-          | Variable view, Slice (scalar, _, _) -> (
-              match view_state after view with
-              | Some (root, capacity, contents, offset, length) ->
-                  let replacement = fresh_value (Array (Scalar scalar, [ Dynamic view.uid ])) in
-                  ( IntMap.add root
-                      (Op
-                         ( "buffer-state",
-                           [
-                             capacity;
-                             Op ("segmentReplace", [ contents; offset; length; replacement ]);
-                           ] ))
-                      after,
-                    Op ("==", [ Op ("size", [ replacement ]); length ]) :: facts )
-              | None -> (after, facts))
-          | _ -> (after, facts))
-        (after, []) arguments
-    in
-    let result =
-      if has_resources then
-        if t.typ = Scalar Syntax.Unit then Op ("tuple", []) else fresh_value t.typ
-      else normalize (Op ("call:" ^ name, Op ("callsite", [ N (Z.of_int t.id) ]) :: values))
-    in
-    let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
-    let instantiated = IntMap.add callee.result.uid result instantiated in
-    let instantiated =
-      match callee.witness with
-      | Some b -> IntMap.add b.uid (Op ("size", [ result ])) instantiated
-      | None -> instantiated
-    in
-    let postconditions =
-      if List.mem name contracts then
-        Op ("contract:" ^ name, [])
-        :: List.map
-             (fun goal -> contract_expression ~entry:before instantiated (expression goal))
-             callee.ensures
-      else []
-    in
-    (* Eliminate fresh post-state variables only with established equalities.
-       This allows the array rules to consume an exact contents contract. *)
-    let rec contains id = function
-      | V (other, _) -> id = other
-      | Op (_, xs) -> List.exists (contains id) xs
-      | _ -> false
-    in
-    let rec equalities = function
-      | Op ("and", [ a; b ]) -> equalities a @ equalities b
-      | Op ("==", [ a; b ]) -> [ (a, b) ]
-      | _ -> []
-    in
-    let replacements =
-      List.fold_left
-        (fun replacements (a, b) ->
-          let a = normalize (substitute replacements a)
-          and b = normalize (substitute replacements b) in
-          match (a, b) with
-          | V (id, _), value when id <= first_post_id && not (contains id value) ->
-              IntMap.add id value replacements
-          | value, V (id, _) when id <= first_post_id && not (contains id value) ->
-              IntMap.add id value replacements
-          | _ -> replacements)
-        IntMap.empty
-        (List.concat_map equalities postconditions)
-    in
-    let resolve value = logical_expression ~entry:IntMap.empty replacements value in
-    finish (IntMap.map resolve after)
-      (List.map resolve (postconditions @ facts) @ context)
-      (resolve result)
-  in
-  let rec evaluate ?(verify = false) env context (t : term) finish =
-    let context = buffer_facts env @ context in
-    let source_value = logical_raw env (expression t) in
-    let done_ env context value =
-      finish env
-        (Op ("defined", [ source_value ]) :: Op ("defined", [ value ]) :: context)
-        (normalize value)
-    in
-    let recurse = evaluate ~verify in
-    match t.node with
-    | Conditional (c, a, b) ->
-        recurse env context c (fun env context condition ->
-            choose env context condition
-              (fun env context -> recurse env context a finish)
-              (fun env context -> recurse env context b finish))
-    | Binary ((("and" | "or" | "implies") as op), a, b) ->
-        recurse env context a (fun env context condition ->
-            let yes env context =
-              if op = "or" then done_ env context (B true) else recurse env context b finish
-            in
-            let no env context =
-              if op = "or" then recurse env context b finish
-              else done_ env context (B (op = "implies"))
-            in
-            choose env context condition yes no)
-    | Primitive ("tryAppend", [ { node = Variable buffer; _ }; values ]) ->
-        recurse env context values (fun env context values ->
-            let state =
-              Option.value (IntMap.find_opt buffer.uid env) ~default:(V (buffer.uid, buffer.typ))
-            in
-            let capacity, contents =
-              match normalize state with
-              | Op ("buffer-state", [ capacity; contents ]) -> (capacity, contents)
-              | state -> (Op ("bufferCapacity", [ state ]), Op ("bufferValues", [ state ]))
-            in
-            let fits =
-              Op
-                ( "<=",
-                  [ Op ("+", [ Op ("size", [ contents ]); Op ("size", [ values ]) ]); capacity ] )
-            in
-            choose env context fits
-              (fun env context ->
-                let state =
-                  Op ("buffer-state", [ capacity; Op ("concat", [ contents; values ]) ])
-                in
-                done_ (IntMap.add buffer.uid state env) context (B true))
-              (fun env context -> done_ env context (B false)))
-    | Primitive ("bufferReserve", [ { node = Variable buffer; _ }; capacity ]) ->
-        recurse env context capacity (fun env context requested ->
-            let state =
-              Option.value (IntMap.find_opt buffer.uid env) ~default:(V (buffer.uid, buffer.typ))
-            in
-            let capacity, contents =
-              match normalize state with
-              | Op ("buffer-state", [ capacity; contents ]) -> (capacity, contents)
-              | state -> (Op ("bufferCapacity", [ state ]), Op ("bufferValues", [ state ]))
-            in
-            choose env context
-              (Op (">", [ requested; capacity ]))
-              (fun env context ->
-                done_
-                  (IntMap.add buffer.uid (Op ("buffer-state", [ requested; contents ])) env)
-                  context
-                  (Op ("tuple", [])))
-              (fun env context -> done_ env context (Op ("tuple", []))))
-    | Primitive
-        ( (("values" | "viewLength" | "viewAt" | "viewWrite" | "fill") as operation),
-          { node = Variable view; _ } :: arguments )
-      when Option.is_some (view_state env view) ->
-        let rec operands env context values = function
-          | argument :: rest ->
-              recurse env context argument (fun env context value ->
-                  operands env context (values @ [ value ]) rest)
-          | [] -> (
-              match view_state env view with
-              | Some (root, capacity, contents, offset, length) -> (
-                  let observed = Op ("segment", [ contents; offset; length ]) in
-                  let update replacement =
-                    done_
-                      (IntMap.add root (Op ("buffer-state", [ capacity; replacement ])) env)
-                      context
-                      (Op ("tuple", []))
-                  in
-                  match (operation, values) with
-                  | "viewLength", [] -> done_ env context length
-                  | "values", [] -> done_ env context observed
-                  | "viewAt", [ index ] ->
-                      if verify then (
-                        emit "view index nonnegative" context (Op (">=", [ index; N Z.zero ]));
-                        emit "view index upper bound" context (Op ("<", [ index; length ])));
-                      done_ env context (Op ("gather", [ contents; Op ("+", [ offset; index ]) ]))
-                  | "fill", [ value ] ->
-                      update (Op ("segmentFill", [ contents; offset; length; value ]))
-                  | "viewWrite", [ index; value ] ->
-                      if verify then (
-                        emit "view index nonnegative" context (Op (">=", [ index; N Z.zero ]));
-                        emit "view index upper bound" context (Op ("<", [ index; length ])));
-                      update (Op ("segmentWrite", [ contents; Op ("+", [ offset; index ]); value ]))
-                  | _ -> assert false)
-              | None -> done_ (forget_buffers env) context (Unknown t.id))
-        in
-        operands env context [] arguments
-    | Lambda _ | Number _ | Boolean _ | StringLiteral _ | Variable _ ->
-        done_ env context (logical env (expression t))
-    | Call (name, arguments) ->
-        let rec operands env context values = function
-          | [] ->
-              call env context t name arguments (List.rev values) (fun env context value ->
-                  done_ env context value)
-          | argument :: rest ->
-              recurse env context argument (fun env context value ->
-                  operands env context (value :: values) rest)
-        in
-        operands env context [] arguments
-    | Handle _ | Perform _ -> done_ (forget_buffers env) context (Unknown t.id)
-    | _ ->
-        let children =
-          match t.node with
-          | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) -> xs
-          | RecordLiteral (_, fields) -> List.map snd fields
-          | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) -> [ x ]
-          | Binary (_, a, b) | Index (a, b) -> [ a; b ]
-          | Rank (_, f, args) -> f :: args
-          | Variant (_, payload) -> Option.to_list payload
-          | MatchSum _ | MatchResult _ | Quantify _ -> []
-          | _ -> assert false
-        in
-        let rec operands env context replacements = function
-          | [] ->
-              let translated = expression_with (fun t -> List.assoc_opt t.id replacements) t in
-              let value = logical env translated in
-              if verify then
-                List.iter
-                  (emit ("domain of " ^ Core.term_string t) context)
-                  (domain_goals
-                     ~translate:(fun t -> logical_raw env (expression t))
-                     ~entry_translate:(fun t -> logical_raw initial_env (expression t))
-                     IntMap.empty context t);
-              let env =
-                match t.node with
-                | Quantify _ when not (Core.term_has_effects t) -> env
-                | Call _ | Rank _ | MatchSum _ | MatchResult _ | Quantify _
-                | Primitive
-                    ( ( "fill" | "viewWrite" | "apply" | "foldl" | "foldr" | "scanl" | "map"
-                      | "tabulate" ),
-                      _ ) ->
-                    forget_buffers env
-                | _ -> env
-              in
-              done_ env context value
-          | child :: rest ->
-              recurse env context child (fun env context value ->
-                  operands env context ((child.id, value) :: replacements) rest)
-        in
-        operands env context [] children
-  and choose env context condition yes no =
-    let condition = normalize condition in
-    let negative = Op ("not", [ condition ]) in
-    match (establish context condition, establish context negative) with
-    | Some _, _ -> yes env (condition :: context)
-    | _, Some _ -> no env (negative :: context)
-    | _ ->
-        yes env (condition :: context);
-        no env (negative :: context)
-  in
-  let rec walk env context stmts finish =
-    match stmts with
-    | [] -> finish env context
-    | s :: rest -> (
-        match s.operation with
-        | Bind (b, x) ->
-            evaluate env context x (fun env context value ->
-                walk (IntMap.add b.uid value env) context rest finish)
-        | Unpack (witness, b, x) ->
-            evaluate env context x (fun env context value ->
-                walk
-                  (IntMap.add witness.uid (Op ("size", [ value ])) (IntMap.add b.uid value env))
-                  context rest finish)
-        | Set (b, x) ->
-            evaluate env context x (fun env context value ->
-                walk (IntMap.add b.uid value env) context rest finish)
-        | Assert x ->
-            evaluate ~verify:true env context x (fun env context value ->
-                emit (Core.term_string x) context value;
-                (* Runtime assertions are checked on the success edge. *)
-                walk env (value :: context) rest finish)
-        | Return value ->
-            evaluate env context value (fun env context result ->
-                let value = result in
-                let context = Op ("defined", [ value ]) :: context in
-                let env = IntMap.add fn.result.uid value env in
-                let env =
-                  match fn.witness with
-                  | Some b -> IntMap.add b.uid (Op ("size", [ value ])) env
-                  | None -> env
-                in
-                List.iter (emit_term env context) fn.ensures)
-        | Branch (c, a, b) ->
-            evaluate env context c (fun env context condition ->
-                choose env context condition
-                  (fun env context -> walk env context (a @ rest) finish)
-                  (fun env context -> walk env context (b @ rest) finish))
-        | Region (_, body) -> walk env context (body @ rest) finish
-        | BufferScope (buffer, capacity, body) ->
-            evaluate env context capacity (fun env context capacity ->
-                walk
-                  (IntMap.add buffer.uid (Op ("buffer-state", [ capacity; Op ("vector", []) ])) env)
-                  (Op ("buffer-state-rules", []) :: context)
-                  body
-                  (fun env context -> walk (IntMap.remove buffer.uid env) context rest finish))
-        | BufferView (parent, view, body) -> (
-            match IntMap.find_opt parent.uid env with
-            | Some (Op ("buffer-state", [ _; contents ])) ->
-                let view_value =
-                  Op
-                    ( "view-state",
-                      [ N (Z.of_int parent.uid); N Z.zero; normalize (Op ("size", [ contents ])) ]
-                    )
-                in
-                walk (IntMap.add view.uid view_value env) context body (fun after context ->
-                    walk (IntMap.remove view.uid after) context rest finish)
-            | _ ->
-                walk env initial_context body (fun after _ ->
-                    walk (havoc after [ parent ]) initial_context rest finish))
-        | Loop (condition, invariants, decrease, body) ->
-            List.iter (fun inv -> emit_term env context inv) invariants;
-            let env = forget_buffers (havoc env (assigned body)) in
-            let invs = List.map (fun inv -> logical_raw env (expression inv)) invariants in
-            let condition = logical_raw env (expression condition) in
-            let loop_context = invs @ initial_context in
-            let old_decrease = Option.map (fun d -> logical_raw env (expression d)) decrease in
-            (if fn.source.total || termination then
-               match old_decrease with
-               | Some d ->
-                   emit "nonnegative loop measure" (condition :: loop_context)
-                     (Op (">=", [ d; N Z.zero ]))
-               | None -> emit "loop needs a decreasing measure" [] (B false));
-            walk env (condition :: loop_context) body (fun after body_context ->
-                List.iter (fun invariant -> emit_term after body_context invariant) invariants;
-                if fn.source.total || termination then
-                  Option.iter
-                    (fun old ->
-                      let next = logical_raw after (expression (Option.get decrease)) in
-                      emit "strictly decreasing loop measure" body_context (Op ("<", [ next; old ])))
-                    old_decrease);
-            walk env (Op ("not", [ condition ]) :: loop_context) rest finish
-        | Borrow (parent, cut, left, right, body)
-          when match parent.typ with Array _ -> true | _ -> false ->
-            evaluate env context cut (fun env context cut ->
-                let contents = logical env (V (parent.uid, parent.typ)) in
-                let length = normalize (Op ("size", [ contents ])) in
-                let root = !fresh in
-                decr fresh;
-                let view offset length = Op ("view-state", [ N (Z.of_int root); offset; length ]) in
-                let env =
-                  IntMap.add root (Op ("buffer-state", [ length; contents ])) env
-                  |> IntMap.add left.uid (view (N Z.zero) cut)
-                  |> IntMap.add right.uid (view cut (Op ("-", [ length; cut ])))
-                in
-                walk env
-                  (Op ("buffer-state-rules", []) :: Op ("<=", [ cut; length ]) :: context)
-                  body
-                  (fun after context ->
-                    let contents =
-                      logical after (Op ("bufferValues", [ V (root, Buffer Syntax.Unit) ]))
-                    in
-                    let env =
-                      IntMap.remove root after |> IntMap.remove left.uid |> IntMap.remove right.uid
-                      |> IntMap.add parent.uid contents
-                    in
-                    walk env context rest finish))
-        | Borrow (parent, cut, left, right, body)
-          when match parent.typ with
-               | Buffer _ -> true
-               | _ -> Option.is_some (view_state env parent) ->
-            evaluate env context cut (fun env context cut ->
-                let root, offset, length =
-                  match view_state env parent with
-                  | Some (root, _, _, offset, length) -> (root, offset, length)
-                  | None ->
-                      let state = IntMap.find parent.uid env in
-                      (parent.uid, N Z.zero, normalize (Op ("bufferLength", [ state ])))
-                in
-                let view offset length = Op ("view-state", [ N (Z.of_int root); offset; length ]) in
-                let env =
-                  IntMap.add left.uid (view offset cut)
-                    (IntMap.add right.uid
-                       (view (Op ("+", [ offset; cut ])) (Op ("-", [ length; cut ])))
-                       env)
-                in
-                let context = Op ("<=", [ cut; length ]) :: context in
-                walk env context body (fun after context ->
-                    walk
-                      (IntMap.remove left.uid (IntMap.remove right.uid after))
-                      context rest finish))
-        | Borrow (parent, _, _, _, body) ->
-            walk (forget_buffers env) initial_context body (fun after _ ->
-                walk (havoc after [ parent ]) initial_context rest finish)
-        | Eval x -> evaluate env context x (fun env context _ -> walk env context rest finish))
-  in
-  walk initial_env initial_context fn.body (fun env context ->
-      if fn.result.typ = Scalar Syntax.Unit then
-        let env = IntMap.add fn.result.uid (Op ("tuple", [])) env in
-        List.iter (emit_term env context) fn.ensures);
-  List.rev !goals
-
 type established_theorem = {
   declaration : Syntax.theorem;
   formula : expression;
@@ -2156,6 +1609,187 @@ let freshen_proof_binders context goal formula =
   in
   rewrite IntMap.empty formula
 
+let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax.proof_reference)
+    goal =
+  match List.find_opt (fun lemma -> lemma.declaration.theorem_name = r.lemma) established with
+  | None -> None
+  | Some lemma -> (
+      let lemma = { lemma with formula = freshen_proof_binders context goal lemma.formula } in
+      let rec apply premises formula =
+        if same_formula formula goal then
+          if List.for_all (fun premise -> Option.is_some (establish context premise)) premises then
+            Some (formula, premises)
+          else None
+        else
+          match normalize formula with
+          | Op ("implies", [ premise; result ]) -> apply (premises @ [ premise ]) result
+          | _ -> None
+      in
+      let finish env =
+        let formula = contract_expression ~entry:env env lemma.formula in
+        Option.map (fun (_, premises) -> (formula, premises, lemma.dependencies)) (apply [] formula)
+      in
+      match r.arguments with
+      | Some _ ->
+          let parameters, dimensions, actuals, formula = Option.get application in
+          let values = List.map value actuals in
+          let env =
+            List.fold_left2
+              (fun env (parameter : binding) value -> IntMap.add parameter.uid value env)
+              IntMap.empty parameters values
+          in
+          let env =
+            List.fold_left
+              (fun env (dimension : binding) ->
+                match dimension_argument dimension.uid parameters values with
+                | Some value -> IntMap.add dimension.uid value env
+                | None -> env)
+              env dimensions
+          in
+          let instantiated = contract_expression ~entry:env env (expression formula) in
+          let rec shape_domains expected actual value =
+            match (expected, actual) with
+            | Array (_, dimensions), Array (_, other)
+              when List.length dimensions = List.length other ->
+                List.mapi
+                  (fun axis dimension ->
+                    let expected =
+                      match dimension with
+                      | Known n -> N n
+                      | Symbol (id, _) ->
+                          Option.value (IntMap.find_opt id env) ~default:(V (id, Scalar Syntax.Nat))
+                      | Dynamic _ -> Op ("gather", [ Op ("shape", [ value ]); N (Z.of_int axis) ])
+                    in
+                    Op
+                      ( "==",
+                        [ expected; Op ("gather", [ Op ("shape", [ value ]); N (Z.of_int axis) ]) ]
+                      ))
+                  dimensions
+            | Product wanted, Product actual when List.length wanted = List.length actual ->
+                List.concat
+                  (List.mapi
+                     (fun index expected ->
+                       shape_domains expected (List.nth actual index)
+                         (Op ("projection", [ value; N (Z.of_int index) ])))
+                     wanted)
+            | Record (_, _, _, wanted), Record (_, _, _, actual) ->
+                List.concat
+                  (List.mapi
+                     (fun index (_, expected) ->
+                       shape_domains expected
+                         (snd (List.nth actual index))
+                         (Op ("projection", [ value; N (Z.of_int index) ])))
+                     wanted)
+            | expected, actual when needs_shape_check expected actual -> [ B false ]
+            | _ -> []
+          in
+          let actual_domains =
+            List.concat_map domains actuals
+            @ List.concat
+                (List.map2
+                   (fun (parameter : binding) actual ->
+                     shape_domains parameter.typ actual.typ (value actual))
+                   parameters actuals)
+          in
+          if List.for_all (fun domain -> Option.is_some (establish context domain)) actual_domains
+          then
+            Option.map
+              (fun (_, premises) -> (instantiated, actual_domains @ premises, lemma.dependencies))
+              (apply [] instantiated)
+          else None
+      | None ->
+          let ids = List.map (fun (b : binding) -> b.uid) (lemma.parameters @ lemma.dimensions) in
+          let rec matching bound env pattern actual =
+            match (pattern, actual) with
+            | V (id, _), V (other, _) when List.mem_assoc id bound ->
+                if List.assoc id bound = other then Some env else None
+            | V (id, _), actual when List.mem id ids -> (
+                match IntMap.find_opt id env with
+                | Some before when normalize before <> normalize actual -> None
+                | Some _ -> Some env
+                | None -> Some (IntMap.add id actual env))
+            | V (id, _), V (other, _) when id = other -> Some env
+            | N a, N b when Z.equal a b -> Some env
+            | B a, B b when a = b -> Some env
+            | ( Op ((("forall" | "exists") as name), [ V (id, typ); domain; body ]),
+                Op (other, [ V (uid, actual_typ); actual_domain; actual_body ]) )
+              when name = other && typ = actual_typ ->
+                Option.bind (matching bound env domain actual_domain) (fun env ->
+                    matching ((id, uid) :: bound) env body actual_body)
+            | Op (name, args), Op (other, values)
+              when name = other && List.length args = List.length values ->
+                List.fold_left2
+                  (fun env pattern actual ->
+                    Option.bind env (fun env -> matching bound env pattern actual))
+                  (Some env) args values
+            | _ -> None
+          in
+          let rec attempts formula =
+            let here =
+              Option.bind (matching [] IntMap.empty formula goal) (fun env ->
+                  let values =
+                    List.map (fun (b : binding) -> IntMap.find_opt b.uid env) lemma.parameters
+                  in
+                  if List.exists Option.is_none values then None
+                  else
+                    let values = List.map Option.get values in
+                    let env =
+                      List.fold_left
+                        (fun env (b : binding) ->
+                          match dimension_argument b.uid lemma.parameters values with
+                          | Some value -> IntMap.add b.uid value env
+                          | None -> env)
+                        env lemma.dimensions
+                    in
+                    let valid_type expected actual =
+                      match (expected, actual, expression_type actual) with
+                      | Scalar Syntax.Integer, N _, _ -> true
+                      | Scalar Syntax.Nat, N n, _ -> Z.sign n >= 0
+                      | Scalar Syntax.I64, N n, _ ->
+                          Z.geq n (Z.of_string "-9223372036854775808")
+                          && Z.leq n (Z.of_string "9223372036854775807")
+                      | Scalar Syntax.Bool, B _, _ -> true
+                      | (Scalar _ as expected), _, Some actual when actual = expected -> true
+                      | expected, _, Some actual
+                        when match actual with
+                             | Array _ | Product _ | Record _ | Sum _ | Result _ -> true
+                             | _ -> false ->
+                          let expected =
+                            Core.map_dimensions
+                              (function
+                                | Symbol (id, _) as d -> (
+                                    match IntMap.find_opt id env with
+                                    | Some (N n) -> Known n
+                                    | Some (V (other, _)) -> Symbol (other, "")
+                                    | _ -> d)
+                                | d -> d)
+                              expected
+                          in
+                          let erase_names =
+                            Core.map_dimensions (function
+                              | Symbol (id, _) -> Symbol (id, "")
+                              | d -> d)
+                          in
+                          erase_names expected = erase_names actual
+                      | _ -> false
+                    in
+                    if
+                      List.for_all2
+                        (fun (b : binding) actual -> valid_type b.typ actual)
+                        lemma.parameters values
+                      && List.for_all (fun (b : binding) -> IntMap.mem b.uid env) lemma.dimensions
+                    then finish env
+                    else None)
+            in
+            match here with
+            | Some _ -> here
+            | None -> (
+                match formula with
+                | Op ("implies", [ _; conclusion ]) -> attempts conclusion
+                | _ -> None)
+          in
+          attempts lemma.formula)
+
 let theorem_goals p ~established (theorem : Syntax.theorem) =
   let syntax = Core.syntax p in
   let typed =
@@ -2203,192 +1837,17 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
   in
   ignore (domain "theorem expression domain" proposition);
   let instantiate (r : Syntax.proof_reference) goal =
-    match List.find_opt (fun lemma -> lemma.declaration.theorem_name = r.lemma) established with
-    | None -> None
-    | Some lemma -> (
-        let lemma = { lemma with formula = freshen_proof_binders !context goal lemma.formula } in
-        let rec apply premises formula =
-          if same_formula formula goal then
-            if List.for_all (fun premise -> Option.is_some (establish !context premise)) premises
-            then Some (formula, premises)
-            else None
-          else
-            match normalize formula with
-            | Op ("implies", [ premise; result ]) -> apply (premises @ [ premise ]) result
-            | _ -> None
-        in
-        let finish env =
-          let formula = contract_expression ~entry:env env lemma.formula in
-          Option.map
-            (fun (_, premises) -> (formula, premises, lemma.dependencies))
-            (apply [] formula)
-        in
-        match r.arguments with
-        | Some arguments ->
-            let fn, actuals, formula =
-              Elaborate.theorem_application ~records:syntax.records ~sums:syntax.sums
-                ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments
-            in
-            let values = List.map value actuals in
-            let env =
-              List.fold_left2
-                (fun env (parameter : binding) value -> IntMap.add parameter.uid value env)
-                IntMap.empty fn.parameters values
-            in
-            let env =
-              List.fold_left
-                (fun env (dimension : binding) ->
-                  match dimension_argument dimension.uid fn.parameters values with
-                  | Some value -> IntMap.add dimension.uid value env
-                  | None -> env)
-                env fn.dimensions
-            in
-            let instantiated = contract_expression ~entry:env env (expression formula) in
-            let rec shape_domains expected actual value =
-              match (expected, actual) with
-              | Array (_, dimensions), Array (_, other)
-                when List.length dimensions = List.length other ->
-                  List.mapi
-                    (fun axis dimension ->
-                      let expected =
-                        match dimension with
-                        | Known n -> N n
-                        | Symbol (id, _) ->
-                            Option.value (IntMap.find_opt id env)
-                              ~default:(V (id, Scalar Syntax.Nat))
-                        | Dynamic _ -> Op ("gather", [ Op ("shape", [ value ]); N (Z.of_int axis) ])
-                      in
-                      Op
-                        ( "==",
-                          [
-                            expected; Op ("gather", [ Op ("shape", [ value ]); N (Z.of_int axis) ]);
-                          ] ))
-                    dimensions
-              | Product wanted, Product actual when List.length wanted = List.length actual ->
-                  List.concat
-                    (List.mapi
-                       (fun index expected ->
-                         shape_domains expected (List.nth actual index)
-                           (Op ("projection", [ value; N (Z.of_int index) ])))
-                       wanted)
-              | Record (_, _, _, wanted), Record (_, _, _, actual) ->
-                  List.concat
-                    (List.mapi
-                       (fun index (_, expected) ->
-                         shape_domains expected
-                           (snd (List.nth actual index))
-                           (Op ("projection", [ value; N (Z.of_int index) ])))
-                       wanted)
-              | expected, actual when needs_shape_check expected actual -> [ B false ]
-              | _ -> []
-            in
-            let actual_domains =
-              List.concat_map domains actuals
-              @ List.concat
-                  (List.map2
-                     (fun (parameter : binding) actual ->
-                       shape_domains parameter.typ actual.typ (value actual))
-                     fn.parameters actuals)
-            in
-            if
-              List.for_all (fun domain -> Option.is_some (establish !context domain)) actual_domains
-            then
-              Option.map
-                (fun (_, premises) -> (instantiated, actual_domains @ premises, lemma.dependencies))
-                (apply [] instantiated)
-            else None
-        | None ->
-            let ids = List.map (fun (b : binding) -> b.uid) (lemma.parameters @ lemma.dimensions) in
-            let rec matching bound env pattern actual =
-              match (pattern, actual) with
-              | V (id, _), V (other, _) when List.mem_assoc id bound ->
-                  if List.assoc id bound = other then Some env else None
-              | V (id, _), actual when List.mem id ids -> (
-                  match IntMap.find_opt id env with
-                  | Some before when normalize before <> normalize actual -> None
-                  | Some _ -> Some env
-                  | None -> Some (IntMap.add id actual env))
-              | V (id, _), V (other, _) when id = other -> Some env
-              | N a, N b when Z.equal a b -> Some env
-              | B a, B b when a = b -> Some env
-              | ( Op ((("forall" | "exists") as name), [ V (id, typ); domain; body ]),
-                  Op (other, [ V (uid, actual_typ); actual_domain; actual_body ]) )
-                when name = other && typ = actual_typ ->
-                  Option.bind (matching bound env domain actual_domain) (fun env ->
-                      matching ((id, uid) :: bound) env body actual_body)
-              | Op (name, args), Op (other, values)
-                when name = other && List.length args = List.length values ->
-                  List.fold_left2
-                    (fun env pattern actual ->
-                      Option.bind env (fun env -> matching bound env pattern actual))
-                    (Some env) args values
-              | _ -> None
-            in
-            let rec attempts formula =
-              let here =
-                Option.bind (matching [] IntMap.empty formula goal) (fun env ->
-                    let values =
-                      List.map (fun (b : binding) -> IntMap.find_opt b.uid env) lemma.parameters
-                    in
-                    if List.exists Option.is_none values then None
-                    else
-                      let values = List.map Option.get values in
-                      let env =
-                        List.fold_left
-                          (fun env (b : binding) ->
-                            match dimension_argument b.uid lemma.parameters values with
-                            | Some value -> IntMap.add b.uid value env
-                            | None -> env)
-                          env lemma.dimensions
-                      in
-                      let valid_type expected actual =
-                        match (expected, actual, expression_type actual) with
-                        | Scalar Syntax.Integer, N _, _ -> true
-                        | Scalar Syntax.Nat, N n, _ -> Z.sign n >= 0
-                        | Scalar Syntax.I64, N n, _ ->
-                            Z.geq n (Z.of_string "-9223372036854775808")
-                            && Z.leq n (Z.of_string "9223372036854775807")
-                        | Scalar Syntax.Bool, B _, _ -> true
-                        | (Scalar _ as expected), _, Some actual when actual = expected -> true
-                        | expected, _, Some actual
-                          when match actual with
-                               | Array _ | Product _ | Record _ | Sum _ | Result _ -> true
-                               | _ -> false ->
-                            let expected =
-                              Core.map_dimensions
-                                (function
-                                  | Symbol (id, _) as d -> (
-                                      match IntMap.find_opt id env with
-                                      | Some (N n) -> Known n
-                                      | Some (V (other, _)) -> Symbol (other, "")
-                                      | _ -> d)
-                                  | d -> d)
-                                expected
-                            in
-                            let erase_names =
-                              Core.map_dimensions (function
-                                | Symbol (id, _) -> Symbol (id, "")
-                                | d -> d)
-                            in
-                            erase_names expected = erase_names actual
-                        | _ -> false
-                      in
-                      if
-                        List.for_all2
-                          (fun (b : binding) actual -> valid_type b.typ actual)
-                          lemma.parameters values
-                        && List.for_all (fun (b : binding) -> IntMap.mem b.uid env) lemma.dimensions
-                      then finish env
-                      else None)
-              in
-              match here with
-              | Some _ -> here
-              | None -> (
-                  match formula with
-                  | Op ("implies", [ _; conclusion ]) -> attempts conclusion
-                  | _ -> None)
-            in
-            attempts lemma.formula)
+    let application =
+      match r.arguments with
+      | Some arguments ->
+          let fn, arguments, formula =
+            Elaborate.theorem_application ~records:syntax.records ~sums:syntax.sums
+              ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments
+          in
+          Some (fn.parameters, fn.dimensions, arguments, formula)
+      | None -> None
+    in
+    apply_theorem ~established ~context:!context ~value ~domains ~application r goal
   in
   let prove (r : Syntax.proof_reference) label claim =
     let domains = domain (label ^ " expression domain") claim in
@@ -2681,10 +2140,616 @@ let prove_theorems p =
       Hashtbl.add checked theorem.theorem_name ();
       dependencies @ goals)
   in
-  List.concat_map verify theorems
+  let goals = List.concat_map verify theorems in
+  (goals, !established)
+
+let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ -> ())
+    ?(on_proof = fun _ _ -> ()) ?(theorems = []) p (fn : Core.function_decl) =
+  let goals = ref [] and fresh = ref (-1) in
+  let proof_results = ref [] and invariant_checks = ref [] in
+  let fresh_value typ =
+    let id = !fresh in
+    decr fresh;
+    V (id, typ)
+  in
+  let initial_env =
+    List.fold_left
+      (fun env (b : binding) ->
+        match b.typ with
+        | Buffer scalar ->
+            let capacity = fresh_value (Scalar Syntax.Nat) in
+            let contents = fresh_value (Array (Scalar scalar, [ Dynamic b.uid ])) in
+            IntMap.add b.uid (Op ("buffer-state", [ capacity; contents ])) env
+        | Slice (scalar, _, _) ->
+            let contents = fresh_value (Array (Scalar scalar, [ Dynamic b.uid ])) in
+            let root = !fresh in
+            decr fresh;
+            let length = Op ("size", [ contents ]) in
+            IntMap.add b.uid
+              (Op ("view-state", [ N (Z.of_int root); N Z.zero; length ]))
+              (IntMap.add root (Op ("buffer-state", [ length; contents ])) env)
+        | _ -> env)
+      IntMap.empty fn.parameters
+  in
+  let logical env value = logical_expression ~entry:initial_env env value in
+  let logical_raw env value = logical_expression ~reduce:false ~entry:initial_env env value in
+  let initial_context =
+    List.map (fun t -> logical initial_env (expression t)) fn.requires
+    @ (if IntMap.is_empty initial_env then [] else [ Op ("buffer-state-rules", []) ])
+    @ List.filter_map
+        (fun (b : binding) ->
+          match b.typ with
+          | Buffer _ ->
+              Some
+                (logical initial_env
+                   (Op
+                      ( "<=",
+                        [
+                          Op ("bufferLength", [ V (b.uid, b.typ) ]);
+                          Op ("bufferCapacity", [ V (b.uid, b.typ) ]);
+                        ] )))
+          | _ -> None)
+        fn.parameters
+    @ List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
+  in
+  let emit label context proposition =
+    let proposition = inline_calls p ~caller:fn.source.name proposition in
+    let solved = establish context proposition in
+    goals := make_evidence fn.source.name label context proposition solved :: !goals
+  in
+  let emit_term env context goal =
+    let translate t = logical_raw env (expression t) in
+    let entry_translate t = logical_raw initial_env (expression t) in
+    List.iter
+      (emit ("domain of " ^ Core.term_string goal) context)
+      (domain_goals ~translate ~entry_translate IntMap.empty context goal);
+    emit (Core.term_string goal) context (logical env (expression goal))
+  in
+  let check_invariants env context invariants =
+    let before = List.length !goals in
+    List.iter (emit_term env context) invariants;
+    invariant_checks :=
+      List.for_all
+        (fun (e : evidence) -> e.status = "proved")
+        (List.filteri (fun index _ -> index < List.length !goals - before) !goals)
+      :: !invariant_checks
+  in
+  let rec assigned body =
+    List.concat_map
+      (fun s ->
+        match s.operation with
+        | Set (b, _) -> [ b ]
+        | Borrow (b, _, _, _, body) | BufferView (b, _, body) -> b :: assigned body
+        | Branch (_, a, b) -> assigned a @ assigned b
+        | Loop (_, _, _, b) | Region (_, b) | BufferScope (_, _, b) -> assigned b
+        | _ -> [])
+      body
+  in
+  let havoc env bindings =
+    List.fold_left
+      (fun env b ->
+        let id = !fresh in
+        decr fresh;
+        IntMap.add b.uid (V (id, b.typ)) env)
+      env bindings
+  in
+  let forget_buffers env =
+    IntMap.map
+      (fun value ->
+        let is_buffer =
+          match value with Op ("buffer-state", _) | V (_, Buffer _) -> true | _ -> false
+        in
+        if is_buffer then (
+          let id = !fresh in
+          decr fresh;
+          V (id, Buffer Syntax.Unit))
+        else value)
+      env
+  in
+  let buffer_facts env =
+    IntMap.fold
+      (fun _ value facts ->
+        match value with
+        | Op ("buffer-state", [ capacity; contents ]) ->
+            Op ("<=", [ Op ("size", [ contents ]); capacity ]) :: facts
+        | V (_, Buffer _) ->
+            Op ("<=", [ Op ("bufferLength", [ value ]); Op ("bufferCapacity", [ value ]) ]) :: facts
+        | _ -> facts)
+      env []
+  in
+  let view_state env (view : binding) =
+    match IntMap.find_opt view.uid env with
+    | Some (Op ("view-state", [ N root; offset; length ])) -> (
+        let root = Z.to_int root in
+        match IntMap.find_opt root env with
+        | Some (Op ("buffer-state", [ capacity; contents ])) ->
+            Some (root, capacity, contents, offset, length)
+        | Some state ->
+            Some
+              ( root,
+                Op ("bufferCapacity", [ state ]),
+                Op ("bufferValues", [ state ]),
+                offset,
+                length )
+        | None -> None)
+    | _ -> None
+  in
+  let snapshot env (argument : term) value =
+    match (argument.node, argument.typ) with
+    | Variable view, Slice _ -> (
+        match view_state env view with
+        | Some (_, _, contents, offset, length) ->
+            Op ("view-value", [ normalize (Op ("segment", [ contents; offset; length ])) ])
+        | None -> value)
+    | Variable buffer, Buffer _ -> Option.value (IntMap.find_opt buffer.uid env) ~default:value
+    | _ -> value
+  in
+  let instantiate (callee : Core.function_decl) values =
+    let env =
+      List.fold_left2
+        (fun env (b : binding) value -> IntMap.add b.uid value env)
+        IntMap.empty callee.parameters values
+    in
+    List.fold_left
+      (fun env (b : binding) ->
+        match dimension_argument b.uid callee.parameters values with
+        | Some value -> IntMap.add b.uid value env
+        | None -> env)
+      env callee.dimensions
+  in
+  let call env context (t : term) name arguments values finish =
+    let callee = find_function p name in
+    (* Resource observations occur after all operands have completed. *)
+    let before = instantiate callee (List.map2 (snapshot env) arguments values) in
+    let translate goal = contract_expression ~reduce:false ~entry:before before (expression goal) in
+    let preconditions =
+      List.concat_map
+        (fun goal -> domain_goals ~translate IntMap.empty context goal @ [ translate goal ])
+        callee.requires
+    in
+    let has_resources =
+      List.exists
+        (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
+        callee.parameters
+    in
+    if has_resources then (
+      let valid =
+        List.for_all (fun goal -> Option.is_some (establish context goal)) preconditions
+      in
+      on_call t valid;
+      List.iter (emit ("call precondition: " ^ name) context) preconditions);
+    let first_post_id = !fresh in
+    let after = if callee.source.effects = [] then env else forget_buffers env in
+    let after, facts =
+      List.fold_left
+        (fun (after, facts) (argument : term) ->
+          match (argument.node, argument.typ) with
+          | Variable buffer, Buffer scalar ->
+              let contents = fresh_value (Array (Scalar scalar, [ Dynamic buffer.uid ])) in
+              let capacity = fresh_value (Scalar Syntax.Nat) in
+              (IntMap.add buffer.uid (Op ("buffer-state", [ capacity; contents ])) after, facts)
+          | Variable view, Slice (scalar, _, _) -> (
+              match view_state after view with
+              | Some (root, capacity, contents, offset, length) ->
+                  let replacement = fresh_value (Array (Scalar scalar, [ Dynamic view.uid ])) in
+                  ( IntMap.add root
+                      (Op
+                         ( "buffer-state",
+                           [
+                             capacity;
+                             Op ("segmentReplace", [ contents; offset; length; replacement ]);
+                           ] ))
+                      after,
+                    Op ("==", [ Op ("size", [ replacement ]); length ]) :: facts )
+              | None -> (after, facts))
+          | _ -> (after, facts))
+        (after, []) arguments
+    in
+    let result =
+      if has_resources then
+        if t.typ = Scalar Syntax.Unit then Op ("tuple", []) else fresh_value t.typ
+      else normalize (Op ("call:" ^ name, Op ("callsite", [ N (Z.of_int t.id) ]) :: values))
+    in
+    let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
+    let instantiated = IntMap.add callee.result.uid result instantiated in
+    let instantiated =
+      match callee.witness with
+      | Some b -> IntMap.add b.uid (Op ("size", [ result ])) instantiated
+      | None -> instantiated
+    in
+    let postconditions =
+      if List.mem name contracts then
+        Op ("contract:" ^ name, [])
+        :: List.map
+             (fun goal -> contract_expression ~entry:before instantiated (expression goal))
+             callee.ensures
+      else []
+    in
+    (* Eliminate fresh post-state variables only with established equalities.
+       This allows the array rules to consume an exact contents contract. *)
+    let rec contains id = function
+      | V (other, _) -> id = other
+      | Op (_, xs) -> List.exists (contains id) xs
+      | _ -> false
+    in
+    let rec equalities = function
+      | Op ("and", [ a; b ]) -> equalities a @ equalities b
+      | Op ("==", [ a; b ]) -> [ (a, b) ]
+      | _ -> []
+    in
+    let replacements =
+      List.fold_left
+        (fun replacements (a, b) ->
+          let a = normalize (substitute replacements a)
+          and b = normalize (substitute replacements b) in
+          match (a, b) with
+          | V (id, _), value when id <= first_post_id && not (contains id value) ->
+              IntMap.add id value replacements
+          | value, V (id, _) when id <= first_post_id && not (contains id value) ->
+              IntMap.add id value replacements
+          | _ -> replacements)
+        IntMap.empty
+        (List.concat_map equalities postconditions)
+    in
+    let resolve value = logical_expression ~entry:IntMap.empty replacements value in
+    finish (IntMap.map resolve after)
+      (List.map resolve (postconditions @ facts) @ context)
+      (resolve result)
+  in
+  let rec evaluate ?(verify = false) env context (t : term) finish =
+    let context = buffer_facts env @ context in
+    let source_value = logical_raw env (expression t) in
+    let done_ env context value =
+      finish env
+        (Op ("defined", [ source_value ]) :: Op ("defined", [ value ]) :: context)
+        (normalize value)
+    in
+    let recurse = evaluate ~verify in
+    match t.node with
+    | Conditional (c, a, b) ->
+        recurse env context c (fun env context condition ->
+            choose env context condition
+              (fun env context -> recurse env context a finish)
+              (fun env context -> recurse env context b finish))
+    | Binary ((("and" | "or" | "implies") as op), a, b) ->
+        recurse env context a (fun env context condition ->
+            let yes env context =
+              if op = "or" then done_ env context (B true) else recurse env context b finish
+            in
+            let no env context =
+              if op = "or" then recurse env context b finish
+              else done_ env context (B (op = "implies"))
+            in
+            choose env context condition yes no)
+    | Primitive ("tryAppend", [ { node = Variable buffer; _ }; values ]) ->
+        recurse env context values (fun env context values ->
+            let state =
+              Option.value (IntMap.find_opt buffer.uid env) ~default:(V (buffer.uid, buffer.typ))
+            in
+            let capacity, contents =
+              match normalize state with
+              | Op ("buffer-state", [ capacity; contents ]) -> (capacity, contents)
+              | state -> (Op ("bufferCapacity", [ state ]), Op ("bufferValues", [ state ]))
+            in
+            let fits =
+              Op
+                ( "<=",
+                  [ Op ("+", [ Op ("size", [ contents ]); Op ("size", [ values ]) ]); capacity ] )
+            in
+            choose env context fits
+              (fun env context ->
+                let state =
+                  Op ("buffer-state", [ capacity; Op ("concat", [ contents; values ]) ])
+                in
+                done_ (IntMap.add buffer.uid state env) context (B true))
+              (fun env context -> done_ env context (B false)))
+    | Primitive ("bufferReserve", [ { node = Variable buffer; _ }; capacity ]) ->
+        recurse env context capacity (fun env context requested ->
+            let state =
+              Option.value (IntMap.find_opt buffer.uid env) ~default:(V (buffer.uid, buffer.typ))
+            in
+            let capacity, contents =
+              match normalize state with
+              | Op ("buffer-state", [ capacity; contents ]) -> (capacity, contents)
+              | state -> (Op ("bufferCapacity", [ state ]), Op ("bufferValues", [ state ]))
+            in
+            choose env context
+              (Op (">", [ requested; capacity ]))
+              (fun env context ->
+                done_
+                  (IntMap.add buffer.uid (Op ("buffer-state", [ requested; contents ])) env)
+                  context
+                  (Op ("tuple", [])))
+              (fun env context -> done_ env context (Op ("tuple", []))))
+    | Primitive
+        ( (("values" | "viewLength" | "viewAt" | "viewWrite" | "fill") as operation),
+          { node = Variable view; _ } :: arguments )
+      when Option.is_some (view_state env view) ->
+        let rec operands env context values = function
+          | argument :: rest ->
+              recurse env context argument (fun env context value ->
+                  operands env context (values @ [ value ]) rest)
+          | [] -> (
+              match view_state env view with
+              | Some (root, capacity, contents, offset, length) -> (
+                  let observed = Op ("segment", [ contents; offset; length ]) in
+                  let update replacement =
+                    done_
+                      (IntMap.add root (Op ("buffer-state", [ capacity; replacement ])) env)
+                      context
+                      (Op ("tuple", []))
+                  in
+                  match (operation, values) with
+                  | "viewLength", [] -> done_ env context length
+                  | "values", [] -> done_ env context observed
+                  | "viewAt", [ index ] ->
+                      if verify then (
+                        emit "view index nonnegative" context (Op (">=", [ index; N Z.zero ]));
+                        emit "view index upper bound" context (Op ("<", [ index; length ])));
+                      done_ env context (Op ("gather", [ contents; Op ("+", [ offset; index ]) ]))
+                  | "fill", [ value ] ->
+                      update (Op ("segmentFill", [ contents; offset; length; value ]))
+                  | "viewWrite", [ index; value ] ->
+                      if verify then (
+                        emit "view index nonnegative" context (Op (">=", [ index; N Z.zero ]));
+                        emit "view index upper bound" context (Op ("<", [ index; length ])));
+                      update (Op ("segmentWrite", [ contents; Op ("+", [ offset; index ]); value ]))
+                  | _ -> assert false)
+              | None -> done_ (forget_buffers env) context (Unknown t.id))
+        in
+        operands env context [] arguments
+    | Lambda _ | Number _ | Boolean _ | StringLiteral _ | Variable _ ->
+        done_ env context (logical env (expression t))
+    | Call (name, arguments) ->
+        let rec operands env context values = function
+          | [] ->
+              call env context t name arguments (List.rev values) (fun env context value ->
+                  done_ env context value)
+          | argument :: rest ->
+              recurse env context argument (fun env context value ->
+                  operands env context (value :: values) rest)
+        in
+        operands env context [] arguments
+    | Handle _ | Perform _ -> done_ (forget_buffers env) context (Unknown t.id)
+    | _ ->
+        let children =
+          match t.node with
+          | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) -> xs
+          | RecordLiteral (_, fields) -> List.map snd fields
+          | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) -> [ x ]
+          | Binary (_, a, b) | Index (a, b) -> [ a; b ]
+          | Rank (_, f, args) -> f :: args
+          | Variant (_, payload) -> Option.to_list payload
+          | MatchSum _ | MatchResult _ | Quantify _ -> []
+          | _ -> assert false
+        in
+        let rec operands env context replacements = function
+          | [] ->
+              let translated = expression_with (fun t -> List.assoc_opt t.id replacements) t in
+              let value = logical env translated in
+              if verify then
+                List.iter
+                  (emit ("domain of " ^ Core.term_string t) context)
+                  (domain_goals
+                     ~translate:(fun t -> logical_raw env (expression t))
+                     ~entry_translate:(fun t -> logical_raw initial_env (expression t))
+                     IntMap.empty context t);
+              let env =
+                match t.node with
+                | Quantify _ when not (Core.term_has_effects t) -> env
+                | Call _ | Rank _ | MatchSum _ | MatchResult _ | Quantify _
+                | Primitive
+                    ( ( "fill" | "viewWrite" | "apply" | "foldl" | "foldr" | "scanl" | "map"
+                      | "tabulate" ),
+                      _ ) ->
+                    forget_buffers env
+                | _ -> env
+              in
+              done_ env context value
+          | child :: rest ->
+              recurse env context child (fun env context value ->
+                  operands env context ((child.id, value) :: replacements) rest)
+        in
+        operands env context [] children
+  and choose env context condition yes no =
+    let condition = normalize condition in
+    let negative = Op ("not", [ condition ]) in
+    match (establish context condition, establish context negative) with
+    | Some _, _ -> yes env (condition :: context)
+    | _, Some _ -> no env (negative :: context)
+    | _ ->
+        yes env (condition :: context);
+        no env (negative :: context)
+  in
+  let rec walk env context stmts finish =
+    match stmts with
+    | [] -> finish env context
+    | s :: rest -> (
+        match s.operation with
+        | Have (claim, reference, application) ->
+            let value term = logical_raw env (expression term) in
+            let domains term =
+              domain_goals ~translate:value
+                ~entry_translate:(fun term -> logical_raw initial_env (expression term))
+                IntMap.empty context term
+            in
+            let domain_goals = domains claim in
+            List.iter (emit "have expression domain" context) domain_goals;
+            let goal = value claim in
+            let user =
+              List.exists
+                (fun (t : Syntax.theorem) -> t.theorem_name = reference.lemma)
+                (Core.syntax p).theorems
+            in
+            let solved, assumptions =
+              if user then
+                match
+                  apply_theorem ~established:theorems ~context ~value ~domains ~application
+                    reference goal
+                with
+                | Some (formula, premises, dependencies) ->
+                    ( Some ("theorem application: " ^ reference.lemma),
+                      (formula :: premises)
+                      @ List.map
+                          (fun name -> Op ("proof-dependency", [ Op (name, []) ]))
+                          (("theorem:" ^ reference.lemma) :: dependencies)
+                      @ context )
+                | None -> (None, context)
+              else (establish context goal, context)
+            in
+            let evidence =
+              make_evidence fn.source.name ("have by " ^ reference.lemma) assumptions goal solved
+            in
+            goals := evidence :: !goals;
+            let valid =
+              Option.is_some solved
+              && List.for_all (fun goal -> Option.is_some (establish context goal)) domain_goals
+            in
+            proof_results := (s, valid) :: !proof_results;
+            let context = if valid then normalize goal :: assumptions else context in
+            walk env context rest finish
+        | Bind (b, x) ->
+            evaluate env context x (fun env context value ->
+                walk (IntMap.add b.uid value env) context rest finish)
+        | Unpack (witness, b, x) ->
+            evaluate env context x (fun env context value ->
+                walk
+                  (IntMap.add witness.uid (Op ("size", [ value ])) (IntMap.add b.uid value env))
+                  context rest finish)
+        | Set (b, x) ->
+            evaluate env context x (fun env context value ->
+                walk (IntMap.add b.uid value env) context rest finish)
+        | Assert x ->
+            evaluate ~verify:true env context x (fun env context value ->
+                emit (Core.term_string x) context value;
+                (* Runtime assertions are checked on the success edge. *)
+                walk env (value :: context) rest finish)
+        | Return value ->
+            evaluate env context value (fun env context result ->
+                let value = result in
+                let context = Op ("defined", [ value ]) :: context in
+                let env = IntMap.add fn.result.uid value env in
+                let env =
+                  match fn.witness with
+                  | Some b -> IntMap.add b.uid (Op ("size", [ value ])) env
+                  | None -> env
+                in
+                List.iter (emit_term env context) fn.ensures)
+        | Branch (c, a, b) ->
+            evaluate env context c (fun env context condition ->
+                choose env context condition
+                  (fun env context -> walk env context (a @ rest) finish)
+                  (fun env context -> walk env context (b @ rest) finish))
+        | Region (_, body) -> walk env context (body @ rest) finish
+        | BufferScope (buffer, capacity, body) ->
+            evaluate env context capacity (fun env context capacity ->
+                walk
+                  (IntMap.add buffer.uid (Op ("buffer-state", [ capacity; Op ("vector", []) ])) env)
+                  (Op ("buffer-state-rules", []) :: context)
+                  body
+                  (fun env context -> walk (IntMap.remove buffer.uid env) context rest finish))
+        | BufferView (parent, view, body) -> (
+            match IntMap.find_opt parent.uid env with
+            | Some (Op ("buffer-state", [ _; contents ])) ->
+                let view_value =
+                  Op
+                    ( "view-state",
+                      [ N (Z.of_int parent.uid); N Z.zero; normalize (Op ("size", [ contents ])) ]
+                    )
+                in
+                walk (IntMap.add view.uid view_value env) context body (fun after context ->
+                    walk (IntMap.remove view.uid after) context rest finish)
+            | _ ->
+                walk env initial_context body (fun after _ ->
+                    walk (havoc after [ parent ]) initial_context rest finish))
+        | Loop (condition, invariants, decrease, body) ->
+            check_invariants env context invariants;
+            let env = forget_buffers (havoc env (assigned body)) in
+            let invs = List.map (fun inv -> logical_raw env (expression inv)) invariants in
+            let condition = logical_raw env (expression condition) in
+            let loop_context = invs @ initial_context in
+            let old_decrease = Option.map (fun d -> logical_raw env (expression d)) decrease in
+            (if fn.source.total || termination then
+               match old_decrease with
+               | Some d ->
+                   emit "nonnegative loop measure" (condition :: loop_context)
+                     (Op (">=", [ d; N Z.zero ]))
+               | None -> emit "loop needs a decreasing measure" [] (B false));
+            walk env (condition :: loop_context) body (fun after body_context ->
+                check_invariants after body_context invariants;
+                if fn.source.total || termination then
+                  Option.iter
+                    (fun old ->
+                      let next = logical_raw after (expression (Option.get decrease)) in
+                      emit "strictly decreasing loop measure" body_context (Op ("<", [ next; old ])))
+                    old_decrease);
+            walk env (Op ("not", [ condition ]) :: loop_context) rest finish
+        | Borrow (parent, cut, left, right, body)
+          when match parent.typ with Array _ -> true | _ -> false ->
+            evaluate env context cut (fun env context cut ->
+                let contents = logical env (V (parent.uid, parent.typ)) in
+                let length = normalize (Op ("size", [ contents ])) in
+                let root = !fresh in
+                decr fresh;
+                let view offset length = Op ("view-state", [ N (Z.of_int root); offset; length ]) in
+                let env =
+                  IntMap.add root (Op ("buffer-state", [ length; contents ])) env
+                  |> IntMap.add left.uid (view (N Z.zero) cut)
+                  |> IntMap.add right.uid (view cut (Op ("-", [ length; cut ])))
+                in
+                walk env
+                  (Op ("buffer-state-rules", []) :: Op ("<=", [ cut; length ]) :: context)
+                  body
+                  (fun after context ->
+                    let contents =
+                      logical after (Op ("bufferValues", [ V (root, Buffer Syntax.Unit) ]))
+                    in
+                    let env =
+                      IntMap.remove root after |> IntMap.remove left.uid |> IntMap.remove right.uid
+                      |> IntMap.add parent.uid contents
+                    in
+                    walk env context rest finish))
+        | Borrow (parent, cut, left, right, body)
+          when match parent.typ with
+               | Buffer _ -> true
+               | _ -> Option.is_some (view_state env parent) ->
+            evaluate env context cut (fun env context cut ->
+                let root, offset, length =
+                  match view_state env parent with
+                  | Some (root, _, _, offset, length) -> (root, offset, length)
+                  | None ->
+                      let state = IntMap.find parent.uid env in
+                      (parent.uid, N Z.zero, normalize (Op ("bufferLength", [ state ])))
+                in
+                let view offset length = Op ("view-state", [ N (Z.of_int root); offset; length ]) in
+                let env =
+                  IntMap.add left.uid (view offset cut)
+                    (IntMap.add right.uid
+                       (view (Op ("+", [ offset; cut ])) (Op ("-", [ length; cut ])))
+                       env)
+                in
+                let context = Op ("<=", [ cut; length ]) :: context in
+                walk env context body (fun after context ->
+                    walk
+                      (IntMap.remove left.uid (IntMap.remove right.uid after))
+                      context rest finish))
+        | Borrow (parent, _, _, _, body) ->
+            walk (forget_buffers env) initial_context body (fun after _ ->
+                walk (havoc after [ parent ]) initial_context rest finish)
+        | Eval x -> evaluate env context x (fun env context _ -> walk env context rest finish))
+  in
+  walk initial_env initial_context fn.body (fun env context ->
+      if fn.result.typ = Scalar Syntax.Unit then
+        let env = IntMap.add fn.result.uid (Op ("tuple", [])) env in
+        List.iter (emit_term env context) fn.ensures);
+  List.iter
+    (fun (statement, valid) -> on_proof statement (valid && List.for_all Fun.id !invariant_checks))
+    !proof_results;
+  List.rev !goals
 
 let run_with_calls p =
-  let calls = ref [] in
+  let calls = ref [] and proofs = ref [] in
+  let theorem_goals, theorems = prove_theorems p in
   let functions = Core.functions p in
   let rec reachable visited name =
     if List.mem name visited then visited
@@ -2728,6 +2793,7 @@ let run_with_calls p =
     List.for_all
       (fun statement ->
         match statement.operation with
+        | Have _ -> true
         | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) ->
             finite_term path x
         | Branch (c, a, b) -> finite_term path c && finite_block path a && finite_block path b
@@ -2753,7 +2819,9 @@ let run_with_calls p =
         prove_function
           ~termination:(List.mem fn.source.name total_dependencies)
           ~on_call:(fun (term : term) valid -> calls := (term.span, valid) :: !calls)
-          ~contracts:!contracts p fn
+          ~on_proof:(fun (statement : statement) valid ->
+            proofs := (statement.span, valid) :: !proofs)
+          ~theorems ~contracts:!contracts p fn
       in
       let goals =
         if fn.source.total then
@@ -2774,9 +2842,11 @@ let run_with_calls p =
       dependencies @ goals)
   in
   let goals = List.concat_map verify functions in
-  ({ goals = goals @ prove_theorems p }, !calls)
+  ({ goals = goals @ theorem_goals }, !calls, !proofs)
 
-let run p = fst (run_with_calls p)
+let run p =
+  let report, _, _ = run_with_calls p in
+  report
 
 let admit p =
   let resource_calls =
@@ -2787,8 +2857,16 @@ let admit p =
           (find_function p call.callee).parameters)
       (Core.calls p)
   in
-  let calls = if resource_calls then snd (run_with_calls p) else [] in
+  let calls, proofs =
+    if resource_calls || Core.proofs p <> [] then
+      let _, calls, proofs = run_with_calls p in
+      (calls, proofs)
+    else ([], [])
+  in
   admit_with_calls p
+    ~proof:(fun (proof : Core.proof_obligation) ->
+      let results = List.filter (fun (at, _) -> at = proof.at) proofs in
+      results <> [] && List.for_all snd results)
     ~value_call:(fun call ->
       let callee, env = call_substitution p call in
       let context = List.map expression call.context in
@@ -2821,7 +2899,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-19");
+      ("rules_version", `String "l-rules-20");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
@@ -2854,7 +2932,17 @@ let json p report =
                           ("callee", `String goal.callee);
                           ("status", `String "established");
                         ])
-                    (Core.calls p)) );
+                    (Core.calls p)
+                @ List.map
+                    (fun (goal : Core.proof_obligation) ->
+                      `Assoc
+                        [
+                          ("kind", `String "erased have claim");
+                          ("caller", `String goal.caller);
+                          ("claim", `String (Core.term_string goal.claim));
+                          ("status", `String "established");
+                        ])
+                    (Core.proofs p)) );
           ] );
       ( "trusted",
         `List

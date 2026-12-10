@@ -83,7 +83,10 @@ The wider plan is not complete. These items need further implementation:
   module theorems. [Induction, cases, and witnesses](inductive-proofs.md) now
   check independent Nat induction, Boolean branches, explicit bounded
   membership, nested proof scopes, and module dependency traversal.
-  General dependent/array induction and function-body proof commands remain open.
+  [Function-body claims](function-proofs.md) now use erased `have` statements,
+  established imported/user theorems, current-state facts, and mandatory static
+  admission in every execution mode. General dependent/array induction and
+  nested function-body proof blocks remain open.
 - Generalize resource ownership, region/interval parameters, and transfer rules.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
@@ -190,6 +193,10 @@ Induction tests check base/successor obligations, hypothesis scope, dependent
 context rejection, branch-local claims, witness membership/domain boundaries,
 module imports, CLI policy, replay, native proof erasure, and independent
 prefix-sum and quantified-membership models.
+Function-proof tests check erased claims, static argument/domain obligations,
+state invalidation, loop-invariant evidence, module theorem failure, CLI
+admission, replay, native execution, allocation/step erasure, and independent
+arithmetic results.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

@@ -53,6 +53,7 @@ and operation =
   | Set of binding * term
   | Return of term
   | Assert of term
+  | Have of term * Syntax.proof_reference * (binding list * binding list * term list * term) option
   | Loop of term * term list * term option * statement list
   | Branch of term * statement list * statement list
   | Eval of term
@@ -92,6 +93,8 @@ type safety_obligation = {
   context : term list;
 }
 
+type proof_obligation = { at : span; caller : string; claim : term }
+
 type t = {
   functions : function_decl list;
   syntax : Syntax.program;
@@ -100,6 +103,7 @@ type t = {
   obligations : safety_obligation list;
   call_types : (int * typ list) list;
   call_instances : (int * binding list) list;
+  proof_obligations : proof_obligation list;
 }
 
 type admitted = Admitted of t
@@ -108,19 +112,25 @@ let functions p = p.functions
 let syntax p = p.syntax
 let guards p = p.guards
 let calls p = p.calls
+let proofs p = p.proof_obligations
 let obligations p = p.obligations
 let call_types p term = List.assoc term.id p.call_types
 let call_instances p term = List.assoc term.id p.call_instances
 let checked (Admitted p) = p
 
-let admit p ~establish ~establish_safety =
+let admit p ~establish ~establish_safety ~establish_proof =
+  List.iter
+    (fun proof ->
+      if not (establish_proof proof) then
+        error proof.at "have claim is unproved; execution rejected")
+    p.proof_obligations;
   List.iter
     (fun (call : call_obligation) ->
       if not (establish call) then
         error call.at "call to %s has an unproved precondition; execution rejected" call.callee)
     p.calls;
   List.iter
-    (fun goal ->
+    (fun (goal : safety_obligation) ->
       if not (establish_safety goal) then
         error goal.at "%s is unproved; execution rejected" goal.reason)
     p.obligations;
@@ -307,6 +317,7 @@ let check (syntax : Syntax.program) =
   let resource_calls = ref [] in
   let handler_clauses = Hashtbl.create 16 in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
+  let proof_obligations = ref [] in
   let specification = ref false in
   let specification_binders = ref [] in
   let in_specification action =
@@ -612,6 +623,56 @@ let check (syntax : Syntax.program) =
         (source, dimensions, parameters, result, witness))
       syntax.functions
   in
+  let proof_interfaces =
+    List.map
+      (fun (t : Syntax.theorem) ->
+        let name = "$theorem$" ^ t.theorem_name in
+        let dims = List.map (fun name -> bind name (Scalar Syntax.Nat)) t.dimensions in
+        let env = List.map (fun b -> (b.name, b)) dims in
+        let parameters =
+          List.map (fun (name, typ) -> bind name (translate_type env t.span typ)) t.parameters
+        in
+        let result = bind "proof_result" bool in
+        unique t.span (t.dimensions @ List.map fst t.parameters);
+        List.iter
+          (fun (d : binding) ->
+            require t.span
+              (List.exists
+                 (fun (p : binding) -> Option.is_some (dimension_path d.uid p.typ))
+                 parameters)
+              "theorem dimension needs a stored array witness")
+          dims;
+        Hashtbl.add type_environments name [];
+        Hashtbl.add effect_environments name [];
+        let source : Syntax.function_decl =
+          {
+            name;
+            type_parameters = [];
+            instances = [];
+            dimensions = t.dimensions;
+            parameters = t.parameters;
+            result = "proof_result";
+            result_type = Syntax.Scalar Syntax.Bool;
+            witness = None;
+            requires = [];
+            ensures = [];
+            body = [];
+            total = false;
+            effects = [];
+            span = t.span;
+          }
+        in
+        (source, dims, parameters, result, None))
+      (List.filter
+         (fun (t : Syntax.theorem) ->
+           not
+             (List.exists
+                (fun (f : Syntax.function_decl) -> f.name = "$theorem$" ^ t.theorem_name)
+                syntax.functions))
+         syntax.theorems)
+  in
+  let runtime_interfaces = interfaces in
+  let interfaces = interfaces @ proof_interfaces in
   let find_function at name =
     match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces with
     | Some f -> f
@@ -2204,6 +2265,17 @@ let check (syntax : Syntax.program) =
             f
         | _ -> error at "function argument has incompatible type")
   in
+  let proof_templates = Hashtbl.create 16 in
+  List.iter
+    (fun (t : Syntax.theorem) ->
+      let source, dims, parameters, _, _ = find_function t.span ("$theorem$" ^ t.theorem_name) in
+      let env = List.map (fun b -> (b.name, b)) (parameters @ dims) in
+      let formula =
+        in_specification (fun () -> infer env [] source.Syntax.name ~expected:bool t.proposition)
+      in
+      compatible t.span bool formula.typ;
+      Hashtbl.add proof_templates t.theorem_name (parameters, dims, formula))
+    syntax.theorems;
   let checked_functions =
     List.map
       (fun (source, dims, params, result, witness) ->
@@ -2290,6 +2362,50 @@ let check (syntax : Syntax.program) =
                     (* Assertions remain checked at runtime; their success edge supplies the fact. *)
                     guard s.span "assertion";
                     (Assert x, env, if term_has_effects x then requires else x :: context)
+                | Syntax.HaveProof (claim, reference) ->
+                    let user =
+                      List.exists
+                        (fun (t : Syntax.theorem) -> t.theorem_name = reference.lemma)
+                        syntax.theorems
+                    in
+                    require reference.at
+                      (user
+                      || List.mem reference.lemma
+                           [ "arithmetic"; "reflexivity"; "maskSum"; "pointwiseMax"; "gradeSort" ])
+                      "unknown proof rule or theorem";
+                    let claim, application =
+                      in_specification (fun () ->
+                          let claim = infer env context source.name ~expected:bool claim in
+                          compatible claim.span bool claim.typ;
+                          let application =
+                            match reference.arguments with
+                            | Some arguments when user ->
+                                Some
+                                  (infer env context source.name ~expected:bool
+                                     (Syntax.expr reference.at
+                                        (Syntax.Call
+                                           ( Syntax.expr reference.at
+                                               (Syntax.Name ("$theorem$" ^ reference.lemma)),
+                                             arguments ))))
+                            | Some _ -> error reference.at "builtin proof rules take no arguments"
+                            | None -> None
+                          in
+                          (claim, application))
+                    in
+                    let application =
+                      Option.map
+                        (fun application ->
+                          let parameters, dimensions, formula =
+                            Hashtbl.find proof_templates reference.lemma
+                          in
+                          match application.node with
+                          | Call (_, arguments) -> (parameters, dimensions, arguments, formula)
+                          | _ -> assert false)
+                        application
+                    in
+                    proof_obligations :=
+                      { at = s.span; caller = source.name; claim } :: !proof_obligations;
+                    (Have (claim, reference, application), env, claim :: context)
                 | Syntax.Eval x ->
                     let x = infer env context source.name x in
                     (Eval x, env, if term_has_effects x then requires else context)
@@ -2445,7 +2561,7 @@ let check (syntax : Syntax.program) =
           ensures;
           body;
         })
-      interfaces
+      runtime_interfaces
   in
   let rec reader_captures visiting (instance : binding) =
     if List.mem instance.uid visiting then None
@@ -2562,6 +2678,14 @@ let check (syntax : Syntax.program) =
           | Set (b, x) -> Set (binding b, term x)
           | Return x -> Return (term x)
           | Assert x -> Assert (term x)
+          | Have (x, reference, application) ->
+              Have
+                ( term x,
+                  reference,
+                  Option.map
+                    (fun (ps, ds, args, formula) ->
+                      (List.map binding ps, List.map binding ds, List.map term args, term formula))
+                    application )
           | Eval x -> Eval (term x)
           | Unpack (a, b, x) -> Unpack (binding a, binding b, term x)
           | Branch (c, a, b) -> Branch (term c, block a, block b)
@@ -2608,6 +2732,10 @@ let check (syntax : Syntax.program) =
         (List.rev !obligations);
     call_types = List.map (fun (id, ts) -> (id, List.map checked_type ts)) (List.rev !typed_calls);
     call_instances = List.map (fun (id, bs) -> (id, List.map binding bs)) (List.rev !instance_calls);
+    proof_obligations =
+      List.map
+        (fun (p : proof_obligation) -> { p with claim = term p.claim })
+        (List.rev !proof_obligations);
   }
 
 let rec format_term fmt t =

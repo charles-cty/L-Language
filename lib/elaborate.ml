@@ -44,7 +44,7 @@ let theorem_environment ?(records = []) ?(sums = []) ?(theorems = [])
     }
   in
   let checked =
-    Core.check (Syntax.program ~records ~sums (functions @ declarations @ [ formula ]) [])
+    Core.check (Syntax.program ~records ~sums (functions @ declarations @ [ formula ]) theorems)
   in
   let fn = List.find (fun fn -> fn.Core.source.name = formula.name) (Core.functions checked) in
   let term =

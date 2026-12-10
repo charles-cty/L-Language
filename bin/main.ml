@@ -217,6 +217,8 @@ let () =
               | Set (b, x) -> Printf.printf "%s%s#%d := %s\n" prefix b.name b.uid (term_string x)
               | Return x -> Printf.printf "%sreturn %s\n" prefix (term_string x)
               | Assert x -> Printf.printf "%sassert %s\n" prefix (term_string x)
+              | Have (x, reference, _) ->
+                  Printf.printf "%shave %s by %s\n" prefix (Core.term_string x) reference.lemma
               | Loop (c, _, _, body) ->
                   Printf.printf "%swhile %s\n" prefix (term_string c);
                   block (depth + 2) body

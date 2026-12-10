@@ -112,7 +112,7 @@ statements can use public module declarations; their proofs can use private
 helpers. Qualified theorem names are resolved separately from executable
 function names. Proof commands have no runtime allocation or external effect.
 
-Reports use `l-rules-19`. They retain instantiated claims, premise contexts,
+Reports use `l-rules-20`. They retain instantiated claims, premise contexts,
 `theorem:name` dependencies, and transitive trusted dependencies. Source,
 module, or rule changes invalidate replay. Replay reruns the trusted verifier;
 reports retain `certificate_checked: false`. Parsing, elaboration,
@@ -121,9 +121,9 @@ remain in the trusted base. Lean/Rocq semantics remain deferred.
 
 [Nat induction, Boolean cases, and explicit existential witnesses](inductive-proofs.md)
 extend these commands with local proof branches. General array/datatype
-induction, higher-order theorem parameters, and theorem commands inside
-executable function bodies require further implementation. The current
-commands operate in theorem declarations.
+induction and higher-order theorem parameters require further implementation.
+[Function-body `have`](function-proofs.md) applies these rules through an erased
+static claim. Other nested proof commands still operate in theorem declarations.
 
 Run [structured_proofs.l](../examples/structured_proofs.l):
 

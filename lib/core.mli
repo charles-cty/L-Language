@@ -52,6 +52,7 @@ and operation = private
   | Set of binding * term
   | Return of term
   | Assert of term
+  | Have of term * Syntax.proof_reference * (binding list * binding list * term list * term) option
   | Loop of term * term list * term option * statement list
   | Branch of term * statement list * statement list
   | Eval of term
@@ -93,7 +94,9 @@ type safety_obligation = private {
 
 type t
 type admitted
+type proof_obligation = private { at : Diagnostic.span; caller : string; claim : term }
 
+val proofs : t -> proof_obligation list
 val dimension_path : int -> typ -> (int list * int) option
 val array_element : typ -> typ option
 val source_type : Diagnostic.span -> typ -> Syntax.typ
@@ -113,6 +116,7 @@ val admit :
   t ->
   establish:(call_obligation -> bool) ->
   establish_safety:(safety_obligation -> bool) ->
+  establish_proof:(proof_obligation -> bool) ->
   admitted
 
 val scalar_name : Syntax.scalar -> string

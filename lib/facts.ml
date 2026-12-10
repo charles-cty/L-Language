@@ -406,6 +406,7 @@ let project program =
         point scope id 20 statement.span;
         let state =
           match statement.operation with
+          | Have _ -> state
           | Bind (b, x) ->
               let input = visit scope state x in
               binding b;

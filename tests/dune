@@ -26,7 +26,8 @@
   borrowed_contracts
   pointwise
   structured_proofs
-  inductive_proofs)
+  inductive_proofs
+  function_proofs)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

@@ -1,0 +1,371 @@
+open L_language
+
+let checks = ref 0
+
+let ensure condition message =
+  incr checks;
+  if not condition then failwith message
+
+let checked source =
+  try Elaborate.parse_and_check ~file:"function-proofs.l" source
+  with Diagnostic.Error (_, message) as error ->
+    Printf.eprintf "%s\n%s\n%!" message source;
+    raise error
+
+let read path =
+  let channel = open_in_bin path in
+  Fun.protect
+    ~finally:(fun () -> close_in channel)
+    (fun () -> really_input_string channel (in_channel_length channel))
+
+let write path source =
+  let channel = open_out_bin path in
+  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel source)
+
+let with_file suffix action =
+  let path = Temp.file "l-function-proof-" suffix in
+  Fun.protect
+    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
+    (fun () -> action path)
+
+let execute executable arguments =
+  with_file ".out" (fun output ->
+      with_file ".err" (fun errors ->
+          let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
+          and stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
+          let status =
+            Fun.protect
+              ~finally:(fun () ->
+                Unix.close stdout;
+                Unix.close stderr)
+              (fun () ->
+                let pid =
+                  Unix.create_process executable
+                    (Array.of_list (executable :: arguments))
+                    Unix.stdin stdout stderr
+                in
+                snd (Unix.waitpid [] pid))
+          in
+          (status, read output, read errors)))
+
+let good =
+  [
+    "fn checkOld(b:borrow Buffer[Nat])requires bufferLength(b)==0 do have \
+     bufferLength(b)==old(bufferLength(b))by arithmetic end";
+    "fn clear(xs:borrow MutSlice[Nat])ensures forall i in iota(viewLength(xs)). xs[i]==0 do \
+     fill(xs,0) have forall i in iota(viewLength(xs)). xs[i]==0 by arithmetic end";
+    "fn preserved()returns(r:Nat)ensures r==3 do var i:Nat=0 while i<3 invariant i<=3 do have i<3 \
+     by arithmetic i:=i+1 end return i end";
+    "fn slice()returns(r:Nat[3])ensures r==[0,7,11]do var input:Nat[3]=[3,7,11] have \
+     size(input)>=1 by arithmetic borrow splitMut(input,1)as(left,right)do fill(left,0)end return \
+     input end";
+    "theorem same[n:Nat](x:Nat[n]):x==x proof show x==x by reflexivity end fn snap(output:borrow \
+     Buffer[Nat])ensures bufferValues(output)==old(bufferValues(output))do have \
+     bufferValues(output)==bufferValues(output)by same(bufferValues(output))end";
+    "theorem nonnegative(x:Nat):x>=0 proof show x>=0 by arithmetic end fn use(x:Nat) returns \
+     (r:Nat) ensures r>=0 do have x>=0 by nonnegative(x) return x end";
+    "theorem bound(n:Nat):n+1>n proof show n+1>n by arithmetic end fn use(n:Nat) returns (r:Nat) \
+     ensures r>n do have n+1>n by bound return n+1 end";
+    "theorem shape[n:Nat](x:Nat[n]):size(x)==n proof show size(x)==n by arithmetic end fn \
+     use[n:Nat](x:Nat[n]) returns (r:Nat) ensures r==n do have size(x)==n by shape(x) return \
+     size(x) end";
+    "theorem point[n:Nat](x:Nat[n]):forall i in iota(n). x[i]>=0 proof show forall i in iota(n). \
+     x[i]>=0 by arithmetic end fn use[n:Nat](x:Nat[n],i:Nat) returns (r:Nat) requires i<n ensures \
+     r>=0 do have forall j in iota(n). x[j]>=0 by point(x) return x[i] end";
+    "theorem ext[n:Nat](x:Nat[n]):x+x==2*x proof show x+x==2*x by arithmetic end fn \
+     use[n:Nat](x:Nat[n]) returns (r:Nat[n]) ensures r==2*x do have x+x==2*x by ext(x) return 2*x \
+     end";
+    "theorem unchanged(x:Nat):x==x proof show x==x by reflexivity end fn use(x:Nat) returns \
+     (r:Nat) ensures r==x do let y=x have y==y by unchanged(y) return y end";
+    "theorem nested(x:Nat):x>=0 proof show x>=0 by arithmetic end fn use(x:Nat) returns (r:Nat) \
+     ensures r>=0 do if x>0 then have x>=0 by nested(x) else have x>=0 by arithmetic end return x \
+     end";
+    "theorem unchangedArray[n:Nat](x:Nat[n]):x==x proof show x==x by reflexivity end fn \
+     use[n:Nat](x:Nat[n]) returns (r:Nat[n]) ensures r==x do buffer b:Nat capacity n do assert \
+     tryAppend(b,x) have x==x by unchangedArray(x) return bufferValues(b) end end";
+    "theorem positive(x:Integer):x>=0 implies x+1>0 proof assume x>=0 show x+1>0 by arithmetic end \
+     fn use(x:Integer) returns (r:Bool) do have x>=0 implies x+1>0 by positive(x) return x>=0 \
+     implies x+1>0 end";
+  ]
+
+let bad =
+  [
+    "theorem wrong(x:Nat):x>0 proof show x>0 by arithmetic end fn use(x:Nat) do have x>0 by \
+     wrong(x) end";
+    "theorem wrong(x:Nat):x==x proof show x==x by reflexivity end fn use(x:Nat) ensures false do \
+     have x==x by wrong(x) end";
+    "theorem wrong[n:Nat](x:Nat[n]):x+x==2*x proof show x+x==2*x by arithmetic end fn \
+     use[n:Nat](x:Nat[n],i:Nat) returns(r:Nat) requires i<n do have x[i+1]==x[i+1] by wrong(x) \
+     return x[i] end";
+    "theorem wrong(x:Nat):x>=0 proof show x>=0 by arithmetic end fn use(x:Nat) do have x>=0 by \
+     wrong(x) have false by arithmetic end";
+    "theorem wrong(x:I64):x+1>x proof show x+1>x by arithmetic end fn use(x:I64) do have x+1>x by \
+     wrong(x) end";
+    "theorem wrong[n:Nat](x:Nat[n]):forall i in iota(n). x[i]>=0 proof show forall i in iota(n). \
+     x[i]>=0 by arithmetic end fn use[n:Nat](x:Nat[n]) do have forall i in iota(n+1). x[i]==x[i] \
+     by wrong(x) end";
+    "theorem wrong(x:Nat):x==x proof show x==x by reflexivity end fn use(x:Nat) do have x+1==x by \
+     wrong end";
+  ]
+
+let unsafe_proofs =
+  [
+    "fn main() do have false by arithmetic end";
+    "fn main() do var n:Nat=0 have n==0 by arithmetic n:=1 have n==0 by arithmetic end";
+    "fn main() do var n:Nat=0 while n<1 invariant false do have false by arithmetic n:=1 end end";
+    "fn main() do buffer b:Nat capacity 1 do have bufferLength(b)==0 by arithmetic assert \
+     tryAppend(b,[7]) have bufferLength(b)==0 by arithmetic end end";
+    "fn main() do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow bufferView(b)as view \
+     do have values(view)==[3,7] by arithmetic fill(view,17) have values(view)==[3,7] by \
+     arithmetic end end end";
+    "fn main() do buffer b:Nat capacity 0 do have bufferValues(b)[0]==bufferValues(b)[0] by \
+     reflexivity end end";
+    "theorem lie(x:Nat):x>0 proof show x>0 by arithmetic end fn main()do have 0>0 by lie(0)end";
+    "theorem self(x:Nat):x>0 proof show x>0 by self(x) end fn main()do have 0>0 by self(0)end";
+  ]
+
+let rejected =
+  [
+    "theorem same[n:Nat](x:Nat[n]):x==x proof show x==x by reflexivity end fn main()do have true \
+     by same([true])end";
+    "fn main()do have true by absent end";
+    "fn main()do have true by arithmetic() end";
+    "fn main()do have 7 by arithmetic end";
+    "fn main()do buffer b:Nat capacity 1 do have tryAppend(b,[7]) by arithmetic end end";
+    "fn main()do have (perform f.fail(7))==7 by arithmetic end";
+    "theorem same(x:Nat):x==x proof show x==x by reflexivity end fn main()do have true by \
+     same(true)end";
+    "theorem same(x:Nat):x==x proof show x==x by reflexivity end fn main()do have true by same()end";
+  ]
+
+let check_good source =
+  let p = checked source in
+  let report = Prove.run p in
+  ensure (Prove.success report) source;
+  ignore (Prove.admit p);
+  p
+
+let () =
+  List.iter (fun source -> ignore (check_good source)) good;
+  List.iter (fun source -> ensure (not (Prove.success (Prove.run (checked source)))) source) bad;
+  List.iter
+    (fun source ->
+      ensure
+        (try
+           ignore (Prove.admit (checked source));
+           false
+         with Diagnostic.Error _ -> true)
+        ("unproved have admitted: " ^ source))
+    unsafe_proofs;
+  List.iter
+    (fun source ->
+      ensure
+        (try
+           ignore (Elaborate.parse_and_check ~file:"rejected-have.l" source);
+           false
+         with Diagnostic.Error _ -> true)
+        source)
+    rejected;
+  let p = check_good (read "../examples/function_proofs.l") in
+  let report = Prove.run p in
+  let record = Prove.json p report in
+  ensure (Prove.replay p record) "function proof replay";
+  let old =
+    match record with
+    | `Assoc fields ->
+        `Assoc
+          (List.map
+             (fun (key, value) ->
+               (key, if key = "rules_version" then `String "l-rules-19" else value))
+             fields)
+    | _ -> assert false
+  in
+  ensure (not (Prove.replay p old)) "pre-function-proof rules replayed";
+  let obligations =
+    Yojson.Basic.Util.(record |> member "safety" |> member "static_obligations" |> to_list)
+  in
+  ensure
+    (List.exists
+       (fun obligation ->
+         Yojson.Basic.Util.(obligation |> member "kind" |> to_string) = "erased have claim")
+       obligations)
+    "erased have omitted from admission report";
+  ensure
+    (List.exists
+       (fun (e : Prove.evidence) ->
+         e.subject = "bound" && String.starts_with ~prefix:"have by" e.goal)
+       report.goals)
+    "function have evidence";
+  ensure
+    (List.exists
+       (fun (e : Prove.evidence) ->
+         e.subject = "bound" && e.goal = "have by prefixBound"
+         && List.mem "theorem:prefixBound" e.dependencies
+         && List.mem "cvc5" e.dependencies)
+       report.goals)
+    "function proof transitive dependencies";
+  let admitted = Prove.admit p in
+  ensure
+    (match Interpret.run admitted ~entry:"main" [] with
+    | Ok value -> Interpret.display value = "13"
+    | _ -> false)
+    "function proof interpreter";
+  with_file "" (fun output ->
+      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true admitted ~entry:"main";
+      let status, result, errors = execute output [] in
+      ensure
+        (status = Unix.WEXITED 0 && String.trim result = "13" && errors = "")
+        "function proof native");
+  with_file ".l" (fun source ->
+      write source
+        "theorem wrong(x:Nat):x>0 proof show x>0 by arithmetic end fn main() returns(r:Nat)do \
+         return 7 end";
+      let status, _, _ = execute "../bin/main.exe" [ "prove"; source ] in
+      ensure (status = Unix.WEXITED 1) "CLI unproved theorem";
+      with_file "" (fun output ->
+          let status, _, _ =
+            execute "../bin/main.exe"
+              [ "build"; source; "--runtime"; "../runtime/l_runtime.h"; "-o"; output ]
+          in
+          ensure (status = Unix.WEXITED 1) "normal build unproved function have";
+          let status, _, _ =
+            execute "../bin/main.exe"
+              [
+                "build";
+                source;
+                "--runtime";
+                "../runtime/l_runtime.h";
+                "--development";
+                "-o";
+                output;
+              ]
+          in
+          ensure (status = Unix.WEXITED 0) "development function have"));
+  with_file ".l" (fun source ->
+      write source "fn main()returns(r:Nat)do have false by arithmetic return 7 end";
+      with_file "" (fun output ->
+          List.iter
+            (fun arguments ->
+              let status, _, errors = execute "../bin/main.exe" arguments in
+              ensure
+                (status = Unix.WEXITED 1
+                && String.ends_with ~suffix:"have claim is unproved; execution rejected\n" errors)
+                "have static admission policy differs by command")
+            [
+              [ "check"; source ];
+              [ "run"; source ];
+              [ "build"; source; "-o"; output ];
+              [ "build"; source; "--development"; "-o"; output ];
+            ]));
+  with_file ".directory" (fun directory ->
+      Sys.remove directory;
+      Unix.mkdir directory 0o700;
+      let library = Filename.concat directory "lemmas.l"
+      and application = Filename.concat directory "main.l" in
+      Fun.protect
+        ~finally:(fun () ->
+          List.iter
+            (fun path -> if Sys.file_exists path then Sys.remove path)
+            [ library; application ];
+          Unix.rmdir directory)
+        (fun () ->
+          write library
+            "module Lemmas export theorem nonnegative(x:Nat):x>=0 proof show x>=0 by arithmetic end";
+          write application
+            "import \"lemmas.l\" as L fn use(x:Nat) returns(r:Nat) ensures r>=0 do have x>=0 by \
+             L::nonnegative(x) return x end fn main() returns(r:Nat)do return use(7) end";
+          let p = L_language.Modules.load ~file:application |> Elaborate.check in
+          ensure (Prove.success (Prove.run p)) "module function have";
+          let record = Prove.json p (Prove.run p) in
+          ensure (Prove.replay p record) "module function replay";
+          write library
+            "module Lemmas export theorem nonnegative(x:Nat):x>=0 proof have false by arithmetic \
+             show x>=0 by arithmetic end";
+          let changed = L_language.Modules.load ~file:application |> Elaborate.check in
+          ensure
+            (try
+               ignore (Prove.admit changed);
+               false
+             with Diagnostic.Error _ -> true)
+            "failed imported theorem supplied function evidence"));
+  let with_proof =
+    check_good
+      "fn main()returns(r:Nat)do buffer b:Nat capacity 1 do have \
+       bufferValues(b)==bufferValues(b)by reflexivity assert tryAppend(b,[7])return \
+       bufferLength(b)end end"
+    |> Prove.admit
+  in
+  let without_proof =
+    checked
+      "fn main()returns(r:Nat)do buffer b:Nat capacity 1 do assert tryAppend(b,[7])return \
+       bufferLength(b)end end"
+    |> Prove.admit
+  in
+  for steps = 1 to 40 do
+    let limits = { Interpret.steps; elements = 2 } in
+    let outcome p =
+      match Interpret.run ~limits p ~entry:"main" [] with
+      | Ok value -> Ok (Interpret.display value)
+      | Error failure -> Error failure.message
+    in
+    ensure
+      (outcome with_proof = outcome without_proof)
+      "have charged execution steps or snapshot allocation"
+  done;
+  with_file "" (fun output ->
+      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true
+        ~limits:{ Interpret.steps = 100; elements = 2 }
+        with_proof ~entry:"main";
+      let status, result, errors = execute output [] in
+      ensure
+        (status = Unix.WEXITED 0 && String.trim result = "1" && errors = "")
+        "native have allocated a logical snapshot");
+  with_file ".facts" (fun directory ->
+      Sys.remove directory;
+      Unix.mkdir directory 0o700;
+      Fun.protect
+        ~finally:(fun () ->
+          Array.iter
+            (fun file -> Sys.remove (Filename.concat directory file))
+            (Sys.readdir directory);
+          Unix.rmdir directory)
+        (fun () ->
+          let program =
+            checked
+              "theorem yes(x:Nat):x>=0 proof show x>=0 by arithmetic end fn main()returns(r:Nat)do \
+               have 7>=0 by yes(7) return 7 end"
+          in
+          Facts.write directory program;
+          ensure
+            (String.trim (read (Filename.concat directory "DirectCall.facts")) = "")
+            "ghost theorem application reached runtime facts"));
+  let ghost_integer =
+    check_good
+      "theorem twice(x:Integer):x+x==2*x proof show x+x==2*x by arithmetic end fn \
+       main()returns(r:Nat)do have toInteger(7)+toInteger(7)==2*toInteger(7) by \
+       twice(toInteger(7)) return 7 end"
+    |> Prove.admit
+  in
+  with_file "" (fun output ->
+      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true ghost_integer
+        ~entry:"main";
+      let status, result, errors = execute output [] in
+      ensure
+        (status = Unix.WEXITED 0 && String.trim result = "7" && errors = "")
+        "logical Integer leaked into native lowering");
+  let p =
+    check_good
+      "theorem twice(x:Nat):x+x==2*x proof show x+x==2*x by arithmetic end fn \
+       twiceUse(x:Nat)returns(r:Nat)do have x+x==2*x by twice(x) return x+x end"
+    |> Prove.admit
+  in
+  for n = 0 to 100 do
+    let input = Interpret.Num (Syntax.Nat, Z.of_int n) in
+    ensure
+      (match Interpret.run p ~entry:"twiceUse" [ input ] with
+      | Ok (Interpret.Num (_, value)) -> Z.equal value (Z.of_int (2 * n))
+      | _ -> false)
+      "independent function-proof model"
+  done;
+  Printf.printf
+    "%d function-body proof, static admission, module, replay, and native checks passed\n" !checks

@@ -1,7 +1,11 @@
 open Diagnostic
 open Syntax
 
-type resolver = { lookup_name : span -> string -> string; record_type_count : string -> int option }
+type resolver = {
+  lookup_name : span -> string -> string;
+  record_type_count : string -> int option;
+  lookup_proof : span -> string -> string;
+}
 
 (* Resolve names on the source AST. Local bindings always take precedence over
    unqualified declarations. Qualified aliases name only declared exports. *)
@@ -96,6 +100,15 @@ let rec block resolve bound = function
             (Assign (Option.value (List.assoc_opt name bound) ~default:name, expr x), bound)
         | Return x -> (Return (expr x), bound)
         | Assert x -> (Assert (expr x), bound)
+        | HaveProof (claim, r) ->
+            ( HaveProof
+                ( expr claim,
+                  {
+                    r with
+                    lemma = resolve.lookup_proof r.at r.lemma;
+                    arguments = Option.map (List.map expr) r.arguments;
+                  } ),
+              bound )
         | Eval x -> (Eval (expr x), bound)
         | While (c, invs, dec, body) ->
             ( While (expr c, List.map expr invs, Option.map expr dec, block resolve bound body),
@@ -494,7 +507,12 @@ let load_source ~file source =
       { reference with lemma }
     in
     let resolve loaded public_only =
-      { lookup_name = resolve_name loaded public_only; record_type_count }
+      {
+        lookup_name = resolve_name loaded public_only;
+        record_type_count;
+        lookup_proof =
+          (fun at lemma -> (resolve_reference loaded { lemma; arguments = None; at }).lemma);
+      }
     in
     let functions, theorems =
       List.fold_left
@@ -706,6 +724,7 @@ let argument program value =
   expression
     {
       lookup_name = public_name program;
+      lookup_proof = (fun _ name -> name);
       record_type_count =
         (fun n ->
           List.find_map
