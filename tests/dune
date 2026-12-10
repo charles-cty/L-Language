@@ -17,7 +17,8 @@
   sums
   value_arrays
   scatter
-  generic_records)
+  generic_records
+  generic_functions)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

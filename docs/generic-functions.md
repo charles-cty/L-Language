@@ -1,0 +1,123 @@
+# Generic functions
+
+Named functions can bind value types before their Nat dimensions:
+
+```text
+fn identity[A](value:A) returns (result:A) do
+    return value
+end
+
+fn first[A,n:Nat](values:Array[A,n]) returns (result:A)
+    requires n>0
+do
+    return values[0]
+end
+```
+
+Each unannotated binder is a type parameter. Each `:Nat` binder is a dimension.
+The checker rejects duplicate binders, type binders after dimensions, and
+built-in type names used as binders. Dimensions need a stored array witness
+in the parameters, as for ordinary dimension-parametric functions.
+
+## Definition and call checking
+
+The body is checked once with a distinct rigid type for each type binder.
+An `A` value can be returned, passed to another generic function, captured in
+an immutable closure, or stored in an array, product, record, or sum. The body
+can index and reverse `Array[A,n]` because the array structure is known.
+It cannot add, compare, index, or take the size of an arbitrary `A` value.
+Such operations need a concrete type or an explicit typed callback.
+
+Each direct call gets fresh inference variables. The declared result context
+constrains them first. Arguments then constrain them in source order; each
+argument is unified before the next argument is checked. This lets a callback
+parameter determine the numeric type of later literal arguments:
+
+```text
+fn apply[A,B](f:A -> B,value:A) returns (result:B) do
+    return f(value)
+end
+
+fn main() returns (result:Nat) do
+    return apply(fn(x:Nat)=>x+1,7)
+end
+```
+
+Calls infer types from nested arrays, products, records, sums, Result values,
+and pure arrows. Result context also permits a parameter that appears only
+in the result, such as `empty[A]() returns (result:Array[A,0])`. An unresolved
+parameter is an error. There is no explicit type-application syntax.
+
+Unconstrained numeric literals use I64. An annotation supplies another type
+when no argument or result context determines it. Generic record and sum
+constructors still need their expected nominal type. Local bindings hold
+monomorphic values. Named array callbacks such as `rank(identity,0)` instantiate
+the function at the cell types. An explicit lambda can adapt a generic name
+to another higher-order argument.
+
+## Execution and safety
+
+Both backends share one erased implementation per named generic function.
+Core records the instantiated formal types at each call; normalized Core
+preserves them. All operands execute from left to right before the call.
+The caller checks instantiated argument shapes, and it checks the instantiated
+result shape after return. The function body retains checks for its known
+array and aggregate structure. Dynamic shape disagreement fails with
+`ShapeMismatch`. Incompatible constant shapes are rejected during checking.
+
+Values keep the existing destination-arena copy and region rules. Type
+arguments add no logical allocation charge. Returned arrays, nested values,
+and closure captures survive scratch and region cleanup. Allocation failure
+uses the normal cleanup path. Type arguments cannot contain resource
+permissions. Generic calls cannot carry a borrowed slice out of its SCI scope.
+
+Native instantiations also pass the native type checks. `Integer` remains
+available in the interpreter and rejected by the C backend. Native call-depth,
+aggregate-copy, frame-size, and stack-envelope limits remain enabled.
+
+## Contracts, modules, and evidence
+
+Contracts are checked under the same rigid types as the body. Array dimensions
+can support contracts such as `ensures result==n` for a function that returns
+`size(values)`. Generic parameters do not grant numeric or equality operations.
+Call preconditions require proof before execution admission. Callee
+postconditions become available only after their obligations pass. Undefined
+specification expressions keep their domain obligations.
+
+Module signatures can rename type, dimension, parameter, and result binders:
+
+```text
+module Generic
+
+signature fn identity[A](value:A) returns (result:A) end
+
+fn identity[B](input:B) returns (output:B) do
+    return input
+end
+```
+
+Binder counts and instantiated interface structure must agree. Public types
+must remain visible through the interface. Imported generic names support
+direct calls, named array callbacks, and CLI argument adapters.
+
+Proof reports use `l-rules-11`. Replay checks the source and rule version and
+reruns the trusted verifier. General higher-order behavioral contracts,
+type-class constraints, polymorphic local bindings, resource polymorphism,
+and abstract type exports remain open. Lean/Rocq mechanization remains
+deferred.
+
+Run [generic_functions.l](../examples/generic_functions.l) from the repository
+root:
+
+```sh
+dune exec lc -- run examples/generic_functions.l
+dune exec lc -- prove examples/generic_functions.l
+dune exec lc -- build examples/generic_functions.l --sanitize -o _build/generic-functions
+_build/generic-functions
+```
+
+[generic_functions.ml](../tests/generic_functions.ml) checks rigid definition
+typing, call inference, nested instantiation, dimension contracts, modules,
+proof replay, region and closure lifetimes, SCI rejection, allocation
+boundaries, native type restrictions, and independent structured value
+models. Native execution uses ASan and UBSan.

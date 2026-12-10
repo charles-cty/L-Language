@@ -71,7 +71,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 
 | Area | Current implementation |
 |---|---|
-| Source | ASCII names, byte spans, UTF-8 strings, source modules/imports/signatures, nominal records and fields, vector/product literals, generic sums, Result and exhaustive matching, functions, quantifiers, contracts/calc, local variables, loops, branches, and existential unpacking |
+| Source | ASCII names, byte spans, UTF-8 strings, source modules/imports/signatures, generic records and fields, vector/product literals, generic sums, Result and exhaustive matching, generic functions, quantifiers, contracts/calc, local variables, loops, branches, and existential unpacking |
 | Core and admission | Abstract checked/admitted program types, unique binding IDs, typed source structure, shared normalized values/computations, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
 | Interpreter | Trampolined evaluation and calls, exact integers, checked I64, value arrays, closures over immutable values, local mutation, failures, and execution budgets |
 | Arrays | General value elements, scalar lifting, fixed-rank cell/frame lifting with explicit cell ranks, tabulate, value update/scatter, eager select, map, folds/scanl, right-fold sum/sums, stable selection, grade, gather, sorting, slices, concat, reshape, shape/rankOf, transpose, and static axis permutations |
@@ -99,7 +99,7 @@ The implementation is a staged subset of the
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
 contracts, general effect rows and instance
 parameters, user-defined handlers, buffer state contracts and pools,
-type-polymorphic functions, network capabilities, and resource-capturing closures
+network capabilities, and resource-capturing closures
 remain open. Stored rank-polymorphic derived functions, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source
 constructs are rejected; unresolved proof goals stay unproved.
@@ -127,6 +127,12 @@ copying across a region exit.
 retain unused argument identity, and support concrete module exports. The
 [generic record example](examples/generic_records.l) combines them with Option
 and checked region return.
+
+[Generic functions](docs/generic-functions.md) bind rigid type parameters,
+infer each call from its result context and arguments, and share an erased
+implementation with instantiated shape guards. The
+[generic function example](examples/generic_functions.l) combines type and
+dimension parameters with records and Option values.
 
 [Generic sums](docs/sums.md) support nominal type applications, nullary and
 payload constructors, exhaustive matches, module exports, and active-payload

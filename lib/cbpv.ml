@@ -36,7 +36,7 @@ and instruction =
   | Index of value * value
   | Primitive of string * value list
   | Rank of int list * value * value list
-  | Call of string * value list
+  | Call of string * Core.typ list * value list
   | Perform of Core.binding * string * value list
 
 type t = (int, computation) Hashtbl.t
@@ -216,7 +216,15 @@ let validate root =
         | Rank (ranks, f, args) ->
             require (List.length ranks = List.length args && List.for_all (fun r -> r >= 0) ranks);
             List.iter (value scope) (f :: args)
-        | Primitive (_, vs) | Call (_, vs) | Perform (_, _, vs) -> List.iter (value scope) vs
+        | Call (_, types, vs) ->
+            require (List.length types = List.length vs);
+            let guarded t = Core.map_dimensions (fun _ -> Core.Dynamic (-1)) t in
+            List.iter2
+              (fun t (v : value) ->
+                value scope v;
+                require (compatible (guarded t) (guarded v.typ)))
+              types vs
+        | Primitive (_, vs) | Perform (_, _, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
             value scope v;
             require (compatible c.typ v.typ)
@@ -293,7 +301,8 @@ let normalize program =
               operands (f :: args) (function
                 | f :: args -> execute (Rank (ranks, f, args))
                 | _ -> assert false)
-          | Core.Call (name, args) -> operands args (fun vs -> execute (Call (name, vs)))
+          | Core.Call (name, args) ->
+              operands args (fun vs -> execute (Call (name, Core.call_types program t, vs)))
           | Core.Perform (instance, op, args) ->
               operands args (fun vs -> execute (Perform (instance, op, vs)))
           | Core.Conditional (c, a, b) -> unary c (fun v -> make (Case (v, term a, term b)))
@@ -430,7 +439,10 @@ let captures parameters body =
         | Variant (_, v) -> List.iter (value bound) (Option.to_list v)
         | Read b -> binding bound b
         | Text _ -> ()
-        | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, vs) -> List.iter (value bound) vs
+        | Call (_, types, vs) ->
+            List.iter (typ bound) types;
+            List.iter (value bound) vs
+        | Vector vs | Tuple vs | Primitive (_, vs) -> List.iter (value bound) vs
         | Rank (_, f, args) -> List.iter (value bound) (f :: args)
         | Record (_, fields) -> List.iter (fun (_, v) -> value bound v) fields
         | Perform (b, _, vs) ->
@@ -507,5 +519,5 @@ and format fmt (c : computation) =
           fprintf fmt "rank[%s](%a;%a)"
             (String.concat "," (List.map string_of_int ranks))
             format_value f values args
-      | Call (name, vs) -> fprintf fmt "call %s(%a)" name values vs
+      | Call (name, _, vs) -> fprintf fmt "call %s(%a)" name values vs
       | Perform (b, op, vs) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op values vs)

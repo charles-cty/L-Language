@@ -83,6 +83,7 @@ let () =
           {
             fn with
             Syntax.name = entry_name;
+            type_parameters = [];
             dimensions = [];
             parameters = [];
             result = "cli_result";
@@ -128,6 +129,7 @@ let () =
           {
             fn with
             Syntax.name = entry_name;
+            type_parameters = [];
             dimensions = [];
             parameters = [];
             result = "cli_result";

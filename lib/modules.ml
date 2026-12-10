@@ -115,6 +115,18 @@ let rec block resolve bound = function
 
 let function_decl resolve rename name (fn : function_decl) =
   let rename n = Option.value (List.assoc_opt n rename) ~default:n in
+  let types = List.map rename fn.type_parameters in
+  let enclosing = resolve in
+  let resolve =
+    {
+      resolve with
+      lookup_name =
+        (fun at name ->
+          match List.assoc_opt name (List.combine fn.type_parameters types) with
+          | Some n -> n
+          | None -> enclosing.lookup_name at name);
+    }
+  in
   let dimensions = List.map rename fn.dimensions in
   let env = List.map2 (fun old name -> (old, name)) fn.dimensions dimensions in
   let parameters = List.map (fun (n, t) -> (rename n, typ resolve env t)) fn.parameters in
@@ -126,6 +138,7 @@ let function_decl resolve rename name (fn : function_decl) =
   {
     fn with
     name;
+    type_parameters = types;
     dimensions;
     parameters;
     result = rename fn.result;
@@ -211,11 +224,13 @@ and type_key = function
 let interface resolve (signature : function_decl) (definition : function_decl) =
   if
     List.length signature.dimensions <> List.length definition.dimensions
+    || List.length signature.type_parameters <> List.length definition.type_parameters
     || List.length signature.parameters <> List.length definition.parameters
     || Option.is_some signature.witness <> Option.is_some definition.witness
   then error definition.span "implementation of %s has a different interface arity" definition.name;
   let rename =
-    List.combine signature.dimensions definition.dimensions
+    List.combine signature.type_parameters definition.type_parameters
+    @ List.combine signature.dimensions definition.dimensions
     @ List.map2 (fun (n, _) (m, _) -> (n, m)) signature.parameters definition.parameters
     @ [ (signature.result, definition.result) ]
     @ List.combine (Option.to_list signature.witness) (Option.to_list definition.witness)
@@ -303,8 +318,8 @@ let load_source ~file source =
         List.iter
           (fun (signature : function_decl) ->
             unique signature.span "signature binding"
-              (signature.dimensions @ List.map fst signature.parameters @ [ signature.result ]
-             @ Option.to_list signature.witness))
+              (signature.type_parameters @ signature.dimensions @ List.map fst signature.parameters
+             @ [ signature.result ] @ Option.to_list signature.witness))
           unit.signatures;
         Option.iter
           (fun name ->

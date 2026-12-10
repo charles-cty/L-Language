@@ -42,7 +42,7 @@ and instruction = private
   | Index of value * value
   | Primitive of string * value list
   | Rank of int list * value * value list
-  | Call of string * value list
+  | Call of string * Core.typ list * value list
   | Perform of Core.binding * string * value list
 
 type t

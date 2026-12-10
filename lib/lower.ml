@@ -108,7 +108,7 @@ let lower admitted ~entry =
       | Function (ps, result) ->
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
-      | Bottom -> ()
+      | Bottom | TypeParameter _ -> ()
       | Scalar Syntax.Integer | Array (Scalar Syntax.Integer, _) ->
           Diagnostic.error at "native Integer execution is unsupported; use I64 or the interpreter"
       | Array (element, dimensions) ->
@@ -516,10 +516,12 @@ let lower admitted ~entry =
         (before @ after, out)
     | Primitive (name, args) -> primitive t name args
     | Rank (ranks, f, args) -> primitive ~ranks t "rank" (f :: args)
-    | Call (name, args) ->
+    | Call (name, types, args) ->
+        List.iter (ensure_type t.span) (t.typ :: types);
         let before, xs = operands args in
+        let checks = List.concat (List.map2 shape_check types xs) in
         let after, out = value (call (find name) (ctx :: !arena :: xs)) in
-        (before @ after, out)
+        (before @ checks @ after @ shape_check t.typ out, out)
   and primitive ?(ranks = []) t name args =
     let unary helper args =
       let before, xs = operands args in

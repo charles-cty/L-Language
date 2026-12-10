@@ -7,7 +7,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 
 | Plan area | Implemented and tested |
 |---|---|
-| Stage 0 | Source parser, module/import resolution and checked function interfaces, generic records with explicit type/dimension arguments, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
+| Stage 0 | Source parser, module/import resolution and checked generic function interfaces, generic records with explicit type/dimension arguments, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
 | Stage 1 | General fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
@@ -37,7 +37,7 @@ The wider plan is not complete. These items need further implementation:
   cases now execute in both backends for their accepted subsets. Structured
   statements retain checked source bindings. General continuation and resource
   transfer forms from the design still require their source and runtime rules.
-- Generalize the source type system, type-polymorphic functions, effect rows
+- Generalize the source type system, effect rows
   and instance parameters, higher-order
   behavioral contracts, and abstract type exports for the [module/interface system](modules.md).
   Source module linking, qualified exports, interface conformance, and opaque
@@ -47,6 +47,9 @@ The wider plan is not complete. These items need further implementation:
   value promotion, concrete exports, and field contracts.
   [Generic records](generic-records.md) now support type and dimension arguments,
   explicit argument identity, nested applications, and concrete module exports.
+  [Generic functions](generic-functions.md) now use rigid definition checking,
+  per-call inference, mixed type/dimension binders, shared erased execution,
+  instantiated shape guards, and alpha-renamed module signatures.
   [Generic sums](sums.md) now support nominal type applications, constructors,
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
   [Value arrays](value-arrays.md) now admit products, records, sums, closures,
@@ -122,6 +125,10 @@ module visibility, CLI adapters, specification domains, and proof replay.
 Generic record tests cover unused type arguments, argument kinds, mixed
 dimensions, nested substitutions, captured witnesses, interface visibility,
 CLI type recovery, and independent field/dimension/index models.
+Generic function tests cover rigid body checking, result and argument inference,
+nested calls, recursive and higher-order use, instantiated shape guards,
+allocation boundaries, module signatures, proof domains/replay, SCI rejection,
+native Integer rejection, and independent value-selection/reversal models.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

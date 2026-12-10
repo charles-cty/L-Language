@@ -60,6 +60,14 @@ the checked Core's runtime obligations. A dynamic shape can share an array
 representation with a static shape; the required shape guard still executes.
 An abortive computation has type `Never` and can occur where no value returns.
 
+Direct calls carry the instantiated formal types from checked Core. This keeps
+concrete shape obligations at [generic function](generic-functions.md) calls
+while the callee shares an erased implementation. Normalization checks type
+structure independently of guarded dimensions. Both execution paths check the
+instantiated operands before the call and its result after return. Capture
+analysis includes the dimensions in this metadata, so a closure retains every
+witness used by its call guards.
+
 Source IDs, types, and spans remain attached to computations. Administrative
 temporaries use a separate negative ID range. Several administrative steps can
 have the same source origin. Proof and analysis records continue to refer to

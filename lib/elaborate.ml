@@ -14,6 +14,7 @@ let theorem_formula ?(records = []) ?(sums = []) functions (theorem : Syntax.the
   let formula =
     {
       Syntax.name;
+      type_parameters = [];
       dimensions = theorem.dimensions;
       parameters = theorem.parameters;
       result = "proof_result";

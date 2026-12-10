@@ -2,6 +2,7 @@
 type dim = Known of Z.t | Symbol of int * string | Dynamic of int
 
 type typ =
+  | TypeParameter of int * string
   | Scalar of Syntax.scalar
   | Array of typ * dim list
   | Product of typ list
@@ -99,6 +100,8 @@ val functions : t -> function_decl list
 val syntax : t -> Syntax.program
 val guards : t -> guard list
 val calls : t -> call_obligation list
+val call_types : t -> term -> typ list
+val map_dimensions : (dim -> dim) -> typ -> typ
 val obligations : t -> safety_obligation list
 val checked : admitted -> t
 

@@ -193,6 +193,7 @@ let lift state at op a b =
 
 let rec validate at dims typ value =
   match (typ, value) with
+  | TypeParameter _, _ -> ()
   | Sum (n, _, variants), VariantValue (m, name, payload) when n = m -> (
       match (List.assoc_opt name variants, payload) with
       | Some (Some t), Some v -> validate at dims t v
@@ -519,7 +520,12 @@ and execute state env (c : Cbpv.computation) instruction k =
           validate_local env at result v;
           k v)
   | Primitive (name, args) -> primitive state env at c.typ name (values args) k
-  | Call (name, args) -> invoke state at name (values args) k
+  | Call (name, types, args) ->
+      let args = values args in
+      List.iter2 (validate_local env at) types args;
+      invoke state at name args (fun v ->
+          validate_local env at c.typ v;
+          k v)
 
 and apply state at fn args k =
   match fn with

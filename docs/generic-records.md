@@ -49,8 +49,8 @@ The caller infers n through stored arrays, including nested record and product
 fields. A dimension needs a witness for every possible instantiation of the
 record. An optional sum payload, phantom argument, function signature, or array
 element cannot provide the only witness. Thus a call can recover dimensions
-even when the element array is empty. Type-polymorphic function binders remain
-an implementation requirement.
+even when the element array is empty. [Generic functions](generic-functions.md)
+can bind both record element types and stored dimensions.
 
 ## Type identity
 
@@ -95,10 +95,10 @@ The earlier field-based dimension reconstruction is no longer needed.
 
 Existing record field and equality rules apply after instantiation. Contract
 expressions retain field evaluation and shape obligations. Structured proof
-records include argument-aware type names. Reports use `l-rules-10`, and
+records include argument-aware type names. Reports use `l-rules-11`, and
 replay rejects earlier rule versions and changed declarations.
 
-Recursive value storage, generic functions, abstract exported representations,
+Recursive value storage, abstract exported representations,
 and general generic behavioral contracts remain open. Runtime guards remain
 enabled. Lean/Rocq semantic mechanization remains deferred.
 

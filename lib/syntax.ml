@@ -53,6 +53,7 @@ and stmt_node =
 
 type function_decl = {
   name : string;
+  type_parameters : string list;
   dimensions : string list;
   parameters : (string * typ) list;
   result : string;
@@ -584,6 +585,30 @@ let dimensions p =
         name)
   else []
 
+let generic_parameters p =
+  let at = (current p).at in
+  let binders =
+    if accept p "[" then
+      separated p "]" (fun p ->
+          let name = identifier p in
+          let dimension =
+            if accept p ":" then (
+              expect p "Nat";
+              true)
+            else false
+          in
+          (name, dimension))
+    else []
+  in
+  let seen_dimension = ref false in
+  List.iter
+    (fun (_, d) ->
+      if d then seen_dimension := true
+      else if !seen_dimension then error at "type parameters must precede dimensions")
+    binders;
+  ( List.filter_map (fun (n, d) -> if d then None else Some n) binders,
+    List.filter_map (fun (n, d) -> if d then Some n else None) binders )
+
 let annotation p = if accept p ":" then Some (parse_type p) else None
 
 let rec statements p stops =
@@ -691,7 +716,7 @@ let function_decl ?(signature = false) p total =
   let span = (current p).at in
   expect p "fn";
   let name = identifier p in
-  let dimensions = dimensions p in
+  let type_parameters, dimensions = generic_parameters p in
   expect p "(";
   let parameters = separated p ")" parameter in
   let witness, result, result_type =
@@ -739,6 +764,7 @@ let function_decl ?(signature = false) p total =
   expect p "end";
   {
     name;
+    type_parameters;
     dimensions;
     parameters;
     result;

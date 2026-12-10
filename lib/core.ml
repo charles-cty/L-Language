@@ -3,6 +3,7 @@ open Diagnostic
 type dim = Known of Z.t | Symbol of int * string | Dynamic of int
 
 type typ =
+  | TypeParameter of int * string
   | Scalar of Syntax.scalar
   | Array of typ * dim list
   | Product of typ list
@@ -95,6 +96,7 @@ type t = {
   guards : guard list;
   calls : call_obligation list;
   obligations : safety_obligation list;
+  call_types : (int * typ list) list;
 }
 
 type admitted = Admitted of t
@@ -104,6 +106,7 @@ let syntax p = p.syntax
 let guards p = p.guards
 let calls p = p.calls
 let obligations p = p.obligations
+let call_types p term = List.assoc term.id p.call_types
 let checked (Admitted p) = p
 
 let admit p ~establish ~establish_safety =
@@ -169,6 +172,7 @@ let source_type at typ =
     | Dynamic _ -> error at "named record result needs stable dimension witnesses"
   in
   let rec reify = function
+    | TypeParameter (_, name) -> Syntax.Named (name, [])
     | Scalar s -> Syntax.Scalar s
     | Array (s, ds) when List.for_all (function Dynamic _ -> false | _ -> true) ds ->
         Syntax.Array (reify s, List.map dimension ds)
@@ -189,6 +193,7 @@ let source_type at typ =
   reify typ
 
 let rec type_name = function
+  | TypeParameter (uid, name) -> Printf.sprintf "%s#%d" name uid
   | Scalar s -> scalar_name s
   | Array (s, dims) ->
       Printf.sprintf "Array[%s%s]" (type_name s)
@@ -229,6 +234,25 @@ let unit = Scalar Syntax.Unit
 let numeric_type ty = match element ty with Some s -> numeric s | None -> false
 let same_type a b = a = b
 
+let rec map_type_parameters f = function
+  | TypeParameter (uid, name) -> f uid name
+  | Array (t, ds) -> Array (map_type_parameters f t, ds)
+  | Product ts -> Product (List.map (map_type_parameters f) ts)
+  | Record (n, args, ds, fields) ->
+      Record
+        ( n,
+          List.map (map_type_parameters f) args,
+          ds,
+          List.map (fun (n, t) -> (n, map_type_parameters f t)) fields )
+  | Sum (n, args, variants) ->
+      Sum
+        ( n,
+          List.map (map_type_parameters f) args,
+          List.map (fun (n, t) -> (n, Option.map (map_type_parameters f) t)) variants )
+  | Function (ps, r) -> Function (List.map (map_type_parameters f) ps, map_type_parameters f r)
+  | Result (a, b) -> Result (map_type_parameters f a, map_type_parameters f b)
+  | t -> t
+
 let rec term_has_effects term =
   match term.node with
   | Perform _ | Handle _ | Call _
@@ -257,6 +281,7 @@ let check (syntax : Syntax.program) =
     id
   in
   let guards = ref [] and calls = ref [] in
+  let typed_calls = ref [] in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let specification = ref false in
   let in_specification action =
@@ -471,6 +496,7 @@ let check (syntax : Syntax.program) =
       (fun (d : Syntax.sum_decl) -> if List.mem_assoc name d.variants then Some d else None)
       syntax.sums
   in
+  let type_environments = Hashtbl.create 16 in
   let interfaces =
     List.map
       (fun (source : Syntax.function_decl) ->
@@ -479,13 +505,36 @@ let check (syntax : Syntax.program) =
             require source.span (effect = "files") "only the files external capability is supported")
           source.effects;
         unique source.span
-          (source.dimensions @ List.map fst source.parameters @ [ source.result ]
-         @ Option.to_list source.witness);
+          (source.type_parameters @ source.dimensions @ List.map fst source.parameters
+         @ [ source.result ] @ Option.to_list source.witness);
         let dimensions = List.map (fun name -> bind name (Scalar Syntax.Nat)) source.dimensions in
+        let type_parameters =
+          List.map
+            (fun name ->
+              require source.span
+                (not
+                   (List.mem name
+                      [
+                        "Array";
+                        "Result";
+                        "Bool";
+                        "Nat";
+                        "I64";
+                        "Integer";
+                        "Unit";
+                        "String";
+                        "Bytes";
+                      ]))
+                "type parameter cannot shadow a built-in type";
+              (name, TypeParameter (fresh (), name)))
+            source.type_parameters
+        in
+        Hashtbl.add type_environments source.name type_parameters;
         let env = List.map (fun b -> (b.name, b)) dimensions in
         let parameters =
           List.map
-            (fun (name, ty) -> bind name (translate_type env source.span ty))
+            (fun (name, ty) ->
+              bind name (translate_type ~parameters:type_parameters env source.span ty))
             source.parameters
         in
         List.iter
@@ -499,7 +548,8 @@ let check (syntax : Syntax.program) =
         let witness = Option.map (fun name -> bind name (Scalar Syntax.Nat)) source.witness in
         let result_env = env @ List.map (fun b -> (b.name, b)) (Option.to_list witness) in
         let result =
-          bind source.result (translate_type result_env source.span source.result_type)
+          bind source.result
+            (translate_type ~parameters:type_parameters result_env source.span source.result_type)
         in
         (source, dimensions, parameters, result, witness))
       syntax.functions
@@ -509,11 +559,40 @@ let check (syntax : Syntax.program) =
     | Some f -> f
     | None -> error at "unknown function %s" name
   in
+  let translate_local caller env at ty =
+    translate_type ~parameters:(Hashtbl.find type_environments caller) env at ty
+  in
+  let inference = Hashtbl.create 16 in
+  let rec resolve_type typ =
+    map_type_parameters
+      (fun uid name ->
+        match Hashtbl.find_opt inference uid with
+        | Some (Some typ) -> resolve_type typ
+        | _ -> TypeParameter (uid, name))
+      typ
+  in
   let rec compatible at expected actual =
+    let expected = resolve_type expected and actual = resolve_type actual in
+    let infer_type uid t =
+      let occurs = ref false in
+      ignore
+        (map_type_parameters
+           (fun id name ->
+             if id = uid then occurs := true;
+             TypeParameter (id, name))
+           t);
+      require at (not !occurs) "recursive type inference";
+      require at (not (contains_permission t)) "type argument cannot contain resource permissions";
+      Hashtbl.replace inference uid (Some t)
+    in
     let dims_match a b =
       a = b || match (a, b) with Dynamic _, _ | _, Dynamic _ -> true | _ -> false
     in
     match (expected, actual) with
+    | TypeParameter (uid, _), t when Hashtbl.mem inference uid && expected <> actual ->
+        infer_type uid t
+    | t, TypeParameter (uid, _) when Hashtbl.mem inference uid && expected <> actual ->
+        infer_type uid t
     | _, Bottom -> ()
     | Array (s, ds), Array (t, es) when List.length ds = List.length es ->
         compatible at s t;
@@ -601,6 +680,7 @@ let check (syntax : Syntax.program) =
     | _ -> true
   in
   let rec infer env context caller ?expected (e : Syntax.expr) =
+    let expected = Option.map resolve_type expected in
     let make = term e.span in
     let recurse ?expected x = infer env context caller ?expected x in
     let numeric_expected =
@@ -622,7 +702,7 @@ let check (syntax : Syntax.program) =
         let record_type =
           match expected with
           | Some (Record (other, _, _, _) as t) when name = other -> t
-          | _ -> translate_type env e.span (Syntax.Named (name, []))
+          | _ -> translate_local caller env e.span (Syntax.Named (name, []))
         in
         let fields =
           match record_type with Record (_, _, _, fields) -> fields | _ -> assert false
@@ -665,7 +745,7 @@ let check (syntax : Syntax.program) =
             record_type
         in
         guard e.span "record field allocation and complete initialization";
-        make record_type (RecordLiteral (name, members))
+        make (resolve_type record_type) (RecordLiteral (name, members))
     | Syntax.Field (x, name) ->
         let x = recurse x in
         let fields =
@@ -748,7 +828,7 @@ let check (syntax : Syntax.program) =
             s
         in
         guard e.span "array allocation budget";
-        make (Array (s, [ Known (Z.of_int (List.length xs)) ])) (Vector xs)
+        make (resolve_type (Array (s, [ Known (Z.of_int (List.length xs)) ]))) (Vector xs)
     | Syntax.Tuple [] -> make unit (Tuple [])
     | Syntax.Tuple xs ->
         let xs =
@@ -970,7 +1050,7 @@ let check (syntax : Syntax.program) =
               make Bottom (Perform (instance, operation, [ argument ]))
           | _ -> error e.span "operation does not match its effect instance")
     | Syntax.Handle (name, kind, payload, body, result, returned, argument, clause) ->
-        let payload = translate_type env e.span payload in
+        let payload = translate_local caller env e.span payload in
         let instance = bind name (Capability (kind, payload)) in
         let body = infer ((name, instance) :: env) context caller ?expected body in
         let result = bind result body.typ in
@@ -1007,7 +1087,9 @@ let check (syntax : Syntax.program) =
           error e.span
             "closures inside a resource scope or handler are unsupported; capabilities cannot \
              escape";
-        let params = List.map (fun (name, ty) -> bind name (translate_type env e.span ty)) params in
+        let params =
+          List.map (fun (name, ty) -> bind name (translate_local caller env e.span ty)) params
+        in
         let result_context =
           match expected with
           | Some (Function (ps, r)) when List.length ps = List.length params ->
@@ -1093,7 +1175,7 @@ let check (syntax : Syntax.program) =
         let payload = recurse ~expected:(if ok then a else b) payload in
         compatible e.span (if ok then a else b) payload.typ;
         guard e.span "Result construction allocation";
-        make (Result (a, b)) (Constructor (ok, payload))
+        make (resolve_type (Result (a, b))) (Constructor (ok, payload))
     | Syntax.Call
         ( { node = Syntax.Call ({ node = Syntax.Name "rank"; _ }, [ callback; ranks ]); _ },
           arguments )
@@ -1122,9 +1204,12 @@ let check (syntax : Syntax.program) =
           match (known_callback, callback.node) with
           | Some { typ = Function (ps, _); _ }, _ -> Some ps
           | None, Syntax.Name name ->
-              Option.map
-                (fun (_, _, ps, _, _) -> List.map (fun (p : binding) -> p.typ) ps)
+              Option.bind
                 (List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces)
+                (fun (source, _, ps, _, _) ->
+                  if source.type_parameters = [] then
+                    Some (List.map (fun (p : binding) -> p.typ) ps)
+                  else None)
           | _ -> None
         in
         let input_expected =
@@ -1215,6 +1300,24 @@ let check (syntax : Syntax.program) =
         primitive env context caller e name args expected
     | Syntax.Call ({ node = Syntax.Name name; _ }, args) when not (List.mem_assoc name env) ->
         let source, dims, parameters, result, witness = find_function e.span name in
+        let instances =
+          List.map
+            (fun (_, typ) ->
+              match typ with
+              | TypeParameter (uid, n) ->
+                  let instance = fresh () in
+                  Hashtbl.add inference instance None;
+                  (uid, TypeParameter (instance, n))
+              | _ -> assert false)
+            (Hashtbl.find type_environments name)
+        in
+        let instantiate_types =
+          map_type_parameters (fun uid n ->
+              Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, n)))
+        in
+        let formal_types = List.map (fun (b : binding) -> instantiate_types b.typ) parameters in
+        let result_type = instantiate_types result.typ in
+        Option.iter (fun expected -> compatible e.span expected result_type) expected;
         let caller_source, _, _, _, _ = find_function e.span caller in
         require e.span
           ((not !specification) || source.effects = [])
@@ -1227,15 +1330,29 @@ let check (syntax : Syntax.program) =
           "function argument count mismatch";
         let args =
           List.map2
-            (fun (p : binding) a -> infer env context caller ~expected:p.typ a)
-            parameters args
+            (fun expected a ->
+              let argument = infer env context caller ~expected a in
+              compatible a.span expected argument.typ;
+              argument)
+            formal_types args
         in
         let substitutions = ref [] in
         List.iter2
-          (fun (p : binding) (a : term) ->
-            compatible e.span p.typ a.typ;
-            match_dimensions e.span substitutions p.typ a.typ)
-          parameters args;
+          (fun typ (a : term) ->
+            compatible e.span typ a.typ;
+            match_dimensions e.span substitutions (resolve_type typ) a.typ)
+          formal_types args;
+        List.iter
+          (fun (_, t) ->
+            ignore
+              (map_type_parameters
+                 (fun uid n ->
+                   require e.span
+                     (not (Hashtbl.mem inference uid && Hashtbl.find inference uid = None))
+                     "cannot infer a function type argument; supply a type through context";
+                   TypeParameter (uid, n))
+                 (resolve_type t)))
+          instances;
         List.iter
           (fun (d : binding) ->
             require e.span
@@ -1278,11 +1395,14 @@ let check (syntax : Syntax.program) =
           | Function (ps, r) -> Function (List.map instantiate ps, instantiate r)
           | t -> t
         in
-        let out = instantiate result.typ in
+        let out = instantiate (resolve_type result_type) in
         if not !specification then
           calls :=
             { at = e.span; caller; callee = source.name; arguments = args; context } :: !calls;
-        make out (Call (name, args))
+        let call = make out (Call (name, args)) in
+        typed_calls :=
+          (call.id, List.map (fun t -> instantiate (resolve_type t)) formal_types) :: !typed_calls;
+        call
     | Syntax.Call (fn, args) -> (
         let fn = recurse fn in
         match (fn.node, fn.typ) with
@@ -1665,7 +1785,7 @@ let check (syntax : Syntax.program) =
         let input_expected =
           match (List.hd args).Syntax.node with
           | Syntax.Lambda ([ (_, t) ], _) ->
-              Some (Array (translate_type env e.span t, [ Dynamic (fresh ()) ]))
+              Some (Array (translate_local caller env e.span t, [ Dynamic (fresh ()) ]))
           | _ -> None
         in
         let x = infer_arg ?expected:input_expected (List.nth args 1) in
@@ -1793,7 +1913,7 @@ let check (syntax : Syntax.program) =
           require e.Syntax.span
             (declaration.type_parameters = [])
             "generic constructor needs an expected sum type";
-          translate_type env e.span (Syntax.Named (declaration.sum_name, []))
+          translate_local caller env e.span (Syntax.Named (declaration.sum_name, []))
     in
     let variants = match typ with Sum (_, _, vs) -> vs | _ -> assert false in
     let wanted = List.assoc name variants in
@@ -1833,7 +1953,7 @@ let check (syntax : Syntax.program) =
         typ
     in
     guard e.span "sum construction allocation and payload shape";
-    term e.span typ (Variant (name, payload))
+    term e.span (resolve_type typ) (Variant (name, payload))
   and function_argument ?result env context caller at e parameters =
     match e.Syntax.node with
     | Syntax.Name name
@@ -1920,7 +2040,7 @@ let check (syntax : Syntax.program) =
               let operation, env', context' =
                 match s.statement with
                 | Syntax.Let (mutable_, name, annotation, x) ->
-                    let expected = Option.map (translate_type env s.span) annotation in
+                    let expected = Option.map (translate_local source.name env s.span) annotation in
                     let x = infer env context source.name ?expected x in
                     require s.span
                       (not (contains_permission x.typ))
@@ -2087,12 +2207,99 @@ let check (syntax : Syntax.program) =
         { source; parameters = params; dimensions = dims; result; witness; requires; ensures; body })
       interfaces
   in
+  let checked_type typ =
+    let typ = resolve_type typ in
+    ignore
+      (map_type_parameters
+         (fun uid name ->
+           require nowhere (not (Hashtbl.mem inference uid)) "unresolved function type argument";
+           TypeParameter (uid, name))
+         typ);
+    typ
+  in
+  let binding (b : binding) = { b with typ = checked_type b.typ } in
+  let rec term (t : term) =
+    let node =
+      match t.node with
+      | Number _ | StringLiteral _ | Boolean _ -> t.node
+      | Variable b -> Variable (binding b)
+      | Vector xs -> Vector (List.map term xs)
+      | Tuple xs -> Tuple (List.map term xs)
+      | RecordLiteral (n, fields) -> RecordLiteral (n, List.map (fun (n, t) -> (n, term t)) fields)
+      | Unary (op, x) -> Unary (op, term x)
+      | Old x -> Old (term x)
+      | Binary (op, a, b) -> Binary (op, term a, term b)
+      | Index (a, b) -> Index (term a, term b)
+      | Primitive (n, args) -> Primitive (n, List.map term args)
+      | Call (n, args) -> Call (n, List.map term args)
+      | Rank (rs, f, args) -> Rank (rs, term f, List.map term args)
+      | Conditional (c, a, b) -> Conditional (term c, term a, term b)
+      | Lambda (ps, body) -> Lambda (List.map binding ps, term body)
+      | Quantify (q, b, d, p) -> Quantify (q, binding b, term d, term p)
+      | Perform (b, n, args) -> Perform (binding b, n, List.map term args)
+      | Handle (b, x, r, ret, a, clause) ->
+          Handle (binding b, term x, binding r, term ret, Option.map binding a, term clause)
+      | Constructor (ok, x) -> Constructor (ok, term x)
+      | Projection (x, i) -> Projection (term x, i)
+      | MatchResult (x, a, yes, b, no) ->
+          MatchResult (term x, binding a, term yes, binding b, term no)
+      | Variant (n, x) -> Variant (n, Option.map term x)
+      | MatchSum (x, arms) ->
+          MatchSum (term x, List.map (fun (n, b, t) -> (n, Option.map binding b, term t)) arms)
+    in
+    { t with typ = checked_type t.typ; node }
+  and block statements =
+    List.map
+      (fun (s : statement) ->
+        let operation =
+          match s.operation with
+          | Bind (b, x) -> Bind (binding b, term x)
+          | Set (b, x) -> Set (binding b, term x)
+          | Return x -> Return (term x)
+          | Assert x -> Assert (term x)
+          | Eval x -> Eval (term x)
+          | Unpack (a, b, x) -> Unpack (binding a, binding b, term x)
+          | Branch (c, a, b) -> Branch (term c, block a, block b)
+          | Loop (c, invs, measure, body) ->
+              Loop (term c, List.map term invs, Option.map term measure, block body)
+          | Borrow (b, cut, a, c, body) ->
+              Borrow (binding b, term cut, binding a, binding c, block body)
+          | Region (b, body) -> Region (binding b, block body)
+          | BufferScope (b, capacity, body) -> BufferScope (binding b, term capacity, block body)
+        in
+        { s with operation })
+      statements
+  in
+  let functions =
+    List.map
+      (fun f ->
+        {
+          f with
+          parameters = List.map binding f.parameters;
+          dimensions = List.map binding f.dimensions;
+          result = binding f.result;
+          witness = Option.map binding f.witness;
+          requires = List.map term f.requires;
+          ensures = List.map term f.ensures;
+          body = block f.body;
+        })
+      checked_functions
+  in
   {
-    functions = checked_functions;
+    functions;
     syntax;
     guards = List.rev !guards;
-    calls = List.rev !calls;
-    obligations = List.rev !obligations;
+    calls =
+      List.map
+        (fun (c : call_obligation) ->
+          { c with arguments = List.map term c.arguments; context = List.map term c.context })
+        (List.rev !calls);
+    obligations =
+      List.map
+        (fun (c : safety_obligation) ->
+          { c with proposition = term c.proposition; context = List.map term c.context })
+        (List.rev !obligations);
+    call_types = List.map (fun (id, ts) -> (id, List.map checked_type ts)) (List.rev !typed_calls);
   }
 
 let rec format_term fmt t =
