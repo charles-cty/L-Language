@@ -115,9 +115,14 @@ let lower admitted ~entry =
       | Bottom -> ()
       | Scalar Syntax.Integer | Array (Syntax.Integer, _) ->
           Diagnostic.error at "native Integer execution is unsupported; use I64 or the interpreter"
-      | Array (_, [ Known n ]) when not (Z.fits_int64 n) ->
-          Diagnostic.error at "native array dimension exceeds its size representation"
-      | Scalar _ | Array (_, [ _ ]) | Slice _ -> ()
+      | Array (_, dimensions) ->
+          List.iter
+            (function
+              | Known n when not (Z.fits_int64 n) ->
+                  Diagnostic.error at "native array dimension exceeds its size representation"
+              | _ -> ())
+            dimensions
+      | Scalar _ | Slice _ -> ()
       | _ -> Diagnostic.error at "unsupported native type %s" (Core.type_name ty)
     in
     check 0 ty
@@ -136,9 +141,21 @@ let lower admitted ~entry =
   let result_type = ref Core.unit in
   let shape_check typ value =
     match typ with
-    | Array (_, [ Known n ]) -> [ Eval (call "l_check_length" [ value; Int n ]) ]
-    | Array (_, [ Symbol (uid, _) ]) ->
-        [ Eval (call "l_check_length" [ value; Field (Id ("v" ^ string_of_int uid), "number") ]) ]
+    | Array (_, dimensions) ->
+        Eval (call "l_check_rank" [ value; int (List.length dimensions) ])
+        :: List.concat
+             (List.mapi
+                (fun axis dimension ->
+                  let expected =
+                    match dimension with
+                    | Known n -> Some (Int n)
+                    | Symbol (uid, _) -> Some (Field (Id ("v" ^ string_of_int uid), "number"))
+                    | Dynamic _ -> None
+                  in
+                  match expected with
+                  | Some expected -> [ Eval (call "l_check_axis" [ value; int axis; expected ]) ]
+                  | None -> [])
+                dimensions)
     | _ -> []
   in
   let rec term (t : term) =
@@ -320,6 +337,22 @@ let lower admitted ~entry =
       (before @ after, out)
     in
     match (name, args) with
+    | "transpose", _ -> allocated "l_transpose" args
+    | "permuteAxes", _ -> allocated "l_permute_axes" args
+    | "sums", [ x ] ->
+        let before, x = term x in
+        let after, out =
+          value (call "l_sums" [ ctx; arena; x; id (scalar_tag (Option.get (element t.typ))) ])
+        in
+        (before @ after, out)
+    | "reshape", _ -> allocated "l_reshape" args
+    | "shape", _ -> allocated "l_shape" args
+    | "rowSum", [ x ] ->
+        let before, x = term x in
+        let after, out =
+          value (call "l_row_sum" [ ctx; arena; x; id (scalar_tag (Option.get (element t.typ))) ])
+        in
+        (before @ after, out)
     | "apply", { node = Lambda (parameters, body); _ } :: args ->
         let before, values = terms args in
         let bindings =
@@ -460,23 +493,7 @@ let lower admitted ~entry =
                   ] );
             ],
           out )
-    | "boolNot", [ x ] -> (
-        let before, x = term x in
-        match t.typ with
-        | Scalar _ ->
-            let after, out = value (call "l_bool" [ Not (truth x) ]) in
-            (before @ after, out)
-        | _ ->
-            let alloc, out = value (call "l_array" [ ctx; arena; length x; id "true" ]) in
-            let i = temporary "i" in
-            ( before @ alloc
-              @ [
-                  For
-                    ( i,
-                      length out,
-                      [ Assign (item out (id i), call "l_bool" [ Not (truth (item x (id i))) ]) ] );
-                ],
-              out ))
+    | "boolNot", args -> allocated "l_bool_not" args
     | "map", [ { node = Lambda (params, body); _ }; xs ] ->
         let before, xs = term xs in
         let alloc, out = value (call "l_array" [ ctx; arena; length xs; id "true" ]) in
@@ -532,20 +549,7 @@ let lower admitted ~entry =
         match s.operation with
         | Bind (b, x) ->
             let code, x = term x in
-            let checks =
-              match b.typ with
-              | Array (_, [ dim ]) -> (
-                  let bound =
-                    match dim with
-                    | Known n -> Some (Int n)
-                    | Symbol (id, _) -> Some (Field (Id ("v" ^ string_of_int id), "number"))
-                    | Dynamic _ -> None
-                  in
-                  match bound with
-                  | Some bound -> [ Eval (call "l_check_length" [ x; bound ]) ]
-                  | None -> [])
-              | _ -> []
-            in
+            let checks = match b.typ with Array _ -> shape_check b.typ x | _ -> [] in
             code @ checks @ [ Declare ("LValue", binding_name b, Some x) ]
         | Unpack (witness, b, x) ->
             let code, x = term x in
@@ -562,7 +566,7 @@ let lower admitted ~entry =
               | Array _ ->
                   [
                     If
-                      ( Binary ("!=", length x, length (id (binding_name b))),
+                      ( Not (call "l_same_shape" [ x; id (binding_name b) ]),
                         [ fail "ShapeMismatch" ],
                         [] );
                   ]
@@ -616,16 +620,27 @@ let lower admitted ~entry =
         let dimension_decls =
           List.map
             (fun (b : binding) ->
-              let parameter =
-                List.find
+              let parameter, axis =
+                List.find_map
                   (fun (p : binding) ->
-                    match p.typ with Array (_, [ Symbol (n, _) ]) -> n = b.uid | _ -> false)
+                    match p.typ with
+                    | Array (_, dimensions) ->
+                        List.find_map
+                          (fun (axis, dimension) ->
+                            match dimension with
+                            | Symbol (n, _) when n = b.uid -> Some (p, axis)
+                            | _ -> None)
+                          (List.mapi (fun i d -> (i, d)) dimensions)
+                    | _ -> None)
                   fn.parameters
+                |> Option.get
               in
               Declare
                 ( "LValue",
                   binding_name b,
-                  Some (call "l_number" [ id "L_NAT"; length (id (binding_name parameter)) ]) ))
+                  Some
+                    (call "l_number"
+                       [ id "L_NAT"; call "l_axis" [ id (binding_name parameter); int axis ] ]) ))
             fn.dimensions
         in
         let requirements =

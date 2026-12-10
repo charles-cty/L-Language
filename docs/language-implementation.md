@@ -220,6 +220,10 @@ end, with the post-exit state specified by the operation's contract.
 
 ## 5. Co-dfns 风格的关系投影
 
+The executable relation schema and its evidence boundaries are documented in
+[analysis.md](analysis.md). The implementation includes function-relative
+resource substitution, closure flow, lexical regions, and mutable value versions.
+
 ### 5.1 从 ADT 导出列式事实
 
 Co-dfns 与 BQN 的经验说明，扁平节点表可大幅简化批量查询。但语义树仍用 ADT，首版只导出有限关系即可。每次分析从不可变 Core 快照生成：

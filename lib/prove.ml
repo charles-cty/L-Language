@@ -55,6 +55,7 @@ let rec normalize = function
       let args = List.map normalize args in
       match (name, args) with
       | "sort", [ x ] -> normalize (Op ("gather", [ x; Op ("grade", [ x ]) ]))
+      | "transpose", [ Op ("transpose", [ x ]) ] -> x
       | "sum", [ Op ("compress", [ Op (">", [ x; N z ]); y ]) ] when x = y && Z.equal z Z.zero ->
           normalize (Op ("sum", [ Op ("max", [ N Z.zero; x ]) ]))
       | ( "sum",
@@ -496,7 +497,10 @@ let rec domain_goals env context t =
     | Primitive ("compress", [ mask; x ]) -> domains mask @ domains x @ shape_domains mask x
     | Primitive (("max" | "min" | "eq" | "boolAnd" | "boolOr"), [ a; b ]) ->
         domains a @ domains b @ shape_domains a b
-    | Primitive (("size" | "all" | "any" | "sort" | "grade" | "sorted" | "toInteger"), xs) ->
+    | Primitive
+        ( ( "size" | "all" | "any" | "sort" | "grade" | "sorted" | "toInteger" | "transpose"
+          | "permuteAxes" ),
+          xs ) ->
         List.concat_map domains xs
     | Primitive _ | Call _ | Perform _ | Handle _ | Quantify _ -> [ Op ("defined", [ value ]) ]
 

@@ -1,95 +1,560 @@
 open Core
 module IntMap = Map.Make (Int)
+module IntSet = Set.Make (Int)
 
 type fact = { relation : string; fields : int list }
+type symbol = { id : int; category : string; name : string; span : Diagnostic.span }
+type projection = { facts : fact list; symbols : symbol list }
+type state = { values : int IntMap.t; resources : int IntMap.t }
+type scope = { owner : int; region : int }
 
-let collect p =
-  let rows = ref [] in
+(* IDs below -1 belong to the projection; -1 is the host file capability.
+   Mutable versions are immutable observations, never storage permissions. *)
+let project program =
+  let rows = ref [] and symbols = ref [] and next = ref (-2) in
+  let resource_owners = Hashtbl.create 16 in
   let add relation fields = rows := { relation; fields } :: !rows in
-  let rec visit env t =
-    let identity t =
-      match t.node with
-      | Variable b when not b.mutable_ -> Option.value (IntMap.find_opt b.uid env) ~default:b.uid
-      | _ -> t.id
-    in
-    let out = identity t in
-    let child x =
-      ignore (visit env x);
-      identity x
-    in
-    (match t.node with
-    | Primitive ("grade", [ x ]) -> add "Grade" [ out; child x ]
-    | Primitive ("compress", [ m; x ]) -> add "Filter" [ out; child x; child m ]
-    | Primitive ("map", [ fn; x ]) -> add "Map" [ out; child x; child fn ]
-    | Index (x, i) when match i.typ with Array _ -> true | _ -> false ->
-        add "Gather" [ out; child x; child i ]
-    | Index (x, i) | Binary (_, x, i) ->
-        ignore (child x);
-        ignore (child i)
-    | Primitive (_, xs) | Vector xs | Tuple xs | Call (_, xs) ->
-        List.iter (fun x -> ignore (child x)) xs
-    | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) ->
-        ignore (child x)
-    | MatchResult (x, _, a, _, b) -> List.iter (fun x -> ignore (child x)) [ x; a; b ]
-    | Conditional (c, a, b) -> List.iter (fun x -> ignore (child x)) [ c; a; b ]
-    | Quantify (_, _, d, b) ->
-        ignore (child d);
-        ignore (child b)
-    | Perform (_, _, args) -> List.iter (fun x -> ignore (child x)) args
-    | Handle (_, body, _, returned, _, clause) ->
-        List.iter (fun x -> ignore (child x)) [ body; returned; clause ]
-    | Number _ | StringLiteral _ | Boolean _ | Variable _ -> ());
-    out
+  let fresh category name span =
+    let id = !next in
+    decr next;
+    symbols := { id; category; name; span } :: !symbols;
+    id
   in
-  let rec block env body =
+  let note id category name span = symbols := { id; category; name; span } :: !symbols in
+  let binding (b : binding) = note b.uid "binding" b.name Diagnostic.nowhere in
+  let functions =
+    List.map
+      (fun fn ->
+        let owner = fresh "function" fn.source.name fn.source.span in
+        let region = fresh "region" (fn.source.name ^ ".scratch") fn.source.span in
+        add "Function" [ owner ];
+        add "FunctionRegion" [ owner; region ];
+        (fn, { owner; region }))
+      (Core.functions program)
+  in
+  let find_function name = snd (List.find (fun (fn, _) -> fn.source.name = name) functions) in
+  let resource kind base region id =
+    add "Resource" [ id; kind ];
+    add "ResourceBase" [ id; base ];
+    add "ResourceRegion" [ id; region ]
+  in
+  resource 2 (-1) (-1) (-1);
+  let point scope id kind span =
+    add "Node" [ id; kind ];
+    add "Owner" [ id; scope.owner ];
+    add "InRegion" [ id; scope.region ];
+    note id "node" (string_of_int kind) span
+  in
+  let children term =
+    match term.node with
+    | Number _ | StringLiteral _ | Boolean _ | Variable _ -> []
+    | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) -> [ x ]
+    | Binary (_, a, b) | Index (a, b) -> [ a; b ]
+    | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) -> xs
+    | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
+    | Quantify (_, _, d, p) -> [ d; p ]
+    | Handle (_, a, _, b, _, c) -> [ a; b; c ]
+  in
+  let rec free_variables bound term =
+    let free = free_variables bound in
+    let union xs = List.fold_left IntSet.union IntSet.empty xs in
+    match term.node with
+    | Variable b | Perform (b, _, _) ->
+        let own = if IntSet.mem b.uid bound then IntSet.empty else IntSet.singleton b.uid in
+        union (own :: List.map free (children term))
+    | Lambda (parameters, body) ->
+        free_variables (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound parameters) body
+    | Quantify (_, b, domain, body) ->
+        IntSet.union (free domain) (free_variables (IntSet.add b.uid bound) body)
+    | MatchResult (x, a, yes, b, no) ->
+        union
+          [
+            free x;
+            free_variables (IntSet.add a.uid bound) yes;
+            free_variables (IntSet.add b.uid bound) no;
+          ]
+    | Handle (instance, body, result, returned, argument, clause) ->
+        union
+          [
+            free_variables (IntSet.add instance.uid bound) body;
+            free_variables (IntSet.add result.uid bound) returned;
+            free_variables
+              (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound (Option.to_list argument))
+              clause;
+          ]
+    | _ -> union (List.map free (children term))
+  in
+  let rec assigned body =
     List.fold_left
-      (fun env s ->
-        match s.operation with
-        | Bind (b, x) ->
-            let out = visit env x in
-            if b.mutable_ then env else IntMap.add b.uid out env
-        | Unpack (_, b, x) -> IntMap.add b.uid (visit env x) env
-        | Set (_, x) | Return x | Assert x | Eval x ->
-            ignore (visit env x);
-            env
-        | Branch (c, a, b) ->
-            ignore (visit env c);
-            ignore (block env a);
-            ignore (block env b);
-            env
-        | Loop (c, _, _, body) ->
-            ignore (visit env c);
-            ignore (block env body);
-            env
-        | Borrow (_, cut, _, _, body) ->
-            ignore (visit env cut);
-            ignore (block env body);
-            env)
-      env body
+      (fun ids statement ->
+        match statement.operation with
+        | Set (b, _) -> IntSet.add b.uid ids
+        | Borrow (b, _, _, _, body) -> IntSet.add b.uid (IntSet.union ids (assigned body))
+        | Branch (_, a, b) -> IntSet.union ids (IntSet.union (assigned a) (assigned b))
+        | Loop (_, _, _, body) -> IntSet.union ids (assigned body)
+        | _ -> ids)
+      IntSet.empty body
   in
-  List.iter (fun fn -> ignore (block IntMap.empty fn.body)) (Core.functions p);
-  List.sort_uniq compare !rows
-
-let relations = [ "Grade"; "Gather"; "Filter"; "Map" ]
-
-let write directory p =
-  if not (Sys.file_exists directory) then Unix.mkdir directory 0o700;
-  let rows = collect p in
+  let value state (b : binding) =
+    Option.value (IntMap.find_opt b.uid state.values) ~default:b.uid
+  in
+  let read scope resource = add "LocalRead" [ scope.owner; resource ] in
+  let write scope resource = add "LocalWrite" [ scope.owner; resource ] in
+  let version scope state at (b : binding) initial =
+    let id = fresh "version" b.name at in
+    add "ValueVersion" [ id; b.uid; scope.region; id ];
+    add "ValueFlow" [ id; initial ];
+    add "Equivalent" [ id; initial ];
+    { state with values = IntMap.add b.uid id state.values }
+  in
+  let kind term =
+    match term.node with
+    | Number _ -> 0
+    | StringLiteral _ -> 1
+    | Boolean _ -> 2
+    | Variable _ -> 3
+    | Vector _ -> 4
+    | Tuple _ -> 5
+    | Unary _ -> 6
+    | Binary _ -> 7
+    | Primitive _ -> 8
+    | Call _ -> 9
+    | Index _ -> 10
+    | Conditional _ -> 11
+    | Lambda _ -> 12
+    | Quantify _ -> 13
+    | Old _ -> 14
+    | Perform _ -> 15
+    | Handle _ -> 16
+    | Constructor _ -> 17
+    | Projection _ -> 18
+    | MatchResult _ -> 19
+  in
+  let rec visit scope state (term : Core.term) =
+    point scope term.id (kind term) term.span;
+    List.iteri
+      (fun ordinal (child : Core.term) -> add "Child" [ term.id; ordinal; child.id ])
+      (children term);
+    let visit_child = visit scope state in
+    match term.node with
+    | Variable b ->
+        binding b;
+        add "Use" [ term.id; b.uid ];
+        let current = value state b in
+        add "ValueFlow" [ term.id; current ];
+        add "Equivalent" [ term.id; current ];
+        if b.mutable_ then read scope b.uid;
+        current
+    | Lambda (parameters, body) ->
+        add "Function" [ term.id ];
+        add "Closure" [ term.id; term.id ];
+        add "FunctionRegion" [ term.id; scope.region ];
+        let bound = List.fold_left (fun set b -> IntSet.add b.uid set) IntSet.empty parameters in
+        IntSet.iter
+          (fun uid ->
+            let current = Option.value (IntMap.find_opt uid state.values) ~default:uid in
+            add "CaptureValue" [ term.id; current ];
+            Option.iter
+              (fun resource -> add "Capture" [ term.id; resource ])
+              (IntMap.find_opt uid state.resources))
+          (free_variables bound body);
+        let state =
+          List.fold_left
+            (fun state (ordinal, b) ->
+              binding b;
+              add "Parameter" [ term.id; ordinal; b.uid ];
+              (match b.typ with Function _ -> add "OpenFunctionValue" [ b.uid ] | _ -> ());
+              add "Def" [ b.uid; term.id ];
+              { state with values = IntMap.add b.uid b.uid state.values })
+            state
+            (List.mapi (fun i b -> (i, b)) parameters)
+        in
+        let result = visit { scope with owner = term.id } state body in
+        add "ReturnValue" [ term.id; result ];
+        term.id
+    | Old _ ->
+        (* Ghost snapshots cannot add execution effects or a current-state
+           equality. Their expression is retained by the checked Core. *)
+        add "SpecificationOnly" [ term.id ];
+        term.id
+    | Handle (instance, body, result, returned, argument, clause) ->
+        binding instance;
+        let region = fresh "region" (instance.name ^ ".handler") term.span in
+        add "RegionParent" [ region; scope.region ];
+        resource 2 instance.uid region instance.uid;
+        Hashtbl.replace resource_owners instance.uid scope.owner;
+        add "Def" [ instance.uid; term.id ];
+        let nested = { scope with region } in
+        let inner =
+          { state with resources = IntMap.add instance.uid instance.uid state.resources }
+        in
+        let body_value = visit nested inner body in
+        binding result;
+        add "Def" [ result.uid; term.id ];
+        let normal_state = { state with values = IntMap.add result.uid body_value state.values } in
+        let normal = visit scope normal_state returned in
+        let clause_state =
+          match argument with
+          | None -> state
+          | Some b ->
+              binding b;
+              add "Def" [ b.uid; term.id ];
+              { state with values = IntMap.add b.uid b.uid state.values }
+        in
+        let clause_value = visit scope clause_state clause in
+        add "ValueFlow" [ term.id; normal ];
+        (match instance.typ with
+        | Capability ("Fail", _) -> add "ValueFlow" [ term.id; clause_value ]
+        | _ -> ());
+        add "Handler" [ term.id; instance.uid ];
+        term.id
+    | Quantify (_, b, domain, body) ->
+        ignore (visit_child domain);
+        binding b;
+        add "Def" [ b.uid; term.id ];
+        ignore (visit scope { state with values = IntMap.add b.uid b.uid state.values } body);
+        term.id
+    | MatchResult (x, a, yes, b, no) ->
+        let input = visit_child x in
+        let branch bound term =
+          binding bound;
+          add "Def" [ bound.uid; input ];
+          add "ValueFlow" [ bound.uid; input ];
+          visit scope { state with values = IntMap.add bound.uid bound.uid state.values } term
+        in
+        let a = branch a yes and b = branch b no in
+        add "ValueFlow" [ term.id; a ];
+        add "ValueFlow" [ term.id; b ];
+        term.id
+    | _ ->
+        let values = List.map visit_child (children term) in
+        (match (term.node, values) with
+        | Primitive ("grade", _), [ x ] -> add "Grade" [ term.id; x ]
+        | Primitive ("sort", _), [ x ] -> add "Sort" [ term.id; x ]
+        | Primitive ("compress", _), [ mask; x ] -> add "Filter" [ term.id; x; mask ]
+        | Primitive ("map", _), [ fn; x ] ->
+            add "Map" [ term.id; x; fn ];
+            add "IndirectCall" [ term.id; scope.owner; fn ];
+            add "Actual" [ term.id; 0; fresh "element" "map element" term.span ]
+        | Primitive (("apply" | "foldl" | "foldr" | "scanl"), _), fn :: args -> (
+            add "IndirectCall" [ term.id; scope.owner; fn ];
+            match (term.node, args) with
+            | Primitive ("apply", _), _ ->
+                List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
+            | _ -> add "UnknownActuals" [ term.id ])
+        | Call (name, _), args ->
+            let callee = find_function name in
+            add "DirectCall" [ term.id; scope.owner; callee.owner ];
+            List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
+        | Index (_, index), [ x; i ] when match index.typ with Array _ -> true | _ -> false ->
+            add "Gather" [ term.id; x; i ]
+        | Primitive ("fill", _), view :: _ -> add "WriteValue" [ scope.owner; view ]
+        | Primitive ("values", _), [ view ] -> add "ReadValue" [ scope.owner; view ]
+        | Perform (instance, operation, _), _ ->
+            if instance.uid = -1 then
+              if operation = "read" then read scope (-1) else write scope (-1)
+            else add "EffectRequest" [ scope.owner; instance.uid ]
+        | Conditional _, [ _; a; b ] ->
+            add "ValueFlow" [ term.id; a ];
+            add "ValueFlow" [ term.id; b ]
+        | Constructor _, [ x ] | Projection _, [ x ] -> add "ValueFlow" [ term.id; x ]
+        | Tuple _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
+        | _ -> ());
+        (match term.node with
+        | Call _ | Primitive (("apply" | "map" | "foldl" | "foldr" | "scanl"), _) ->
+            add "CallResult" [ term.id; term.id ]
+        | _ -> ());
+        term.id
+  in
+  let rec block scope state body =
+    match body with
+    | [] -> state
+    | (statement : Core.statement) :: rest ->
+        let id = fresh "statement" "statement" statement.span in
+        point scope id 20 statement.span;
+        let state =
+          match statement.operation with
+          | Bind (b, x) ->
+              let input = visit scope state x in
+              binding b;
+              add "Def" [ b.uid; id ];
+              if b.mutable_ then (
+                resource 0 b.uid scope.region b.uid;
+                Hashtbl.replace resource_owners b.uid scope.owner;
+                write scope b.uid;
+                let state = { state with resources = IntMap.add b.uid b.uid state.resources } in
+                version scope state statement.span b input)
+              else { state with values = IntMap.add b.uid input state.values }
+          | Unpack (w, b, x) ->
+              let input = visit scope state x in
+              binding w;
+              binding b;
+              add "Def" [ w.uid; id ];
+              add "Def" [ b.uid; id ];
+              { state with values = IntMap.add b.uid input (IntMap.add w.uid w.uid state.values) }
+          | Set (b, x) ->
+              let input = visit scope state x in
+              add "Def" [ b.uid; id ];
+              write scope b.uid;
+              version scope state statement.span b input
+          | Return x ->
+              let input = visit scope state x in
+              add "ReturnValue" [ scope.owner; input ];
+              state
+          | Assert x | Eval x ->
+              ignore (visit scope state x);
+              state
+          | Branch (c, a, b) ->
+              ignore (visit scope state c);
+              let yes = block scope state a and no = block scope state b in
+              {
+                state with
+                values =
+                  IntMap.mapi
+                    (fun uid before ->
+                      let a = Option.value (IntMap.find_opt uid yes.values) ~default:before in
+                      let b = Option.value (IntMap.find_opt uid no.values) ~default:before in
+                      if a = b then a
+                      else
+                        let merged = fresh "merge" "branch" statement.span in
+                        add "ValueFlow" [ merged; a ];
+                        add "ValueFlow" [ merged; b ];
+                        if IntMap.mem uid state.resources then
+                          add "ValueVersion" [ merged; uid; scope.region; merged ];
+                        merged)
+                    state.values;
+              }
+          | Loop (c, _, _, body) ->
+              let changed = assigned body in
+              let loop_state =
+                {
+                  state with
+                  values =
+                    IntMap.mapi
+                      (fun uid before ->
+                        if IntSet.mem uid changed then (
+                          let merged = fresh "merge" "loop" statement.span in
+                          add "ValueFlow" [ merged; before ];
+                          add "ValueVersion" [ merged; uid; scope.region; merged ];
+                          merged)
+                        else before)
+                      state.values;
+                }
+              in
+              ignore (visit scope loop_state c);
+              let after = block scope loop_state body in
+              IntSet.iter
+                (fun uid ->
+                  match
+                    (IntMap.find_opt uid loop_state.values, IntMap.find_opt uid after.values)
+                  with
+                  | Some merged, Some back -> add "ValueFlow" [ merged; back ]
+                  | _ -> ())
+                changed;
+              loop_state
+          | Borrow (parent, cut, left, right, body) ->
+              ignore (visit scope state cut);
+              read scope parent.uid;
+              let region = fresh "region" (parent.name ^ ".borrow") statement.span in
+              add "RegionParent" [ region; scope.region ];
+              List.iter
+                (fun b ->
+                  binding b;
+                  resource 0 parent.uid region b.uid;
+                  Hashtbl.replace resource_owners b.uid scope.owner;
+                  add "Def" [ b.uid; id ];
+                  add "ResourceValue" [ b.uid; b.uid ])
+                [ left; right ];
+              add "Disjoint" [ left.uid; right.uid ];
+              add "Disjoint" [ right.uid; left.uid ];
+              let inner =
+                {
+                  resources =
+                    IntMap.add left.uid left.uid (IntMap.add right.uid right.uid state.resources);
+                  values =
+                    IntMap.add left.uid left.uid (IntMap.add right.uid right.uid state.values);
+                }
+              in
+              let after = block { scope with region } inner body in
+              let state =
+                {
+                  state with
+                  values =
+                    IntMap.mapi
+                      (fun uid before ->
+                        Option.value (IntMap.find_opt uid after.values) ~default:before)
+                      state.values;
+                }
+              in
+              write scope parent.uid;
+              let unknown = fresh "value" "borrow result" statement.span in
+              version scope state statement.span parent unknown
+        in
+        block scope state rest
+  in
   List.iter
-    (fun relation ->
-      let out = open_out (Filename.concat directory (relation ^ ".facts")) in
+    (fun (fn, scope) ->
+      let initial = { values = IntMap.empty; resources = IntMap.empty } in
+      let initial =
+        List.fold_left
+          (fun state (ordinal, b) ->
+            binding b;
+            add "Parameter" [ scope.owner; ordinal; b.uid ];
+            (match b.typ with Function _ -> add "OpenFunctionValue" [ b.uid ] | _ -> ());
+            add "Def" [ b.uid; scope.owner ];
+            { state with values = IntMap.add b.uid b.uid state.values })
+          initial
+          (List.mapi (fun i b -> (i, b)) fn.parameters)
+      in
+      let initial =
+        List.fold_left
+          (fun state b ->
+            binding b;
+            add "Def" [ b.uid; scope.owner ];
+            { state with values = IntMap.add b.uid b.uid state.values })
+          initial fn.dimensions
+      in
+      ignore (block scope initial fn.body))
+    functions;
+  (* Each function receives a finite abstract resource environment. Private
+     callee allocation sites map to distinct caller-side summary resources.
+     Repeated/recursive invocations share an abstraction, which overapproximates
+     overlap without conflating a callee's locals with the caller's own locals. *)
+  let original_resources =
+    List.filter_map
+      (fun fact ->
+        match (fact.relation, fact.fields) with
+        | "Resource", [ id; kind ] -> Some (id, kind)
+        | _ -> None)
+      !rows
+  in
+  let bases =
+    List.filter_map
+      (fun fact ->
+        match (fact.relation, fact.fields) with
+        | "ResourceBase", [ id; base ] -> Some (id, base)
+        | _ -> None)
+      !rows
+  in
+  let disjoint =
+    List.filter_map
+      (fun fact ->
+        match (fact.relation, fact.fields) with "Disjoint", [ a; b ] -> Some (a, b) | _ -> None)
+      !rows
+  in
+  let owners =
+    List.filter_map
+      (fun fact ->
+        match (fact.relation, fact.fields) with "Function", [ owner ] -> Some owner | _ -> None)
+      !rows
+    |> List.sort_uniq compare
+  in
+  List.iter
+    (fun owner ->
+      let instances =
+        List.map
+          (fun (origin, kind) ->
+            let instance =
+              if origin = -1 || Hashtbl.find_opt resource_owners origin = Some owner then origin
+              else
+                fresh "resource instance" (Printf.sprintf "%d@%d" origin owner) Diagnostic.nowhere
+            in
+            add "ResourceIn" [ owner; origin; instance ];
+            add "ResourceOrigin" [ instance; origin ];
+            add "Resource" [ instance; kind ];
+            (origin, instance))
+          original_resources
+      in
+      List.iter
+        (fun (origin, instance) ->
+          add "ResourceBase" [ instance; List.assoc (List.assoc origin bases) instances ])
+        instances;
+      List.iter
+        (fun (a, b) -> add "Disjoint" [ List.assoc a instances; List.assoc b instances ])
+        disjoint)
+    owners;
+  { facts = List.sort_uniq compare !rows; symbols = List.sort_uniq compare !symbols }
+
+let collect program = (project program).facts
+
+let schemas =
+  [
+    ("Node", 2);
+    ("Child", 3);
+    ("Owner", 2);
+    ("InRegion", 2);
+    ("Function", 1);
+    ("FunctionRegion", 2);
+    ("Def", 2);
+    ("Use", 2);
+    ("ValueVersion", 4);
+    ("ValueFlow", 2);
+    ("Equivalent", 2);
+    ("RegionParent", 2);
+    ("Resource", 2);
+    ("ResourceBase", 2);
+    ("ResourceRegion", 2);
+    ("ResourceValue", 2);
+    ("ResourceIn", 3);
+    ("ResourceOrigin", 2);
+    ("Disjoint", 2);
+    ("Capture", 2);
+    ("CaptureValue", 2);
+    ("SpecificationOnly", 1);
+    ("Grade", 2);
+    ("Sort", 2);
+    ("Gather", 3);
+    ("Filter", 3);
+    ("Map", 3);
+    ("Closure", 2);
+    ("OpenFunctionValue", 1);
+    ("Parameter", 3);
+    ("Actual", 3);
+    ("DirectCall", 3);
+    ("IndirectCall", 3);
+    ("UnknownActuals", 1);
+    ("CallResult", 2);
+    ("ReturnValue", 2);
+    ("LocalRead", 2);
+    ("LocalWrite", 2);
+    ("ReadValue", 2);
+    ("WriteValue", 2);
+    ("EffectRequest", 2);
+    ("Handler", 2);
+  ]
+
+let relations = List.map fst schemas
+
+let write directory program =
+  if not (Sys.file_exists directory) then Unix.mkdir directory 0o700;
+  let projection = project program in
+  List.iter
+    (fun (relation, arity) ->
+      let output = open_out (Filename.concat directory (relation ^ ".facts")) in
       Fun.protect
-        ~finally:(fun () -> close_out out)
+        ~finally:(fun () -> close_out output)
         (fun () ->
           List.iter
             (fun fact ->
-              if fact.relation = relation then
-                Printf.fprintf out "%s\n" (String.concat "\t" (List.map string_of_int fact.fields)))
-            rows))
-    relations
+              if fact.relation = relation then (
+                if List.length fact.fields <> arity then
+                  invalid_arg ("wrong fact arity for " ^ relation);
+                Printf.fprintf output "%s\n"
+                  (String.concat "\t" (List.map string_of_int fact.fields))))
+            projection.facts))
+    schemas;
+  let output = open_out (Filename.concat directory "symbols.tsv") in
+  Fun.protect
+    ~finally:(fun () -> close_out output)
+    (fun () ->
+      List.iter
+        (fun symbol ->
+          Printf.fprintf output "%d\t%s\t%s\t%d\t%d\n" symbol.id symbol.category symbol.name
+            symbol.span.line symbol.span.column)
+        projection.symbols)
 
-let run ~rules ~directory p =
-  write directory p;
+let run ~rules ~directory program =
+  write directory program;
   let executable = Option.value (Sys.getenv_opt "L_SOUFFLE") ~default:"souffle" in
   let args = [| executable; "-F"; directory; "-D"; directory; rules |] in
   let pid = Unix.create_process executable args Unix.stdin Unix.stdout Unix.stderr in

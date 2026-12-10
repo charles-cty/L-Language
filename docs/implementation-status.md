@@ -8,10 +8,10 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Plan area | Implemented and tested |
 |---|---|
 | Stage 0 | Source parser, unique binding IDs, abstract checked/admitted Core, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
-| Stage 1 | Map/folds/scanl/selection/gather, fixed shapes, reshape and row sums in the interpreter, positive-sum proofs, loop obligations, domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
-| Stage 2 | Finite TSV facts, Souffle Grade/Gather/Filter/Map rules, parent-vector execution, sortedness/permutation/subsequence propagation, and conservative handling of mutable values |
+| Stage 1 | Map/folds/scanl/selection/gather, fixed shapes, reshape, transpose and row sums, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
+| Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
-| Stage 4 | C11 statement AST and runtime, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match, strings, byte-file capability, decimal parser, and native/interpreter differential cases |
+| Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match, strings, byte-file capability, and native/interpreter differential cases |
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
 
 Execution admission is required by the interpreter and native build paths.
@@ -39,12 +39,14 @@ The wider plan is not complete. These items need further implementation:
   types, effect rows and instance parameters, higher-order behavioral contracts,
   and the source module/interface system. Pure arrow-typed parameters and
   immutable closures currently execute in the interpreter.
-- Complete rank polymorphism and multidimensional/native array lowering.
-  `rank(sum,1)` currently has a dedicated checked rule. The native backend accepts
-  vectors and rejects unsupported matrix values and arbitrary native recursion.
-- Expand the property projection with call/resource substitution, read/write
-  footprints, region/capture dependencies, and state versions. Current Souffle
-  facts do not authorize optimization or replace SCI checks.
+- Complete general rank polymorphism. Fixed-rank and rank-zero arrays, reshape,
+  transpose, coordinate access, and row sums now execute in both backends.
+  `rank(sum,1)` retains a dedicated rule; general function cell ranks remain open.
+- Extend the [relational projection](analysis.md) as new resource and effect
+  constructs are implemented. Current summaries cover the accepted source subset
+  and preserve unknown calls. They do not authorize optimization or replace SCI.
+  CFG liveness remains deferred until buffer reuse needs it, as permitted by the
+  implementation plan.
 - Extend proof rules for general array induction, quantifiers, arbitrary loops,
   parent-vector ancestry, high-order contracts, and general handler protocols.
   Unsupported cases remain unproved.

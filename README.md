@@ -72,18 +72,19 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | Source | ASCII names, byte spans, UTF-8 string literals, vector/product literals, Result constructors and exhaustive matching, functions, bounded quantifiers, contracts, `calc`, local variables, loops, branches, and existential vector unpacking |
 | Core and admission | Abstract checked/admitted program types, unique binding IDs, typed structured terms, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
 | Interpreter | Trampolined evaluation and calls, exact integers, checked I64, value arrays, closures over immutable values, local mutation, failures, and execution budgets |
-| Arrays | Scalar lifting, map, left/right folds, `scanl`, right-fold `sum` and `sums`, stable selection, grade, gather, sorting, slices, concat, reshape, shape, and `rank(sum,1)` |
+| Arrays | Scalar lifting, map, left/right folds, `scanl`, right-fold `sum` and `sums`, stable selection, grade, gather, sorting, slices, concat, reshape, shape, transpose, static axis permutations, and `rank(sum,1)` |
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
-| Relations | Finite Grade/Gather/Filter/Map facts and Souffle propagation of sorting, permutation, injectivity, subsequence, and multiset facts |
+| Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
 | SCI subset | Scoped split borrows of an owned mutable vector, parent suspension, disjoint child permissions, fill, immutable snapshots, and conservative escape/capture rejection |
 | Effects subset | Fresh inline Reader and Fail instances, fixed tail-once/abortive handler clauses, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, checked paths and byte ranges, and file close on failure |
-| Native backend | Explicit C statement AST, left-to-right temporaries, checked I64/Nat/Bool vectors, strings, products, Result, map/fold/scan loops, sort/gather/filter, scoped borrows, fixed handlers, caller result arenas, and failure cleanup |
+| Native backend | Explicit C statement AST, left-to-right temporaries, checked I64/Nat/Bool arrays of fixed rank, shape metadata and coordinate bounds, strings, products, Result, array loops, scoped borrows, fixed handlers, caller result arenas, and failure cleanup |
 
 `Integer` is executable in the interpreter. The native backend rejects it.
-Multidimensional arrays and rank-zero arrays execute in the interpreter; the
-native backend currently accepts vectors. Arbitrary native recursion is
-rejected. The interpreter handles recursive calls through its trampoline.
+Multidimensional and rank-zero arrays execute in both backends, including empty
+dimensions. Native return values carry owned copies of their shape metadata.
+General rank lifting remains open; `rank(sum,1)` has a dedicated rule. Arbitrary
+native recursion is rejected. The interpreter uses its trampoline for recursion.
 The current native runtime targets Linux/POSIX. Native builds enforce an 8 KiB
 compiler frame limit, bound the acyclic call depth, and check the process stack
 limit before entering L code. The stack envelope includes a platform/runtime
@@ -125,6 +126,7 @@ The broader proposed examples are in
 Tests exercise source parsing through execution/proof, wrong contracts,
 undefined specification expressions, borrowed permissions, empty dimensions,
 I64 extremes, deterministic structured array cases, deep recursion, proof replay,
-Souffle, and interpreter/native agreement. Sanitizer checks cover native failure
-and cleanup paths. Passing these tests does not establish a mechanically proved
+Souffle, matrix layout models, and interpreter/native agreement. Sanitizer checks
+cover native coordinate bounds, shape mismatch, checked prefix sums, result
+metadata lifetime, and failure cleanup. Passing these tests does not establish a mechanically proved
 compiler or universal memory-safety theorem.

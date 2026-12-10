@@ -1,25 +1,181 @@
-// All IDs identify immutable values in a single checked Core snapshot.
-.type Val = number
-.decl Grade(i:Val, x:Val)
-.decl Gather(y:Val, x:Val, i:Val)
-.decl Filter(y:Val, x:Val, mask:Val)
-.decl Map(y:Val, x:Val, fn:Val)
+// Finite relations over one immutable checked-Core snapshot.
+// Resource summaries use function-relative allocation-site identities.
+.type Id = number
+.decl Node(node:Id, kind:Id)
+.decl Child(parent:Id, ordinal:Id, child:Id)
+.decl Owner(node:Id, fn:Id)
+.decl InRegion(node:Id, region:Id)
+.decl Function(fn:Id)
+.decl FunctionRegion(fn:Id, region:Id)
+.decl Def(binding:Id, node:Id)
+.decl Use(node:Id, binding:Id)
+.decl ValueVersion(value:Id, binding:Id, region:Id, epoch:Id)
+.decl ValueFlow(out:Id, source:Id)
+.decl Equivalent(out:Id, source:Id)
+.decl RegionParent(child:Id, parent:Id)
+.decl Resource(resource:Id, kind:Id)
+.decl ResourceBase(resource:Id, base:Id)
+.decl ResourceRegion(resource:Id, region:Id)
+.decl ResourceValue(value:Id, resource:Id)
+.decl ResourceOrigin(resource:Id, origin:Id)
+.decl ResourceIn(fn:Id, origin:Id, instance:Id)
+.decl Disjoint(a:Id, b:Id)
+.decl Capture(closure:Id, resource:Id)
+.decl CaptureValue(closure:Id, value:Id)
+.decl SpecificationOnly(node:Id)
+.decl Grade(index:Id, source:Id)
+.decl Sort(out:Id, source:Id)
+.decl Gather(out:Id, source:Id, index:Id)
+.decl Filter(out:Id, source:Id, mask:Id)
+.decl Map(out:Id, source:Id, fn:Id)
+.decl Closure(value:Id, fn:Id)
+.decl OpenFunctionValue(value:Id)
+.decl Parameter(fn:Id, ordinal:Id, binding:Id)
+.decl Actual(site:Id, ordinal:Id, value:Id)
+.decl DirectCall(site:Id, caller:Id, callee:Id)
+.decl IndirectCall(site:Id, caller:Id, functionValue:Id)
+.decl UnknownActuals(site:Id)
+.decl CallResult(site:Id, out:Id)
+.decl ReturnValue(fn:Id, value:Id)
+.decl LocalRead(fn:Id, resource:Id)
+.decl LocalWrite(fn:Id, resource:Id)
+.decl ReadValue(fn:Id, value:Id)
+.decl WriteValue(fn:Id, value:Id)
+.decl EffectRequest(fn:Id, instance:Id)
+.decl Handler(node:Id, instance:Id)
+.input Node
+.input Child
+.input Owner
+.input InRegion
+.input Function
+.input FunctionRegion
+.input Def
+.input Use
+.input ValueVersion
+.input ValueFlow
+.input Equivalent
+.input RegionParent
+.input Resource
+.input ResourceBase
+.input ResourceRegion
+.input ResourceValue
+.input ResourceOrigin
+.input ResourceIn
+.input Disjoint
+.input Capture
+.input CaptureValue
+.input SpecificationOnly
 .input Grade
+.input Sort
 .input Gather
 .input Filter
 .input Map
-.decl PermutationOf(i:Val, x:Val)
-.decl Injective(i:Val)
-.decl Sorted(x:Val)
-.decl Subsequence(y:Val, x:Val)
-.decl SameBag(x:Val, y:Val)
-PermutationOf(i,x) :- Grade(i,x).
-Injective(i) :- PermutationOf(i,_).
-Sorted(y) :- Grade(i,x), Gather(y,x,i).
-SameBag(y,x) :- PermutationOf(i,x), Gather(y,x,i).
-Subsequence(y,x) :- Filter(y,x,_).
-Sorted(y) :- Subsequence(y,x), Sorted(x).
-Subsequence(z,x) :- Subsequence(z,y), Subsequence(y,x).
+.input Closure
+.input OpenFunctionValue
+.input Parameter
+.input Actual
+.input DirectCall
+.input IndirectCall
+.input UnknownActuals
+.input CallResult
+.input ReturnValue
+.input LocalRead
+.input LocalWrite
+.input ReadValue
+.input WriteValue
+.input EffectRequest
+.input Handler
+
+.decl Flow(out:Id, source:Id)
+.decl Target(value:Id, fn:Id)
+.decl CallTarget(site:Id, caller:Id, callee:Id)
+.decl Call(caller:Id, callee:Id)
+.decl Handled(fn:Id, instance:Id)
+.decl MayRequest(fn:Id, instance:Id)
+Handled(fn,instance) :- Handler(node,instance), Owner(node,fn).
+MayRequest(fn,instance) :- EffectRequest(fn,instance), !Handled(fn,instance).
+MayRequest(caller,instance) :- Call(caller,callee), MayRequest(callee,instance), !Handled(caller,instance).
+Flow(out,source) :- ValueFlow(out,source).
+Flow(parameter,argument) :- CallTarget(site,_,callee), Parameter(callee,ordinal,parameter), Actual(site,ordinal,argument).
+Flow(out,value) :- CallResult(site,out), CallTarget(site,_,callee), ReturnValue(callee,value).
+Target(value,fn) :- Closure(value,fn).
+Target(out,fn) :- Flow(out,source), Target(source,fn).
+CallTarget(site,caller,callee) :- DirectCall(site,caller,callee).
+CallTarget(site,caller,callee) :- IndirectCall(site,caller,value), Target(value,callee).
+Call(caller,callee) :- CallTarget(_,caller,callee).
+
+.decl HasTarget(site:Id)
+.decl UnknownEffect(fn:Id)
+.decl UnknownTarget(value:Id)
+UnknownTarget(value) :- OpenFunctionValue(value).
+UnknownTarget(out) :- Flow(out,source), UnknownTarget(source).
+HasTarget(site) :- CallTarget(site,_,_).
+UnknownEffect(caller) :- IndirectCall(site,caller,_), !HasTarget(site).
+UnknownEffect(caller) :- IndirectCall(_,caller,value), UnknownTarget(value).
+UnknownEffect(caller) :- IndirectCall(site,caller,_), UnknownActuals(site).
+UnknownEffect(caller) :- Call(caller,callee), UnknownEffect(callee).
+
+.decl ValueResource(value:Id, resource:Id)
+ValueResource(value,resource) :- ResourceValue(value,resource).
+ValueResource(out,resource) :- Flow(out,source), ValueResource(source,resource).
+.decl MayRead(fn:Id, resource:Id)
+.decl MayWrite(fn:Id, resource:Id)
+MayRead(fn,instance) :- LocalRead(fn,origin), ResourceIn(fn,origin,instance).
+MayWrite(fn,instance) :- LocalWrite(fn,origin), ResourceIn(fn,origin,instance).
+MayRead(fn,instance) :- ReadValue(fn,value), ValueResource(value,origin), ResourceIn(fn,origin,instance).
+MayWrite(fn,instance) :- WriteValue(fn,value), ValueResource(value,origin), ResourceIn(fn,origin,instance).
+MayRead(caller,actual) :- Call(caller,callee), MayRead(callee,formal), ResourceOrigin(formal,origin), ResourceIn(caller,origin,actual).
+MayWrite(caller,actual) :- Call(caller,callee), MayWrite(callee,formal), ResourceOrigin(formal,origin), ResourceIn(caller,origin,actual).
+.decl MayOverlap(a:Id, b:Id)
+MayOverlap(a,b) :- ResourceBase(a,base), ResourceBase(b,base), !Disjoint(a,b).
+
+// A missing conflict is insufficient: unknown calls are reported separately.
+// This relation compares function-relative summaries, not execution traces.
+.decl Conflict(f:Id, g:Id)
+Conflict(f,g) :- MayWrite(f,a), MayRead(g,b), MayOverlap(a,b).
+Conflict(f,g) :- MayWrite(g,a), MayRead(f,b), MayOverlap(a,b).
+Conflict(f,g) :- MayWrite(f,a), MayWrite(g,b), MayOverlap(a,b).
+
+.decl Ancestor(child:Id, ancestor:Id)
+.decl CaptureRegion(closure:Id, region:Id)
+Ancestor(child,parent) :- RegionParent(child,parent).
+Ancestor(child,ancestor) :- RegionParent(child,parent), Ancestor(parent,ancestor).
+CaptureRegion(closure,region) :- Capture(closure,resource), ResourceRegion(resource,region).
+CaptureRegion(closure,region) :- CaptureValue(closure,value), ValueResource(value,resource), ResourceRegion(resource,region).
+
+// Equivalent is a value equality. Flow can be a may-flow union at a join;
+// property propagation must not use Flow as equality.
+.decl EqualValue(out:Id, source:Id)
+EqualValue(out,source) :- Equivalent(out,source).
+EqualValue(source,out) :- Equivalent(out,source).
+EqualValue(out,source) :- EqualValue(out,middle), EqualValue(middle,source).
+.decl PermutationOf(index:Id, source:Id)
+.decl Injective(index:Id)
+.decl Sorted(value:Id)
+.decl Subsequence(out:Id, source:Id)
+.decl SameBag(a:Id, b:Id)
+PermutationOf(index,source) :- Grade(index,source).
+PermutationOf(out,source) :- EqualValue(out,index), PermutationOf(index,source).
+Injective(index) :- PermutationOf(index,_).
+Sorted(out) :- Grade(index,source), Gather(out,source,index).
+Sorted(out) :- Sort(out,_).
+SameBag(out,source) :- Sort(out,source).
+Sorted(out) :- Grade(index,source), Gather(out,alias,index), EqualValue(alias,source).
+Sorted(out) :- EqualValue(out,source), Sorted(source).
+SameBag(out,source) :- PermutationOf(index,source), Gather(out,source,index).
+Subsequence(out,source) :- Filter(out,source,_).
+Sorted(out) :- Subsequence(out,source), Sorted(source).
+Subsequence(out,source) :- Subsequence(out,middle), Subsequence(middle,source).
+.output CallTarget
+.output Call
+.output UnknownEffect
+.output MayRequest
+.output MayRead
+.output MayWrite
+.output MayOverlap
+.output Conflict
+.output Ancestor
+.output CaptureRegion
 .output PermutationOf
 .output Injective
 .output Sorted

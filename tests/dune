@@ -1,5 +1,5 @@
 (tests
- (names integration property cli)
+ (names integration property cli analysis native_arrays)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

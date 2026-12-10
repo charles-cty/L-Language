@@ -25,6 +25,38 @@ let assert_value actual expected =
 
 let () =
   let state = Random.State.make [| 0x4c; 2026; 12; 9 |] in
+  let layout =
+    Prove.admit
+      (checked "layout.l"
+         "fn transposed[m:Nat,n:Nat](x:I64[m,n]) returns (r:I64[n,m]) do return transpose(x) end \
+          fn rows[m:Nat,n:Nat](x:I64[m,n]) returns (r:I64[m]) do return rank(sum,1)(x) end")
+  in
+  for rows = 0 to 5 do
+    for columns = 0 to 5 do
+      let values =
+        Array.init (rows * columns) (fun i -> Interpret.Num (Syntax.I64, Z.of_int ((i * 3) - 7)))
+      in
+      let matrix = Interpret.Matrix ([ rows; columns ], values) in
+      let expected = Array.make (rows * columns) Interpret.Unit in
+      for row = 0 to rows - 1 do
+        for column = 0 to columns - 1 do
+          expected.((column * rows) + row) <- values.((row * columns) + column)
+        done
+      done;
+      assert_value
+        (run layout "transposed" [ matrix ])
+        (Interpret.Matrix ([ columns; rows ], expected));
+      let sums =
+        Array.init rows (fun row ->
+            let sum = ref Z.zero in
+            for column = 0 to columns - 1 do
+              sum := Z.add !sum (Z.of_int ((((row * columns) + column) * 3) - 7))
+            done;
+            Interpret.Num (Syntax.I64, !sum))
+      in
+      assert_value (run layout "rows" [ matrix ]) (Interpret.Vector sums)
+    done
+  done;
   let sum = Prove.admit (checked "sum.l" (read "../examples/positive_sum.l")) in
   let sorted = Prove.admit (checked "sorted.l" (read "../examples/positive_sorted.l")) in
   let balance = Prove.admit (checked "balance.l" (read "../examples/balance.l")) in
@@ -116,6 +148,6 @@ let () =
     (run (Prove.admit recursive) "descend" [ Interpret.Num (Syntax.Nat, Z.of_int 5000) ])
     (Interpret.Num (Syntax.Nat, Z.zero));
   Printf.printf
-    "%d structured array cases, %d split borrows, 800 checked folds, allocation budget, and 5000 \
-     recursive calls passed\n"
+    "36 independent matrix models, %d structured array cases, %d split borrows, 800 checked folds, \
+     allocation budget, and 5000 recursive calls passed\n"
     !cases !splits

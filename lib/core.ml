@@ -585,7 +585,13 @@ let check (syntax : Syntax.program) =
                    (fun (f, _, _, _, _) -> f.Syntax.name = "rank" || f.name = "sum")
                    interfaces) ->
         require e.span (Z.equal rank Z.one) "this subset supports rank(sum,1)";
-        let x = recurse x in
+        let input_expected =
+          match expected with
+          | Some (Scalar s | Array (s, _)) when numeric s ->
+              Some (Array (s, [ Dynamic (fresh ()) ]))
+          | _ -> None
+        in
+        let x = recurse ?expected:input_expected x in
         let s, ds =
           match x.typ with
           | Array (s, ds) when ds <> [] && numeric s -> (s, ds)
@@ -686,6 +692,42 @@ let check (syntax : Syntax.program) =
       | _ -> None
     in
     match name with
+    | "transpose" ->
+        unary ?expected (fun x ->
+            let scalar, dimensions =
+              match x.typ with
+              | Array (s, ds) -> (s, ds)
+              | _ -> error e.span "transpose requires an array"
+            in
+            guard e.span "transpose allocation";
+            make (Array (scalar, List.rev dimensions)) (Primitive (name, [ x ])))
+    | "permuteAxes" ->
+        arity 2;
+        let order =
+          infer_arg ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
+        in
+        let x = infer_arg ?expected (List.nth args 1) in
+        let scalar, dimensions =
+          match x.typ with
+          | Array (s, ds) -> (s, ds)
+          | _ -> error e.span "permuteAxes requires an array"
+        in
+        let axes =
+          match order.node with
+          | Vector xs ->
+              List.map
+                (fun x ->
+                  match x.node with
+                  | Number n when Z.fits_int n -> Z.to_int n
+                  | _ -> error x.span "axis order must be a constant vector")
+                xs
+          | _ -> error order.span "axis order must be a constant vector"
+        in
+        require order.span
+          (List.sort compare axes = List.init (List.length dimensions) Fun.id)
+          "axis order must be a permutation of the input axes";
+        guard e.span "axis permutation allocation";
+        make (Array (scalar, List.map (List.nth dimensions) axes)) (Primitive (name, [ order; x ]))
     | "reshape" ->
         arity 2;
         let shape =

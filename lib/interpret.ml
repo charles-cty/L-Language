@@ -443,6 +443,13 @@ and primitive state at typ name args k =
     !acc
   in
   match (name, args) with
+  | "transpose", [ value ] ->
+      let shape, _ = array_parts at value in
+      let order = List.rev (List.init (List.length shape) Fun.id) in
+      permute_array state at value order k
+  | "permuteAxes", [ Vector axes; value ] ->
+      let order = Array.to_list (Array.map (fun axis -> count at (number at axis)) axes) in
+      permute_array state at value order k
   | "reshape", [ Vector dimensions; value ] ->
       let xs = vector at value in
       let shape = Array.to_list (Array.map (fun n -> count at (number at n)) dimensions) in
@@ -496,9 +503,17 @@ and primitive state at typ name args k =
         | Bool b -> Num (Syntax.Integer, if b then Z.one else Z.zero)
         | _ -> fail at "conversion domain"
       in
-      match x with Vector xs -> array_result (Array.map convert xs) | _ -> k (convert x))
+      match x with
+      | Vector xs -> array_result (Array.map convert xs)
+      | Matrix (shape, xs) ->
+          allocate state at (Array.length xs);
+          k (Matrix (shape, Array.map convert xs))
+      | _ -> k (convert x))
   | "boolNot", [ x ] -> (
       match x with
+      | Matrix (shape, xs) ->
+          allocate state at (Array.length xs);
+          k (Matrix (shape, Array.map (fun x -> Bool (not (boolean at x))) xs))
       | Vector xs -> array_result (Array.map (fun x -> Bool (not (boolean at x))) xs)
       | _ -> k (Bool (not (boolean at x))))
   | ("sum" | "product"), [ Vector xs ] ->
@@ -584,6 +599,29 @@ and primitive state at typ name args k =
            (Array.init (Array.length xs) (fun i ->
                 reduction "+" (Num (s, Z.zero)) (Array.sub xs 0 (i + 1)) true)))
   | _ -> fail at ("unsupported runtime primitive " ^ name)
+
+and permute_array state at value order k =
+  let shape, elements = array_parts at value in
+  let rank = List.length shape in
+  if List.sort compare order <> List.init rank Fun.id then fail at "ShapeMismatch";
+  let source_shape = Array.of_list shape in
+  let output_shape = List.map (List.nth shape) order in
+  let axes = Array.of_list order and dimensions = Array.of_list output_shape in
+  allocate state at (Array.length elements);
+  let output =
+    Array.init (Array.length elements) (fun index ->
+        let remaining = ref index and coordinates = Array.make rank 0 in
+        for axis = rank - 1 downto 0 do
+          coordinates.(axes.(axis)) <- !remaining mod dimensions.(axis);
+          remaining := !remaining / dimensions.(axis)
+        done;
+        let offset = ref 0 in
+        for axis = 0 to rank - 1 do
+          offset := (!offset * source_shape.(axis)) + coordinates.(axis)
+        done;
+        elements.(!offset))
+  in
+  k (array_value output_shape output)
 
 and block state env old stmts k finish =
   More

@@ -70,16 +70,63 @@ let () =
               argument)
             !arguments
         in
+        let rec fresh_entry index =
+          let name = "cli_entry_" ^ string_of_int index in
+          if List.exists (fun f -> f.Syntax.name = name) syntax.functions then
+            fresh_entry (index + 1)
+          else name
+        in
+        let entry_name = fresh_entry 0 in
+        let call =
+          Syntax.expr fn.span (Syntax.Call (Syntax.expr fn.span (Syntax.Name !entry), arguments))
+        in
+        let probe =
+          {
+            fn with
+            Syntax.name = entry_name;
+            dimensions = [];
+            parameters = [];
+            result = "cli_result";
+            result_type = Syntax.Scalar Syntax.Unit;
+            witness = None;
+            requires = [];
+            ensures = [];
+            total = false;
+            body = [ { Syntax.statement = Syntax.Eval call; span = fn.span } ];
+          }
+        in
+        let checked_probe =
+          Elaborate.check { syntax with functions = syntax.functions @ [ probe ] }
+        in
+        let probe =
+          List.find (fun f -> f.Core.source.name = entry_name) (Core.functions checked_probe)
+        in
+        let inferred =
+          match probe.body with
+          | [ { operation = Core.Eval term; _ } ] -> term.typ
+          | _ -> assert false
+        in
         let result_type, witness =
-          match fn.result_type with
-          | Syntax.Array (s, _) ->
+          match inferred with
+          | Core.Array (s, dimensions)
+            when List.for_all (function Core.Known _ -> true | _ -> false) dimensions ->
+              ( Syntax.Array
+                  ( s,
+                    List.map
+                      (function
+                        | Core.Known n -> Syntax.expr fn.span (Syntax.Number n) | _ -> assert false)
+                      dimensions ),
+                None )
+          | Core.Array (s, [ _ ]) ->
               (Syntax.Array (s, [ Syntax.expr fn.span (Syntax.Name "cli_size") ]), Some "cli_size")
-          | ty -> (ty, None)
+          | Core.Array _ ->
+              Diagnostic.error fn.span "CLI result needs concrete multidimensional shape witnesses"
+          | _ -> (fn.result_type, None)
         in
         let adapter =
           {
             fn with
-            Syntax.name = "cli_entry";
+            Syntax.name = entry_name;
             dimensions = [];
             parameters = [];
             result = "cli_result";
@@ -89,19 +136,10 @@ let () =
             ensures = [];
             total = false;
             effects = fn.effects;
-            body =
-              [
-                {
-                  Syntax.statement =
-                    Syntax.Return
-                      (Syntax.expr fn.span
-                         (Syntax.Call (Syntax.expr fn.span (Syntax.Name !entry), arguments)));
-                  span = fn.span;
-                };
-              ];
+            body = [ { Syntax.statement = Syntax.Return call; span = fn.span } ];
           }
         in
-        entry := "cli_entry";
+        entry := entry_name;
         { syntax with functions = syntax.functions @ [ adapter ] }
     in
     let p = Elaborate.check syntax in

@@ -49,6 +49,32 @@ let () =
     lc [ "run"; "../examples/positive_sorted.l"; "--entry"; "positiveSorted"; "--arg"; "[]" ]
   in
   ensure (status = Unix.WEXITED 0 && String.trim output = "[]") "CLI entry adapter for empty vector";
+  let matrix_arguments = [ "--entry"; "roundTrip"; "--arg"; "reshape([2,3],[1,2,3,4,5,6])" ] in
+  let status, output, _ = lc ([ "run"; "../examples/array_layout.l" ] @ matrix_arguments) in
+  ensure
+    (status = Unix.WEXITED 0 && String.trim output = "reshape([2,3],[1,2,3,4,5,6])")
+    "CLI adapter must retain matrix shape";
+  with_file ".out" (fun output ->
+      let status, _, errors =
+        lc
+          ([
+             "build";
+             "../examples/array_layout.l";
+             "--runtime";
+             "../runtime/l_runtime.h";
+             "--sanitize";
+             "-o";
+             output;
+           ]
+          @ matrix_arguments)
+      in
+      ensure (status = Unix.WEXITED 0) ("native matrix entry adapter: " ^ errors);
+      let status, value, errors = execute output [] in
+      ensure
+        (status = Unix.WEXITED 0
+        && String.trim value = "reshape([2,3],[1,2,3,4,5,6])"
+        && errors = "")
+        "sanitized matrix CLI result must outlive scratch storage");
   with_file ".json" (fun report ->
       let status, _, _ = lc [ "prove"; "../examples/local_sum.l"; "--json"; report ] in
       ensure (status = Unix.WEXITED 0) "CLI loop proof";

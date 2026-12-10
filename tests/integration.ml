@@ -127,6 +127,8 @@ let () =
   let correct = source "fn twice(x:Integer) returns (r:Integer) ensures r==2*x do return x+x end" in
   check (Prove.success (Prove.run correct)) "linear arithmetic proof";
   let framed = source (read "../examples/clear_prefix.l") in
+  let layout = source (read "../examples/array_layout.l") in
+  check (Prove.success (Prove.run layout)) "double transpose must preserve array values and shape";
   check (Prove.success (Prove.run framed)) "split fill frame proof";
   result (read "../examples/clear_prefix.l") "[0,6,7]";
   let wrong_frame =
@@ -222,6 +224,48 @@ let () =
         check (status = Unix.WEXITED 0 && actual = expected) ("native result: " ^ actual))
   in
   native (read "../examples/positive_sorted.l") "[2,3,3]";
+  native (read "../examples/row_totals_i64.l") "[5,0]";
+  native
+    "fn main() returns (r:I64[3,2]) do let a:I64[2,3]=reshape([2,3],[1,2,3,4,5,6]) return \
+     transpose(a) end"
+    "reshape([3,2],[1,4,2,5,3,6])";
+  native
+    "fn main() returns (r:I64[3,1,2]) do let a:I64[2,3,1]=reshape([2,3,1],[1,2,3,4,5,6]) return \
+     permuteAxes([1,2,0],a) end"
+    "reshape([3,1,2],[1,4,2,5,3,6])";
+  native "fn main() returns (r:I64[]) do return transpose(reshape([],[7])) end" "reshape([],[7])";
+  native
+    "fn main() returns (r:I64[3,0]) do let a:I64[0,3]=reshape([0,3],[]) return transpose(a) end"
+    "reshape([3,0],[])";
+  native
+    "fn main() returns (r:Bool[2,2]) do let a:I64[2,2]=reshape([2,2],[1,-1,0,3]) return \
+     boolNot(a>0) end"
+    "reshape([2,2],[false,true,true,false])";
+  native "fn main() returns (r:I64[3]) do return sums([2,-4,5]) end" "[2,-2,3]";
+  native
+    "fn main() returns (r:I64[2]) do let a:I64[2,0]=reshape([2,0],[]) return rank(sum,1)(a) end"
+    "[0,0]";
+  native
+    "fn main() returns (r:I64[0]) do let a:I64[0,3]=reshape([0,3],[]) return rank(sum,1)(a) end"
+    "[]";
+  native "fn main() returns (r:I64[2,2]) do return reshape([2,2],[1,2,3,4])+1 end"
+    "reshape([2,2],[2,3,4,5])";
+  native "fn main() returns (r:I64) do let a:I64[2,2]=reshape([2,2],[1,2,3,4]) return a[1,0] end"
+    "3";
+  native "fn main() returns (r:I64) do let a:I64[]=reshape([],[7]) return a[] end" "7";
+  native
+    "fn main() returns (r:I64[2,2]) do let a:I64[2,2,1]=reshape([2,2,1],[1,2,3,4]) return \
+     rank(sum,1)(a) end"
+    "reshape([2,2],[1,2,3,4])";
+  native
+    "fn main() returns (r:Bool) do let a:I64[0,3]=reshape([0,3],[]) let \
+     b:I64[3,0]=reshape([3,0],[]) return a==b end"
+    "false";
+  native "fn main() returns (r:Nat[0]) do let a:I64[]=reshape([],[7]) return shape(a) end" "[]";
+  native
+    "fn copy(a:I64[2,2]) returns (r:I64[2,2]) do return a end fn main() returns (r:I64[2,2]) do \
+     return copy(reshape([2,2],[1,2,3,4])) end"
+    "reshape([2,2],[1,2,3,4])";
   native (read "../examples/split_mut.l") "[0,6,7]";
   native (read "../examples/clear_prefix.l") "[0,6,7]";
   native (read "../examples/forest.l") "[0,0,0,3,3]";
