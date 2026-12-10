@@ -82,9 +82,7 @@ let rec expression_with override t =
       | Variable b -> V (b.uid, b.typ)
       | Binary (op, a, b) -> Op (op, [ expression a; expression b ])
       | Unary (op, x) -> Op (op, [ expression x ])
-      | Primitive (("fill" | "values" | "viewAt" | "viewWrite" | "tryAppend" | "bufferReserve"), _)
-        ->
-          Unknown t.id
+      | Primitive (("fill" | "viewWrite" | "tryAppend" | "bufferReserve"), _) -> Unknown t.id
       | Primitive ("independent", _) -> B true
       | Primitive (name, args) -> Op (name, List.map expression args)
       | Index (x, i) -> Op ("gather", [ expression x; expression i ])
@@ -143,6 +141,37 @@ let rec normalize = function
       | "bufferValues", [ Op ("buffer-state", [ _; contents ]) ] -> contents
       | "bufferLength", [ Op ("buffer-state", [ _; contents ]) ] ->
           normalize (Op ("size", [ contents ]))
+      | "viewLength", [ Op ("view-value", [ contents ]) ] -> normalize (Op ("size", [ contents ]))
+      | "values", [ Op ("view-value", [ contents ]) ] -> contents
+      | "viewAt", [ Op ("view-value", [ contents ]); index ] ->
+          normalize (Op ("gather", [ contents; index ]))
+      | "+", [ N zero; x ] when Z.equal zero Z.zero -> x
+      | "+", [ x; N zero ] when Z.equal zero Z.zero -> x
+      | "segment", [ contents; N start; length ]
+        when Z.equal start Z.zero && length = normalize (Op ("size", [ contents ])) ->
+          contents
+      | "segmentReplace", [ contents; N start; length; replacement ]
+        when Z.equal start Z.zero && length = normalize (Op ("size", [ contents ])) ->
+          replacement
+      | "segmentReplace", [ Op ("vector", xs); N start; N length; Op ("vector", replacement) ]
+        when Z.sign start >= 0
+             && Z.sign length >= 0
+             && Z.leq (Z.add start length) (Z.of_int (List.length xs))
+             && Z.equal length (Z.of_int (List.length replacement)) ->
+          Op
+            ( "vector",
+              List.mapi
+                (fun i old ->
+                  if i >= Z.to_int start && i < Z.to_int (Z.add start length) then
+                    List.nth replacement (i - Z.to_int start)
+                  else old)
+                xs )
+      | "segment", [ Op ("segmentReplace", [ _; start; length; replacement ]); other; extent ]
+        when start = other && length = extent ->
+          replacement
+      | "segment", [ Op ("segmentReplace", [ contents; N start; N length; _ ]); N other; N extent ]
+        when Z.leq (Z.add start length) other || Z.leq (Z.add other extent) start ->
+          normalize (Op ("segment", [ contents; N other; N extent ]))
       | "size", [ Op ("bufferValues", [ state ]) ] -> normalize (Op ("bufferLength", [ state ]))
       | "concat", [ Op ("vector", xs); Op ("vector", ys) ] -> Op ("vector", xs @ ys)
       | "concat", [ Op ("vector", []); xs ] | "concat", [ xs; Op ("vector", []) ] -> xs
@@ -150,7 +179,7 @@ let rec normalize = function
           normalize (Op ("+", [ Op ("size", [ xs ]); Op ("size", [ ys ]) ]))
       | "size", [ Op ("iota", [ n ]) ] -> n
       | "size", [ Op ("segment", [ _; _; length ]) ] -> length
-      | "size", [ Op (("segmentFill" | "segmentWrite"), contents :: _) ] ->
+      | "size", [ Op (("segmentFill" | "segmentWrite" | "segmentReplace"), contents :: _) ] ->
           normalize (Op ("size", [ contents ]))
       | "segment", [ contents; N start; N length ] when Z.sign start >= 0 && Z.sign length >= 0 -> (
           match explicit_elements contents with
@@ -322,6 +351,8 @@ let rec normalize = function
       | ("<=" | ">="), [ a; b ] when a = b -> B true
       | ("<" | ">"), [ a; b ] when a = b -> B false
       | "not", [ B b ] -> B (not b)
+      | "implies", [ B false; _ ] -> B true
+      | "implies", [ B true; x ] -> x
       | "and", [ B true; b ] | "and", [ b; B true ] -> b
       | "and", [ B false; _ ] | "and", [ _; B false ] -> B false
       | "or", [ B false; b ] | "or", [ b; B false ] -> b
@@ -332,6 +363,37 @@ let rec normalize = function
       | "-", [ N a ] -> N (Z.neg a)
       | _ -> Op (name, args))
   | x -> x
+
+let rec logical_expression ?(reduce = true) ~entry env value =
+  let recurse = logical_expression ~reduce ~entry env in
+  let simplify value = if reduce then normalize value else value in
+  match value with
+  | V (id, _) -> (
+      match IntMap.find_opt id env with
+      | Some replacement when replacement <> value -> recurse replacement
+      | _ -> value)
+  | Op ("old", [ value ]) -> logical_expression ~reduce ~entry entry value
+  | Op (name, args) -> (
+      let args = List.map recurse args in
+      match (name, args) with
+      | ("values" | "viewAt" | "viewLength"), Op ("view-state", [ N root; offset; length ]) :: rest
+        -> (
+          if name = "viewLength" then simplify length
+          else
+            match IntMap.find_opt (Z.to_int root) env with
+            | Some state ->
+                let contents =
+                  match state with
+                  | Op ("buffer-state", [ _; contents ]) -> contents
+                  | state -> Op ("bufferValues", [ state ])
+                in
+                let contents = recurse contents in
+                simplify
+                  (if name = "values" then Op ("segment", [ contents; offset; length ])
+                   else Op ("gather", [ contents; Op ("+", [ offset; List.hd rest ]) ]))
+            | _ -> Op (name, args))
+      | _ -> simplify (Op (name, args)))
+  | _ -> value
 
 let dimension_argument uid parameters arguments =
   List.find_map
@@ -447,6 +509,10 @@ let smt context goal =
         let name = "viewlen_" ^ variable id in
         add name (Scalar Syntax.Nat);
         name
+    | Op ("size", [ V (id, Array (_, [ _ ])) ]) ->
+        let name = "len_" ^ variable id in
+        add name (Scalar Syntax.Nat);
+        name
     | Op ((("bufferLength" | "bufferCapacity") as operation), [ V (id, Buffer _) ]) ->
         let name = operation ^ "_" ^ variable id in
         add name (Scalar Syntax.Nat);
@@ -525,6 +591,28 @@ let rec establish context goal =
         | Op ("or", [ a; b ])
           when Option.is_some (establish context a) || Option.is_some (establish context b) ->
             Some "disjunction"
+        | Op ("==", [ Op ("writeRange", [ contents; length; B true; _ ]); original ])
+          when contents = original
+               && Option.is_some (establish context (Op ("==", [ length; N Z.zero ]))) ->
+            Some "empty prefix frame"
+        | Op
+            ( "==",
+              [
+                Op
+                  ( "segment",
+                    [ Op ("segmentReplace", [ contents; start; length; _ ]); offset; extent ] );
+                original;
+              ] )
+          when original = normalize (Op ("segment", [ contents; offset; extent ]))
+               && Option.is_some
+                    (establish context
+                       (Op
+                          ( "or",
+                            [
+                              Op ("<=", [ Op ("+", [ start; length ]); offset ]);
+                              Op ("<=", [ Op ("+", [ offset; extent ]); start ]);
+                            ] ))) ->
+            Some "borrowed interval frame"
         | Op ("==", [ Op ("gather", [ Op ("update", [ x; i; _ ]); j ]); Op ("gather", [ y; k ]) ])
           when x = y && j = k && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
             Some "single-element update frame"
@@ -597,11 +685,18 @@ let call_context p call =
   ( List.map expression call.context,
     List.map (fun t -> substitute env (expression t)) callee.requires )
 
-let admit p =
+let admit_with_calls p ~resource_call =
   Core.admit p
     ~establish:(fun call ->
-      let context, goals = call_context p call in
-      List.for_all (fun goal -> Option.is_some (establish context goal)) goals)
+      let callee = find_function p call.callee in
+      if
+        List.exists
+          (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
+          callee.parameters
+      then resource_call call
+      else
+        let context, goals = call_context p call in
+        List.for_all (fun goal -> Option.is_some (establish context goal)) goals)
     ~establish_safety:(fun goal ->
       let fn = find_function p goal.caller in
       let dimensions =
@@ -674,18 +769,21 @@ let make_evidence subject goal assumptions proposition solved =
       match solved with
       | Some "trusted cvc5/QF_LIA" -> [ "VC encoder"; "cvc5" ]
       | Some
-          ( "single-element update frame" | "scatter coordinate frame" | "disjunction"
-          | "exact integer positive-prefix extension" | "complete prefix" ) ->
+          ( "single-element update frame" | "scatter coordinate frame" | "borrowed interval frame"
+          | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
+          | "complete prefix" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
   }
 
-let rec domain_goals env context t =
+let rec domain_goals ?(translate = expression) ?entry_translate env context t =
+  let expression = translate in
+  let entry_translate = Option.value entry_translate ~default:translate in
   let value = substitute env (expression t) in
   if List.mem (Op ("defined", [ value ])) context then []
   else
-    let domains x = domain_goals env context x in
+    let domains x = domain_goals ~translate ~entry_translate env context x in
     let shape_domains a b =
       match (a.typ, b.typ) with
       | Array (_, ds), Array (_, es) when ds <> es ->
@@ -707,6 +805,18 @@ let rec domain_goals env context t =
     in
     match t.node with
     | Number _ | StringLiteral _ | Boolean _ | Variable _ | Lambda _ -> []
+    | Primitive ("values", [ view ]) -> domains view
+    | Primitive ("viewAt", [ view; index ]) ->
+        domains view @ domains index
+        @ [
+            Op (">=", [ substitute env (expression index); N Z.zero ]);
+            Op
+              ( "<",
+                [
+                  substitute env (expression index);
+                  Op ("viewLength", [ substitute env (expression view) ]);
+                ] );
+          ]
     | Primitive ("independent", _) -> []
     | Variant (name, payload) -> (
         let variants = match t.typ with Sum (_, _, vs) -> vs | _ -> assert false in
@@ -725,7 +835,7 @@ let rec domain_goals env context t =
             let env =
               match (binder, payload) with Some b, [ v ] -> IntMap.add b.uid v env | _ -> env
             in
-            domain_goals env context body
+            domain_goals ~translate ~entry_translate env context body
         | _ -> [ Op ("defined", [ value ]) ])
     | Vector xs ->
         List.concat_map domains xs
@@ -745,19 +855,20 @@ let rec domain_goals env context t =
     | Constructor (_, x) | Projection (x, _) -> domains x
     | MatchResult _ -> [ Op ("defined", [ value ]) ]
     | Unary ("-", x) -> domains x @ arithmetic ()
-    | Unary (_, x) | Old x -> domains x
+    | Unary (_, x) -> domains x
+    | Old x -> domain_goals ~translate:entry_translate ~entry_translate IntMap.empty context x
     | Binary (("and" | "implies"), a, b) ->
         let condition = substitute env (expression a) in
         domains a
         @ List.map
             (fun goal -> Op ("implies", [ condition; goal ]))
-            (domain_goals env (condition :: context) b)
+            (domain_goals ~translate ~entry_translate env (condition :: context) b)
     | Binary ("or", a, b) ->
         let condition = Op ("not", [ substitute env (expression a) ]) in
         domains a
         @ List.map
             (fun goal -> Op ("implies", [ condition; goal ]))
-            (domain_goals env (condition :: context) b)
+            (domain_goals ~translate ~entry_translate env (condition :: context) b)
     | Binary (("+" | "-" | "*"), a, b) -> domains a @ domains b @ shape_domains a b @ arithmetic ()
     | Binary ("/", a, b) ->
         domains a @ domains b
@@ -770,10 +881,10 @@ let rec domain_goals env context t =
         domains c
         @ List.map
             (fun goal -> Op ("implies", [ condition; goal ]))
-            (domain_goals env (condition :: context) a)
+            (domain_goals ~translate ~entry_translate env (condition :: context) a)
         @ List.map
             (fun goal -> Op ("implies", [ Op ("not", [ condition ]); goal ]))
-            (domain_goals env (Op ("not", [ condition ]) :: context) b)
+            (domain_goals ~translate ~entry_translate env (Op ("not", [ condition ]) :: context) b)
     | Index (x, i) -> (
         domains x @ domains i
         @
@@ -930,6 +1041,15 @@ let rec domain_goals env context t =
       when b.uid = v.uid ->
         domains shape
     | Primitive ("iota", [ n ]) -> domains n
+    | Primitive ("concat", [ a; b ]) ->
+        domains a @ domains b
+        @
+        if
+          needs_shape_check
+            (Option.get (Core.array_element a.typ))
+            (Option.get (Core.array_element b.typ))
+        then [ Op ("defined", [ value ]) ]
+        else []
     | Primitive (("max" | "min" | "eq" | "boolAnd" | "boolOr"), [ a; b ]) ->
         domains a @ domains b @ shape_domains a b
     | Primitive
@@ -940,53 +1060,65 @@ let rec domain_goals env context t =
     | Rank _ | Primitive _ | Call _ | Perform _ | Handle _ | Quantify _ ->
         [ Op ("defined", [ value ]) ]
 
-let prove_function ?(termination = false) ?(contracts = []) p fn =
+let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ -> ()) p fn =
   let goals = ref [] and fresh = ref (-1) in
+  let fresh_value typ =
+    let id = !fresh in
+    decr fresh;
+    V (id, typ)
+  in
+  let initial_env =
+    List.fold_left
+      (fun env (b : binding) ->
+        match b.typ with
+        | Buffer scalar ->
+            let capacity = fresh_value (Scalar Syntax.Nat) in
+            let contents = fresh_value (Array (Scalar scalar, [ Dynamic b.uid ])) in
+            IntMap.add b.uid (Op ("buffer-state", [ capacity; contents ])) env
+        | Slice (scalar, _, _) ->
+            let contents = fresh_value (Array (Scalar scalar, [ Dynamic b.uid ])) in
+            let root = !fresh in
+            decr fresh;
+            let length = Op ("size", [ contents ]) in
+            IntMap.add b.uid
+              (Op ("view-state", [ N (Z.of_int root); N Z.zero; length ]))
+              (IntMap.add root (Op ("buffer-state", [ length; contents ])) env)
+        | _ -> env)
+      IntMap.empty fn.parameters
+  in
+  let logical env value = logical_expression ~entry:initial_env env value in
+  let logical_raw env value = logical_expression ~reduce:false ~entry:initial_env env value in
+  let initial_context =
+    List.map (fun t -> logical initial_env (expression t)) fn.requires
+    @ (if IntMap.is_empty initial_env then [] else [ Op ("buffer-state-rules", []) ])
+    @ List.filter_map
+        (fun (b : binding) ->
+          match b.typ with
+          | Buffer _ ->
+              Some
+                (logical initial_env
+                   (Op
+                      ( "<=",
+                        [
+                          Op ("bufferLength", [ V (b.uid, b.typ) ]);
+                          Op ("bufferCapacity", [ V (b.uid, b.typ) ]);
+                        ] )))
+          | _ -> None)
+        fn.parameters
+    @ List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
+  in
   let emit label context proposition =
     let proposition = inline_calls p ~caller:fn.source.name proposition in
     let solved = establish context proposition in
     goals := make_evidence fn.source.name label context proposition solved :: !goals
   in
   let emit_term env context goal =
-    List.iter (emit ("domain of " ^ Core.term_string goal) context) (domain_goals env context goal);
-    emit (Core.term_string goal) context (substitute env (expression goal))
-  in
-  let initial_context =
-    List.map expression fn.requires
-    @ List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
-  in
-  let call_postconditions env (value : term) =
-    match value.node with
-    | Call (name, args) when List.mem name contracts ->
-        let callee = find_function p name in
-        let instantiated =
-          List.fold_left2
-            (fun substitution parameter argument ->
-              IntMap.add parameter.uid (substitute env (expression argument)) substitution)
-            IntMap.empty callee.parameters args
-        in
-        let instantiated =
-          List.fold_left
-            (fun substitution dimension ->
-              let length =
-                dimension_argument dimension.uid callee.parameters
-                  (List.map (fun argument -> substitute env (expression argument)) args)
-              in
-              match length with
-              | Some n -> IntMap.add dimension.uid n substitution
-              | None -> substitution)
-            instantiated callee.dimensions
-        in
-        let result = substitute env (expression value) in
-        let instantiated = IntMap.add callee.result.uid result instantiated in
-        let instantiated =
-          match callee.witness with
-          | Some b -> IntMap.add b.uid (Op ("size", [ result ])) instantiated
-          | None -> instantiated
-        in
-        Op ("contract:" ^ name, [])
-        :: List.map (fun goal -> substitute instantiated (expression goal)) callee.ensures
-    | _ -> []
+    let translate t = logical_raw env (expression t) in
+    let entry_translate t = logical_raw initial_env (expression t) in
+    List.iter
+      (emit ("domain of " ^ Core.term_string goal) context)
+      (domain_goals ~translate ~entry_translate IntMap.empty context goal);
+    emit (Core.term_string goal) context (logical env (expression goal))
   in
   let rec assigned body =
     List.concat_map
@@ -1038,12 +1170,141 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
         match IntMap.find_opt root env with
         | Some (Op ("buffer-state", [ capacity; contents ])) ->
             Some (root, capacity, contents, offset, length)
-        | _ -> None)
+        | Some state ->
+            Some
+              ( root,
+                Op ("bufferCapacity", [ state ]),
+                Op ("bufferValues", [ state ]),
+                offset,
+                length )
+        | None -> None)
     | _ -> None
+  in
+  let snapshot env (argument : term) value =
+    match (argument.node, argument.typ) with
+    | Variable view, Slice _ -> (
+        match view_state env view with
+        | Some (_, _, contents, offset, length) ->
+            Op ("view-value", [ normalize (Op ("segment", [ contents; offset; length ])) ])
+        | None -> value)
+    | Variable buffer, Buffer _ -> Option.value (IntMap.find_opt buffer.uid env) ~default:value
+    | _ -> value
+  in
+  let instantiate callee values =
+    let env =
+      List.fold_left2
+        (fun env (b : binding) value -> IntMap.add b.uid value env)
+        IntMap.empty callee.parameters values
+    in
+    List.fold_left
+      (fun env (b : binding) ->
+        match dimension_argument b.uid callee.parameters values with
+        | Some value -> IntMap.add b.uid value env
+        | None -> env)
+      env callee.dimensions
+  in
+  let call env context (t : term) name arguments values finish =
+    let callee = find_function p name in
+    (* Resource observations occur after all operands have completed. *)
+    let before = instantiate callee (List.map2 (snapshot env) arguments values) in
+    let translate goal = logical_expression ~reduce:false ~entry:before before (expression goal) in
+    let preconditions =
+      List.concat_map
+        (fun goal -> domain_goals ~translate IntMap.empty context goal @ [ translate goal ])
+        callee.requires
+    in
+    let has_resources =
+      List.exists
+        (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
+        callee.parameters
+    in
+    if has_resources then (
+      let valid =
+        List.for_all (fun goal -> Option.is_some (establish context goal)) preconditions
+      in
+      on_call t valid;
+      List.iter (emit ("call precondition: " ^ name) context) preconditions);
+    let first_post_id = !fresh in
+    let after = if callee.source.effects = [] then env else forget_buffers env in
+    let after, facts =
+      List.fold_left
+        (fun (after, facts) (argument : term) ->
+          match (argument.node, argument.typ) with
+          | Variable buffer, Buffer scalar ->
+              let contents = fresh_value (Array (Scalar scalar, [ Dynamic buffer.uid ])) in
+              let capacity = fresh_value (Scalar Syntax.Nat) in
+              (IntMap.add buffer.uid (Op ("buffer-state", [ capacity; contents ])) after, facts)
+          | Variable view, Slice (scalar, _, _) -> (
+              match view_state after view with
+              | Some (root, capacity, contents, offset, length) ->
+                  let replacement = fresh_value (Array (Scalar scalar, [ Dynamic view.uid ])) in
+                  ( IntMap.add root
+                      (Op
+                         ( "buffer-state",
+                           [
+                             capacity;
+                             Op ("segmentReplace", [ contents; offset; length; replacement ]);
+                           ] ))
+                      after,
+                    Op ("==", [ Op ("size", [ replacement ]); length ]) :: facts )
+              | None -> (after, facts))
+          | _ -> (after, facts))
+        (after, []) arguments
+    in
+    let result =
+      if has_resources then
+        if t.typ = Scalar Syntax.Unit then Op ("tuple", []) else fresh_value t.typ
+      else normalize (Op ("call:" ^ name, Op ("callsite", [ N (Z.of_int t.id) ]) :: values))
+    in
+    let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
+    let instantiated = IntMap.add callee.result.uid result instantiated in
+    let instantiated =
+      match callee.witness with
+      | Some b -> IntMap.add b.uid (Op ("size", [ result ])) instantiated
+      | None -> instantiated
+    in
+    let postconditions =
+      if List.mem name contracts then
+        Op ("contract:" ^ name, [])
+        :: List.map
+             (fun goal -> logical_expression ~entry:before instantiated (expression goal))
+             callee.ensures
+      else []
+    in
+    (* Eliminate fresh post-state variables only with established equalities.
+       This allows the array rules to consume an exact contents contract. *)
+    let rec contains id = function
+      | V (other, _) -> id = other
+      | Op (_, xs) -> List.exists (contains id) xs
+      | _ -> false
+    in
+    let rec equalities = function
+      | Op ("and", [ a; b ]) -> equalities a @ equalities b
+      | Op ("==", [ a; b ]) -> [ (a, b) ]
+      | _ -> []
+    in
+    let replacements =
+      List.fold_left
+        (fun replacements (a, b) ->
+          let a = normalize (substitute replacements a)
+          and b = normalize (substitute replacements b) in
+          match (a, b) with
+          | V (id, _), value when id <= first_post_id && not (contains id value) ->
+              IntMap.add id value replacements
+          | value, V (id, _) when id <= first_post_id && not (contains id value) ->
+              IntMap.add id value replacements
+          | _ -> replacements)
+        IntMap.empty
+        (List.concat_map equalities postconditions)
+    in
+    let resolve value = logical_expression ~entry:IntMap.empty replacements value in
+    finish (IntMap.map resolve after)
+      (List.map resolve (postconditions @ facts) @ context)
+      (resolve result)
   in
   let rec evaluate ?(verify = false) env context (t : term) finish =
     let context = buffer_facts env @ context in
-    let source_value = substitute env (expression t) in
+    let source_value = logical_raw env (expression t) in
     let done_ env context value =
       finish env
         (Op ("defined", [ source_value ]) :: Op ("defined", [ value ]) :: context)
@@ -1144,7 +1405,17 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
         in
         operands env context [] arguments
     | Lambda _ | Number _ | Boolean _ | StringLiteral _ | Variable _ ->
-        done_ env context (substitute env (expression t))
+        done_ env context (logical env (expression t))
+    | Call (name, arguments) ->
+        let rec operands env context values = function
+          | [] ->
+              call env context t name arguments (List.rev values) (fun env context value ->
+                  done_ env context value)
+          | argument :: rest ->
+              recurse env context argument (fun env context value ->
+                  operands env context (value :: values) rest)
+        in
+        operands env context [] arguments
     | Handle _ | Perform _ -> done_ (forget_buffers env) context (Unknown t.id)
     | _ ->
         let children =
@@ -1161,11 +1432,14 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
         let rec operands env context replacements = function
           | [] ->
               let translated = expression_with (fun t -> List.assoc_opt t.id replacements) t in
-              let value = normalize (substitute env translated) in
+              let value = logical env translated in
               if verify then
                 List.iter
                   (emit ("domain of " ^ Core.term_string t) context)
-                  (domain_goals env context t);
+                  (domain_goals
+                     ~translate:(fun t -> logical_raw env (expression t))
+                     ~entry_translate:(fun t -> logical_raw initial_env (expression t))
+                     IntMap.empty context t);
               let env =
                 match t.node with
                 | Call _ | Rank _ | MatchSum _ | MatchResult _ | Quantify _
@@ -1199,7 +1473,7 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
         match s.operation with
         | Bind (b, x) ->
             evaluate env context x (fun env context value ->
-                walk (IntMap.add b.uid value env) (call_postconditions env x @ context) rest finish)
+                walk (IntMap.add b.uid value env) context rest finish)
         | Unpack (witness, b, x) ->
             evaluate env context x (fun env context value ->
                 walk
@@ -1215,7 +1489,6 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
                 walk env (value :: context) rest finish)
         | Return value ->
             evaluate env context value (fun env context result ->
-                let context = call_postconditions env value @ context in
                 let value = result in
                 let context = Op ("defined", [ value ]) :: context in
                 let env = IntMap.add fn.result.uid value env in
@@ -1255,10 +1528,10 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
         | Loop (condition, invariants, decrease, body) ->
             List.iter (fun inv -> emit_term env context inv) invariants;
             let env = forget_buffers (havoc env (assigned body)) in
-            let invs = List.map (fun inv -> substitute env (expression inv)) invariants in
-            let condition = substitute env (expression condition) in
+            let invs = List.map (fun inv -> logical_raw env (expression inv)) invariants in
+            let condition = logical_raw env (expression condition) in
             let loop_context = invs @ initial_context in
-            let old_decrease = Option.map (fun d -> substitute env (expression d)) decrease in
+            let old_decrease = Option.map (fun d -> logical_raw env (expression d)) decrease in
             (if fn.source.total || termination then
                match old_decrease with
                | Some d ->
@@ -1270,10 +1543,35 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
                 if fn.source.total || termination then
                   Option.iter
                     (fun old ->
-                      let next = substitute after (expression (Option.get decrease)) in
+                      let next = logical_raw after (expression (Option.get decrease)) in
                       emit "strictly decreasing loop measure" body_context (Op ("<", [ next; old ])))
                     old_decrease);
             walk env (Op ("not", [ condition ]) :: loop_context) rest finish
+        | Borrow (parent, cut, left, right, body)
+          when match parent.typ with Array _ -> true | _ -> false ->
+            evaluate env context cut (fun env context cut ->
+                let contents = logical env (V (parent.uid, parent.typ)) in
+                let length = normalize (Op ("size", [ contents ])) in
+                let root = !fresh in
+                decr fresh;
+                let view offset length = Op ("view-state", [ N (Z.of_int root); offset; length ]) in
+                let env =
+                  IntMap.add root (Op ("buffer-state", [ length; contents ])) env
+                  |> IntMap.add left.uid (view (N Z.zero) cut)
+                  |> IntMap.add right.uid (view cut (Op ("-", [ length; cut ])))
+                in
+                walk env
+                  (Op ("buffer-state-rules", []) :: Op ("<=", [ cut; length ]) :: context)
+                  body
+                  (fun after context ->
+                    let contents =
+                      logical after (Op ("bufferValues", [ V (root, Buffer Syntax.Unit) ]))
+                    in
+                    let env =
+                      IntMap.remove root after |> IntMap.remove left.uid |> IntMap.remove right.uid
+                      |> IntMap.add parent.uid contents
+                    in
+                    walk env context rest finish))
         | Borrow (parent, cut, left, right, body)
           when match parent.typ with
                | Buffer _ -> true
@@ -1298,80 +1596,15 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
                     walk
                       (IntMap.remove left.uid (IntMap.remove right.uid after))
                       context rest finish))
-        | Borrow (parent, cut, left, right, body) -> (
-            let original = substitute env (V (parent.uid, parent.typ))
-            and cut = substitute env (expression cut) in
-            let current = ref original in
-            let rec resolve env term =
-              let patches = ref IntMap.empty in
-              let rec inspect term =
-                match term.node with
-                | Rank (_, f, args) -> List.iter inspect (f :: args)
-                | Variant (_, x) -> List.iter inspect (Option.to_list x)
-                | MatchSum (x, arms) ->
-                    inspect x;
-                    List.iter (fun (_, _, t) -> inspect t) arms
-                | Primitive ("values", [ { node = Variable view; _ } ])
-                  when view.uid = left.uid || view.uid = right.uid ->
-                    patches :=
-                      IntMap.add term.id
-                        (Op ((if view.uid = left.uid then "take" else "drop"), [ cut; !current ]))
-                        !patches
-                | Unary (_, x) | Old x | Projection (x, _) | Constructor (_, x) | Lambda (_, x) ->
-                    inspect x
-                | Binary (_, a, b) | Index (a, b) ->
-                    inspect a;
-                    inspect b
-                | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) ->
-                    List.iter inspect xs
-                | RecordLiteral (_, fields) -> List.iter (fun (_, x) -> inspect x) fields
-                | Conditional (c, a, b) | MatchResult (c, _, a, _, b) ->
-                    List.iter inspect [ c; a; b ]
-                | Quantify (_, _, d, p) ->
-                    inspect d;
-                    inspect p
-                | Handle (_, a, _, b, _, c) -> List.iter inspect [ a; b; c ]
-                | Number _ | StringLiteral _ | Variable _ | Boolean _ -> ()
-              in
-              inspect term;
-              let rec replace = function
-                | Unknown id as value -> Option.value (IntMap.find_opt id !patches) ~default:value
-                | Op (name, args) -> Op (name, List.map replace args)
-                | value -> value
-              in
-              normalize (replace (substitute env (expression term)))
-            and transfer env = function
-              | [] -> Some env
-              | { operation = Bind (b, x); _ } :: rest when not (Core.term_has_effects x) ->
-                  transfer (IntMap.add b.uid (resolve env x) env) rest
-              | { operation = Assert x; _ } :: rest when not (Core.term_has_effects x) ->
-                  let goal = resolve env x in
-                  emit (Core.term_string x) context goal;
-                  transfer env rest
-              | {
-                  operation =
-                    Eval { node = Primitive ("fill", [ { node = Variable view; _ }; value ]); _ };
-                  _;
-                }
-                :: rest
-                when (view.uid = left.uid || view.uid = right.uid)
-                     && not (Core.term_has_effects value) ->
-                  current :=
-                    Op ("writeRange", [ !current; cut; B (view.uid = left.uid); resolve env value ]);
-                  transfer env rest
-              | _ -> None
-            in
-            match transfer env body with
-            | Some _ ->
-                let env = IntMap.add parent.uid (normalize !current) env in
-                walk env initial_context rest finish
-            | None ->
-                walk env context body (fun after _ ->
-                    let env = havoc after [ parent ] in
-                    walk env initial_context rest finish))
+        | Borrow (parent, _, _, _, body) ->
+            walk (forget_buffers env) initial_context body (fun after _ ->
+                walk (havoc after [ parent ]) initial_context rest finish)
         | Eval x -> evaluate env context x (fun env context _ -> walk env context rest finish))
   in
-  walk IntMap.empty initial_context fn.body (fun _ _ -> ());
+  walk initial_env initial_context fn.body (fun env context ->
+      if fn.result.typ = Scalar Syntax.Unit then
+        let env = IntMap.add fn.result.uid (Op ("tuple", [])) env in
+        List.iter (emit_term env context) fn.ensures);
   List.rev !goals
 
 let theorem_goals records sums functions (theorem : Syntax.theorem) =
@@ -1455,7 +1688,8 @@ let theorem_goals records sums functions (theorem : Syntax.theorem) =
     ]
   @ domain
 
-let run p =
+let run_with_calls p =
+  let calls = ref [] in
   let functions = Core.functions p in
   let rec reachable visited name =
     if List.mem name visited then visited
@@ -1523,6 +1757,7 @@ let run p =
       let goals =
         prove_function
           ~termination:(List.mem fn.source.name total_dependencies)
+          ~on_call:(fun (term : term) valid -> calls := (term.span, valid) :: !calls)
           ~contracts:!contracts p fn
       in
       let goals =
@@ -1544,13 +1779,33 @@ let run p =
       dependencies @ goals)
   in
   let goals = List.concat_map verify functions in
-  {
-    goals =
-      goals
-      @ List.concat_map
-          (theorem_goals (Core.syntax p).records (Core.syntax p).sums (Core.syntax p).functions)
-          (Core.syntax p).theorems;
-  }
+  ( {
+      goals =
+        goals
+        @ List.concat_map
+            (theorem_goals (Core.syntax p).records (Core.syntax p).sums (Core.syntax p).functions)
+            (Core.syntax p).theorems;
+    },
+    !calls )
+
+let run p = fst (run_with_calls p)
+
+let admit p =
+  let resource_calls =
+    List.exists
+      (fun (call : Core.call_obligation) ->
+        List.exists
+          (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
+          (find_function p call.callee).parameters)
+      (Core.calls p)
+  in
+  let calls = if resource_calls then snd (run_with_calls p) else [] in
+  admit_with_calls p ~resource_call:(fun call ->
+      let outcomes = List.filter (fun (at, _) -> at = call.at) calls in
+      if outcomes = [] then
+        (find_function p call.callee).requires = []
+        || List.exists (fun term -> normalize (expression term) = B false) call.context
+      else List.for_all snd outcomes)
 
 let rec expression_json = function
   | N n -> `List [ `String "number"; `String (Z.to_string n) ]
@@ -1568,7 +1823,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-15");
+      ("rules_version", `String "l-rules-16");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

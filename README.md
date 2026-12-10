@@ -97,11 +97,16 @@ capture lifetime, dynamic shape checks, and the native resource policy.
 The implementation is a staged subset of the
 [implementation plan](docs/language-implementation.md). Both execution backends
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
-contracts, polymorphic effect rows, user-defined handlers, resource-parameter state contracts and pools,
+contracts, polymorphic effect rows, user-defined handlers, resource pools,
 network capabilities, and resource-capturing closures
 remain open. Stored rank-polymorphic derived functions, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source
 constructs are rejected; unresolved proof goals stay unproved.
+
+[Borrowed state contracts](docs/borrowed-contracts.md) specify buffer and slice
+entry snapshots with `old(...)`, check calls against current resource states,
+and propagate established normal postconditions while preserving disjoint
+intervals and untouched buffers. Runtime guards remain enabled.
 
 The relational facts currently support inspection and analysis. They do not
 remove runtime checks. The verifier independently applies the small trusted

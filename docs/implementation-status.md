@@ -75,8 +75,8 @@ The wider plan is not complete. These items need further implementation:
 - Generalize resource ownership, region/interval parameters, and transfer rules.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
-  now support checked append, reserve, and initialized-prefix snapshots. Buffer
-  resource-parameter state contracts, reusable pools, ownership transfer
+  now support checked append, reserve, and initialized-prefix snapshots. Reusable
+  buffer pools, ownership transfer
   of arbitrary linear values, and their partial-construction protocols remain
   open. Current aggregate elements have value semantics and no user destructor.
   [Buffer views and nested splits](buffer-views.md) now lend the initialized
@@ -89,6 +89,10 @@ The wider plan is not complete. These items need further implementation:
   scalar slices and buffers, enforce call disjointness and Reader capture
   footprints, retain callee growth in the caller's owner arena, and substitute
   actual resources in read/write summaries. General ownership transfer remains open.
+  [Borrowed state contracts](borrowed-contracts.md) now check normal exit states,
+  freeze `old(...)` at function entry, admit resource calls against their current
+  states, export established contracts, and preserve disjoint intervals and
+  untouched buffers. Higher-order and exceptional state contracts remain open.
 - Add the general effect/cleanup protocol machinery. Current Reader and Fail
   handlers are fixed, scoped templates with explicit instance forwarding.
   Source continuations cannot escape or
@@ -158,6 +162,10 @@ Borrowed-parameter tests check anti-aliasing, nested call forwarding, recursion,
 growth ownership, region lifetime, Fail cleanup, Reader footprints, module
 signatures, allocation boundaries, CLI policy, replay, stale-state rejection,
 relational resource substitution, and independent relative-index models.
+Borrowed-state contract tests check entry snapshots, implicit returns, repeated
+calls, state-dependent preconditions through all CLI policies, source domains,
+false contract rejection, module renaming, symbolic frames, proof replay,
+sanitized native execution, and independent relative-index updates.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

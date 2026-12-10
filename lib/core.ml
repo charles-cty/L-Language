@@ -931,6 +931,7 @@ let check (syntax : Syntax.program) =
           let expected_b =
             match (a.typ, b.Syntax.node) with
             | Array _, Syntax.Vector _ -> a.typ
+            | Array _, _ when op = "==" || op = "!=" -> a.typ
             | Array (s, _), _ -> s
             | t, _ -> t
           in
@@ -1042,7 +1043,6 @@ let check (syntax : Syntax.program) =
         let i = recurse ~expected:(Scalar Syntax.Nat) i in
         match (x.typ, i.typ) with
         | Slice (s, _, _), Scalar Syntax.Nat ->
-            require e.span (not !specification) "view element reads need an execution state";
             guard e.span "view index bounds before access";
             make (Scalar s) (Primitive ("viewAt", [ x; i ]))
         | Array (s, [ _ ]), Scalar t when numeric t ->
@@ -1823,6 +1823,7 @@ let check (syntax : Syntax.program) =
         guard e.span "view index bounds before write";
         make unit (Primitive (name, [ view; index; value ]))
     | "fill" ->
+        require e.span (not !specification) "view writes need an execution state";
         arity 2;
         let view = infer_arg (List.hd args) in
         let s =

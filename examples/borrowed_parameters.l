@@ -3,7 +3,10 @@ fn rewrite(left:borrow MutSlice[Nat],right:borrow MutSlice[Nat]) do
     fill(right,19)
 end
 
-fn grow(output:borrow Buffer[Nat]) do
+fn grow(output:borrow Buffer[Nat])
+    requires bufferLength(output)<6
+    ensures bufferValues(output)==concat(old(bufferValues(output)),[23])
+do
     bufferReserve(output,6)
     assert tryAppend(output,[23])
 end

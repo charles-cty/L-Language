@@ -8,7 +8,10 @@ fn rewrite(left:borrow MutSlice[Nat],right:borrow MutSlice[Nat]) do
     fill(right,19)
 end
 
-fn grow(output:borrow Buffer[Nat]) do
+fn grow(output:borrow Buffer[Nat])
+    requires bufferLength(output)<6
+    ensures bufferValues(output)==concat(old(bufferValues(output)),[23])
+do
     bufferReserve(output,6)
     assert tryAppend(output,[23])
 end
@@ -89,15 +92,15 @@ right view keeps its footprint. Private resource sites retain their existing
 function-relative summary identities. The facts remain conservative analysis
 results and do not authorize guard removal.
 
-Scalar observation contracts can use the existing proof rules, including
-nonnegative view length and buffer capacity. Caller buffer facts are invalidated
-at borrowed calls, so a mutation cannot preserve a stale length/content fact.
-General resource pre/post-state contracts, old-state snapshots across these
-interfaces, and higher-order borrowed arrows remain open. The source does not
-yet spell explicit resource/region/interval binders from the wider design.
-Permissions determine the current parameter footprint.
+Borrowed parameters support [state contracts](borrowed-contracts.md), including
+entry snapshots with `old(...)`, current-state call preconditions, and
+established normal postconditions. Calls create fresh passed-resource states
+and preserve untouched resources and disjoint intervals. Unproved contracts
+cannot preserve stale length/content facts. Higher-order borrowed arrows and
+explicit resource/region/interval binders remain open. Permissions determine
+the current parameter footprint.
 
-Proof reports use `l-rules-15` and replay through the trusted verifier. The
+Proof reports use `l-rules-16` and replay through the trusted verifier. The
 frontend interference checker, runtime descriptors, analysis rules, lowering,
 cleanup, and primitive implementations remain trusted. Lean/Rocq mechanization
 remains deferred.
@@ -106,13 +109,13 @@ Run [borrowed_parameters.l](../examples/borrowed_parameters.l):
 
 ```sh
 dune exec lc -- run examples/borrowed_parameters.l
-dune exec lc -- build examples/borrowed_parameters.l --development --sanitize -o _build/borrowed-parameters
+dune exec lc -- build examples/borrowed_parameters.l --sanitize -o _build/borrowed-parameters
 _build/borrowed-parameters
 ```
 
-The general append assertion inside `grow` still needs a resource-parameter
-state contract for normal proof admission. Development mode retains all
-memory-safety checks.
+The length precondition and reserve operation inside `grow` establish room for
+the append. See [borrowed_contracts.l](../examples/borrowed_contracts.l) for a
+caller proof that also propagates exact contents and capacity preservation.
 
 [borrowed_parameters.ml](../tests/borrowed_parameters.ml) checks disjoint and
 overlapping calls, nested forwarding, recursion, region ownership, Fail

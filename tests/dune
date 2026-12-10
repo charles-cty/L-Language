@@ -22,7 +22,8 @@
   effect_instances
   buffer_views
   buffer_contracts
-  borrowed_parameters)
+  borrowed_parameters
+  borrowed_contracts)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

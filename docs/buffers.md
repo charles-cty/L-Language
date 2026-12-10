@@ -72,8 +72,10 @@ The relational projection records buffer ownership, region ancestry, reads,
 and writes. [Buffer state verification](buffer-contracts.md) tracks capacity,
 initialized contents, append branches, reserve, snapshots, view writes, and
 loop invariants. [Borrowed parameters](borrowed-parameters.md) pass scoped
-buffers and slices to named functions. General resource-parameter state contracts, linear element construction,
-recoverable reserve failure, and ownership transfer remain further work.
+buffers and slices to named functions. [Borrowed state contracts](borrowed-contracts.md)
+check current-state preconditions and propagate established normal postconditions
+with entry snapshots. Linear element construction, recoverable reserve failure,
+and ownership transfer remain further work.
 
 ## Validation
 

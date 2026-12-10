@@ -106,7 +106,7 @@ relations remain conservative analysis facts; they do not remove runtime checks.
 The verifier can prove an effectful function's established normal
 postconditions when its existing rules suffice. It does not assume a value for
 an arbitrary Reader request. General handler protocols and failure contracts
-remain open. Reports use `l-rules-15` and retain the trusted verifier boundary.
+remain open. Reports use `l-rules-16` and retain the trusted verifier boundary.
 Lean/Rocq mechanization remains deferred.
 
 Run [effect_instances.l](../examples/effect_instances.l):

@@ -81,18 +81,18 @@ The generic buffer-state invariant supplies nonnegative length/capacity and
 state to source values. The verifier cannot reuse pre-loop contents as the
 post-loop contents.
 
-Calls, handlers, and higher-order operations that can affect resources forget
-the affected buffer information conservatively. The current implementation
-forgets all tracked buffer states at these boundaries. Unsupported match or
-quantifier execution also prevents stale buffer facts from surviving hidden
-mutation. Their results can remain unproved. General handler protocols,
-resource parameters, old-state buffer contracts across function interfaces,
-and array induction remain open.
+[Borrowed state contracts](borrowed-contracts.md) extend this model across named
+function calls. They create fresh states for passed resources, preserve
+untouched resources and disjoint intervals, and use established postconditions.
+Handlers, higher-order operations, declared effects, and unsupported match or
+quantifier execution still invalidate tracked buffer state conservatively.
+Their results can remain unproved. General handler protocols and array
+induction remain open.
 
 ## Evidence and runtime checks
 
 Proof records include `trusted buffer state rules` in the dependency list for
-goals under these rules. Reports use `l-rules-15`; replay rejects earlier rule
+goals under these rules. Reports use `l-rules-16`; replay rejects earlier rule
 versions and reruns the trusted verifier. State transitions, expression
 sequencing, domain translation, primitive implementations, and the selected
 SMT backend remain trusted components. Lean/Rocq mechanization is deferred.
