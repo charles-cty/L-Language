@@ -371,6 +371,31 @@ let lower admitted ~entry =
       (before @ after, out)
     in
     match (name, args) with
+    | "rankOf", [ x ] ->
+        let before, x = operand x in
+        let after, result = value (call "l_number" [ id "L_NAT"; call "l_rank" [ x ] ]) in
+        (before @ after, result)
+    | "update", _ -> allocated "l_update" args
+    | "scatter", _ -> allocated "l_scatter" args
+    | "select", _ -> allocated "l_select" args
+    | "tabulate", [ shape; { Cbpv.form = Thunk ([ parameter ], body); _ } ] ->
+        let before, shape = operand shape in
+        let alloc, result = value (call "l_tabulate_array" [ ctx; !arena; shape ]) in
+        let index = temporary "index" in
+        let body_code, body_value = compute body in
+        ( before @ alloc
+          @ [
+              For
+                ( index,
+                  length result,
+                  Declare
+                    ( "LValue",
+                      binding_name parameter,
+                      Some (call "l_tabulate_index" [ ctx; !arena; shape; id index ]) )
+                  :: body_code
+                  @ [ Assign (item result (id index), body_value) ] );
+            ],
+          result )
     | "tryAppend", _ -> unary "l_buffer_append" args
     | "bufferLength", _ -> unary "l_buffer_length" args
     | "bufferCapacity", _ -> unary "l_buffer_capacity" args

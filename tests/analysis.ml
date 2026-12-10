@@ -265,6 +265,41 @@ let () =
       ensure
         (List.mem [ owner; buffer ] (derived "MayRead"))
         "buffer observation lost its resource summary");
+  analyze
+    "fn main() returns (r:Nat[3]) do let base:Nat=7 return tabulate([3],fn(i:Nat)=>base+i) end"
+    (fun projection derived ->
+      let owner = symbol projection "function" "main" in
+      let calls = derived "CallTarget" in
+      ensure
+        (List.exists
+           (function
+             | [ site; caller; target ] ->
+                 caller = owner
+                 && List.mem
+                      { Facts.relation = "Closure"; fields = [ target; target ] }
+                      projection.facts
+                 && List.exists
+                      (function [ s; 0; _ ] -> s = site | _ -> false)
+                      (tuples "Actual" projection.facts)
+             | _ -> false)
+           calls)
+        "tabulate lost its callback target or coordinate argument";
+      ensure
+        (not (List.mem [ owner ] (derived "UnknownEffect")))
+        "a known tabulate callback became an unknown effect");
+  List.iter
+    (fun operation ->
+      analyze operation (fun projection derived ->
+          let owner = symbol projection "function" "main" in
+          ensure
+            (List.for_all
+               (fun value -> not (List.mem [ value ] (derived "Sorted")))
+               (returns projection owner))
+            "value update retained a stale ordering fact"))
+    [
+      "fn main() returns (r:I64[3]) do let a=sort([3,1,2]) return update(a,0,9) end";
+      "fn main() returns (r:I64[3]) do let a=sort([3,1,2]) return scatter(a,[0],[9]) end";
+    ];
   let program = checked "fn main() returns (r:I64) do return 7 end" in
   ensure
     (Facts.project program = Facts.project program)

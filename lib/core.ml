@@ -719,7 +719,113 @@ let check (syntax : Syntax.program) =
       | Some (Array _ as t) -> Some t
       | _ -> None
     in
+    let explicit_shape shape =
+      match shape.node with
+      | Vector xs ->
+          List.map
+            (fun (x : term) ->
+              match x.node with
+              | Number n -> Known n
+              | Variable b when not b.mutable_ -> Symbol (b.uid, b.name)
+              | _ -> Dynamic (fresh ()))
+            xs
+      | _ -> error shape.span "array construction needs an explicit shape vector"
+    in
     match name with
+    | "rankOf" ->
+        unary (fun x ->
+            (match x.typ with Array _ -> () | _ -> error x.span "rankOf needs an array");
+            make (Scalar Syntax.Nat) (Primitive (name, [ x ])))
+    | "update" ->
+        arity 3;
+        let x = infer_arg ?expected (List.nth args 0) in
+        let scalar, dimensions =
+          match x.typ with Array (s, ds) -> (s, ds) | _ -> error x.span "update needs an array"
+        in
+        let index = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 1) in
+        let valid =
+          match (dimensions, index.typ) with
+          | [ _ ], Scalar s -> numeric s
+          | [], Scalar Syntax.Unit -> true
+          | ds, Product ts ->
+              List.length ds = List.length ts
+              && List.for_all (function Scalar s -> numeric s | _ -> false) ts
+          | _ -> false
+        in
+        require index.span valid "update needs a scalar vector index or one coordinate per axis";
+        let value = infer_arg ~expected:(Scalar scalar) (List.nth args 2) in
+        compatible value.span (Scalar scalar) value.typ;
+        guard e.span "update coordinate bounds and value allocation";
+        make x.typ (Primitive (name, [ x; index; value ]))
+    | "scatter" ->
+        arity 3;
+        let x = infer_arg ?expected (List.nth args 0) in
+        let scalar = vector x in
+        let indices =
+          infer_arg ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 1)
+        in
+        require indices.span (vector indices = Syntax.Nat) "scatter needs Nat vector indices";
+        let values =
+          infer_arg ~expected:(Array (scalar, dimensions_of indices.typ)) (List.nth args 2)
+        in
+        require values.span
+          (vector values = scalar)
+          "scatter values must have the input element type";
+        compatible values.span (Array (scalar, dimensions_of indices.typ)) values.typ;
+        guard e.span "scatter shape, bounds, unique indices, and value allocation";
+        make x.typ (Primitive (name, [ x; indices; values ]))
+    | "select" ->
+        arity 3;
+        let mask =
+          infer_arg ~expected:(Array (Syntax.Bool, [ Dynamic (fresh ()) ])) (List.nth args 0)
+        in
+        require mask.span (element mask.typ = Some Syntax.Bool) "select mask needs Bool elements";
+        let yes = infer_arg ?expected (List.nth args 1) in
+        let scalar =
+          match yes.typ with
+          | Scalar s | Array (s, _) -> s
+          | _ -> error yes.span "select needs scalar or array alternatives"
+        in
+        let no =
+          infer_arg
+            ~expected:
+              (match yes.typ with
+              | Array _ -> yes.typ
+              | _ -> Array (scalar, [ Dynamic (fresh ()) ]))
+            (List.nth args 2)
+        in
+        let alternatives = lifted e.span yes.typ no.typ in
+        let result =
+          match mask.typ with
+          | Scalar Syntax.Bool -> alternatives
+          | Array (Syntax.Bool, ds) -> lifted e.span (Array (scalar, ds)) alternatives
+          | _ -> assert false
+        in
+        guard e.span "select shape and result allocation";
+        make result (Primitive (name, [ mask; yes; no ]))
+    | "tabulate" ->
+        arity 2;
+        let shape =
+          infer_arg ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 0)
+        in
+        require shape.span (vector shape = Syntax.Nat) "tabulate shape needs Nat dimensions";
+        let dimensions = explicit_shape shape in
+        let index_type =
+          match dimensions with
+          | [ _ ] -> Scalar Syntax.Nat
+          | [] -> unit
+          | ds -> Product (List.map (fun _ -> Scalar Syntax.Nat) ds)
+        in
+        let callback =
+          function_argument env context caller e.span (List.nth args 1) [ index_type ]
+        in
+        let scalar =
+          match callback.typ with
+          | Function (_, Scalar s) -> s
+          | _ -> error callback.span "tabulate callback must return a scalar"
+        in
+        guard e.span "tabulate shape product, initialized construction, and callback domain";
+        make (Array (scalar, dimensions)) (Primitive (name, [ shape; callback ]))
     | "transpose" ->
         unary ?expected (fun x ->
             let scalar, dimensions =

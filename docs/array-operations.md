@@ -1,0 +1,105 @@
+# Construction, value updates, and selection
+
+These operations retain their standard primitive identity in checked Core and
+the normalized execution view. The interpreter and C backend execute them with
+runtime checks. Ordinary lexical bindings can shadow the primitive names.
+
+## Tabulation
+
+`tabulate(shape,callback)` constructs a fixed-rank array in row-major order.
+The shape is an explicit Nat vector. Its entries can be runtime values. The
+callback has one argument and returns a scalar element.
+
+| Shape rank | Callback argument |
+|---|---|
+| Zero | Unit |
+| One | Nat index |
+| Two or more | Product of Nat coordinates, one per axis |
+
+```text
+tabulate([2,3],fn(index:(Nat,Nat))=>index.0*10+index.1)
+```
+
+The result is `reshape([2,3],[0,1,2,10,11,12])`. A rank-zero shape invokes
+the callback once with unit. Any zero dimension gives an empty array and makes
+no callback calls. The result's element type comes from the callback even when
+there are no cells.
+
+The constructor checks dimension representation, shape product, and allocation
+before invoking callbacks. It then initializes each element in order. A failed
+callback publishes no partial array. Native cleanup releases the private array
+and any callback allocations. Callback arithmetic and access keep their runtime
+checks. The checked pure arrow interface excludes external effects and mutable
+captures; tabulation can still terminate with a domain or resource failure.
+
+The cumulative element budget charges the shape vector and output elements.
+For rank two or more it also charges each coordinate product. Native lowering
+currently inlines literal callbacks. The interpreter also accepts checked pure
+function values. General native closure support remains separate work.
+
+`rankOf(x)` evaluates x and returns its number of axes. Rank-zero arrays have
+rank 0 and one element. Arrays with a zero dimension retain their full rank.
+Both backends check each dimension against the reference interpreter's signed
+word payload limit, `INTPTR_MAX/2` on the native host. On the supported 64-bit
+host this limit is 4611686018427387903. A zero dimension does not bypass the
+representation check for other dimensions.
+
+## Updates
+
+`update(x,index,value)` returns an array with one replaced element and x's
+shape. Vector indices are scalar. Higher-rank indices are coordinate products;
+the index of a rank-zero array is unit. The constructor checks every coordinate
+before it allocates and copies the result. Input values remain unchanged.
+
+`scatter(x,indices,values)` currently updates a vector. Its index vector contains
+Nat values and has the same length as the replacement vector. It first checks
+those lengths, then all bounds, then index uniqueness. Duplicate indices give
+`DomainError: duplicate scatter index`. It allocates the result only after
+these checks. An empty index vector returns an equal copied value. Source
+argument evaluation still occurs from left to right before these domain checks.
+
+```text
+let original=[3,7,11]
+let replaced=update(original,1,5)
+let scattered=scatter(replaced,[2,0],[13,2])
+```
+
+Here `original` is `[3,7,11]`, `replaced` is `[3,5,11]`, and `scattered` is
+`[2,5,13]`. This operation does not issue a mutable view or split permission.
+The native uniqueness check uses a budgeted quadratic comparison loop. General
+coordinate-vector scatter needs arrays of product elements and remains open.
+
+## Eager selection
+
+`select(mask,yes,no)` evaluates all three arguments. Alternatives have matching
+scalar element types. Any array frames must match exactly; scalar arguments
+replicate over that frame. A scalar Bool mask can select between arrays.
+A Bool array can select between arrays or scalar alternatives. A rank-zero
+array retains its array identity; it is distinct from a scalar.
+
+`select(true,3,1/0)` fails with division by zero. Branch expressions use `if` when
+they require selective evaluation. Selection validates all array shapes before
+allocating its output. Empty frames produce empty arrays after argument and
+shape checks.
+
+## Proof and analysis
+
+The verifier has update length and shape laws, the changed-element law, and a
+frame rule for a separately established unequal index. Specification expressions
+retain their domain obligations. An out-of-range update cannot become defined
+because a length law simplifies its result. Identity tabulation over a vector
+shape has the same mathematical value as `iota`.
+
+These are trusted proof rules. They do not remove runtime checks or establish
+general tabulation induction and scatter laws. Proof reports use rule version
+`l-rules-2`; reports from earlier versions fail replay. The relation projection
+records tabulation's callback and coordinate argument. Updated arrays receive
+no inherited ordering fact merely because their input was sorted.
+
+[array_operations.ml](../tests/array_operations.ml) checks both execution paths
+against explicit expected results, with native address and undefined-behavior
+sanitizers. It includes empty axes, rank zero, product overflow, partial callback
+failure, exact budgets, eager failures, scatter conflict priority, unchanged
+inputs, positive/negative proof cases, and old-report rejection. Structured
+random cases compare update/scatter/select against independent list models;
+two-dimensional tabulation is also checked against a coordinate formula.

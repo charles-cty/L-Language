@@ -237,6 +237,9 @@ let project program =
             add "Map" [ term.id; x; fn ];
             add "IndirectCall" [ term.id; scope.owner; fn ];
             add "Actual" [ term.id; 0; fresh "element" "map element" term.span ]
+        | Primitive ("tabulate", _), [ _; fn ] ->
+            add "IndirectCall" [ term.id; scope.owner; fn ];
+            add "Actual" [ term.id; 0; fresh "element" "tabulate index" term.span ]
         | Primitive (("apply" | "foldl" | "foldr" | "scanl"), _), fn :: args -> (
             add "IndirectCall" [ term.id; scope.owner; fn ];
             match (term.node, args) with
@@ -267,7 +270,7 @@ let project program =
         | Tuple _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | _ -> ());
         (match term.node with
-        | Call _ | Primitive (("apply" | "map" | "foldl" | "foldr" | "scanl"), _) ->
+        | Call _ | Primitive (("apply" | "map" | "foldl" | "foldr" | "scanl" | "tabulate"), _) ->
             add "CallResult" [ term.id; term.id ]
         | _ -> ());
         term.id

@@ -67,6 +67,21 @@ let array_parts at = function
 
 let array_value shape xs = match shape with [ _ ] -> Vector xs | _ -> Matrix (shape, xs)
 
+let index_offset at shape index =
+  let coordinates =
+    match (shape, index) with
+    | [ _ ], Num _ -> [ index ]
+    | [], Unit -> []
+    | ds, Tuple coordinates when List.length ds = List.length coordinates -> coordinates
+    | _ -> fail at "BoundsError"
+  in
+  List.fold_left2
+    (fun offset dimension coordinate ->
+      let n = number at coordinate in
+      if Z.sign n < 0 || Z.geq n (Z.of_int dimension) then fail at "BoundsError";
+      (offset * dimension) + Z.to_int n)
+    0 shape coordinates
+
 let checked at scalar n =
   if scalar = Syntax.I64 && not (Z.fits_int64 n) then fail at "Overflow";
   if scalar = Syntax.Nat && Z.sign n < 0 then fail at "DomainError: negative Nat";
@@ -459,6 +474,98 @@ and primitive state at typ name args k =
     !acc
   in
   match (name, args) with
+  | "rankOf", [ x ] ->
+      let shape, _ = array_parts at x in
+      k (Num (Syntax.Nat, Z.of_int (List.length shape)))
+  | "update", [ x; index; value ] ->
+      let shape, elements = array_parts at x in
+      let offset = index_offset at shape index in
+      allocate state at (Array.length elements);
+      let output = Array.copy elements in
+      output.(offset) <- value;
+      k (array_value shape output)
+  | "scatter", [ Vector xs; Vector indices; Vector values ] ->
+      if Array.length indices <> Array.length values then fail at "ShapeMismatch";
+      let seen = Hashtbl.create (Array.length indices) in
+      Array.iter
+        (fun index ->
+          let n = number at index in
+          if Z.sign n < 0 || Z.geq n (Z.of_int (Array.length xs)) then fail at "BoundsError")
+        indices;
+      Array.iter
+        (fun index ->
+          let n = Z.to_int (number at index) in
+          if Hashtbl.mem seen n then fail at "DomainError: duplicate scatter index";
+          Hashtbl.add seen n ())
+        indices;
+      allocate state at (Array.length xs);
+      let output = Array.copy xs in
+      Array.iteri (fun i index -> output.(Z.to_int (number at index)) <- values.(i)) indices;
+      k (Vector output)
+  | "select", [ mask; yes; no ] -> (
+      let shape =
+        List.fold_left
+          (fun shape value ->
+            match value with
+            | Vector _ | Matrix _ -> (
+                let ds, _ = array_parts at value in
+                match shape with
+                | None -> Some ds
+                | Some before when before = ds -> shape
+                | Some _ -> fail at "ShapeMismatch")
+            | _ -> shape)
+          None [ mask; yes; no ]
+      in
+      let get value i = match value with Vector xs | Matrix (_, xs) -> xs.(i) | _ -> value in
+      match shape with
+      | None -> k (if boolean at mask then yes else no)
+      | Some shape ->
+          let _, elements =
+            List.find_map
+              (function (Vector _ | Matrix _) as x -> Some (array_parts at x) | _ -> None)
+              [ mask; yes; no ]
+            |> Option.get
+          in
+          allocate state at (Array.length elements);
+          k
+            (array_value shape
+               (Array.init (Array.length elements) (fun i ->
+                    if boolean at (get mask i) then get yes i else get no i))))
+  | "tabulate", [ Vector dimensions; callback ] ->
+      let shape = Array.to_list (Array.map (fun n -> count at (number at n)) dimensions) in
+      let size = count at (List.fold_left (fun n d -> Z.mul n (Z.of_int d)) Z.one shape) in
+      allocate state at size;
+      let output = Array.make size Unit in
+      let coordinate linear =
+        let remaining = ref linear in
+        let coordinates =
+          List.rev
+            (List.map
+               (fun dimension ->
+                 let n = !remaining mod dimension in
+                 remaining := !remaining / dimension;
+                 Num (Syntax.Nat, Z.of_int n))
+               (List.rev shape))
+        in
+        match coordinates with
+        | [] -> Unit
+        | [ n ] -> n
+        | xs ->
+            allocate state at (List.length xs);
+            Tuple xs
+      in
+      let rec loop i =
+        More
+          (fun () ->
+            if i = size then k (array_value shape output)
+            else
+              apply state at callback
+                [ coordinate i ]
+                (fun value ->
+                  output.(i) <- value;
+                  loop (i + 1)))
+      in
+      loop 0
   | "tryAppend", [ owned; Vector values ] ->
       let b = buffer at owned in
       if Array.length values > Array.length b.data - b.used then k (Bool false)

@@ -58,6 +58,9 @@ values. Recursion closes over the finite function set. Callable parameters
 remain open to external targets, even when local callers supply known lambdas.
 `UnknownEffect(fn)` records unresolved targets, incomplete callback arguments,
 and their callers. Discovering a known target does not remove an unknown one.
+Tabulation contributes its callback and one abstract coordinate argument. The
+projection never enumerates runtime cells. Value updates and scatter do not
+inherit the input's ordering facts.
 
 This is a context-insensitive may-analysis. Invocations can share abstract
 values for target discovery. These flow links cannot serve as value equality

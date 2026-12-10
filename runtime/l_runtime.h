@@ -386,6 +386,8 @@ static size_t l_shape_size(LValue shape) {
   bool zero=false;
   for(size_t axis=0;axis<shape.length;axis++) {
     if(shape.items[axis].tag!=L_NAT || shape.items[axis].number<0) l_fail("ShapeMismatch");
+    if((uint64_t)shape.items[axis].number>(uint64_t)(INTPTR_MAX/2))
+      l_fail("ResourceExhausted: size is not representable");
     if(shape.items[axis].number==0) zero=true;
   }
   if(zero) return 0;
@@ -397,10 +399,84 @@ static size_t l_shape_size(LValue shape) {
   }
   return size;
 }
+static size_t l_update_offset(LValue values, LValue index) {
+  if (values.tag==L_VECTOR) {
+    if (index.number<0 || (uint64_t)index.number>=values.length) l_fail("BoundsError");
+    return (size_t)index.number;
+  }
+  if (values.rank==0 && index.tag==L_UNIT) return 0;
+  if (index.tag!=L_PRODUCT || index.length!=values.rank) l_fail("BoundsError");
+  size_t offset=0;
+  for (size_t axis=0;axis<values.rank;axis++) {
+    int64_t coordinate=index.items[axis].number;
+    size_t extent=l_axis(values,axis);
+    if (coordinate<0 || (uint64_t)coordinate>=extent) l_fail("BoundsError");
+    offset=offset*extent+(size_t)coordinate;
+  }
+  return offset;
+}
+static LValue l_update(LContext *ctx, LArena *arena, LValue values, LValue index, LValue replacement) {
+  size_t offset=l_update_offset(values,index);
+  LValue result=l_array(ctx,arena,values.length,true);
+  for (size_t i=0;i<values.length;i++) result.items[i]=values.items[i];
+  result.tag=values.tag;result.rank=values.rank;result.shape=values.shape;
+  result.items[offset]=replacement;
+  return result;
+}
+static LValue l_scatter(LContext *ctx, LArena *arena, LValue values, LValue indices, LValue replacements) {
+  if (indices.length!=replacements.length) l_fail("ShapeMismatch");
+  for (size_t i=0;i<indices.length;i++) {
+    l_tick(ctx);
+    if (indices.items[i].number<0 || (uint64_t)indices.items[i].number>=values.length) l_fail("BoundsError");
+  }
+  for (size_t i=0;i<indices.length;i++) for (size_t j=0;j<i;j++) {
+    l_tick(ctx);
+    if (indices.items[i].number==indices.items[j].number) l_fail("DomainError: duplicate scatter index");
+  }
+  LValue result=l_array(ctx,arena,values.length,true);
+  for (size_t i=0;i<values.length;i++) result.items[i]=values.items[i];
+  for (size_t i=0;i<indices.length;i++) result.items[(size_t)indices.items[i].number]=replacements.items[i];
+  return result;
+}
+static LValue l_select(LContext *ctx, LArena *arena, LValue mask, LValue yes, LValue no) {
+  LValue values[3]={mask,yes,no};
+  const LValue *shape=NULL;
+  for (size_t i=0;i<3;i++) if (l_is_array(values[i])) {
+    if (shape && !l_same_shape(*shape,values[i])) l_fail("ShapeMismatch");
+    shape=&values[i];
+  }
+  if (!shape) return l_truth(mask) ? yes : no;
+  LValue result=l_array(ctx,arena,shape->length,true);
+  result.tag=shape->tag;result.rank=shape->rank;result.shape=shape->shape;
+  for (size_t i=0;i<result.length;i++) {
+    LValue condition=l_is_array(mask) ? mask.items[i] : mask;
+    LValue selected=l_truth(condition) ? yes : no;
+    result.items[i]=l_is_array(selected) ? selected.items[i] : selected;
+  }
+  return result;
+}
+static LValue l_tabulate_array(LContext *ctx, LArena *arena, LValue shape) {
+  LValue result=l_array(ctx,arena,l_shape_size(shape),true);
+  if (shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
+  return result;
+}
+static LValue l_tabulate_index(LContext *ctx, LArena *arena, LValue shape, size_t index) {
+  if (shape.length==0) return l_unit();
+  if (shape.length==1) return l_number(L_NAT,(int64_t)index);
+  LValue result=l_product(ctx,arena,shape.length);
+  for (size_t axis=shape.length;axis>0;axis--) {
+    size_t extent=(size_t)shape.items[axis-1].number;
+    result.items[axis-1]=l_number(L_NAT,(int64_t)(index%extent));
+    index/=extent;
+  }
+  return result;
+}
 static LValue l_reshape(LContext *ctx, LArena *arena, LValue shape, LValue values) {
   bool zero=false;
   for(size_t axis=0;axis<shape.length;axis++) {
     if(shape.items[axis].tag!=L_NAT || shape.items[axis].number<0) l_fail("ShapeMismatch");
+    if((uint64_t)shape.items[axis].number>(uint64_t)(INTPTR_MAX/2))
+      l_fail("ResourceExhausted: size is not representable");
     if(shape.items[axis].number==0) zero=true;
   }
   size_t size=zero ? 0 : 1;

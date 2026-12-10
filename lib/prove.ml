@@ -79,6 +79,23 @@ let rec normalize = function
         when id = id2 && x = y && Z.equal z Z.zero ->
           normalize (Op ("sum", [ Op ("max", [ N Z.zero; x ]) ]))
       | "size", [ Op ("vector", xs) ] -> N (Z.of_int (List.length xs))
+      | "size", [ Op (("update" | "scatter"), [ x; _; _ ]) ] -> normalize (Op ("size", [ x ]))
+      | "shape", [ Op (("update" | "scatter"), [ x; _; _ ]) ] -> normalize (Op ("shape", [ x ]))
+      | "gather", [ Op ("update", [ _; i; v ]); j ] when i = j -> v
+      | "gather", [ Op ("update", [ x; N i; _ ]); N j ] when not (Z.equal i j) ->
+          normalize (Op ("gather", [ x; N j ]))
+      | "update", [ Op ("vector", xs); N i; v ]
+        when Z.fits_int i && Z.sign i >= 0 && Z.lt i (Z.of_int (List.length xs)) ->
+          Op ("vector", List.mapi (fun index old -> if index = Z.to_int i then v else old) xs)
+      | "gather", [ Op ("vector", xs); N i ]
+        when Z.fits_int i && Z.sign i >= 0 && Z.lt i (Z.of_int (List.length xs)) ->
+          List.nth xs (Z.to_int i)
+      | "select", [ B mask; yes; no ]
+        when match (yes, no) with (N _ | B _), (N _ | B _) -> true | _ -> false ->
+          if mask then yes else no
+      | "tabulate", [ Op ("vector", [ n ]); Op ("lambda", [ V (id, _); V (other, _) ]) ]
+        when id = other ->
+          Op ("iota", [ n ])
       | "size", [ Op ("gather", [ _; i ]) ] -> normalize (Op ("size", [ i ]))
       | "size", [ V (_, Array (_, [ Known n ])) ] -> N n
       | "size", [ Op ("writeRange", [ x; _; _; _ ]) ] -> normalize (Op ("size", [ x ]))
@@ -152,6 +169,7 @@ let rec length_of = function
   | V (_, Array (_, [ d ])) -> Some d
   | Op ("gather", [ _; i ]) | Op ("grade", [ i ]) -> length_of i
   | Op ("vector", xs) -> Some (Known (Z.of_int (List.length xs)))
+  | Op (("update" | "scatter"), [ x; _; _ ]) -> length_of x
   | _ -> None
 
 let rule context goal =
@@ -208,6 +226,7 @@ let smt context goal =
         let op =
           match op with
           | "==" | "iff" -> "="
+          | "!=" -> "distinct"
           | "and" | "or" | "not" | "+" | "-" | "<" | "<=" | ">" | ">=" -> op
           | "implies" -> "=>"
           | "if" -> "ite"
@@ -266,6 +285,9 @@ let rec establish context goal =
           when Option.is_some (establish context a) && Option.is_some (establish context b) ->
             Some "conjunction"
         | Op ("implies", [ a; b ]) -> establish (a :: context) b
+        | Op ("==", [ Op ("gather", [ Op ("update", [ x; i; _ ]); j ]); Op ("gather", [ y; k ]) ])
+          when x = y && j = k && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
+            Some "single-element update frame"
         | Op
             ( "==",
               [
@@ -409,6 +431,10 @@ let make_evidence subject goal assumptions proposition solved =
       @
       match solved with
       | Some "trusted cvc5/QF_LIA" -> [ "VC encoder"; "cvc5" ]
+      | Some
+          ( "single-element update frame" | "exact integer positive-prefix extension"
+          | "complete prefix" ) ->
+          [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
   }
@@ -499,6 +525,27 @@ let rec domain_goals env context t =
                 [ substitute env (expression k); Op ("size", [ substitute env (expression x) ]) ] );
           ]
     | Primitive ("compress", [ mask; x ]) -> domains mask @ domains x @ shape_domains mask x
+    | Primitive (("rankOf" | "shape"), [ x ]) -> domains x
+    | Primitive ("update", [ x; i; v ]) -> (
+        domains x @ domains i @ domains v
+        @
+        match (x.typ, i.typ) with
+        | Array (_, [ _ ]), Scalar _ ->
+            [
+              Op (">=", [ substitute env (expression i); N Z.zero ]);
+              Op
+                ( "<",
+                  [ substitute env (expression i); Op ("size", [ substitute env (expression x) ]) ]
+                );
+            ]
+        | _ -> [ Op ("defined", [ value ]) ])
+    | Primitive ("select", [ mask; yes; no ]) ->
+        domains mask @ domains yes @ domains no @ shape_domains yes no @ shape_domains mask yes
+        @ shape_domains mask no
+    | Primitive ("tabulate", [ shape; { node = Lambda ([ b ], { node = Variable v; _ }); _ } ])
+      when b.uid = v.uid ->
+        domains shape
+    | Primitive ("iota", [ n ]) -> domains n
     | Primitive (("max" | "min" | "eq" | "boolAnd" | "boolOr"), [ a; b ]) ->
         domains a @ domains b @ shape_domains a b
     | Primitive
@@ -867,7 +914,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-1");
+      ("rules_version", `String "l-rules-2");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
