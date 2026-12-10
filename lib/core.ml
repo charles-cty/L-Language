@@ -596,36 +596,117 @@ let check (syntax : Syntax.program) =
         guard e.span "Result construction allocation";
         make (Result (a, b)) (Constructor (ok, payload))
     | Syntax.Call
-        ( {
-            node =
-              Syntax.Call
-                ( { node = Syntax.Name "rank"; _ },
-                  [ { node = Syntax.Name "sum"; _ }; { node = Syntax.Number rank; _ } ] );
-            _;
-          },
-          [ x ] )
+        ( { node = Syntax.Call ({ node = Syntax.Name "rank"; _ }, [ callback; ranks ]); _ },
+          arguments )
       when (not (List.mem_assoc "rank" env))
-           && (not (List.mem_assoc "sum" env))
-           && not
-                (List.exists
-                   (fun (f, _, _, _, _) -> f.Syntax.name = "rank" || f.name = "sum")
-                   interfaces) ->
-        require e.span (Z.equal rank Z.one) "this subset supports rank(sum,1)";
-        let input_expected =
-          match expected with
-          | Some (Scalar s | Array (s, _)) when numeric s ->
-              Some (Array (s, [ Dynamic (fresh ()) ]))
+           && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = "rank") interfaces) ->
+        let cell_rank (r : Syntax.expr) =
+          match r.node with
+          | Syntax.Number n when Z.sign n >= 0 && Z.fits_int n -> Z.to_int n
+          | _ -> error r.span "cell ranks must be nonnegative integer constants"
+        in
+        let ranks =
+          match ranks.node with
+          | Syntax.Tuple xs -> List.map cell_rank xs
+          | _ -> [ cell_rank ranks ]
+        in
+        require e.span
+          (ranks <> [] && List.length ranks = List.length arguments)
+          "rank application needs one cell rank per argument";
+        let known_callback =
+          match callback.node with
+          | Syntax.Lambda _ -> Some (recurse callback)
+          | Syntax.Name name when List.mem_assoc name env -> Some (recurse callback)
           | _ -> None
         in
-        let x = recurse ?expected:input_expected x in
-        let s, ds =
-          match x.typ with
-          | Array (s, ds) when ds <> [] && numeric s -> (s, ds)
-          | _ -> error e.span "rank(sum,1) needs an integer array of positive rank"
+        let hinted_parameters =
+          match (known_callback, callback.node) with
+          | Some { typ = Function (ps, _); _ }, _ -> Some ps
+          | None, Syntax.Name name ->
+              Option.map
+                (fun (_, _, ps, _, _) -> List.map (fun (p : binding) -> p.typ) ps)
+                (List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces)
+          | _ -> None
         in
-        let frame = List.rev (List.tl (List.rev ds)) in
-        guard e.span "rank reduction arithmetic and allocation";
-        make (if frame = [] then Scalar s else Array (s, frame)) (Primitive ("rowSum", [ x ]))
+        let input_expected =
+          match expected with
+          | Some (Scalar s | Array (s, _)) -> Some (Array (s, [ Dynamic (fresh ()) ]))
+          | _ -> None
+        in
+        let arguments =
+          List.mapi
+            (fun ordinal argument ->
+              let expected =
+                match hinted_parameters with
+                | Some ps when List.length ps = List.length arguments ->
+                    Option.map
+                      (fun scalar -> Array (scalar, [ Dynamic (fresh ()) ]))
+                      (element (List.nth ps ordinal))
+                | _ -> input_expected
+              in
+              recurse ?expected argument)
+            arguments
+        in
+        let cells_and_frames =
+          List.map2
+            (fun rank (x : term) ->
+              let scalar, ds =
+                match x.typ with
+                | Scalar s -> (s, [])
+                | Array (s, ds) -> (s, ds)
+                | _ -> error x.span "rank arguments must be scalars or arrays"
+              in
+              require x.span (rank <= List.length ds) "cell rank exceeds argument rank";
+              let frame = List.filteri (fun i _ -> i < List.length ds - rank) ds in
+              let cell = List.filteri (fun i _ -> i >= List.length ds - rank) ds in
+              ((if rank = 0 then Scalar scalar else Array (scalar, cell)), frame))
+            ranks arguments
+        in
+        let frame =
+          List.fold_left
+            (fun before (_, next) ->
+              if next = [] then before
+              else if before = [] then next
+              else (
+                compatible e.span (Array (Syntax.Unit, before)) (Array (Syntax.Unit, next));
+                before))
+            [] cells_and_frames
+        in
+        let parameter_types = List.map fst cells_and_frames in
+        let callback =
+          match known_callback with
+          | None -> function_argument env context caller e.span callback parameter_types
+          | Some f -> (
+              match f.typ with
+              | Function (ps, _) when List.length ps = List.length parameter_types ->
+                  List.iter2 (compatible e.span) ps parameter_types;
+                  f
+              | _ -> error e.span "rank callback has incompatible parameters")
+        in
+        let cell_result =
+          match callback.typ with Function (_, result) -> result | _ -> assert false
+        in
+        let result =
+          match cell_result with
+          | Scalar s -> if frame = [] then Scalar s else Array (s, frame)
+          | Array (s, ds) ->
+              List.iter
+                (function
+                  | Known _ -> ()
+                  | Symbol (uid, _) ->
+                      require e.span
+                        (List.exists
+                           (fun (_, (b : binding)) ->
+                             b.uid = uid && (not b.mutable_) && b.typ = Scalar Syntax.Nat)
+                           env)
+                        "rank result shape must use stable outer dimensions"
+                  | Dynamic _ -> error e.span "rank callback needs a uniform declared result shape")
+                ds;
+              Array (s, frame @ ds)
+          | _ -> error e.span "rank callback must return a scalar or a uniformly shaped array"
+        in
+        guard e.span "rank frame agreement, cell shapes, callback domain, and result allocation";
+        make result (Primitive ("rank", callback :: arguments))
     | Syntax.Call ({ node = Syntax.Name name; _ }, args)
       when (not (List.mem_assoc name env))
            && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces) ->
@@ -1145,8 +1226,39 @@ let check (syntax : Syntax.program) =
   and function_argument env context caller at e parameters =
     match e.Syntax.node with
     | Syntax.Name name
-      when List.mem name [ "add"; "sub"; "mul"; "max"; "min"; "toInteger" ]
+      when (List.mem name
+              [
+                "add";
+                "sub";
+                "mul";
+                "max";
+                "min";
+                "toInteger";
+                "sum";
+                "product";
+                "all";
+                "any";
+                "minimum";
+                "maximum";
+                "size";
+                "shape";
+                "rankOf";
+                "sort";
+                "grade";
+                "sorted";
+                "reverse";
+                "transpose";
+                "boolNot";
+                "eq";
+                "boolAnd";
+                "boolOr";
+              ]
+           || List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces)
            && not (List.mem_assoc name env) ->
+        (match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces with
+        | Some (source, _, _, _, _) ->
+            require at (source.effects = []) "array callbacks cannot perform external effects"
+        | None -> ());
         let ps = List.mapi (fun i ty -> bind ("arg" ^ string_of_int i) ty) parameters in
         let args = List.map (fun b -> Syntax.expr at (Syntax.Name b.name)) ps in
         let call = Syntax.expr at (Syntax.Call (Syntax.expr at (Syntax.Name name), args)) in
@@ -1155,7 +1267,9 @@ let check (syntax : Syntax.program) =
     | _ -> (
         let f = infer env context caller e in
         match f.typ with
-        | Function (ps, _) when ps = parameters -> f
+        | Function (ps, _) when List.length ps = List.length parameters ->
+            List.iter2 (compatible at) ps parameters;
+            f
         | _ -> error at "function argument has incompatible type")
   in
   let checked_functions =

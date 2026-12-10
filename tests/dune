@@ -9,7 +9,8 @@
   io
   regions
   buffers
-  array_operations)
+  array_operations
+  rank)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

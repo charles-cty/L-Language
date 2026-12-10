@@ -8,7 +8,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Plan area | Implemented and tested |
 |---|---|
 | Stage 0 | Source parser, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
-| Stage 1 | Tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape, transpose and row sums, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
+| Stage 1 | General fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
 | Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match with nested shape guards, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
@@ -41,9 +41,10 @@ The wider plan is not complete. These items need further implementation:
   types, effect rows and instance parameters, higher-order behavioral contracts,
   and the source module/interface system. Pure arrow-typed parameters and
   immutable closures currently execute in the interpreter.
-- Complete general rank polymorphism. Fixed-rank and rank-zero arrays, reshape,
-  transpose, coordinate access, and row sums now execute in both backends.
-  `rank(sum,1)` retains a dedicated rule; general function cell ranks remain open.
+- Complete stored rank-polymorphic derived functions and generic rank interfaces.
+  [Cell/frame lifting](rank.md) now supports multiple arguments, equal or empty
+  frames, scalar/array results, named pure callbacks, and empty-frame shape
+  inference. The dedicated `rank(sum,1)` implementation has been removed.
   [Tabulation and value updates](array-operations.md) now execute with checked
   dimensions and initialized construction. General coordinate scatter, arrays
   of coordinate products, and the wider derived array library remain open.

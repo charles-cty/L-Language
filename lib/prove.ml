@@ -96,6 +96,14 @@ let rec normalize = function
       | "tabulate", [ Op ("vector", [ n ]); Op ("lambda", [ V (id, _); V (other, _) ]) ]
         when id = other ->
           Op ("iota", [ n ])
+      | "rank", [ Op ("lambda", [ V (id, Array _); V (other, _) ]); x ] when id = other -> x
+      | ( "rank",
+          [
+            Op ("lambda", [ V (id, Scalar _); V (other, _) ]);
+            ((V (_, Array (_, _ :: _)) | Op ("vector", _)) as x);
+          ] )
+        when id = other ->
+          x
       | "size", [ Op ("gather", [ _; i ]) ] -> normalize (Op ("size", [ i ]))
       | "size", [ V (_, Array (_, [ Known n ])) ] -> N n
       | "size", [ Op ("writeRange", [ x; _; _; _ ]) ] -> normalize (Op ("size", [ x ]))
@@ -526,6 +534,28 @@ let rec domain_goals env context t =
           ]
     | Primitive ("compress", [ mask; x ]) -> domains mask @ domains x @ shape_domains mask x
     | Primitive (("rankOf" | "shape"), [ x ]) -> domains x
+    | Primitive ("rank", [ { node = Lambda ([ b ], { node = Variable v; _ }); _ }; x ])
+      when b.uid = v.uid ->
+        let dimension = function
+          | Known n -> N n
+          | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
+          | Dynamic id -> Unknown id
+        in
+        let cell_domains =
+          match (b.typ, x.typ) with
+          | Scalar _, _ -> []
+          | Array (_, cell), Array (_, ds) when List.length cell <= List.length ds ->
+              let actual = List.filteri (fun i _ -> i >= List.length ds - List.length cell) ds in
+              List.filter_map
+                (fun (wanted, actual) ->
+                  match wanted with
+                  | Dynamic _ -> None
+                  | _ when wanted = actual -> None
+                  | _ -> Some (Op ("==", [ dimension wanted; dimension actual ])))
+                (List.combine cell actual)
+          | _ -> [ Op ("rankCellShape", [ value ]) ]
+        in
+        domains x @ cell_domains
     | Primitive ("update", [ x; i; v ]) -> (
         domains x @ domains i @ domains v
         @
@@ -914,7 +944,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-2");
+      ("rules_version", `String "l-rules-3");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

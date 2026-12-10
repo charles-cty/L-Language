@@ -371,6 +371,115 @@ let lower admitted ~entry =
       (before @ after, out)
     in
     match (name, args) with
+    | ( "rank",
+        { Cbpv.form = Thunk (parameters, body); typ = Function (_, cell_result); _ } :: arguments )
+      ->
+        let before, inputs = operands arguments in
+        let outer = !arena in
+        let declaration, frame = value (call "l_array" [ ctx; outer; int 0; id "false" ]) in
+        let rank (b : binding) = match b.typ with Array (_, ds) -> List.length ds | _ -> 0 in
+        let dimension = function
+          | Known n -> Int n
+          | Symbol (uid, _) -> Field (id ("v" ^ string_of_int uid), "number")
+          | Dynamic _ -> Diagnostic.error t.span "rank result shape is not uniform"
+        in
+        let setup, frames =
+          List.fold_left2
+            (fun (code, frames) parameter input ->
+              let setup, own_frame =
+                value (call "l_rank_frame" [ ctx; outer; input; int (rank parameter) ])
+              in
+              let checks =
+                match parameter.typ with
+                | Array (_, ds) ->
+                    List.concat
+                      (List.mapi
+                         (fun axis d ->
+                           match d with
+                           | Dynamic _ -> []
+                           | _ ->
+                               [
+                                 Eval
+                                   (call "l_rank_check_axis"
+                                      [ input; int (rank parameter); int axis; dimension d ]);
+                               ])
+                         ds)
+                | _ -> []
+              in
+              ( code @ setup @ checks
+                @ [ Assign (frame, call "l_rank_merge_frame" [ frame; own_frame ]) ],
+                frames @ [ own_frame ] ))
+            ([], []) parameters inputs
+        in
+        let scalar, ds =
+          match cell_result with
+          | Scalar _ -> (true, [])
+          | Array (_, ds) -> (false, ds)
+          | _ -> assert false
+        in
+        let shape_code, shape =
+          value (call "l_array" [ ctx; outer; int (List.length ds); id "false" ])
+        in
+        let shape_code =
+          shape_code
+          @ List.mapi
+              (fun axis d ->
+                Assign (item shape (int axis), call "l_number" [ id "L_NAT"; dimension d ]))
+              ds
+        in
+        let count = temporary "frames" and index = temporary "cell" in
+        let allocation, out =
+          value
+            (call "l_rank_result"
+               [ ctx; outer; frame; shape; id (if scalar then "true" else "false") ])
+        in
+        let scratch_name = temporary "rankScratch" in
+        let scratch = Address (id scratch_name) in
+        let stack = !arena_stack in
+        arena := scratch;
+        arena_stack := scratch :: stack;
+        let body_code, body_value = compute body in
+        arena := outer;
+        arena_stack := stack;
+        let bindings =
+          List.map2
+            (fun (parameter, input) own_frame ->
+              Declare
+                ( "LValue",
+                  binding_name parameter,
+                  Some
+                    (call "l_rank_cell"
+                       [ ctx; scratch; input; int (rank parameter); own_frame; id index ]) ))
+            (List.combine parameters inputs) frames
+        in
+        let loop =
+          Scope
+            (Declare ("LArena", scratch_name, None)
+             :: Eval (call "l_arena_open" [ scratch ])
+             :: bindings
+            @ body_code
+            @ [
+                Assign
+                  ( out,
+                    call "l_rank_store"
+                      [
+                        ctx;
+                        outer;
+                        out;
+                        frame;
+                        shape;
+                        id (if scalar then "true" else "false");
+                        id index;
+                        body_value;
+                      ] );
+                Eval (call "l_arena_clear" [ scratch ]);
+              ])
+        in
+        ( before @ declaration @ setup @ shape_code
+          @ [ Declare ("size_t", count, Some (call "l_shape_size" [ frame ])) ]
+          @ allocation
+          @ [ For (index, id count, [ loop ]) ],
+          out )
     | "rankOf", [ x ] ->
         let before, x = operand x in
         let after, result = value (call "l_number" [ id "L_NAT"; call "l_rank" [ x ] ]) in
@@ -414,12 +523,6 @@ let lower admitted ~entry =
         (before @ after, out)
     | "reshape", _ -> allocated "l_reshape" args
     | "shape", _ -> allocated "l_shape" args
-    | "rowSum", [ x ] ->
-        let before, x = operand x in
-        let after, out =
-          value (call "l_row_sum" [ ctx; !arena; x; id (scalar_tag (Option.get (element t.typ))) ])
-        in
-        (before @ after, out)
     | "apply", { Cbpv.form = Thunk (parameters, body); _ } :: args ->
         let before, values = operands args in
         let bindings =
@@ -428,7 +531,11 @@ let lower admitted ~entry =
             parameters values
         in
         let code, result = compute body in
-        (before @ bindings @ code, result)
+        let checks =
+          List.concat
+            (List.map2 (fun (b : binding) value -> shape_check b.typ value) parameters values)
+        in
+        (before @ checks @ bindings @ code, result)
     | "fill", _ -> unary "l_fill" args
     | "values", _ -> allocated "l_snapshot" args
     | "independent", _ -> value (call "l_bool" [ int 1 ])
@@ -593,6 +700,9 @@ let lower admitted ~entry =
         let bindings =
           List.map2 (fun b x -> Declare ("LValue", binding_name b, Some x)) params args
         in
+        let checks =
+          List.concat (List.map2 (fun (b : binding) value -> shape_check b.typ value) params args)
+        in
         let code, result = compute body in
         ( before @ decl @ alloc
           @ (if name = "scanl" then [ Assign (item out (int 0), seed) ] else [])
@@ -600,7 +710,7 @@ let lower admitted ~entry =
               For
                 ( i,
                   length xs,
-                  bindings @ code
+                  checks @ bindings @ code
                   @ [ Assign (acc, result) ]
                   @
                   if name = "scanl" then [ Assign (item out (Binary ("+", id i, int 1)), acc) ]

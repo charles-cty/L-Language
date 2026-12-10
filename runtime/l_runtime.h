@@ -396,8 +396,71 @@ static size_t l_shape_size(LValue shape) {
     uint64_t extent=(uint64_t)shape.items[axis].number;
     if(extent>SIZE_MAX || (size_t)extent>SIZE_MAX/size) l_fail("ResourceExhausted: shape product");
     size*=(size_t)extent;
+    if(size>(size_t)(INTPTR_MAX/2)) l_fail("ResourceExhausted: size is not representable");
   }
   return size;
+}
+static LValue l_rank_frame(LContext *ctx, LArena *arena, LValue value, size_t cell_rank) {
+  if (!l_is_array(value)) {
+    if (cell_rank) l_fail("ShapeMismatch");
+    return l_array(ctx,arena,0,false);
+  }
+  size_t rank=l_rank(value);
+  if (cell_rank>rank) l_fail("ShapeMismatch");
+  LValue frame=l_array(ctx,arena,rank-cell_rank,false);
+  for(size_t axis=0;axis<frame.length;axis++) frame.items[axis]=l_number(L_NAT,(int64_t)l_axis(value,axis));
+  return frame;
+}
+static LValue l_rank_merge_frame(LValue left, LValue right) {
+  if (!left.length) return right;
+  if (!right.length) return left;
+  if (left.length!=right.length) l_fail("ShapeMismatch");
+  for(size_t axis=0;axis<left.length;axis++)
+    if(left.items[axis].number!=right.items[axis].number) l_fail("ShapeMismatch");
+  return left;
+}
+static void l_rank_check_axis(LValue value, size_t cell_rank, size_t axis, int64_t expected) {
+  size_t rank=l_rank(value);
+  if (cell_rank>rank || axis>=cell_rank) l_fail("ShapeMismatch");
+  l_check_axis(value,rank-cell_rank+axis,expected);
+}
+static LValue l_rank_cell(LContext *ctx, LArena *arena, LValue value,
+                          size_t cell_rank, LValue frame, size_t index) {
+  if (!frame.length) index=0;
+  if (!l_is_array(value)) return value;
+  if (!cell_rank) {
+    if(index>=value.length) l_fail("BoundsError");
+    return value.items[index];
+  }
+  size_t rank=l_rank(value);
+  LValue shape=l_array(ctx,arena,cell_rank,false);
+  for(size_t axis=0;axis<cell_rank;axis++) shape.items[axis]=l_number(L_NAT,(int64_t)l_axis(value,rank-cell_rank+axis));
+  size_t size=l_shape_size(shape);
+  if(size && index>=value.length/size) l_fail("BoundsError");
+  LValue cell={.tag=L_VECTOR,.length=size,.items=size ? value.items+index*size : NULL};
+  if(cell_rank!=1) {cell.tag=L_MATRIX;cell.rank=cell_rank;cell.shape=shape.items;}
+  return cell;
+}
+static LValue l_rank_result(LContext *ctx, LArena *arena, LValue frame, LValue cell_shape, bool scalar) {
+  if (!frame.length && scalar) return l_unit();
+  LValue shape=l_array(ctx,arena,frame.length+cell_shape.length,false);
+  for(size_t i=0;i<frame.length;i++) shape.items[i]=frame.items[i];
+  for(size_t i=0;i<cell_shape.length;i++) shape.items[frame.length+i]=cell_shape.items[i];
+  LValue result=l_array(ctx,arena,l_shape_size(shape),true);
+  if(shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
+  return result;
+}
+static LValue l_rank_store(LContext *ctx, LArena *arena, LValue output, LValue frame,
+                           LValue cell_shape, bool scalar, size_t index, LValue result) {
+  if (!scalar) {
+    l_check_rank(result,cell_shape.length);
+    for(size_t axis=0;axis<cell_shape.length;axis++) l_check_axis(result,axis,cell_shape.items[axis].number);
+  }
+  if (!frame.length && scalar) return l_copy(ctx,arena,result);
+  size_t size=scalar ? 1 : result.length;
+  if(size && (size>output.length || index>=output.length/size)) l_fail("BoundsError");
+  for(size_t i=0;i<size;i++) output.items[index*size+i]=l_copy(ctx,arena,scalar ? result : result.items[i]);
+  return output;
 }
 static size_t l_update_offset(LValue values, LValue index) {
   if (values.tag==L_VECTOR) {
@@ -491,23 +554,6 @@ static LValue l_reshape(LContext *ctx, LArena *arena, LValue shape, LValue value
   LValue result=l_array(ctx,arena,size,true);
   for(size_t i=0;i<size;i++) result.items[i]=values.items[i];
   if(shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
-  return result;
-}
-static LValue l_row_sum(LContext *ctx, LArena *arena, LValue values, LTag scalar) {
-  size_t rank=l_rank(values);
-  if(rank==0) l_fail("ShapeMismatch");
-  if(rank==1) return l_reduce(OP_ADD,l_number(scalar,0),values);
-  size_t width=l_axis(values,rank-1);
-  LValue frame=l_array(ctx,arena,rank-1,false);
-  for(size_t axis=0;axis<rank-1;axis++) frame.items[axis]=l_number(L_NAT,(int64_t)l_axis(values,axis));
-  size_t rows=l_shape_size(frame);
-  LValue result=l_array(ctx,arena,rows,true);
-  for(size_t row=0;row<rows;row++) {
-    LValue sum=l_number(scalar,0);
-    for(size_t column=width;column>0;column--) sum=l_scalar(OP_ADD,values.items[row*width+column-1],sum);
-    result.items[row]=sum;
-  }
-  if(frame.length!=1) {result.tag=L_MATRIX;result.rank=frame.length;result.shape=frame.items;}
   return result;
 }
 static LValue l_sums(LContext *ctx, LArena *arena, LValue values, LTag scalar) {

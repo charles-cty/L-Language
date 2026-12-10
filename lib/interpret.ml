@@ -459,6 +459,108 @@ and apply state at fn args k =
       compute state env (snapshot env) body k
   | _ -> fail at "invalid function application"
 
+and rank_apply state at callback arguments k =
+  let parameters, result_type, captured =
+    match callback with
+    | Closure (parameters, body, captured) -> (parameters, body.Cbpv.typ, captured)
+    | _ -> fail at "invalid rank callback"
+  in
+  let product dimensions =
+    count at (List.fold_left (fun n d -> Z.mul n (Z.of_int d)) Z.one dimensions)
+  in
+  let split rank shape =
+    if rank > List.length shape then fail at "ShapeMismatch";
+    ( List.filteri (fun i _ -> i < List.length shape - rank) shape,
+      List.filteri (fun i _ -> i >= List.length shape - rank) shape )
+  in
+  let dimensions ds =
+    List.map
+      (function
+        | Known n -> count at n
+        | Symbol (uid, _) -> count at (number at !(IntMap.find uid captured))
+        | Dynamic _ -> fail at "rank callback result shape is not uniform")
+      ds
+  in
+  let inputs =
+    List.map2
+      (fun (parameter : binding) argument ->
+        let rank =
+          match parameter.typ with
+          | Array (_, ds) -> List.length ds
+          | Scalar _ -> 0
+          | _ -> fail at "invalid rank cell type"
+        in
+        let shape =
+          match argument with Vector _ | Matrix _ -> fst (array_parts at argument) | _ -> []
+        in
+        let frame, cell = split rank shape in
+        (match parameter.typ with
+        | Array (_, ds) ->
+            List.iter2
+              (fun d actual ->
+                match d with
+                | Dynamic _ -> ()
+                | _ -> if [ actual ] <> dimensions [ d ] then fail at "ShapeMismatch")
+              ds cell
+        | _ -> ());
+        (argument, rank, frame, cell))
+      parameters arguments
+  in
+  let frame =
+    List.fold_left
+      (fun frame (_, _, next, _) ->
+        if next = [] then frame
+        else if frame = [] then next
+        else if frame = next then frame
+        else fail at "ShapeMismatch")
+      [] inputs
+  in
+  let frames = product frame in
+  let scalar, cell_shape =
+    match result_type with
+    | Scalar _ -> (true, [])
+    | Array (_, ds) -> (false, dimensions ds)
+    | _ -> fail at "invalid rank result type"
+  in
+  let output_shape = frame @ cell_shape in
+  let direct = frame = [] && scalar in
+  let output_size = if direct then 0 else product output_shape in
+  if not direct then allocate state at output_size;
+  let output = Array.make output_size Unit in
+  let cell_arguments index =
+    List.map
+      (fun (argument, rank, own_frame, cell) ->
+        let index = if own_frame = [] then 0 else index in
+        match argument with
+        | Vector _ | Matrix _ ->
+            let _, elements = array_parts at argument in
+            if rank = 0 then elements.(index)
+            else
+              let size = product cell in
+              array_value cell (Array.sub elements (index * size) size)
+        | _ -> argument)
+      inputs
+  in
+  let rec loop index =
+    More
+      (fun () ->
+        if index = frames then k (array_value output_shape output)
+        else
+          apply state at callback (cell_arguments index) (fun result ->
+              validate_local captured at result_type result;
+              if direct then k result
+              else (
+                (if scalar then output.(index) <- result
+                 else
+                   let shape, elements = array_parts at result in
+                   if shape <> cell_shape then fail at "ShapeMismatch";
+                   Array.blit elements 0 output
+                     (index * Array.length elements)
+                     (Array.length elements));
+                loop (index + 1))))
+  in
+  loop 0
+
 and primitive state at typ name args k =
   let array_result xs =
     allocate state at (Array.length xs);
@@ -474,6 +576,7 @@ and primitive state at typ name args k =
     !acc
   in
   match (name, args) with
+  | "rank", callback :: arguments -> rank_apply state at callback arguments k
   | "rankOf", [ x ] ->
       let shape, _ = array_parts at x in
       k (Num (Syntax.Nat, Z.of_int (List.length shape)))
@@ -607,20 +710,6 @@ and primitive state at typ name args k =
   | "shape", [ value ] ->
       let shape, _ = array_parts at value in
       array_result (Array.of_list (List.map (fun n -> Num (Syntax.Nat, Z.of_int n)) shape))
-  | "rowSum", [ value ] ->
-      let shape, xs = array_parts at value in
-      let reversed = List.rev shape in
-      let width = List.hd reversed and frame = List.rev (List.tl reversed) in
-      let s = Option.get (element typ) in
-      if frame = [] then k (reduction "+" (Num (s, Z.zero)) xs true)
-      else
-        let count = count at (List.fold_left (fun n d -> Z.mul n (Z.of_int d)) Z.one frame) in
-        allocate state at count;
-        let results =
-          Array.init count (fun row ->
-              reduction "+" (Num (s, Z.zero)) (Array.sub xs (row * width) width) true)
-        in
-        k (array_value frame results)
   | "fill", [ Slice view; value ] ->
       if not view.active then fail at "expired borrowed permission";
       for i = view.lo to view.hi - 1 do

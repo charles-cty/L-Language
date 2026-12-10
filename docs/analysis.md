@@ -61,6 +61,9 @@ and their callers. Discovering a known target does not remove an unknown one.
 Tabulation contributes its callback and one abstract coordinate argument. The
 projection never enumerates runtime cells. Value updates and scatter do not
 inherit the input's ordering facts.
+Rank lifting contributes its callback and one abstract cell argument per
+parameter. Open function parameters retain unknown effects. No actual frame or
+array dimension is enumerated to discover those targets.
 
 This is a context-insensitive may-analysis. Invocations can share abstract
 values for target discovery. These flow links cannot serve as value equality

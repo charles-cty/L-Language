@@ -300,6 +300,37 @@ let () =
       "fn main() returns (r:I64[3]) do let a=sort([3,1,2]) return update(a,0,9) end";
       "fn main() returns (r:I64[3]) do let a=sort([3,1,2]) return scatter(a,[0],[9]) end";
     ];
+  analyze
+    "fn main() returns (r:I64[2]) do return rank(fn(row:I64[3],offset:I64)=>sum(row)-offset,(1,0)) \
+     (reshape([2,3],[1,3,9,2,5,10]),[2,3]) end" (fun projection derived ->
+      let owner = symbol projection "function" "main" in
+      let candidates =
+        List.filter_map
+          (function
+            | [ site; caller; target ] when caller = owner -> Some (site, target) | _ -> None)
+          (derived "CallTarget")
+      in
+      ensure
+        (List.exists
+           (fun (site, target) ->
+             List.mem { Facts.relation = "Closure"; fields = [ target; target ] } projection.facts
+             && List.exists
+                  (function [ s; 0; _ ] -> s = site | _ -> false)
+                  (tuples "Actual" projection.facts)
+             && List.exists
+                  (function [ s; 1; _ ] -> s = site | _ -> false)
+                  (tuples "Actual" projection.facts))
+           candidates)
+        "rank projection lost cell arguments or callback identity";
+      ensure
+        (not (List.mem [ owner ] (derived "UnknownEffect")))
+        "known rank callback became an unknown effect");
+  analyze "fn transform(f:I64 -> I64,x:I64[3]) returns (r:I64[3]) do return rank(f,0)(x) end"
+    (fun projection derived ->
+      let owner = symbol projection "function" "transform" in
+      ensure
+        (List.mem [ owner ] (derived "UnknownEffect"))
+        "open rank function parameter lost its unknown effects");
   let program = checked "fn main() returns (r:I64) do return 7 end" in
   ensure
     (Facts.project program = Facts.project program)
