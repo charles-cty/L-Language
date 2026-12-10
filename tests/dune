@@ -21,6 +21,7 @@
   modules
   module_refinement
   opaque_records
+  opaque_sums
   records
   sums
   value_arrays

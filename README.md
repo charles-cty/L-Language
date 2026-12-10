@@ -160,7 +160,8 @@ of Unit, Nat, or product coordinates and preserves the target shape.
 [Source modules](docs/modules.md) use relative imports, explicit aliases, and
 checked function signatures. Cross-module proofs use established export
 contracts. The current compiler links source modules into one admitted program;
-separate object compilation and abstract type exports remain open.
+opaque records and sums enforce representation access through public functions.
+Separate object compilation and general abstract type aliases remain open.
 
 [Named records](docs/records.md) support dimension parameters, nested values,
 field contracts, and concrete module exports. Shape witnesses pass through
@@ -214,6 +215,10 @@ through one instance with handler clauses in reverse declaration order.
 
 [Opaque record exports](docs/opaque-records.md) keep constructors, fields,
 and representation equality behind public module functions.
+
+[Opaque sum exports](docs/opaque-sums.md) keep constructors, matching, and
+representation equality within their defining module. Client result printing
+hides the active constructor and payload.
 
 [Module refinement](docs/module-refinement.md) checks distinct public and
 implementation contracts, including normal and exceptional borrowed states.

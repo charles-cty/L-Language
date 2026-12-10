@@ -99,7 +99,7 @@ resolver records theorem origins. Proof elaboration preserves those origins
 when it creates temporary checking functions. A client theorem receives its
 own module scope and cannot inherit the library's field permissions.
 
-Reports use `l-rules-30` and list `opaque_records`. Source fingerprints include
+Reports use `l-rules-31` and list `opaque_records`. Source fingerprints include
 the declarations and module origins. Replay rejects earlier rule versions and
 reruns the trusted verifier. Representation hiding, type checking, proof
 translation, execution, and cleanup remain trusted compiler work. Independent
@@ -118,5 +118,6 @@ storage, closure lifetime, private and imported proofs, masked output, rejected
 constructor/field/equality access, public specification restrictions, CLI
 adapters and execution policies, replay, and sanitized native execution.
 Independent host values check constructor/observation roundtrips over distinct
-contents. General abstract type aliases, user invariants, opaque sums, and
-separately compiled interface files require further implementation.
+contents. [Opaque sums](opaque-sums.md) provide the corresponding constructor,
+match, and equality boundary for sum types. General abstract type aliases,
+user invariants, and separately compiled interface files require further implementation.

@@ -972,16 +972,19 @@ let check (syntax : Syntax.program) =
         String.sub caller 9 (String.length caller - 9)
       else caller
     in
-    match List.find_opt (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records with
-    | Some declaration when declaration.opaque_ -> (
-        (not !public_specification)
-        &&
-        match
-          (List.assoc_opt caller syntax.module_origins, List.assoc_opt name syntax.module_origins)
-        with
-        | Some caller, Some owner -> caller = owner
-        | _ -> false)
-    | _ -> true
+    let opaque =
+      List.exists (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_) syntax.records
+      || List.exists (fun (d : Syntax.sum_decl) -> d.sum_name = name && d.opaque_) syntax.sums
+    in
+    if opaque then
+      (not !public_specification)
+      &&
+      match
+        (List.assoc_opt caller syntax.module_origins, List.assoc_opt name syntax.module_origins)
+      with
+      | Some caller, Some owner -> caller = owner
+      | _ -> false
+    else true
   in
   let rec infer env context caller ?expected (e : Syntax.expr) =
     let expected = Option.map resolve_type expected in
@@ -1195,8 +1198,11 @@ let check (syntax : Syntax.program) =
               | Record (name, _, _, fields) ->
                   representation_access caller name
                   && List.for_all (fun (_, t) -> comparable t) fields
-              | Sum (_, _, variants) ->
-                  List.for_all (fun (_, t) -> List.for_all comparable (Option.to_list t)) variants
+              | Sum (name, _, variants) ->
+                  representation_access caller name
+                  && List.for_all
+                       (fun (_, t) -> List.for_all comparable (Option.to_list t))
+                       variants
               | Result (a, b) -> comparable a && comparable b
               | _ -> false
             in
@@ -1241,7 +1247,10 @@ let check (syntax : Syntax.program) =
         let x = recurse x in
         unique e.span (List.map (fun (n, _, _) -> n) arms);
         match x.typ with
-        | Sum (_, _, variants) ->
+        | Sum (name, _, variants) ->
+            require e.span
+              (representation_access caller name)
+              "opaque sum matching requires its defining module";
             require e.span
               (List.sort compare (List.map (fun (n, _, _) -> n) arms)
               = List.sort compare (List.map fst variants))
@@ -2352,13 +2361,14 @@ let check (syntax : Syntax.program) =
           | Array (t, _) -> equality_visible t
           | Product ts -> List.for_all equality_visible ts
           | Result (a, b) -> equality_visible a && equality_visible b
-          | Sum (_, _, vs) ->
-              List.for_all (fun (_, t) -> Option.fold ~none:true ~some:equality_visible t) vs
+          | Sum (name, _, vs) ->
+              representation_access caller name
+              && List.for_all (fun (_, t) -> Option.fold ~none:true ~some:equality_visible t) vs
           | _ -> true
         in
         require e.span
           (name <> "eq" || equality_visible out)
-          "opaque record equality requires its defining module";
+          "opaque representation equality requires its defining module";
         require e.span
           (numeric_type out || name = "eq")
           "numeric primitive requires numeric operands";
@@ -2511,6 +2521,9 @@ let check (syntax : Syntax.program) =
     | _ -> error e.span "unsupported primitive %s" name
   and variant env context caller e expected name payload =
     let declaration = Option.get (find_variant name) in
+    require e.Syntax.span
+      (representation_access caller declaration.sum_name)
+      "opaque sum construction requires its defining module";
     let typ =
       match expected with
       | Some (Sum (n, _, _) as t) when n = declaration.sum_name -> t

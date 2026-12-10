@@ -65,6 +65,12 @@ constructor, fields, and representation equality from clients. Its private
 representation can use private types. See [opaque record exports](opaque-records.md)
 for generic dimensions, public observations, and proof scope.
 
+`export opaque type Choice = Empty | Selected(Nat)` exports the nominal sum
+type and keeps constructors, matching, and representation equality within its
+defining module. Public observations and value copying use the ordinary
+interfaces. See [opaque sum exports](opaque-sums.md) for generic payloads,
+private representation types, and specification scope.
+
 The executable examples are in [examples/modules](../examples/modules/main.l).
 Run these commands from the repository root:
 
@@ -98,9 +104,9 @@ through imported aliases. They cannot expose a private helper in a contract.
 The present module interface carries function declarations over existing source
 types. Generic function signatures and concrete generic type exports are
 supported. Reader/Fail instance parameters also support header renaming; see
-[effect instances](effect-instances.md). Opaque record exports now provide
-abstract data through nominal records. General abstract type aliases, opaque
-sums, and separate `.li` interface files remain further work.
+[effect instances](effect-instances.md). Opaque record and sum exports provide
+abstract data with public observations. General abstract type aliases, module
+invariants, and separate `.li` interface files remain further work.
 
 Signatures can also declare [borrowed slice and buffer parameters](borrowed-parameters.md).
 The family and scalar type must agree after parameter renaming. Call-site
@@ -158,7 +164,7 @@ sources need the resolver. `Elaborate.check` accepts an already resolved AST.
 The checked source artifact contains function origins, exported names, root
 aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
 that artifact. Editing an imported source, including private code or comments,
-invalidates the old report. Reports use rule version `l-rules-30` and list the
+invalidates the old report. Reports use rule version `l-rules-31` and list the
 module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.

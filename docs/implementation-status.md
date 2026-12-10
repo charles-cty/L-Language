@@ -60,8 +60,11 @@ The wider plan is not complete. These items need further implementation:
   effect-row subsets, and public contract isolation through ordinary Core calls.
   [Opaque record exports](opaque-records.md) now hide representation operations
   and public specification fields, permit private nested types, preserve generic
-  dimension witnesses, and mask runtime result printing. General abstract type
-  aliases, invariants, and opaque sums remain open.
+  dimension witnesses, and mask runtime result printing.
+  [Opaque sum exports](opaque-sums.md) now hide constructors, matching, and
+  representation equality; they preserve private payload types, generic
+  applications, and masked output. General abstract type aliases and module
+  invariants remain open.
   [Generic sums](sums.md) now support nominal type applications, constructors,
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
   [Value arrays](value-arrays.md) now admit products, records, sums, closures,
@@ -285,6 +288,11 @@ Multi-operation tests cover mixed protocols, declaration-independent clause
 order, distinct abortive payload types, secondary-operation shape guards and
 operand failures, all-clause SCI captures, module signatures and private types,
 Souffle request substitution, false contract rejection, and native sanitizers.
+Opaque-sum tests cover private construction/matching, wrapped equality,
+shared type/constructor names, public specification scope, private payload
+types, generic active/inactive shapes, transitive modules, CLI adapters,
+region/closure/failure lifetimes, masked output, replay, native sanitizers,
+and independent construction/observation models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

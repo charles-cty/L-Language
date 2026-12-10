@@ -842,6 +842,11 @@ static void l_print(LValue v) {
     break;
   }
   case L_SUM:
+    if (!v.field_names) {
+      fputs(v.record_name,stdout);
+      fputs("{...}",stdout);
+      break;
+    }
     fputs(v.field_names,stdout);
     if (v.length) {
       putchar('(');

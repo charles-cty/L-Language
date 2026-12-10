@@ -34,7 +34,7 @@ end
 
 `unwrap(Some(7))` also supplies that context. The current compiler instantiates
 each declared generic sum at its use sites. [Generic records](generic-records.md)
-also support type parameters. Generic function binders remain open.
+and [generic functions](generic-functions.md) also support type parameters.
 
 ## Constructors and matching
 
@@ -101,6 +101,10 @@ include the declaring module. Exported sum payloads and function signatures
 must use public named types. CLI argument adapters accept exported
 constructors and can return instantiated generic sums.
 
+`export opaque type` publishes the nominal type while keeping constructors,
+matching, and representation equality private. It permits private named
+payload types and masks result printing. See [opaque sums](opaque-sums.md).
+
 `Result` remains a built-in type with `Ok` and `Err` constructors. Source
 declarations cannot replace built-in types or Result constructors. Its matches
 use the same exhaustiveness checks and allow either arm order.
@@ -111,7 +115,7 @@ obligations remain visible in specifications, including when an arm discards
 the payload. [Symbolic match proofs](match-proofs.md) now split every constructor
 case, retain active payload domains, and carry branch-local state and failure
 exits. Function postconditions describe successful
-execution. Reports use rule version `l-rules-30` and replay through the trusted
+execution. Reports use rule version `l-rules-31` and replay through the trusted
 verifier. Semantic mechanization remains deferred.
 
 The normalized Core has sum construction instructions and sum elimination

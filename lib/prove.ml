@@ -3728,7 +3728,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-30");
+      ("rules_version", `String "l-rules-31");
       ( "effect_interfaces",
         `List
           (List.map
@@ -3756,6 +3756,11 @@ let json p report =
              (fun (r : Syntax.record_decl) ->
                if r.opaque_ then Some (`String r.record_name) else None)
              (Core.syntax p).records) );
+      ( "opaque_sums",
+        `List
+          (List.filter_map
+             (fun (d : Syntax.sum_decl) -> if d.opaque_ then Some (`String d.sum_name) else None)
+             (Core.syntax p).sums) );
       ( "module_refinements",
         `List
           (List.map

@@ -10,6 +10,7 @@ type value =
   | Record of string * (string * value) list
   | OpaqueRecord of string * (string * value) list
   | VariantValue of string * string * value option
+  | OpaqueVariantValue of string * string * value option
   | Matrix of int list * value array
   | ResultValue of bool * value
   | Text of string
@@ -123,7 +124,8 @@ let allocate state at n =
 
 let rec equal a b =
   match (a, b) with
-  | VariantValue (n, c, x), VariantValue (m, d, y) -> (
+  | ( (VariantValue (n, c, x) | OpaqueVariantValue (n, c, x)),
+      (VariantValue (m, d, y) | OpaqueVariantValue (m, d, y)) ) -> (
       n = m && c = d
       && match (x, y) with Some x, Some y -> equal x y | None, None -> true | _ -> false)
   | Num (s, x), Num (t, y) -> s = t && Z.equal x y
@@ -143,6 +145,7 @@ let rec equal a b =
 
 let rec display = function
   | OpaqueRecord (name, _) -> name ^ "{...}"
+  | OpaqueVariantValue (name, _, _) -> name ^ "{...}"
   | Instance _ -> "<effect instance>"
   | VariantValue (_, name, payload) -> (
       match payload with None -> name | Some v -> name ^ "(" ^ display v ^ ")")
@@ -228,7 +231,8 @@ let rec validate at dims typ value =
       done
   | TypeParameter _, _ -> ()
   | Capability _, Instance _ -> ()
-  | Sum (n, _, variants), VariantValue (m, name, payload) when n = m -> (
+  | Sum (n, _, variants), (VariantValue (m, name, payload) | OpaqueVariantValue (m, name, payload))
+    when n = m -> (
       match (List.assoc_opt name variants, payload) with
       | Some (Some t), Some v -> validate at dims t v
       | Some None, None -> ()
@@ -364,7 +368,7 @@ and compute state env old (c : Cbpv.computation) continuation =
       match c.operation with
       | MatchSum (x, arms) -> (
           match value x with
-          | VariantValue (_, name, payload) ->
+          | VariantValue (_, name, payload) | OpaqueVariantValue (_, name, payload) ->
               let _, binder, body = List.find (fun (n, _, _) -> n = name) arms in
               let env =
                 match (binder, payload) with
@@ -432,7 +436,15 @@ and execute state env (c : Cbpv.computation) instruction k =
   | Cbpv.Variant (name, payload) ->
       let payload = Option.map value payload in
       let type_name = match c.typ with Sum (n, _, _) -> n | _ -> assert false in
-      let v = VariantValue (type_name, name, payload) in
+      let opaque =
+        List.exists
+          (fun (d : Syntax.sum_decl) -> d.sum_name = type_name && d.opaque_)
+          (Core.syntax state.program).sums
+      in
+      let v =
+        if opaque then OpaqueVariantValue (type_name, name, payload)
+        else VariantValue (type_name, name, payload)
+      in
       validate_local env at c.typ v;
       allocate state at (if Option.is_some payload then 1 else 0);
       k v
@@ -1247,7 +1259,8 @@ and invoke ?(instances = []) state at name args k =
         | Core.Record (_, _, _, fields), (Record (_, values) | OpaqueRecord (_, values)) ->
             List.iter2 (fun (_, t) (_, v) -> discover t v) fields values
         | Result (a, b), ResultValue (ok, v) -> discover (if ok then a else b) v
-        | Sum (_, _, variants), VariantValue (_, name, payload) -> (
+        | ( Sum (_, _, variants),
+            (VariantValue (_, name, payload) | OpaqueVariantValue (_, name, payload)) ) -> (
             match (List.assoc name variants, payload) with
             | Some t, Some v -> discover t v
             | _ -> ())

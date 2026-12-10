@@ -112,6 +112,7 @@ type sum_decl = {
   type_parameters : string list;
   variants : (string * typ option) list;
   public_ : bool;
+  opaque_ : bool;
   at : span;
 }
 
@@ -979,7 +980,7 @@ let record_decl ?(opaque_ = false) p public_ =
   let fields = separated p "end" parameter in
   { record_name; record_types; record_dimensions; fields; public_; opaque_; at }
 
-let sum_decl p public_ =
+let sum_decl ?(opaque_ = false) p public_ =
   let at = (current p).at in
   expect p "type";
   let sum_name = identifier p in
@@ -1001,7 +1002,7 @@ let sum_decl p public_ =
     let v = variant () in
     if accept p "|" then variants (v :: acc) else List.rev (v :: acc)
   in
-  { sum_name; type_parameters; variants = variants []; public_; at }
+  { sum_name; type_parameters; variants = variants []; public_; opaque_; at }
 
 let effect_decl p public_ =
   let at = (current p).at in
@@ -1080,7 +1081,9 @@ let parse_unit ~file source =
         if peek p = "theorem" then declarations fs (theorem p true :: ts)
         else (
           if peek p = "effect" then add_effect true
-          else if accept p "opaque" then records := record_decl ~opaque_:true p true :: !records
+          else if accept p "opaque" then
+            if peek p = "record" then records := record_decl ~opaque_:true p true :: !records
+            else sums := sum_decl ~opaque_:true p true :: !sums
           else if peek p = "record" then records := record_decl p true :: !records
           else sums := sum_decl p true :: !sums;
           declarations fs ts)

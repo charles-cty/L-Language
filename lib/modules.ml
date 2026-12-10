@@ -431,6 +431,10 @@ let load_source ~file source =
           unit.module_name = None
           && List.exists (fun (r : record_decl) -> r.opaque_) unit.implementation.records
         then error at "opaque records require a defining module";
+        if
+          unit.module_name = None
+          && List.exists (fun (d : sum_decl) -> d.opaque_) unit.implementation.sums
+        then error at "opaque sums require a defining module";
         unique at "import alias" (List.map (fun (i : import) -> i.alias) unit.imports);
         unique at "function"
           (List.map (fun (f : function_decl) -> f.name) unit.implementation.functions);
@@ -513,7 +517,9 @@ let load_source ~file source =
                    dependency.unit.implementation.records
               || List.exists
                    (fun (d : sum_decl) ->
-                     d.public_ && (d.sum_name = member || List.mem_assoc member d.variants))
+                     d.public_
+                     && (d.sum_name = member
+                        || ((not d.opaque_) && List.mem_assoc member d.variants)))
                    dependency.unit.implementation.sums)
           then error at "%s is not exported by module %s" member alias;
           qualify dependency member
@@ -740,7 +746,7 @@ let load_source ~file source =
               List.iter
                 (fun name -> origins := (qualify loaded name, loaded.file) :: !origins)
                 names;
-              let enclosing = resolve loaded d.public_ in
+              let enclosing = resolve loaded (d.public_ && not d.opaque_) in
               let resolve =
                 {
                   enclosing with
@@ -824,7 +830,7 @@ let load_source ~file source =
                   if d.public_ then
                     List.map
                       (fun n -> (import.alias ^ "::" ^ n, qualify dependency n))
-                      (d.sum_name :: List.map fst d.variants)
+                      (d.sum_name :: (if d.opaque_ then [] else List.map fst d.variants))
                   else [])
                 dependency.unit.implementation.sums)
           root.dependencies;
@@ -853,13 +859,15 @@ let public_name program at name =
            && not
                 (List.exists
                    (fun (d : sum_decl) ->
-                     d.public_ && (d.sum_name = name || List.mem_assoc name d.variants))
+                     d.public_
+                     && (d.sum_name = name || ((not d.opaque_) && List.mem_assoc name d.variants)))
                    program.sums) ->
         error at "entry %s is private or absent from the module interface" name
     | None
       when List.exists
              (fun (d : sum_decl) ->
-               (not d.public_) && (d.sum_name = name || List.mem_assoc name d.variants))
+               ((not d.public_) && (d.sum_name = name || List.mem_assoc name d.variants))
+               || (d.opaque_ && name <> d.sum_name && List.mem_assoc name d.variants))
              program.sums ->
         error at "entry %s is private or absent from the module interface" name
     | None -> name

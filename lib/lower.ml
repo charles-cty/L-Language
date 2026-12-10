@@ -585,6 +585,11 @@ let lower admitted ~entry =
         in
         let index = Option.get (List.find_index (fun (n, _) -> n = name) variants) in
         let payload_value = match values with [] -> unit | [ v ] -> v | _ -> assert false in
+        let opaque =
+          List.exists
+            (fun (d : Syntax.sum_decl) -> d.sum_name = type_name && d.opaque_)
+            (Core.syntax p).sums
+        in
         let wanted = List.assoc name variants in
         let checks = match (wanted, values) with Some typ, [ v ] -> shape_check typ v | _ -> [] in
         let allocation, out =
@@ -594,7 +599,7 @@ let lower admitted ~entry =
                  ctx;
                  !arena;
                  Text type_name;
-                 Text name;
+                 (if opaque then id "NULL" else Text name);
                  int index;
                  payload_value;
                  int (List.length values);

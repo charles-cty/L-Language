@@ -109,7 +109,7 @@ element's length; the vector-gather length rule requires an array index. Rank
 identity rules retain explicit cell ranks, so lifting an array-valued element
 cannot silently equate nested and flattened arrays.
 
-Reports use `l-rules-30`. Replay reruns the trusted verifier and checks the source
+Reports use `l-rules-31`. Replay reruns the trusted verifier and checks the source
 artifact and rule version. General ADT-array induction remains open. Lean/Rocq
 semantic mechanization remains deferred.
 
