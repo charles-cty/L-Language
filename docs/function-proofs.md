@@ -75,7 +75,7 @@ requires `export theorem`. The theorem must pass its proof obligations before
 the function can use it. Updating a library proof invalidates replay and can
 reject a caller's previously established `have`.
 
-Reports use `l-rules-33`. They include each erased claim in static admission
+Reports use `l-rules-34`. They include each erased claim in static admission
 obligations, its source function, instantiated proposition, and transitive
 theorem/rule/solver dependencies. Replay reruns the trusted verifier; reports
 retain `certificate_checked: false`. Frontend checking, symbolic state,

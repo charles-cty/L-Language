@@ -21,7 +21,13 @@ and expr_node =
   | Old of expr
   | Perform of string * string * expr list
   | Handle of
-      string * string * typ * expr * string * expr * (string * string option * expr * bool) list
+      string
+      * string
+      * typ list
+      * expr
+      * string
+      * expr
+      * (string * string option * expr * bool) list
   | Projection of expr * int
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
@@ -120,7 +126,7 @@ type effect_operation = { operation : string; request : typ; response : typ opti
 
 type effect_decl = {
   effect_name : string;
-  parameter : string;
+  parameters : string list;
   operations : effect_operation list;
   public_ : bool;
   at : span;
@@ -453,9 +459,7 @@ let rec expression ?(fields = true) p minimum =
         expect p ":";
         let kind = identifier p in
         let kind = if accept p "::" then kind ^ "::" ^ identifier p else kind in
-        expect p "[";
-        let payload = parse_type p in
-        expect p "]";
+        let arguments = if accept p "[" then separated p "]" parse_type else [] in
         expect p "in";
         let body = expression p 0 in
         expect p "with";
@@ -493,7 +497,7 @@ let rec expression ?(fields = true) p minimum =
             in
             clauses ((operation, argument, clause, abortive) :: acc)
         in
-        make (Handle (instance, kind, payload, body, result, returned, clauses []))
+        make (Handle (instance, kind, arguments, body, result, returned, clauses []))
     | s when s.[0] >= '0' && s.[0] <= '9' -> make (Number (Z.of_string s))
     | s when match s.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false -> make (Name s)
     | _ -> error token.at "expected expression, found %s" token.text
@@ -1008,9 +1012,7 @@ let effect_decl p public_ =
   let at = (current p).at in
   expect p "effect";
   let effect_name = identifier p in
-  expect p "[";
-  let parameter = identifier p in
-  expect p "]";
+  let parameters = if accept p "[" then separated p "]" identifier else [] in
   expect p "do";
   let rec operations acc =
     if accept p "end" then List.rev acc
@@ -1039,7 +1041,7 @@ let effect_decl p public_ =
   in
   let operations = operations [] in
   if operations = [] then error at "effect interface needs at least one operation";
-  { effect_name; parameter; operations; public_; at }
+  { effect_name; parameters; operations; public_; at }
 
 let parse_unit ~file source =
   let p = { tokens = Lexer.scan ~file source; position = 0 } in
@@ -1050,10 +1052,15 @@ let parse_unit ~file source =
   let effects = ref [] in
   let add_effect public_ =
     let declaration = effect_decl p public_ in
+    let standard_parameter () =
+      match declaration.parameters with
+      | [ parameter ] -> Named (parameter, [])
+      | _ -> error declaration.at "standard effect requires one type parameter"
+    in
     let standard =
       match declaration.effect_name with
-      | "Reader" -> Some ("get", Scalar Unit, Some (Named (declaration.parameter, [])))
-      | "Fail" -> Some ("fail", Named (declaration.parameter, []), None)
+      | "Reader" -> Some ("get", Scalar Unit, Some (standard_parameter ()))
+      | "Fail" -> Some ("fail", standard_parameter (), None)
       | _ -> None
     in
     match standard with

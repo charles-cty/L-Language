@@ -221,6 +221,8 @@ solver checks, replay, execution, and memory for those implementations.
 operations with mixed tail-once and abortive clauses and explicit instance
 forwarding. [multi_effects.l](examples/multi_effects.l) runs three operations
 through one instance with handler clauses in reverse declaration order.
+Families can have zero or multiple type parameters. [generic_effects.l](examples/generic_effects.l)
+shows request/response/error parameters inferred through an instance argument.
 
 [Opaque record exports](docs/opaque-records.md) keep constructors, fields,
 and representation equality behind public module functions.

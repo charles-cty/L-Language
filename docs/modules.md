@@ -164,7 +164,7 @@ sources need the resolver. `Elaborate.check` accepts an already resolved AST.
 The checked source artifact contains function origins, exported names, root
 aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
 that artifact. Editing an imported source, including private code or comments,
-invalidates the old report. Reports use rule version `l-rules-33` and list the
+invalidates the old report. Reports use rule version `l-rules-34` and list the
 module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.

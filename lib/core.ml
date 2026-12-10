@@ -19,8 +19,8 @@ type typ =
 
 type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
 
-(* The nominal family and explicit type argument stay in the capability even
-   when the operation types do not mention that argument. *)
+(* The nominal family and ordered type arguments stay in the capability even
+   when the operation types do not mention some arguments. *)
 let effect_operations = function
   | Capability ("Reader", payload) -> [ ("get", Scalar Syntax.Unit, Some payload) ]
   | Capability ("Fail", payload) -> [ ("fail", payload, None) ]
@@ -278,9 +278,11 @@ let rec type_name = function
            (List.map
               (fun (split, left) -> Printf.sprintf "%d:%s" split (if left then "left" else "right"))
               path))
-  | Capability (kind, Product (argument :: _)) when String.starts_with ~prefix:"$effect:" kind ->
+  | Capability (kind, Product (Product arguments :: _))
+    when String.starts_with ~prefix:"$effect:" kind ->
       let offset = 8 in
-      String.sub kind offset (String.length kind - offset) ^ "[" ^ type_name argument ^ "]"
+      String.sub kind offset (String.length kind - offset)
+      ^ if arguments = [] then "" else "[" ^ String.concat "," (List.map type_name arguments) ^ "]"
   | Capability (kind, ty) -> kind ^ "[" ^ type_name ty ^ "]"
   | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
   | Bottom -> "Never"
@@ -542,8 +544,14 @@ let check (syntax : Syntax.program) =
     | _ ->
         error e.span "shape expressions currently require a constant or a Nat dimension parameter"
   in
-  let effect_type env parameters at kind payload =
-    if kind = "Reader" || kind = "Fail" then Capability (kind, payload)
+  let effect_type env parameters at kind arguments =
+    require at
+      (List.for_all (fun argument -> not (contains_permission argument)) arguments)
+      "effect type arguments cannot contain resource permissions";
+    if kind = "Reader" || kind = "Fail" then
+      match arguments with
+      | [ payload ] -> Capability (kind, payload)
+      | _ -> error at "standard effect requires one type argument"
     else
       let declaration =
         match
@@ -554,7 +562,10 @@ let check (syntax : Syntax.program) =
         | Some d -> d
         | None -> error at "unknown effect family %s" kind
       in
-      let parameters = (declaration.parameter, payload) :: parameters in
+      require at
+        (List.length arguments = List.length declaration.parameters)
+        "effect type argument count mismatch";
+      let parameters = List.combine declaration.parameters arguments @ parameters in
       let operations =
         List.map
           (fun (op : Syntax.effect_operation) ->
@@ -567,11 +578,14 @@ let check (syntax : Syntax.program) =
             (op.operation, Function ([ request ], Option.value response ~default:Bottom)))
           declaration.operations
       in
-      Capability ("$effect:" ^ kind, Product [ payload; Record ("$operations", [], [], operations) ])
+      Capability
+        ( "$effect:" ^ kind,
+          Product [ Product arguments; Record ("$operations", [], [], operations) ] )
   in
   List.iter
     (fun (d : Syntax.effect_decl) ->
       unique d.at (List.map (fun (op : Syntax.effect_operation) -> op.operation) d.operations);
+      unique d.at d.parameters;
       let base = List.hd (List.rev (String.split_on_char ':' d.effect_name)) in
       require d.at
         (not
@@ -591,21 +605,24 @@ let check (syntax : Syntax.program) =
         "built-in type cannot be redeclared as an effect";
       require d.at
         (not
-           (List.mem d.parameter
-              [
-                "Array";
-                "Ranked";
-                "Result";
-                "Bool";
-                "Nat";
-                "I64";
-                "Integer";
-                "Unit";
-                "String";
-                "Bytes";
-              ]))
+           (List.exists
+              (fun parameter ->
+                List.mem parameter
+                  [
+                    "Array";
+                    "Ranked";
+                    "Result";
+                    "Bool";
+                    "Nat";
+                    "I64";
+                    "Integer";
+                    "Unit";
+                    "String";
+                    "Bytes";
+                  ])
+              d.parameters))
         "effect type parameter cannot shadow a built-in type";
-      ignore (effect_type [] [] d.at d.effect_name unit))
+      ignore (effect_type [] [] d.at d.effect_name (List.map (fun _ -> unit) d.parameters)))
     syntax.effect_declarations;
   List.iter
     (fun (r : Syntax.record_decl) ->
@@ -739,17 +756,18 @@ let check (syntax : Syntax.program) =
             (fun (name, ty) ->
               require source.span (name <> "files") "files is a reserved external capability";
               match ty with
-              | Syntax.Named (kind, [ Syntax.TypeArgument payload ]) ->
-                  let payload =
-                    translate_type ~parameters:type_parameters env source.span payload
+              | Syntax.Named (kind, arguments) ->
+                  let arguments =
+                    List.map
+                      (function
+                        | Syntax.TypeArgument argument ->
+                            translate_type ~parameters:type_parameters env source.span argument
+                        | Syntax.DimensionArgument _ ->
+                            error source.span "effect parameter needs a type argument")
+                      arguments
                   in
-                  require source.span
-                    (not (contains_permission payload))
-                    "effect payload cannot contain resource permissions";
-                  bind name (effect_type env type_parameters source.span kind payload)
-              | _ ->
-                  error source.span
-                    "instance parameter requires a declared effect family with one type argument")
+                  bind name (effect_type env type_parameters source.span kind arguments)
+              | _ -> error source.span "instance parameter requires a declared effect family")
             source.instances
         in
         Hashtbl.add effect_environments source.name instances;
@@ -1403,11 +1421,11 @@ let check (syntax : Syntax.program) =
                 (Option.value response ~default:Bottom)
                 (Perform (instance, operation, arguments))
           | _ -> error e.span "operation does not match its effect instance")
-    | Syntax.Handle (name, kind, payload, body, result, returned, clauses) ->
+    | Syntax.Handle (name, kind, arguments, body, result, returned, clauses) ->
         require e.span (not !specification) "handlers cannot occur in a specification";
         require e.span (name <> "files") "files is a reserved external capability";
-        let payload = translate_local caller env e.span payload in
-        let typ = effect_type env (Hashtbl.find type_environments caller) e.span kind payload in
+        let arguments = List.map (translate_local caller env e.span) arguments in
+        let typ = effect_type env (Hashtbl.find type_environments caller) e.span kind arguments in
         unique e.span (List.map (fun (op, _, _, _) -> op) clauses);
         require e.span
           (List.sort compare (List.map (fun (op, _, _, _) -> op) clauses)

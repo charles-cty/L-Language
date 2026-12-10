@@ -1,7 +1,7 @@
 # User-defined effect interfaces
 
-A source declaration introduces a nominal effect family with one type
-parameter and one or more operations:
+A source declaration introduces a nominal effect family with zero or more
+type parameters and one or more operations:
 
 ```text
 effect Ask[A] do
@@ -17,6 +17,15 @@ effect Service[A] do
     adjust: A -> A resume tail_once
     stop: A -> Never resume never
 end
+
+effect Exchange[Request,Response,Error] do
+    query: Request -> Response resume tail_once
+    stop: Error -> Never resume never
+end
+
+effect Marker do
+    mark: Unit -> Nat resume tail_once
+end
 ```
 
 The request and response can use scalar, array, record, sum, Result, product,
@@ -25,9 +34,48 @@ contain resource permissions. A product is one request value, so its operation
 call passes a product argument. `Unit` requests can omit the argument.
 Dependent response types need further rules.
 
-The type parameter remains part of the instance interface even when the
-operation does not use it. Different families retain different nominal
+All type arguments remain part of the ordered instance interface, including
+parameters that no operation uses. Different families retain different nominal
 identities, including families with identical operation types.
+
+## Type arguments and generic calls
+
+An installation supplies one value type for each declared parameter:
+`handle service:Exchange[Nat,String,Bytes] in ...`. Types can include products,
+arrays, records, sums, Result values, and pure arrows. Each operation receives
+the corresponding substitution for its request and response. Type arguments
+cannot contain resource permissions, including unused parameters.
+Missing, extra, duplicate, unknown, or incorrectly ordered arguments are rejected
+under the ordinary type rules. Built-in type names cannot be parameter names.
+
+A nullary family can omit brackets in its declaration and applications:
+`effect Marker do ... end`, `service:Marker`, and
+`handle service:Marker in ...`. Empty brackets denote the same zero-argument
+application. Reader and Fail each retain one type argument and their fixed
+standard operation signatures.
+
+Functions can infer all family type arguments from an explicitly forwarded
+instance, including arguments absent from their value parameters and result:
+
+```text
+fn request[A,B,E,service:Exchange[A,B,E]](input:A) returns(result:B)
+    effects {service}
+do
+    return perform service.query(input)
+end
+```
+
+The body is checked once with rigid `A`, `B`, and `E`. Each call gets fresh
+inference variables; the supplied instance and ordinary value context constrain
+them. Runtime instance arguments forward the existing identity. They cannot
+exchange request and response types or erase an unused type argument.
+An unconstrained type parameter grants no structural equality operation.
+
+Module signatures can rename both function type binders and instance binders.
+An exported family resolves its parameter names in its own type scope. Other
+named request and response types must be public. Dimensioned array arguments
+keep their call/handler shape checks. A function dimension still needs an
+ordinary stored array witness; an effect instance supplies no such value witness.
 
 ## Requests and handlers
 
@@ -155,9 +203,9 @@ share those failure clauses. Call summaries consider every operation in a
 declared instance row. General operation trace protocols and higher-order
 handler contracts remain open.
 
-Reports use `l-rules-33` and list `effect_interfaces` with family names,
-operations, and resumption protocols. Replay checks source and rule versions
-and reruns the trusted verifier. Certificate checking and Lean/Rocq
+Reports use `l-rules-34` and list `effect_interfaces` with family names,
+ordered `type_parameters`, operations, and resumption protocols. Replay checks
+source and rule versions and reruns the trusted verifier. Certificate checking and Lean/Rocq
 mechanization remain deferred.
 
 Run [custom_effects.l](../examples/custom_effects.l):
@@ -172,6 +220,8 @@ _build/custom-effects
 The [multi-operation example](../examples/multi_effects.l) forwards a mixed
 family across a call and prints 27. Use the same commands with
 `examples/multi_effects.l` as the input path.
+The [generic-family example](../examples/generic_effects.l) combines a nullary
+marker family with a three-parameter service and prints `(19,"response")`.
 
 [custom_effects.ml](../tests/custom_effects.ml) checks request/response types,
 Unit and product requests, nested identities and forwarding, shape failure
@@ -182,6 +232,9 @@ signed inputs compare nested routing and repeated requests with independent
 arithmetic models. [multi_effects.ml](../tests/multi_effects.ml) adds mixed
 protocols, multiple abortive payload types, all-clause SCI checks, secondary
 operation shape guards, reversed clause order, module exports, and independent
-asymmetric routing models. Multiple type parameters, polymorphic effect rows,
-and escaping or multi-shot resumptions need further
-source, resource, and execution rules.
+asymmetric routing models. [generic_effects.ml](../tests/generic_effects.ml)
+checks nullary and multiple-parameter declarations, generic forwarding,
+nominal and unused-argument identity, mixed requests/failures, empty and fixed
+shapes, wrong contracts, module renaming/visibility, replay, and ASan/UBSan.
+Region parameters, polymorphic effect rows, and escaping or multi-shot
+resumptions need further source, resource, and execution rules.

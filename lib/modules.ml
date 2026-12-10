@@ -35,12 +35,12 @@ let rec expression resolve bound (e : expr) =
     | Perform (instance, op, args) ->
         Perform
           (Option.value (List.assoc_opt instance bound) ~default:instance, op, List.map recurse args)
-    | Handle (instance, kind, payload, body, result, returned, clauses) ->
+    | Handle (instance, kind, arguments, body, result, returned, clauses) ->
         let add name = (name, name) :: bound in
         Handle
           ( instance,
             (if kind = "Reader" || kind = "Fail" then kind else resolve.lookup_name e.span kind),
-            typ resolve bound payload,
+            List.map (typ resolve bound) arguments,
             expression resolve (add instance) body,
             result,
             expression resolve (add result) returned,
@@ -778,7 +778,8 @@ let load_source ~file source =
                 {
                   outer with
                   lookup_name =
-                    (fun at name -> if name = d.parameter then name else outer.lookup_name at name);
+                    (fun at name ->
+                      if List.mem name d.parameters then name else outer.lookup_name at name);
                 }
               in
               {

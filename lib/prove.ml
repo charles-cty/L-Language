@@ -3839,7 +3839,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-33");
+      ("rules_version", `String "l-rules-34");
       ( "effect_interfaces",
         `List
           (List.map
@@ -3847,6 +3847,7 @@ let json p report =
                `Assoc
                  [
                    ("family", `String d.effect_name);
+                   ("type_parameters", `List (List.map (fun name -> `String name) d.parameters));
                    ( "operations",
                      `List
                        (List.map

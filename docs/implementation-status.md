@@ -53,8 +53,9 @@ The wider plan is not complete. These items need further implementation:
   and Fail arguments, finite instance rows, fresh runtime identities, module
   signature renaming, cross-call cleanup, and relational request substitution.
   [User-defined effect families](custom-effects.md) now support multiple typed
-  operations and one type parameter, mixed tail-once requests and abortive exits, module
-  exports, request-aware captures, and ordinary state/failure proof paths.
+  operations, zero or multiple type parameters, mixed tail-once requests and
+  abortive exits, generic forwarding, module exports, request-aware captures,
+  and ordinary state/failure proof paths.
   [Behavioral module refinement](module-refinement.md) now checks weaker
   implementation preconditions, stronger normal/failure clauses, totality,
   effect-row subsets, and public contract isolation through ordinary Core calls.
@@ -293,6 +294,10 @@ nested routing and aliasing, shape/argument failures, borrowed capture rejection
 abortive cleanup and payload lifetime, normal/failure contracts, module export
 and type conformance, relational facts, replay, CLI proofs, native sanitizers,
 and independent signed request-routing models.
+Generic-effect tests cover nullary families, ordered multi-parameter
+substitution, unused-argument nominal identity, rigid generic bodies, mixed
+normal/failure routes, module binder renaming, shape guards, proof/replay,
+SCI capture rejection, and independent operation-routing models.
 Multi-operation tests cover mixed protocols, declaration-independent clause
 order, distinct abortive payload types, secondary-operation shape guards and
 operand failures, all-clause SCI captures, module signatures and private types,
