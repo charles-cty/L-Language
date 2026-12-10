@@ -49,7 +49,7 @@ and statement fmt = function
         statements body
 
 let signature fmt fn =
-  fprintf fmt "static LValue %s(LContext *ctx, LArena *dst" fn.name;
+  fprintf fmt "static __attribute__((noinline)) LValue %s(LContext *ctx, LArena *dst" fn.name;
   List.iter (fun name -> fprintf fmt ", LValue %s" name) fn.parameters;
   fprintf fmt ")"
 
@@ -97,7 +97,7 @@ let write ~runtime ~output ?(limits = Interpret.default_limits) program =
       pp_print_flush fmt ())
 
 let build ~runtime ~output ?(sanitize = false) ?limits admitted ~entry =
-  let program = Lower.lower admitted ~entry in
+  let program = Native_slots.allocate (Lower.lower admitted ~entry) in
   let source = Temp.file "l-native-" ".c" in
   Fun.protect
     ~finally:(fun () -> Sys.remove source)

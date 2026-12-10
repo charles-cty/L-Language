@@ -208,6 +208,10 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[CSV parsing and normalization](docs/csv.md) provides a byte-oriented parser,
+opaque field/row tables, canonical encoding, and a file converter with explicit
+syntax, capacity, and I/O errors.
+
 [Stable selection](docs/stable-selection.md) verifies a buffer loop and an
 array implementation against the same exact subsequence specification.
 [Controlled comparisons](benchmarks/README.md) record proof effort, actual

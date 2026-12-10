@@ -5,8 +5,10 @@
   cli
   analysis
   native_arrays
+  native_slots
   cbpv
   io
+  csv
   regions
   buffers
   array_operations

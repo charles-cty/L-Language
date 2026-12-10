@@ -11,7 +11,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 1 | Stored rank-derived values with per-call frames and generic interfaces, general fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, nested split borrow and named borrowed parameters, call interference checks, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail and custom multi-operation handlers with explicit instances and cross-call cleanup |
-| Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, records and generic sums, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
+| Stage 4 | C11 statement AST and runtime, live value slots, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, records and generic sums, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, CSV parsing/file normalization, and native/interpreter differential cases |
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
 
 Execution admission is required by the interpreter and native build paths.
@@ -83,8 +83,9 @@ The wider plan is not complete. These items need further implementation:
 - Extend the [relational projection](analysis.md) as new resource and effect
   constructs are implemented. Current summaries cover the accepted source subset
   and preserve unknown calls. They do not authorize optimization or replace SCI.
-  CFG liveness remains deferred until buffer reuse needs it, as permitted by the
-  implementation plan.
+  The [native value slot pass](native-slots.md) now uses CFG liveness for local
+  C descriptors, including loop backedges, handler jumps, and pinned captures.
+  General source-buffer reuse still requires its own resource premises.
 - Extend proof rules for general array induction, arbitrary loops,
   higher-order contracts, and general handler protocols.
   Unsupported cases remain unproved.
@@ -160,6 +161,9 @@ The wider plan is not complete. These items need further implementation:
   now provide both terminal errors and recoverable `Result` outcomes. Their
   handles remain private to a primitive call. File writes expose their actual
   external effects and can be partial on I/O failure.
+  [CSV parsing and normalization](csv.md) now provides a byte grammar, opaque
+  compact tables, capacity-limited canonical encoding, and recoverable file
+  errors through source modules.
 - Add check-elimination and fusion only when their safety, failure-order, and
   resource premises are established. Current builds retain all runtime guards.
 - Integrate independent certificates for supported SMT/array proof fragments
@@ -302,6 +306,11 @@ Stable-selection tests cover exact selected/omitted prefixes, missing or wrong
 branch/data premises, empty and complete prefixes, invalid shapes and bounds,
 quantifier scope, rule dependencies/replay, source result-shape inference,
 allocation errors, exhaustive short masks, signed values, and native sanitizers.
+CSV tests compare an independent recursive grammar model, exhaustive short
+inputs, structured binary fields, exact error positions, encoding boundaries,
+pre-write publication order, file/descriptor errors, resource exhaustion,
+and ASan/UBSan. Native-slot tests compare independent branch/loop/jump models,
+addressed locals, and stack use; all native suites execute after allocation.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

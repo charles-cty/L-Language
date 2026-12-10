@@ -1041,6 +1041,7 @@ let smt context goal =
                  (function Op ("dimension", [ V (id, _); _ ]) -> id = uid | _ -> false)
                  context ->
             encode (V (uid, Scalar Syntax.Nat))
+        | Some (Array (_, [ _ ])) -> atom (Op ("size", [ value ])) Syntax.Nat
         | _ -> raise Unsupported)
     | Op (op, args) ->
         let op =
@@ -3838,7 +3839,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-32");
+      ("rules_version", `String "l-rules-33");
       ( "effect_interfaces",
         `List
           (List.map

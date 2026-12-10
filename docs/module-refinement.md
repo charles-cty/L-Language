@@ -88,7 +88,7 @@ optimization. The current native call-depth and stack limits still apply.
 
 ## Evidence and tests
 
-Reports use `l-rules-32` and list `module_refinements` with explicit public and
+Reports use `l-rules-33` and list `module_refinements` with explicit public and
 private identities. Goals and contract dependencies show the implementation,
 forwarding call, public exits, and client proofs. Source fingerprints include
 the resolved declarations and refinement map. Replay reruns the verifier and

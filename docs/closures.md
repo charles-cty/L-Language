@@ -87,6 +87,9 @@ Builds keep the compiler's 8 KiB frame limit. Startup checks the POSIX stack
 limit against 128 frames, a runtime reserve, and a platform margin. The declared
 envelope is currently 2 MiB. A smaller stack fails before entering source code.
 This policy remains a trusted native-platform assumption.
+The [native slot pass](native-slots.md) reuses non-overlapping local descriptor
+storage and pins addressed captures. Generated functions retain their C
+boundaries through a `noinline` attribute so each frame is checked separately.
 
 Closure environments can nest dynamically even when their arrow type stays
 unchanged. Native deep copies therefore check a 32-level value-nesting bound.
@@ -100,7 +103,7 @@ The verifier checks indirect termination separately. A plain pure arrow type
 does not establish that its body terminates. `total` functions that invoke an
 unknown callback remain unproved until a behavioral termination contract is
 available. Literal callbacks can be checked through their bodies. Creating a
-closure does not execute that body. Proof reports use `l-rules-32` so earlier
+closure does not execute that body. Proof reports use `l-rules-33` so earlier
 termination evidence cannot replay under these rules.
 
 ## Validation
