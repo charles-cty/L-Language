@@ -10,7 +10,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 0 | Source parser, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
 | Stage 1 | Map/folds/scanl/selection/gather, fixed shapes, reshape, transpose and row sums, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
-| Stage 3 | Lexical split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
+| Stage 3 | Lexical regions with value promotion and reverse cleanup, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
 | Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match with nested shape guards, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
 
@@ -53,7 +53,9 @@ The wider plan is not complete. These items need further implementation:
   parent-vector ancestry, high-order contracts, and general handler protocols.
   Unsupported cases remain unproved.
 - Generalize ownership beyond lexical split borrows of local mutable vectors.
-  Explicit source regions, dynamic buffers, reusable pools, ownership transfer
+  [Explicit source regions](regions.md) now reclaim temporary native storage,
+  promote published values, and preserve borrow restoration. Dynamic buffers,
+  reusable pools, ownership transfer
   of arbitrary linear values, and their partial-construction protocols remain
   open. Current aggregate elements have value semantics and no user destructor.
 - Add the general effect/cleanup protocol machinery. Current Reader and Fail
@@ -88,6 +90,8 @@ allocation-budget cases, CLI policy tests, Souffle/cvc5 integrations, native
 comparison tests, and native AddressSanitizer/UBSan failure-path tests.
 Recoverable I/O tests check descriptor counts, repeated failures under a
 32-descriptor limit, close errors, and allocation failures after file cleanup.
+Region tests check value lifetime across nested exits and actual native storage
+reclamation under a 64 MiB address-space limit.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

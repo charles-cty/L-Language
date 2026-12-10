@@ -563,7 +563,7 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
         match s.operation with
         | Set (b, _) | Borrow (b, _, _, _, _) -> [ b ]
         | Branch (_, a, b) -> assigned a @ assigned b
-        | Loop (_, _, _, b) -> assigned b
+        | Loop (_, _, _, b) | Region (_, b) -> assigned b
         | _ -> [])
       body
   in
@@ -612,6 +612,7 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
             let c = substitute env (expression c) in
             walk env (c :: context) (a @ rest) finish;
             walk env (Op ("not", [ c ]) :: context) (b @ rest) finish
+        | Region (_, body) -> walk env context (body @ rest) finish
         | Loop (condition, invariants, decrease, body) ->
             List.iter (fun inv -> emit_term env context inv) invariants;
             let env = havoc env (assigned body) in

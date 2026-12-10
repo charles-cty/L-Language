@@ -221,6 +221,34 @@ let () =
              | _ -> false)
            (derived "CallTarget"))
         "returned closures must flow through call results to indirect calls");
+  analyze
+    "fn main() returns (r:I64[3]) do var a=sort([2,1,3]) region work do var local=[3,2,1] a:=local \
+     end return a end" (fun projection derived ->
+      let owner = symbol projection "function" "main" in
+      let region = symbol projection "region" "work" in
+      let local = symbol projection "binding" "local" in
+      ensure
+        (List.exists
+           (function [ child; _ ] -> child = region | _ -> false)
+           (tuples "RegionParent" projection.facts))
+        "explicit region lost its lexical parent";
+      ensure
+        (List.mem [ local; region ] (tuples "ResourceRegion" projection.facts))
+        "local storage lost its declared region";
+      ensure
+        (List.for_all
+           (fun value -> not (List.mem [ value ] (derived "Sorted")))
+           (returns projection owner))
+        "region exit restored stale array facts");
+  analyze
+    "fn main() returns (r:I64[2]) do var a=sort([2,1]) var i:Nat=0 while i<1 do region iteration \
+     do a:=[2,1] end i:=i+1 end return a end" (fun projection derived ->
+      let owner = symbol projection "function" "main" in
+      ensure
+        (List.for_all
+           (fun value -> not (List.mem [ value ] (derived "Sorted")))
+           (returns projection owner))
+        "loop summaries missed writes inside a region");
   let program = checked "fn main() returns (r:I64) do return 7 end" in
   ensure
     (Facts.project program = Facts.project program)

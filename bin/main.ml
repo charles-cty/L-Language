@@ -210,6 +210,9 @@ let () =
               | Borrow (b, cut, _, _, body) ->
                   Printf.printf "%sborrow splitMut(%s,%s)\n" prefix b.name (term_string cut);
                   block (depth + 2) body
+              | Region (region, body) ->
+                  Printf.printf "%sregion %s#%d\n" prefix region.name region.uid;
+                  block (depth + 2) body
               | Eval x -> Printf.printf "%s%s\n" prefix (term_string x))
             body
         in

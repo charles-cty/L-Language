@@ -257,7 +257,8 @@ let normalize program =
             block b
         | Core.Borrow (_, cut, _, _, body) ->
             expression cut;
-            block body)
+            block body
+        | Core.Region (_, body) -> block body)
       body
   in
   List.iter

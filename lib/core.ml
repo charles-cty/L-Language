@@ -49,6 +49,7 @@ and operation =
   | Branch of term * statement list * statement list
   | Eval of term
   | Borrow of binding * term * binding * binding * statement list
+  | Region of binding * statement list
   | Unpack of binding * binding * term
 
 type function_decl = {
@@ -1167,6 +1168,10 @@ let check (syntax : Syntax.program) =
                           block ((left.name, left) :: (right.name, right) :: env) context body)
                     in
                     (Borrow (parent, cut, left, right, body), env, requires)
+                | Syntax.Region (name, body) ->
+                    let region = bind name (Capability ("Region", unit)) in
+                    let body, _ = block env context body in
+                    (Region (region, body), env, requires)
               in
               let rest, env'' = block env' context' rest in
               ({ operation; span = s.span } :: rest, env'')
@@ -1176,6 +1181,8 @@ let check (syntax : Syntax.program) =
           | [] -> false
           | { operation = Return _; _ } :: _ -> true
           | { operation = Branch (_, a, b); _ } :: rest -> (returns a && returns b) || returns rest
+          | { operation = Region (_, body) | Borrow (_, _, _, _, body); _ } :: rest ->
+              returns body || returns rest
           | _ :: rest -> returns rest
         in
         if result.typ <> unit && not (returns body) then

@@ -37,6 +37,7 @@ and statement fmt = function
   | Break -> fprintf fmt "break;@\n"
   | Label name -> fprintf fmt "%s: ;@\n" name
   | Goto name -> fprintf fmt "goto %s;@\n" name
+  | Scope body -> fprintf fmt "{@\n%a}@\n" statements body
   | If (c, a, b) ->
       fprintf fmt "if (%a) {@\n%a}@\n" expression c statements a;
       if b <> [] then fprintf fmt "else {@\n%a}@\n" statements b

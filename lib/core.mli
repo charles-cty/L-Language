@@ -48,6 +48,7 @@ and operation = private
   | Branch of term * statement list * statement list
   | Eval of term
   | Borrow of binding * term * binding * binding * statement list
+  | Region of binding * statement list
   | Unpack of binding * binding * term
 
 type function_decl = private {

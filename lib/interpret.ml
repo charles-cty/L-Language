@@ -682,6 +682,7 @@ and block state env old stmts k finish =
                         else next env))
               in
               loop ()
+          | Region (_, body) -> block state env old body k (fun () -> next env)
           | Borrow (parent, cut, left, right, body) ->
               eval state env old cut (fun cut ->
                   let xs = vector statement.span (lookup env statement.span parent) in

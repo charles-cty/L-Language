@@ -91,7 +91,7 @@ let project program =
         | Set (b, _) -> IntSet.add b.uid ids
         | Borrow (b, _, _, _, body) -> IntSet.add b.uid (IntSet.union ids (assigned body))
         | Branch (_, a, b) -> IntSet.union ids (IntSet.union (assigned a) (assigned b))
-        | Loop (_, _, _, body) -> IntSet.union ids (assigned body)
+        | Loop (_, _, _, body) | Region (_, body) -> IntSet.union ids (assigned body)
         | _ -> ids)
       IntSet.empty body
   in
@@ -353,6 +353,18 @@ let project program =
                   | _ -> ())
                 changed;
               loop_state
+          | Region (region, body) ->
+              note region.uid "region" region.name statement.span;
+              add "RegionParent" [ region.uid; scope.region ];
+              let after = block { scope with region = region.uid } state body in
+              {
+                state with
+                values =
+                  IntMap.mapi
+                    (fun uid before ->
+                      Option.value (IntMap.find_opt uid after.values) ~default:before)
+                    state.values;
+              }
           | Borrow (parent, cut, left, right, body) ->
               ignore (visit scope state cut);
               read scope parent.uid;

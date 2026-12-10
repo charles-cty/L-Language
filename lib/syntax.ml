@@ -42,6 +42,7 @@ and stmt_node =
   | While of expr * expr list * expr option * stmt list
   | Branch of expr * stmt list * stmt list
   | Borrow of string * expr * string * string * stmt list
+  | Region of string * stmt list
   | Unpack of string * string * expr
   | Eval of expr
 
@@ -231,6 +232,7 @@ let identifier p =
         "effect";
         "with";
         "borrow";
+        "region";
         "as";
         "unpack";
         "and";
@@ -524,6 +526,13 @@ and statement p =
         let body = statements p [ "end" ] in
         expect p "end";
         Borrow (parent, cut, left, right, body)
+    | "region" ->
+        ignore (take p);
+        let name = identifier p in
+        expect p "do";
+        let body = statements p [ "end" ] in
+        expect p "end";
+        Region (name, body)
     | _ when p.position + 1 < Array.length p.tokens && p.tokens.(p.position + 1).text = ":=" ->
         let name = identifier p in
         expect p ":=";

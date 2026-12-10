@@ -22,6 +22,7 @@ type statement =
   | Break
   | Label of string
   | Goto of string
+  | Scope of statement list
 
 type fn = { name : string; parameters : string list; body : statement list }
 type program = { functions : fn list; entry : string; stack_required : int }
@@ -38,7 +39,7 @@ type handler = {
 let id s = Id s
 let call name args = Call (name, args)
 let ctx = id "ctx"
-let arena = Address (id "scratch")
+let function_arena = Address (id "scratch")
 let number tag n = call "l_number" [ id tag; Int n ]
 let int n = Int (Z.of_int n)
 
@@ -77,6 +78,10 @@ let fail message = Eval (call "l_fail" [ Text message ])
 let lower admitted ~entry =
   let p = Core.checked admitted in
   let normalized = Cbpv.normalize p in
+  let arena = ref function_arena in
+  let arena_stack = ref [ function_arena ] in
+  let binding_arenas = Hashtbl.create 32 in
+  let home (b : binding) = Hashtbl.find binding_arenas b.uid in
   let functions = Core.functions p in
   let names = List.mapi (fun i f -> (f.source.name, "l_fn" ^ string_of_int i)) functions in
   let find name = List.assoc name names in
@@ -273,7 +278,7 @@ let lower admitted ~entry =
   and execute (t : Cbpv.computation) (instruction : Cbpv.instruction) =
     match instruction with
     | Read b -> value (id (binding_name b))
-    | Text text -> value (call "l_string" [ ctx; arena; Text text; int (String.length text) ])
+    | Text text -> value (call "l_string" [ ctx; !arena; Text text; int (String.length text) ])
     | Perform (instance, operation, args) ->
         if instance.uid = -1 then
           let before, args = operands args in
@@ -286,7 +291,7 @@ let lower admitted ~entry =
                  | "tryRead" -> "l_try_read_file"
                  | "tryWrite" -> "l_try_write_file"
                  | _ -> assert false)
-                 (ctx :: arena :: args))
+                 (ctx :: !arena :: args))
           in
           (before @ after, out)
         else
@@ -309,7 +314,7 @@ let lower admitted ~entry =
               unit )
     | Vector xs ->
         let before, values = operands xs in
-        let alloc, out = value (call "l_array" [ ctx; arena; int (List.length xs); id "true" ]) in
+        let alloc, out = value (call "l_array" [ ctx; !arena; int (List.length xs); id "true" ]) in
         (before @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
     | Unary ("not", x) ->
         let before, x = operand x in
@@ -317,7 +322,7 @@ let lower admitted ~entry =
         (before @ after, out)
     | Unary ("-", x) ->
         let before, x = operand x in
-        let after, out = value (call "l_negate" [ ctx; arena; x ]) in
+        let after, out = value (call "l_negate" [ ctx; !arena; x ]) in
         (before @ after, out)
     | Unary _ -> Diagnostic.error t.span "unsupported native unary operator"
     | Binary ((("==" | "!=" | "iff") as op), a, b) ->
@@ -328,20 +333,20 @@ let lower admitted ~entry =
         (before @ after, out)
     | Binary (operator, a, b) ->
         let before, xs = operands [ a; b ] in
-        let after, out = value (call "l_binary" (ctx :: arena :: id (op operator) :: xs)) in
+        let after, out = value (call "l_binary" (ctx :: !arena :: id (op operator) :: xs)) in
         (before @ after, out)
     | Index (x, i) ->
         let before, xs = operands [ x; i ] in
-        let after, out = value (call "l_index" (ctx :: arena :: xs)) in
+        let after, out = value (call "l_index" (ctx :: !arena :: xs)) in
         (before @ after, out)
     | Tuple xs ->
         let before, values = operands xs in
-        let allocation, out = value (call "l_product" [ ctx; arena; int (List.length xs) ]) in
+        let allocation, out = value (call "l_product" [ ctx; !arena; int (List.length xs) ]) in
         (before @ allocation @ List.mapi (fun i x -> Assign (item out (int i), x)) values, out)
     | Constructor (ok, payload) ->
         let before, payload = operand payload in
         let after, out =
-          value (call "l_result" [ ctx; arena; id (if ok then "true" else "false"); payload ])
+          value (call "l_result" [ ctx; !arena; id (if ok then "true" else "false"); payload ])
         in
         (before @ after, out)
     | Projection (x, index) ->
@@ -351,7 +356,7 @@ let lower admitted ~entry =
     | Primitive (name, args) -> primitive t name args
     | Call (name, args) ->
         let before, xs = operands args in
-        let after, out = value (call (find name) (ctx :: arena :: xs)) in
+        let after, out = value (call (find name) (ctx :: !arena :: xs)) in
         (before @ after, out)
   and primitive t name args =
     let unary helper args =
@@ -361,7 +366,7 @@ let lower admitted ~entry =
     in
     let allocated helper args =
       let before, xs = operands args in
-      let after, out = value (call helper (ctx :: arena :: xs)) in
+      let after, out = value (call helper (ctx :: !arena :: xs)) in
       (before @ after, out)
     in
     match (name, args) with
@@ -370,7 +375,7 @@ let lower admitted ~entry =
     | "sums", [ x ] ->
         let before, x = operand x in
         let after, out =
-          value (call "l_sums" [ ctx; arena; x; id (scalar_tag (Option.get (element t.typ))) ])
+          value (call "l_sums" [ ctx; !arena; x; id (scalar_tag (Option.get (element t.typ))) ])
         in
         (before @ after, out)
     | "reshape", _ -> allocated "l_reshape" args
@@ -378,7 +383,7 @@ let lower admitted ~entry =
     | "rowSum", [ x ] ->
         let before, x = operand x in
         let after, out =
-          value (call "l_row_sum" [ ctx; arena; x; id (scalar_tag (Option.get (element t.typ))) ])
+          value (call "l_row_sum" [ ctx; !arena; x; id (scalar_tag (Option.get (element t.typ))) ])
         in
         (before @ after, out)
     | "apply", { Cbpv.form = Thunk (parameters, body); _ } :: args ->
@@ -395,7 +400,7 @@ let lower admitted ~entry =
     | "independent", _ -> value (call "l_bool" [ int 1 ])
     | ("max" | "min" | "add" | "sub" | "mul" | "eq" | "boolAnd" | "boolOr"), _ ->
         let before, xs = operands args in
-        let after, out = value (call "l_binary" (ctx :: arena :: id (op name) :: xs)) in
+        let after, out = value (call "l_binary" (ctx :: !arena :: id (op name) :: xs)) in
         (before @ after, out)
     | "size", [ x ] ->
         let before, x = operand x in
@@ -408,7 +413,7 @@ let lower admitted ~entry =
         let after, out =
           value
             (call "l_slice"
-               ((ctx :: arena :: xs) @ [ id (if name = "drop" then "true" else "false") ]))
+               ((ctx :: !arena :: xs) @ [ id (if name = "drop" then "true" else "false") ]))
         in
         (before @ after, out)
     | "grade", _ | "sort", _ ->
@@ -416,7 +421,7 @@ let lower admitted ~entry =
         let after, out =
           value
             (call "l_order"
-               ((ctx :: arena :: xs) @ [ id (if name = "grade" then "true" else "false") ]))
+               ((ctx :: !arena :: xs) @ [ id (if name = "grade" then "true" else "false") ]))
         in
         (before @ after, out)
     | ("sum" | "product"), [ x ] ->
@@ -499,7 +504,7 @@ let lower admitted ~entry =
           out )
     | "iota", [ n ] ->
         let before, n = operand n in
-        let alloc, out = value (call "l_array" [ ctx; arena; Field (n, "number"); id "true" ]) in
+        let alloc, out = value (call "l_array" [ ctx; !arena; Field (n, "number"); id "true" ]) in
         let i = temporary "i" in
         ( before @ alloc
           @ [
@@ -508,7 +513,7 @@ let lower admitted ~entry =
           out )
     | "reverse", [ x ] ->
         let before, x = operand x in
-        let alloc, out = value (call "l_array" [ ctx; arena; length x; id "true" ]) in
+        let alloc, out = value (call "l_array" [ ctx; !arena; length x; id "true" ]) in
         let i = temporary "i" in
         ( before @ alloc
           @ [
@@ -524,7 +529,7 @@ let lower admitted ~entry =
     | "boolNot", args -> allocated "l_bool_not" args
     | "map", [ { Cbpv.form = Thunk (params, body); _ }; xs ] ->
         let before, xs = operand xs in
-        let alloc, out = value (call "l_array" [ ctx; arena; length xs; id "true" ]) in
+        let alloc, out = value (call "l_array" [ ctx; !arena; length xs; id "true" ]) in
         let index = temporary "i" in
         let code, result = compute body in
         ( before @ alloc
@@ -543,7 +548,7 @@ let lower admitted ~entry =
         let decl, acc = value seed in
         let alloc, out =
           if name = "scanl" then
-            value (call "l_array" [ ctx; arena; Binary ("+", length xs, int 1); id "true" ])
+            value (call "l_array" [ ctx; !arena; Binary ("+", length xs, int 1); id "true" ])
           else ([], acc)
         in
         let i = temporary "i" in
@@ -576,6 +581,7 @@ let lower admitted ~entry =
       (fun (s : Core.statement) ->
         match s.operation with
         | Bind (b, x) ->
+            Hashtbl.replace binding_arenas b.uid !arena;
             let code, x = term x in
             let checks = shape_check b.typ x in
             code @ checks @ [ Declare ("LValue", binding_name b, Some x) ]
@@ -600,12 +606,17 @@ let lower admitted ~entry =
                   ]
               | _ -> []
             in
-            code @ shape_check b.typ x @ check @ [ Assign (id (binding_name b), x) ]
+            let checks = shape_check b.typ x in
+            let promote, x =
+              if home b = !arena then ([], x) else value (call "l_copy" [ ctx; home b; x ])
+            in
+            code @ checks @ check @ promote @ [ Assign (id (binding_name b), x) ]
         | Return x ->
             let code, x = term x in
             let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
             code @ shape_check !result_type x @ copy
-            @ [ Eval (call "l_arena_clear" [ arena ]); Return result ]
+            @ List.map (fun arena -> Eval (call "l_arena_clear" [ arena ])) !arena_stack
+            @ [ Return result ]
         | Assert x ->
             let code, x = term x in
             code @ [ If (Not (truth x), [ fail "AssertionFailed" ], []) ]
@@ -616,10 +627,24 @@ let lower admitted ~entry =
         | Loop (c, _, _, body) ->
             let code, c = term c in
             [ While (id "true", code @ [ If (Not (truth c), [ Break ], []) ] @ statements body) ]
+        | Region (region, body) ->
+            let name = "region" ^ string_of_int region.uid in
+            let local = Address (id name) in
+            let outer = !arena and stack = !arena_stack in
+            arena := local;
+            arena_stack := local :: stack;
+            let body = statements body in
+            arena := outer;
+            arena_stack := stack;
+            [
+              Scope
+                ((Declare ("LArena", name, None) :: Eval (call "l_arena_open" [ local ]) :: body)
+                @ [ Eval (call "l_arena_clear" [ local ]) ]);
+            ]
         | Borrow (parent, cut, left, right, body) ->
             let code, cut = term cut in
             let allocation, buffer =
-              value (call "l_snapshot" [ ctx; arena; id (binding_name parent) ])
+              value (call "l_snapshot" [ ctx; home parent; id (binding_name parent) ])
             in
             code @ allocation
             @ [
@@ -687,9 +712,9 @@ let lower admitted ~entry =
           name = find fn.source.name;
           parameters = List.map binding_name fn.parameters;
           body =
-            [ Declare ("LArena", "scratch", None); Eval (call "l_arena_open" [ arena ]) ]
+            [ Declare ("LArena", "scratch", None); Eval (call "l_arena_open" [ !arena ]) ]
             @ dimension_decls @ argument_checks @ requirements @ statements fn.body
-            @ [ Eval (call "l_arena_clear" [ arena ]); Return unit ];
+            @ [ Eval (call "l_arena_clear" [ !arena ]); Return unit ];
         })
       functions
   in
