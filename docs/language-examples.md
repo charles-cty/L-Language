@@ -469,6 +469,36 @@ explicit failure exit, and its `total` declaration includes that exit. This
 differs from an interface with `requires n > 0`, where the caller must establish
 nonemptiness before the call.
 
+## 10. Recoverable file I/O
+
+The host file capability is explicit in the function interface. The operation
+returns an ordinary sum value after it closes its private file handle.
+
+```text
+fn readOrEmpty(path:String) returns (r:Bytes)
+    effects { files }
+do
+    return match perform files.tryRead(path) with
+        Ok(bytes) => bytes
+        Err(reason) => []
+    end
+end
+```
+
+`Bytes` is an immutable Nat vector checked to contain values from 0 to 255 at a
+write boundary. `files.tryRead` returns `Result[Bytes,String]`. A missing file,
+an unsupported file kind, or an I/O error gives `Err("IoError")`. This function
+chooses an empty vector for that outcome. A successful read preserves binary
+bytes, including zero. Resource exhaustion and invalid paths have their own
+execution failures.
+
+`files.tryWrite(path,bytes)` returns `Result[Unit,String]`. It validates the
+bytes before opening the destination and reports both write and close errors.
+An error can leave partial external output. Result allocation occurs after
+close and can itself fail. The executable
+[recoverable copy](../examples/recoverable_copy.l) handles read and write
+outcomes separately and returns the byte count on success.
+
 ## Checks for an implementation
 
 These examples are candidates for source-level integration tests as the
@@ -485,6 +515,7 @@ implementation grows. Check both accepted programs and rejected variants.
 | Borrow | Accept k=0 and k=n; reject parent use during the split borrow. |
 | Reader | Resume exactly once; reject a clause that duplicates the captured continuation. |
 | Failure | Return an error for empty input without evaluating `x[0]`; check unwinding with a resource-owning continuation in a separate test. |
+| File I/O | Preserve binary bytes; recover missing-file and close errors; close handles before result-allocation failure; repeat failures under a file-descriptor limit. |
 | Shared evidence | Use the split and frame facts for the sum contract; reject attempts to use an unproved contract or a stale view to authorize access. |
 
 Executable counterparts for a supported subset now live in

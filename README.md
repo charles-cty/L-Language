@@ -22,7 +22,8 @@ opam exec -- dune runtest
 
 Put `cvc5`, `souffle`, and a GCC-compatible C11 compiler on PATH. cvc5 handles residual linear
 arithmetic goals. Souffle runs the relational analysis. The test suite exercises
-both integrations and compiles native programs. `CC`, `L_CVC5`, `L_SOUFFLE`, and
+both integrations and compiles native programs. I/O cleanup tests use Linux
+`/proc/self/fd`, `/dev/full`, and `prlimit` from util-linux. `CC`, `L_CVC5`, `L_SOUFFLE`, and
 `L_TEMP_DIR` select the compiler, tools, and temporary directory.
 
 The compiler has no Lean or Rocq dependency. Semantic mechanization is deferred.
@@ -45,6 +46,7 @@ dune exec lc -- build examples/split_mut.l --development --sanitize -o _build/sp
 _build/split-mut
 dune exec lc -- analyze examples/positive_sorted.l -o _build/facts
 dune exec lc -- dump-core examples/local_sum.l
+dune exec lc -- run examples/recoverable_copy.l --entry tryCopy --arg '"input.bin"' --arg '"output.bin"'
 ```
 
 `run` and `build` both perform execution admission. `build` also requires the
@@ -77,7 +79,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
 | SCI subset | Scoped split borrows of an owned mutable vector, parent suspension, disjoint child permissions, fill, immutable snapshots, and conservative escape/capture rejection |
 | Effects subset | Fresh inline Reader and Fail instances, fixed tail-once/abortive handler clauses, nested instances, return clauses, and abortive result transformation |
-| External operations | Explicit `effects { files }`, regular-file byte reads/writes, checked paths and byte ranges, and file close on failure |
+| External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
 | Native backend | Explicit C statement AST, left-to-right temporaries, checked I64/Nat/Bool arrays of fixed rank, shape metadata and coordinate bounds, strings, products, Result, array loops, scoped borrows, fixed handlers, caller result arenas, and failure cleanup |
 
 `Integer` is executable in the interpreter. The native backend rejects it.
@@ -110,10 +112,17 @@ must declare its callee's external effects. `perform files.read(path)` returns
 seekable regular file using the size observed after opening. Concurrent external
 changes remain an environment condition. `perform files.write(path,bytes)`
 validates every byte before opening or truncating the file. A write can leave
-partial external output if I/O fails. I/O errors currently terminate L execution
-with `IoError`; inline `Fail` handlers handle explicit `perform ...fail` requests.
-Files opened by the primitive are closed on normal and failure exits. Allocation
-and close implementations are trusted runtime dependencies.
+partial external output if I/O fails. These two operations terminate execution
+with `IoError` on I/O failure. `files.tryRead(path)` instead returns
+`Result[Bytes,String]`; `files.tryWrite(path,bytes)` returns `Result[Unit,String]`.
+Their I/O failure result is `Err("IoError")`, including an error during close.
+The file is closed before either Result is constructed. Domain errors and
+resource exhaustion retain their execution failure paths. Result construction
+can exhaust resources after a write has taken effect. Successful Result
+construction charges one element; an error also charges seven for its string.
+Files opened by a primitive are closed on normal and failure exits. Allocation
+and close implementations are trusted runtime dependencies. See
+[recoverable_copy.l](examples/recoverable_copy.l) for matching both outcomes.
 
 ## Examples and tests
 

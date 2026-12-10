@@ -82,6 +82,9 @@ caller. Read/write propagation substitutes through `ResourceOrigin` and
 `ResourceIn`. Repeated/recursive activations share an allocation-site
 abstraction, which conservatively approximates overlap. The file capability
 keeps its shared identity across calls.
+Both `read` and `tryRead` contribute reads of that capability. Both `write` and
+`tryWrite` contribute writes, including operations whose result reports an I/O
+error. Recovering an error does not remove the external effect summary.
 
 Sibling split permissions are disjoint over the same parent. Each child still
 overlaps the parent. Resource environments contain finite module-level IDs;

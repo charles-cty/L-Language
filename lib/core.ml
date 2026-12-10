@@ -252,7 +252,7 @@ let check (syntax : Syntax.program) =
     | Some f -> f
     | None -> error at "unknown function %s" name
   in
-  let compatible at expected actual =
+  let rec compatible at expected actual =
     let dims_match a b =
       a = b || match (a, b) with Dynamic _, _ | _, Dynamic _ -> true | _ -> false
     in
@@ -266,6 +266,11 @@ let check (syntax : Syntax.program) =
             | _ -> ())
           ds es;
         if not (List.for_all2 dims_match ds es) then guard at "shape equality"
+    | Result (a, b), Result (x, y) ->
+        compatible at a x;
+        compatible at b y
+    | Product ts, Product us when List.length ts = List.length us ->
+        List.iter2 (compatible at) ts us
     | _ when expected = actual -> ()
     | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
   in
@@ -463,11 +468,11 @@ let check (syntax : Syntax.program) =
             "file operation requires effects { files }";
           let args =
             match (operation, args) with
-            | "read", [ path ] ->
+            | ("read" | "tryRead"), [ path ] ->
                 let path = recurse ~expected:(Scalar Syntax.String) path in
                 compatible path.span (Scalar Syntax.String) path.typ;
                 [ path ]
-            | "write", [ path; bytes ] ->
+            | ("write" | "tryWrite"), [ path; bytes ] ->
                 let path = recurse ~expected:(Scalar Syntax.String) path in
                 compatible path.span (Scalar Syntax.String) path.typ;
                 let bytes = recurse ~expected:(Array (Syntax.Nat, [ Dynamic (fresh ()) ])) bytes in
@@ -475,15 +480,24 @@ let check (syntax : Syntax.program) =
                 | Array (Syntax.Nat, [ _ ]) -> ()
                 | _ -> error bytes.span "file write requires Bytes (Nat vector)");
                 [ path; bytes ]
-            | _ -> error e.span "supported file operations are read(path) and write(path,bytes)"
+            | _ ->
+                error e.span "file operations are read/tryRead(path) and write/tryWrite(path,bytes)"
           in
           let capability =
             { uid = -1; name = "files"; typ = Capability ("FileSystem", unit); mutable_ = false }
           in
           guard e.span "file protocol, byte range, and allocation";
-          make
-            (if operation = "read" then Array (Syntax.Nat, [ Dynamic (fresh ()) ]) else unit)
-            (Perform (capability, operation, args)))
+          let value_type =
+            if operation = "read" || operation = "tryRead" then
+              Array (Syntax.Nat, [ Dynamic (fresh ()) ])
+            else unit
+          in
+          let result_type =
+            if operation = "tryRead" || operation = "tryWrite" then
+              Result (value_type, Scalar Syntax.String)
+            else value_type
+          in
+          make result_type (Perform (capability, operation, args)))
         else
           let instance = lookup e.span env name in
           match (instance.typ, operation, args) with
@@ -644,8 +658,7 @@ let check (syntax : Syntax.program) =
               (List.mem_assoc d.name !substitutions)
               "cannot infer an unused dimension parameter")
           dims;
-        let out =
-          match result.typ with
+        let rec instantiate = function
           | Array (s, ds) ->
               Array
                 ( s,
@@ -657,8 +670,11 @@ let check (syntax : Syntax.program) =
                           | _ -> Option.value (List.assoc_opt n !substitutions) ~default:d)
                       | d -> d)
                     ds )
+          | Result (a, b) -> Result (instantiate a, instantiate b)
+          | Product ts -> Product (List.map instantiate ts)
           | t -> t
         in
+        let out = instantiate result.typ in
         if not !specification then
           calls :=
             { at = e.span; caller; callee = source.name; arguments = args; context } :: !calls;

@@ -140,7 +140,7 @@ let lower admitted ~entry =
   in
   let handlers = ref [] in
   let result_type = ref Core.unit in
-  let shape_check typ value =
+  let rec shape_check typ value =
     match typ with
     | Array (_, dimensions) ->
         Eval (call "l_check_rank" [ value; int (List.length dimensions) ])
@@ -157,6 +157,12 @@ let lower admitted ~entry =
                   | Some expected -> [ Eval (call "l_check_axis" [ value; int axis; expected ]) ]
                   | None -> [])
                 dimensions)
+    | Product ts ->
+        List.concat
+          (List.mapi (fun index typ -> shape_check typ (call "l_project" [ value; int index ])) ts)
+    | Result (ok, err) ->
+        let payload = call "l_project" [ value; int 0 ] in
+        [ If (call "l_is_ok" [ value ], shape_check ok payload, shape_check err payload) ]
     | _ -> []
   in
   let temporaries = ref [] in
@@ -274,7 +280,12 @@ let lower admitted ~entry =
           let after, out =
             value
               (call
-                 (if operation = "read" then "l_read_file" else "l_write_file")
+                 (match operation with
+                 | "read" -> "l_read_file"
+                 | "write" -> "l_write_file"
+                 | "tryRead" -> "l_try_read_file"
+                 | "tryWrite" -> "l_try_write_file"
+                 | _ -> assert false)
                  (ctx :: arena :: args))
           in
           (before @ after, out)
@@ -566,7 +577,7 @@ let lower admitted ~entry =
         match s.operation with
         | Bind (b, x) ->
             let code, x = term x in
-            let checks = match b.typ with Array _ -> shape_check b.typ x | _ -> [] in
+            let checks = shape_check b.typ x in
             code @ checks @ [ Declare ("LValue", binding_name b, Some x) ]
         | Unpack (witness, b, x) ->
             let code, x = term x in
@@ -589,7 +600,7 @@ let lower admitted ~entry =
                   ]
               | _ -> []
             in
-            code @ check @ [ Assign (id (binding_name b), x) ]
+            code @ shape_check b.typ x @ check @ [ Assign (id (binding_name b), x) ]
         | Return x ->
             let code, x = term x in
             let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in

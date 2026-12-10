@@ -153,6 +153,19 @@ let () =
         (List.mem [ caller; -1 ] (derived "MayRead"))
         "the external file capability must retain its shared identity across calls");
   analyze
+    "fn read() returns (r:Result[Bytes,String]) effects { files } do return perform \
+     files.tryRead(\"input\") end fn write() returns (r:Result[Unit,String]) effects { files } do \
+     return perform files.tryWrite(\"output\",[1]) end" (fun projection derived ->
+      let reader = symbol projection "function" "read" in
+      let writer = symbol projection "function" "write" in
+      ensure
+        (List.mem [ reader; -1 ] (derived "MayRead"))
+        "recoverable read lost its resource effect";
+      ensure (not (List.mem [ reader; -1 ] (derived "MayWrite"))) "recoverable read became a write";
+      ensure
+        (List.mem [ writer; -1 ] (derived "MayWrite"))
+        "recoverable write lost its resource effect");
+  analyze
     "fn apply(f:I64 -> I64,x:I64) returns (r:I64) do return f(x) end fn caller() returns (r:I64) \
      do let captured:I64=4 return apply(fn(x:I64)=>x+captured,2) end" (fun projection derived ->
       let owner = symbol projection "function" "apply" in

@@ -252,7 +252,8 @@ let project program =
         | Primitive ("values", _), [ view ] -> add "ReadValue" [ scope.owner; view ]
         | Perform (instance, operation, _), _ ->
             if instance.uid = -1 then
-              if operation = "read" then read scope (-1) else write scope (-1)
+              if operation = "read" || operation = "tryRead" then read scope (-1)
+              else write scope (-1)
             else add "EffectRequest" [ scope.owner; instance.uid ]
         | Conditional _, [ _; a; b ] ->
             add "ValueFlow" [ term.id; a ];

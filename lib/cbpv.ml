@@ -41,7 +41,7 @@ module Temps = Map.Make (Int)
 
 (* Shape equality can be guarded in checked Core. Normalization preserves those
    guards and must accept the same representation on both sides of a branch. *)
-let compatible a b =
+let rec compatible a b =
   a = Core.Bottom || b = Core.Bottom || Core.same_type a b
   ||
   match (a, b) with
@@ -51,6 +51,9 @@ let compatible a b =
       && List.for_all2
            (fun d e -> match (d, e) with Core.Known x, Core.Known y -> Z.equal x y | _ -> true)
            ds es
+  | Core.Result (a, b), Core.Result (x, y) -> compatible a x && compatible b y
+  | Core.Product ts, Core.Product us ->
+      List.length ts = List.length us && List.for_all2 compatible ts us
   | _ -> false
 
 (* Source bindings have already passed Core's scope and resource checks. Check

@@ -11,7 +11,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 1 | Map/folds/scanl/selection/gather, fixed shapes, reshape, transpose and row sums, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
-| Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match, strings, byte-file capability, and native/interpreter differential cases |
+| Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, Result/match with nested shape guards, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
 
 Execution admission is required by the interpreter and native build paths.
@@ -63,9 +63,10 @@ The wider plan is not complete. These items need further implementation:
 - Complete native closure and recursive-call lowering with enforceable stack
   bounds. Current native builds use a checked acyclic call graph, a compiler
   frame limit, and a declared runtime stack envelope.
-- Add broader external protocols and recoverable I/O failure handling. Current
-  file errors end execution with `IoError`, after cleanup. File writes expose
-  their actual external effects and can be partial on I/O failure.
+- Add broader external protocols and owned external handles. File operations
+  now provide both terminal errors and recoverable `Result` outcomes. Their
+  handles remain private to a primitive call. File writes expose their actual
+  external effects and can be partial on I/O failure.
 - Add check-elimination and fusion only when their safety, failure-order, and
   resource premises are established. Current builds retain all runtime guards.
 - Integrate independent certificates for supported SMT/array proof fragments
@@ -85,6 +86,8 @@ items explicitly deferred by the design remain outside the initial core.
 array tests, checked-I64 fold tests, split-borrow boundary cases, recursion and
 allocation-budget cases, CLI policy tests, Souffle/cvc5 integrations, native
 comparison tests, and native AddressSanitizer/UBSan failure-path tests.
+Recoverable I/O tests check descriptor counts, repeated failures under a
+32-descriptor limit, close errors, and allocation failures after file cleanup.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

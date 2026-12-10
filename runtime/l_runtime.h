@@ -157,41 +157,69 @@ static char *l_path(LContext *ctx, LArena *arena, LValue value) {
   path[value.length]=0;
   return path;
 }
-static void l_file_close(LFile *file) {
+static bool l_file_close(LFile *file) {
   l_active_files=file->previous;
-  if (fclose(file->handle)!=0) l_fail("IoError");
+  return fclose(file->handle)==0;
 }
-static LValue l_read_file(LContext *ctx, LArena *arena, LValue path_value) {
+typedef struct { bool ok; LValue value; } LIOResult;
+static LIOResult l_read_file_operation(LContext *ctx, LArena *arena, LValue path_value) {
   char *path=l_path(ctx,arena,path_value);
   FILE *handle=fopen(path,"rb");
-  if (!handle) l_fail("IoError");
+  if (!handle) return (LIOResult){false,l_unit()};
   LFile file={handle,l_active_files};l_active_files=&file;
   struct stat status;
-  if (fstat(fileno(handle),&status)!=0 || !S_ISREG(status.st_mode)) l_fail("IoError");
-  if (fseek(handle,0,SEEK_END)!=0) l_fail("IoError");
+  bool ok=false;
+  LValue result=l_unit();
+  if (fstat(fileno(handle),&status)!=0 || !S_ISREG(status.st_mode)) goto finished;
+  if (fseek(handle,0,SEEK_END)!=0) goto finished;
   long size=ftell(handle);
-  if (size<0 || fseek(handle,0,SEEK_SET)!=0) l_fail("IoError");
-  LValue result=l_array(ctx,arena,(size_t)size,true);
+  if (size<0 || fseek(handle,0,SEEK_SET)!=0) goto finished;
+  result=l_array(ctx,arena,(size_t)size,true);
   for (size_t i=0;i<result.length;i++) {
     int byte=fgetc(handle);
-    if (byte==EOF) l_fail("IoError");
+    if (byte==EOF) goto finished;
     result.items[i]=l_number(L_NAT,byte);
   }
-  l_file_close(&file);
-  return result;
+  ok=true;
+finished:
+  if (!l_file_close(&file)) ok=false;
+  return (LIOResult){ok,ok ? result : l_unit()};
 }
-static LValue l_write_file(LContext *ctx, LArena *arena, LValue path_value, LValue bytes) {
+static LIOResult l_write_file_operation(LContext *ctx, LArena *arena, LValue path_value, LValue bytes) {
+  char *path=l_path(ctx,arena,path_value);
   for (size_t i=0;i<bytes.length;i++) {
     if (bytes.items[i].tag!=L_NAT || bytes.items[i].number<0 || bytes.items[i].number>255)
       l_fail("DomainError: byte outside 0..255");
   }
-  char *path=l_path(ctx,arena,path_value);
   FILE *handle=fopen(path,"wb");
-  if (!handle) l_fail("IoError");
+  if (!handle) return (LIOResult){false,l_unit()};
   LFile file={handle,l_active_files};l_active_files=&file;
-  for (size_t i=0;i<bytes.length;i++) if(fputc((int)bytes.items[i].number,handle)==EOF) l_fail("IoError");
-  l_file_close(&file);
-  return l_unit();
+  bool ok=true;
+  for (size_t i=0;i<bytes.length;i++) {
+    if (fputc((int)bytes.items[i].number,handle)==EOF) { ok=false; break; }
+  }
+  if (!l_file_close(&file)) ok=false;
+  return (LIOResult){ok,l_unit()};
+}
+static LValue l_io_outcome(LContext *ctx, LArena *arena, LIOResult outcome, bool recoverable) {
+  if (!recoverable) {
+    if (!outcome.ok) l_fail("IoError");
+    return outcome.value;
+  }
+  LValue payload=outcome.ok ? outcome.value : l_string(ctx,arena,"IoError",7);
+  return l_result(ctx,arena,outcome.ok,payload);
+}
+static LValue l_read_file(LContext *ctx, LArena *arena, LValue path) {
+  return l_io_outcome(ctx,arena,l_read_file_operation(ctx,arena,path),false);
+}
+static LValue l_write_file(LContext *ctx, LArena *arena, LValue path, LValue bytes) {
+  return l_io_outcome(ctx,arena,l_write_file_operation(ctx,arena,path,bytes),false);
+}
+static LValue l_try_read_file(LContext *ctx, LArena *arena, LValue path) {
+  return l_io_outcome(ctx,arena,l_read_file_operation(ctx,arena,path),true);
+}
+static LValue l_try_write_file(LContext *ctx, LArena *arena, LValue path, LValue bytes) {
+  return l_io_outcome(ctx,arena,l_write_file_operation(ctx,arena,path,bytes),true);
 }
 static LValue l_snapshot(LContext *ctx, LArena *dst, LValue value) {
   LValue result=l_array(ctx,dst,value.length,true);

@@ -203,8 +203,7 @@ let bind env b value = IntMap.add b.uid (ref value) env
 let snapshot env = IntMap.map (fun cell -> ref !cell) env
 
 let validate_local env at typ value =
-  let dims =
-    match typ with
+  let rec dimensions = function
     | Array (_, ds) ->
         List.filter_map
           (function
@@ -214,9 +213,54 @@ let validate_local env at typ value =
                 | None -> fail at "missing shape witness")
             | _ -> None)
           ds
+    | Result (a, b) -> dimensions a @ dimensions b
+    | Product ts -> List.concat_map dimensions ts
     | _ -> []
   in
-  validate at dims typ value
+  validate at (dimensions typ) typ value
+
+exception Io_error
+
+(* Only host I/O errors enter the recoverable result. Domain and resource
+   failures retain their own execution paths. Each handle is scoped here. *)
+let file_operation state at operation args =
+  let action () =
+    match (operation, args) with
+    | ("read" | "tryRead"), [ path ] ->
+        let channel = open_in_bin (path_value at path) in
+        Fun.protect
+          ~finally:(fun () -> close_in_noerr channel)
+          (fun () ->
+            if (Unix.fstat (Unix.descr_of_in_channel channel)).Unix.st_kind <> Unix.S_REG then
+              raise Io_error;
+            let length = in_channel_length channel in
+            allocate state at length;
+            let bytes = really_input_string channel length in
+            let result =
+              Vector (Array.init length (fun i -> Num (Syntax.Nat, Z.of_int (Char.code bytes.[i]))))
+            in
+            close_in channel;
+            result)
+    | ("write" | "tryWrite"), [ path; bytes ] ->
+        let path = path_value at path in
+        let bytes = vector at bytes in
+        Array.iter
+          (fun byte ->
+            let n = number at byte in
+            if Z.sign n < 0 || Z.gt n (Z.of_int 255) then fail at "DomainError: byte outside 0..255")
+          bytes;
+        let channel = open_out_bin path in
+        Fun.protect
+          ~finally:(fun () -> close_out_noerr channel)
+          (fun () ->
+            Array.iter
+              (fun byte -> output_char channel (Char.chr (Z.to_int (number at byte))))
+              bytes;
+            close_out channel);
+        Unit
+    | _ -> fail at "invalid file protocol"
+  in
+  try Ok (action ()) with Sys_error _ | End_of_file | Unix.Unix_error _ | Io_error -> Error ()
 
 let eval_value env at (v : Cbpv.value) =
   match v.form with
@@ -304,49 +348,20 @@ and execute state env (c : Cbpv.computation) instruction k =
       | _ -> fail at "invalid product projection")
   | Perform (instance, operation, args) ->
       let args = values args in
-      if instance.uid = -1 then
-        try
-          match (operation, args) with
-          | "read", [ path ] ->
-              let path = path_value at path in
-              let channel = open_in_bin path in
-              let value =
-                Fun.protect
-                  ~finally:(fun () -> close_in_noerr channel)
-                  (fun () ->
-                    if (Unix.fstat (Unix.descr_of_in_channel channel)).Unix.st_kind <> Unix.S_REG
-                    then fail at "IoError";
-                    let length = in_channel_length channel in
-                    allocate state at length;
-                    let bytes = really_input_string channel length in
-                    let result =
-                      Vector
-                        (Array.init length (fun i ->
-                             Num (Syntax.Nat, Z.of_int (Char.code bytes.[i]))))
-                    in
-                    close_in channel;
-                    result)
-              in
-              k value
-          | "write", [ path; bytes ] ->
-              let path = path_value at path and bytes = vector at bytes in
-              Array.iter
-                (fun byte ->
-                  let n = number at byte in
-                  if Z.sign n < 0 || Z.gt n (Z.of_int 255) then
-                    fail at "DomainError: byte outside 0..255")
-                bytes;
-              let channel = open_out_bin path in
-              Fun.protect
-                ~finally:(fun () -> close_out_noerr channel)
-                (fun () ->
-                  Array.iter
-                    (fun byte -> output_char channel (Char.chr (Z.to_int (number at byte))))
-                    bytes;
-                  close_out channel);
-              k Unit
-          | _ -> fail at "invalid file protocol"
-        with Sys_error _ | End_of_file -> fail at "IoError"
+      if instance.uid = -1 then (
+        let outcome = file_operation state at operation args in
+        let recoverable = operation = "tryRead" || operation = "tryWrite" in
+        match (outcome, recoverable) with
+        | Ok v, false -> k v
+        | Error (), false -> fail at "IoError"
+        | Ok v, true ->
+            allocate state at 1;
+            k (ResultValue (true, v))
+        | Error (), true ->
+            allocate state at 7;
+            let error = Text "IoError" in
+            allocate state at 1;
+            k (ResultValue (false, error)))
       else
         let handler =
           match List.find_opt (fun h -> h.instance = instance.uid) state.handlers with
