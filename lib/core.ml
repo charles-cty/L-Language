@@ -19,6 +19,21 @@ type typ =
 
 type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
 
+(* The nominal family and explicit type argument stay in the capability even
+   when the operation types do not mention that argument. *)
+let effect_signature = function
+  | Capability ("Reader", payload) -> Some (Scalar Syntax.Unit, Some payload)
+  | Capability ("Fail", payload) -> Some (payload, None)
+  | Capability (kind, Product [ _; request; response ])
+    when String.starts_with ~prefix:"$tail:" kind ->
+      Some (request, Some response)
+  | Capability (kind, Product [ _; request ]) when String.starts_with ~prefix:"$abort:" kind ->
+      Some (request, None)
+  | _ -> None
+
+let abortive_effect typ = match effect_signature typ with Some (_, None) -> true | _ -> false
+let resumable_effect typ = match effect_signature typ with Some (_, Some _) -> true | _ -> false
+
 type term = { id : int; typ : typ; node : node; span : span }
 
 and node =
@@ -250,6 +265,10 @@ let rec type_name = function
            (List.map
               (fun (split, left) -> Printf.sprintf "%d:%s" split (if left then "left" else "right"))
               path))
+  | Capability (kind, Product (argument :: _))
+    when String.starts_with ~prefix:"$tail:" kind || String.starts_with ~prefix:"$abort:" kind ->
+      let offset = if String.starts_with ~prefix:"$tail:" kind then 6 else 7 in
+      String.sub kind offset (String.length kind - offset) ^ "[" ^ type_name argument ^ "]"
   | Capability (kind, ty) -> kind ^ "[" ^ type_name ty ^ "]"
   | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
   | Bottom -> "Never"
@@ -375,7 +394,8 @@ let check (syntax : Syntax.program) =
   unique nowhere
     (List.map (fun (f : Syntax.function_decl) -> f.name) syntax.functions
     @ List.map (fun (r : Syntax.record_decl) -> r.record_name) syntax.records
-    @ List.map (fun (d : Syntax.sum_decl) -> d.sum_name) syntax.sums);
+    @ List.map (fun (d : Syntax.sum_decl) -> d.sum_name) syntax.sums
+    @ List.map (fun (d : Syntax.effect_decl) -> d.effect_name) syntax.effect_declarations);
   unique nowhere
     (List.concat_map (fun (d : Syntax.sum_decl) -> List.map fst d.variants) syntax.sums);
   List.iter
@@ -510,6 +530,66 @@ let check (syntax : Syntax.program) =
     | _ ->
         error e.span "shape expressions currently require a constant or a Nat dimension parameter"
   in
+  let effect_type env parameters at kind payload =
+    if kind = "Reader" || kind = "Fail" then Capability (kind, payload)
+    else
+      let declaration =
+        match
+          List.find_opt
+            (fun (d : Syntax.effect_decl) -> d.effect_name = kind)
+            syntax.effect_declarations
+        with
+        | Some d -> d
+        | None -> error at "unknown effect family %s" kind
+      in
+      let parameters = (declaration.parameter, payload) :: parameters in
+      let request = translate_type ~parameters env at declaration.request in
+      let response = Option.map (translate_type ~parameters env at) declaration.response in
+      require at
+        ((not (contains_permission request))
+        && List.for_all (fun t -> not (contains_permission t)) (Option.to_list response))
+        "effect types cannot contain resource permissions";
+      match response with
+      | Some response -> Capability ("$tail:" ^ kind, Product [ payload; request; response ])
+      | None -> Capability ("$abort:" ^ kind, Product [ payload; request ])
+  in
+  List.iter
+    (fun (d : Syntax.effect_decl) ->
+      let base = List.hd (List.rev (String.split_on_char ':' d.effect_name)) in
+      require d.at
+        (not
+           (List.mem base
+              [
+                "Array";
+                "Ranked";
+                "Result";
+                "Bool";
+                "Nat";
+                "I64";
+                "Integer";
+                "Unit";
+                "String";
+                "Bytes";
+              ]))
+        "built-in type cannot be redeclared as an effect";
+      require d.at
+        (not
+           (List.mem d.parameter
+              [
+                "Array";
+                "Ranked";
+                "Result";
+                "Bool";
+                "Nat";
+                "I64";
+                "Integer";
+                "Unit";
+                "String";
+                "Bytes";
+              ]))
+        "effect type parameter cannot shadow a built-in type";
+      ignore (effect_type [] [] d.at d.effect_name unit))
+    syntax.effect_declarations;
   List.iter
     (fun (r : Syntax.record_decl) ->
       unique r.at (r.record_types @ r.record_dimensions);
@@ -642,15 +722,17 @@ let check (syntax : Syntax.program) =
             (fun (name, ty) ->
               require source.span (name <> "files") "files is a reserved external capability";
               match ty with
-              | Syntax.Named ((("Reader" | "Fail") as kind), [ Syntax.TypeArgument payload ]) ->
+              | Syntax.Named (kind, [ Syntax.TypeArgument payload ]) ->
                   let payload =
                     translate_type ~parameters:type_parameters env source.span payload
                   in
                   require source.span
                     (not (contains_permission payload))
                     "effect payload cannot contain resource permissions";
-                  bind name (Capability (kind, payload))
-              | _ -> error source.span "instance parameter requires Reader[T] or Fail[T]")
+                  bind name (effect_type env type_parameters source.span kind payload)
+              | _ ->
+                  error source.span
+                    "instance parameter requires a declared effect family with one type argument")
             source.instances
         in
         Hashtbl.add effect_environments source.name instances;
@@ -1276,22 +1358,66 @@ let check (syntax : Syntax.program) =
               let argument = recurse ~expected:payload argument in
               compatible e.span payload argument.typ;
               make Bottom (Perform (instance, operation, [ argument ]))
+          | Capability (kind, _), _, arguments
+            when String.starts_with ~prefix:"$tail:" kind
+                 || String.starts_with ~prefix:"$abort:" kind ->
+              let prefix = if String.starts_with ~prefix:"$tail:" kind then 6 else 7 in
+              let family = String.sub kind prefix (String.length kind - prefix) in
+              let declaration =
+                List.find
+                  (fun (d : Syntax.effect_decl) -> d.effect_name = family)
+                  syntax.effect_declarations
+              in
+              require e.span
+                (operation = declaration.operation)
+                "operation does not match its effect instance";
+              let request, response = Option.get (effect_signature instance.typ) in
+              let arguments =
+                match (request, arguments) with
+                | Scalar Syntax.Unit, [] -> []
+                | _, [ argument ] ->
+                    let argument = recurse ~expected:request argument in
+                    compatible e.span request argument.typ;
+                    [ argument ]
+                | _ -> error e.span "operation expects one request value (Unit may be omitted)"
+              in
+              make
+                (Option.value response ~default:Bottom)
+                (Perform (instance, operation, arguments))
           | _ -> error e.span "operation does not match its effect instance")
-    | Syntax.Handle (name, kind, payload, body, result, returned, argument, clause) ->
+    | Syntax.Handle
+        (name, kind, payload, body, result, returned, operation, argument, clause, abortive) ->
         require e.span (not !specification) "handlers cannot occur in a specification";
         require e.span (name <> "files") "files is a reserved external capability";
         let payload = translate_local caller env e.span payload in
-        let instance = bind name (Capability (kind, payload)) in
+        let typ = effect_type env (Hashtbl.find type_environments caller) e.span kind payload in
+        let request, response = Option.get (effect_signature typ) in
+        let wanted =
+          if kind = "Reader" then "get"
+          else if kind = "Fail" then "fail"
+          else
+            (List.find
+               (fun (d : Syntax.effect_decl) -> d.effect_name = kind)
+               syntax.effect_declarations)
+              .operation
+        in
+        require e.span
+          (operation = wanted && abortive = Option.is_none response)
+          "handler operation or resumption protocol does not match its effect family";
+        require e.span
+          (Option.is_some argument || request = unit)
+          "handler clause needs its request binder";
+        let instance = bind name typ in
         let body_expected =
           match returned.node with Syntax.Name name when name = result -> expected | _ -> None
         in
         let body = infer ((name, instance) :: env) context caller ?expected:body_expected body in
         let result = bind result body.typ in
         let returned = infer ((result.name, result) :: env) context caller ?expected returned in
-        let argument = Option.map (fun name -> bind name payload) argument in
+        let argument = Option.map (fun name -> bind name request) argument in
         let clause_env = List.map (fun b -> (b.name, b)) (Option.to_list argument) @ env in
         let clause_expected =
-          if kind = "Reader" then Some payload
+          if Option.is_some response then response
           else if returned.typ = Bottom then expected
           else Some returned.typ
         in
@@ -2523,7 +2649,8 @@ let check (syntax : Syntax.program) =
                 (List.exists
                    (fun (instance : binding) ->
                      match instance.typ with
-                     | Capability ("Fail", typ) -> same_failure_type payload typ
+                     | typ when abortive_effect typ ->
+                         same_failure_type payload (fst (Option.get (effect_signature typ)))
                      | _ -> false)
                    instances)
                 "fails requires a matching Fail instance parameter";
@@ -2830,12 +2957,12 @@ let check (syntax : Syntax.program) =
           :: List.filter_map
                (fun (b : binding) ->
                  match b.typ with
-                 | Capability ("Reader", _) -> Some (reader_captures visiting b)
+                 | typ when resumable_effect typ -> Some (reader_captures visiting b)
                  | _ -> None)
                instances)
     | Perform (b, _, args) -> (
         match b.typ with
-        | Capability ("Reader", _) -> combine [ descend args; reader_captures visiting b ]
+        | typ when resumable_effect typ -> combine [ descend args; reader_captures visiting b ]
         | _ -> descend args)
     | Unary (_, x) | Old x | Projection (x, _) | Constructor (_, x) | Lambda (_, x) ->
         captures visiting x
@@ -2856,7 +2983,7 @@ let check (syntax : Syntax.program) =
         List.iter
           (fun (instance : binding) ->
             match instance.typ with
-            | Capability ("Reader", _) ->
+            | typ when resumable_effect typ ->
                 let captured =
                   match reader_captures [] instance with
                   | Some captured -> captured

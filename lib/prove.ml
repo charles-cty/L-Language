@@ -2942,7 +2942,9 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     List.iter
       (fun ((error : binding), condition) ->
         match instance.typ with
-        | Capability ("Fail", typ) when Core.same_failure_type error.typ typ ->
+        | typ
+          when Core.abortive_effect typ
+               && Core.same_failure_type error.typ (fst (Option.get (Core.effect_signature typ))) ->
             emit_term
               ~prefix:("fails " ^ error.name ^ ": ")
               (IntMap.add error.uid payload env)
@@ -2991,9 +2993,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     let first_post_id = !fresh in
     let abortive_effect name =
       List.exists
-        (fun (instance : binding) ->
-          instance.name = name
-          && match instance.typ with Capability ("Fail", _) -> true | _ -> false)
+        (fun (instance : binding) -> instance.name = name && Core.abortive_effect instance.typ)
         callee.instances
     in
     let after =
@@ -3080,10 +3080,9 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     List.iter2
       (fun (formal : binding) (actual : binding) ->
         match formal.typ with
-        | Capability ("Fail", payload_type) when List.mem formal.name callee.source.effects ->
-            let actual_payload =
-              match actual.typ with Capability ("Fail", typ) -> typ | _ -> assert false
-            in
+        | typ when Core.abortive_effect typ && List.mem formal.name callee.source.effects ->
+            let payload_type = fst (Option.get (Core.effect_signature typ)) in
+            let actual_payload = fst (Option.get (Core.effect_signature actual.typ)) in
             let payload = fresh_value actual_payload in
             let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
             let conditions =
@@ -3110,8 +3109,11 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
               request (IntMap.map resolve after) failure_context actual
                 [ resolve payload ]
                 (fun _ _ _ -> assert false)
-        | Capability ("Reader", _) when List.mem formal.name callee.source.effects ->
-            request after context actual [] (fun _ _ _ -> ())
+        | typ when Core.resumable_effect typ && List.mem formal.name callee.source.effects ->
+            let request_type = fst (Option.get (Core.effect_signature actual.typ)) in
+            request after context actual
+              (if request_type = Core.unit then [] else [ fresh_value request_type ])
+              (fun _ _ _ -> ())
         | _ -> ())
       callee.instances (Core.call_instances p t)
   in
@@ -3129,9 +3131,12 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
       | Some handler -> handler env context arguments finish
       | None -> (
           match (instance.typ, arguments) with
-          | Capability ("Fail", _), [ payload ] -> failure_exit env context instance payload
-          | Capability ("Reader", payload), [] ->
-              finish (forget_buffers env) context (fresh_value payload)
+          | typ, arguments when Core.abortive_effect typ ->
+              failure_exit env context instance
+                (match arguments with [] -> Op ("tuple", []) | [ p ] -> p | _ -> assert false)
+          | typ, _ when Core.resumable_effect typ ->
+              finish (forget_buffers env) context
+                (fresh_value (Option.get (snd (Option.get (Core.effect_signature typ)))))
           | _ -> finish (forget_buffers env) context (Unknown t.id))
     in
     match t.node with
@@ -3252,12 +3257,15 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
           let env =
             match (argument, arguments) with
             | Some binder, [ payload ] -> IntMap.add binder.uid payload env
+            | Some binder, [] -> IntMap.add binder.uid (Op ("tuple", [])) env
             | None, [] -> env
+            | None, [ _ ] when fst (Option.get (Core.effect_signature instance.typ)) = Core.unit ->
+                env
             | _ -> assert false
           in
           evaluate ~verify ~handlers env context clause (fun env context value ->
               match instance.typ with
-              | Capability ("Fail", _) -> done_ env context value
+              | typ when Core.abortive_effect typ -> done_ env context value
               | _ -> resume env context value)
         in
         evaluate ~verify ~handlers:((instance.uid, handler) :: handlers) env context body
@@ -3568,9 +3576,7 @@ let run_with_calls p =
     let fn = find_function p name in
     let abortive_effect name =
       List.exists
-        (fun (instance : binding) ->
-          instance.name = name
-          && match instance.typ with Capability ("Fail", _) -> true | _ -> false)
+        (fun (instance : binding) -> instance.name = name && Core.abortive_effect instance.typ)
         fn.instances
     in
     (not (List.mem name path))
@@ -3703,7 +3709,18 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-28");
+      ("rules_version", `String "l-rules-29");
+      ( "effect_interfaces",
+        `List
+          (List.map
+             (fun (d : Syntax.effect_decl) ->
+               `Assoc
+                 [
+                   ("family", `String d.effect_name);
+                   ("operation", `String d.operation);
+                   ("protocol", `String (if Option.is_none d.response then "never" else "tail_once"));
+                 ])
+             (Core.syntax p).effect_declarations) );
       ( "opaque_records",
         `List
           (List.filter_map

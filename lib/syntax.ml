@@ -20,7 +20,7 @@ and expr_node =
   | Quantify of string * string * expr * expr
   | Old of expr
   | Perform of string * string * expr list
-  | Handle of string * string * typ * expr * string * expr * string option * expr
+  | Handle of string * string * typ * expr * string * expr * string * string option * expr * bool
   | Projection of expr * int
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
@@ -114,7 +114,18 @@ type sum_decl = {
   at : span;
 }
 
+type effect_decl = {
+  effect_name : string;
+  parameter : string;
+  operation : string;
+  request : typ;
+  response : typ option;
+  public_ : bool;
+  at : span;
+}
+
 type program = {
+  effect_declarations : effect_decl list;
   sums : sum_decl list;
   records : record_decl list;
   functions : function_decl list;
@@ -135,8 +146,9 @@ type compilation_unit = {
   implementation : program;
 }
 
-let program ?(records = []) ?(sums = []) functions theorems =
+let program ?(effects = []) ?(records = []) ?(sums = []) functions theorems =
   {
+    effect_declarations = effects;
     sums;
     records;
     functions;
@@ -438,6 +450,7 @@ let rec expression ?(fields = true) p minimum =
         let instance = identifier p in
         expect p ":";
         let kind = identifier p in
+        let kind = if accept p "::" then kind ^ "::" ^ identifier p else kind in
         expect p "[";
         let payload = parse_type p in
         expect p "]";
@@ -448,12 +461,17 @@ let rec expression ?(fields = true) p minimum =
         let result = identifier p in
         expect p "=>";
         let returned = expression p 0 in
-        let argument, clause =
-          if kind = "Reader" then (
-            expect p "get";
-            expect p "(";
+        let operation = identifier p in
+        expect p "(";
+        let argument =
+          if accept p ")" then None
+          else
+            let name = identifier p in
             expect p ")";
-            expect p "resume";
+            Some name
+        in
+        let abortive, clause =
+          if accept p "resume" then (
             let continuation = identifier p in
             expect p "=>";
             expect p "resume";
@@ -463,18 +481,15 @@ let rec expression ?(fields = true) p minimum =
             expect p "(";
             let value = expression p 0 in
             expect p ")";
-            (None, value))
-          else if kind = "Fail" then (
-            expect p "fail";
-            expect p "(";
-            let argument = identifier p in
-            expect p ")";
+            (false, value))
+          else (
             expect p "=>";
-            (Some argument, expression p 0))
-          else error token.at "only Reader and Fail handler templates are supported"
+            (true, expression p 0))
         in
         expect p "end";
-        make (Handle (instance, kind, payload, body, result, returned, argument, clause))
+        make
+          (Handle
+             (instance, kind, payload, body, result, returned, operation, argument, clause, abortive))
     | s when s.[0] >= '0' && s.[0] <= '9' -> make (Number (Z.of_string s))
     | s when match s.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false -> make (Name s)
     | _ -> error token.at "expected expression, found %s" token.text
@@ -985,12 +1000,59 @@ let sum_decl p public_ =
   in
   { sum_name; type_parameters; variants = variants []; public_; at }
 
+let effect_decl p public_ =
+  let at = (current p).at in
+  expect p "effect";
+  let effect_name = identifier p in
+  expect p "[";
+  let parameter = identifier p in
+  expect p "]";
+  expect p "do";
+  let operation = identifier p in
+  expect p ":";
+  let signature = parse_type p in
+  let request, response =
+    match signature with
+    | Function ([], response) -> (Scalar Unit, response)
+    | Function ([ request ], response) -> (request, response)
+    | Function (requests, response) -> (Product requests, response)
+    | _ -> error at "effect operation requires a request -> response type"
+  in
+  expect p "resume";
+  let grade = take p in
+  let response =
+    match (grade.text, response) with
+    | "never", Named ("Never", []) -> None
+    | "tail_once", Named ("Never", []) -> error grade.at "tail-once operation needs a response type"
+    | "tail_once", response -> Some response
+    | _ -> error grade.at "operation protocol must be tail_once or Never resume never"
+  in
+  expect p "end";
+  { effect_name; parameter; operation; request; response; public_; at }
+
 let parse_unit ~file source =
   let p = { tokens = Lexer.scan ~file source; position = 0 } in
   let module_name = if accept p "module" then Some (identifier p) else None in
   let imports = ref [] and signatures = ref [] in
   let records = ref [] in
   let sums = ref [] in
+  let effects = ref [] in
+  let add_effect public_ =
+    let declaration = effect_decl p public_ in
+    let standard =
+      match declaration.effect_name with
+      | "Reader" -> Some ("get", Scalar Unit, Some (Named (declaration.parameter, [])))
+      | "Fail" -> Some ("fail", Named (declaration.parameter, []), None)
+      | _ -> None
+    in
+    match standard with
+    | Some (operation, request, response) ->
+        if
+          declaration.operation <> operation
+          || declaration.request <> request || declaration.response <> response
+        then error declaration.at "standard effect declaration has an invalid protocol"
+    | None -> effects := declaration :: !effects
+  in
   let rec declarations fs ts =
     match peek p with
     | "<eof>" ->
@@ -999,7 +1061,8 @@ let parse_unit ~file source =
           imports = List.rev !imports;
           signatures = List.rev !signatures;
           implementation =
-            program ~records:(List.rev !records) ~sums:(List.rev !sums) (List.rev fs) (List.rev ts);
+            program ~effects:(List.rev !effects) ~records:(List.rev !records) ~sums:(List.rev !sums)
+              (List.rev fs) (List.rev ts);
         }
     | "record" ->
         records := record_decl p false :: !records;
@@ -1008,7 +1071,8 @@ let parse_unit ~file source =
         ignore (take p);
         if peek p = "theorem" then declarations fs (theorem p true :: ts)
         else (
-          if accept p "opaque" then records := record_decl ~opaque_:true p true :: !records
+          if peek p = "effect" then add_effect true
+          else if accept p "opaque" then records := record_decl ~opaque_:true p true :: !records
           else if peek p = "record" then records := record_decl p true :: !records
           else sums := sum_decl p true :: !sums;
           declarations fs ts)
@@ -1044,31 +1108,7 @@ let parse_unit ~file source =
         let t = theorem p false in
         declarations fs (t :: ts)
     | "effect" ->
-        ignore (take p);
-        let kind = identifier p in
-        expect p "[";
-        let parameter = identifier p in
-        expect p "]";
-        expect p "do";
-        if kind = "Reader" then (
-          expect p "get";
-          expect p ":";
-          expect p "Unit";
-          expect p "->";
-          expect p parameter;
-          expect p "resume";
-          expect p "tail_once")
-        else if kind = "Fail" then (
-          expect p "fail";
-          expect p ":";
-          expect p parameter;
-          expect p "->";
-          expect p "Never";
-          expect p "resume";
-          expect p "never")
-        else
-          error (current p).at "only the standard Reader and Fail effect declarations are supported";
-        expect p "end";
+        add_effect false;
         declarations fs ts
     | _ -> error (current p).at "unsupported declaration %s" (peek p)
   in

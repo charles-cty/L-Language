@@ -78,7 +78,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
 | SCI and regions | Explicit lexical regions, promotion of values assigned outward, ordered cleanup, scoped buffers with append/reserve/snapshot, initialized-prefix views, nested split borrows and checked split/index bounds, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
-| Effects subset | Explicit Reader/Fail instance parameters and finite rows, fresh runtime identities, fixed tail-once/abortive clauses, cross-call forwarding and cleanup, nested instances, return clauses, and abortive result transformation |
+| Effects subset | Reader/Fail and declared single-operation families, explicit instances and finite rows, typed requests/responses, fresh runtime identities, tail-once/abortive clauses, cross-call forwarding and cleanup, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
 | Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, generic sums, Result, immutable closures and dynamic calls, bounded recursion, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
 
@@ -206,6 +206,9 @@ and close implementations are trusted runtime dependencies. See
 [recoverable_copy.l](examples/recoverable_copy.l) for matching both outcomes.
 
 ## Examples and tests
+
+[User-defined effects](docs/custom-effects.md) support typed request/response
+operations with tail-once or abortive handlers and explicit instance forwarding.
 
 [Opaque record exports](docs/opaque-records.md) keep constructors, fields,
 and representation equality behind public module functions.

@@ -84,7 +84,7 @@ static void l_enter(LContext *ctx) {
 }
 static void l_leave(LContext *ctx) { ctx->depth--; }
 static LValue l_apply(LContext *ctx, LArena *dst, LValue closure, LValue arguments);
-static LValue l_effect_apply(LContext *ctx, LArena *dst, LValue evidence);
+static LValue l_effect_apply(LContext *ctx, LArena *dst, LValue evidence, LValue request);
 static void l_check_stack(size_t required) {
   struct rlimit limit;
   if (getrlimit(RLIMIT_STACK,&limit)!=0) l_fail("ResourceExhausted: cannot establish native stack limit");

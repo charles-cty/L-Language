@@ -90,7 +90,7 @@ case analysis, and independent certificates require further work.
 
 ## Evidence and tests
 
-Reports use `l-rules-28`. Symbolic elimination reports `exhaustive match cases`
+Reports use `l-rules-29`. Symbolic elimination reports `exhaustive match cases`
 and its trusted proof-rule dependencies. JSON goals retain the nominal subject,
 constructor arms, payload binders, and instantiated branch assumptions. Replay
 reruns the verifier and rejects earlier rule records. The frontend, case

@@ -54,8 +54,9 @@ aliases, returned, stored in aggregates, or captured in an escaping closure.
 Functions with instance parameters must be called from L code that supplies
 them. CLI entry adapters cannot create host instances. Contracts cannot perform
 operations, install handlers, or pass instances. General effect rows on arrows,
-row variables, user-defined operation families, and resource-capturing closures
-remain further work.
+row variables, and resource-capturing closures remain further work.
+[User-defined families](custom-effects.md) now support one request/response
+operation and one type parameter, with tail-once or abortive protocols.
 
 ## Reader and Fail execution
 
@@ -113,7 +114,7 @@ Reader requests still invalidate affected state facts.
 describe explicit escaping `Fail[E]` requests and their borrowed exit states.
 The symbolic evaluator inspects fixed templates and keeps unknown Reader
 responses for summarized calls. General handler protocols remain open.
-Reports use `l-rules-28` and retain the trusted verifier boundary.
+Reports use `l-rules-29` and retain the trusted verifier boundary.
 Lean/Rocq mechanization remains deferred.
 
 Run [effect_instances.l](../examples/effect_instances.l):

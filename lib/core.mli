@@ -132,5 +132,8 @@ val numeric_type : typ -> bool
 val same_type : typ -> typ -> bool
 val same_failure_type : typ -> typ -> bool
 val term_has_effects : term -> bool
+val effect_signature : typ -> (typ * typ option) option
+val abortive_effect : typ -> bool
+val resumable_effect : typ -> bool
 val format_term : Format.formatter -> term -> unit
 val term_string : term -> string

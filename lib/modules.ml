@@ -35,17 +35,20 @@ let rec expression resolve bound (e : expr) =
     | Perform (instance, op, args) ->
         Perform
           (Option.value (List.assoc_opt instance bound) ~default:instance, op, List.map recurse args)
-    | Handle (instance, kind, payload, body, result, returned, argument, clause) ->
+    | Handle (instance, kind, payload, body, result, returned, operation, argument, clause, abortive)
+      ->
         let add name = (name, name) :: bound in
         Handle
           ( instance,
-            kind,
+            (if kind = "Reader" || kind = "Fail" then kind else resolve.lookup_name e.span kind),
             typ resolve bound payload,
             expression resolve (add instance) body,
             result,
             expression resolve (add result) returned,
+            operation,
             argument,
-            expression resolve (match argument with None -> bound | Some name -> add name) clause )
+            expression resolve (match argument with None -> bound | Some name -> add name) clause,
+            abortive )
     | Projection (x, index) -> Projection (recurse x, index)
     | Field (x, name) -> Field (recurse x, name)
     | RecordLiteral (name, members) ->
@@ -434,6 +437,9 @@ let load_source ~file source =
           (List.map (fun (f : function_decl) -> f.name) unit.implementation.functions
           @ List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records
           @ List.map (fun (d : sum_decl) -> d.sum_name) unit.implementation.sums
+          @ List.map
+              (fun (d : effect_decl) -> d.effect_name)
+              unit.implementation.effect_declarations
           @ List.map (fun (t : theorem) -> t.theorem_name) unit.implementation.theorems);
         unique at "constructor"
           (List.concat_map (fun (d : sum_decl) -> List.map fst d.variants) unit.implementation.sums);
@@ -496,6 +502,9 @@ let load_source ~file source =
             not
               (List.exists (fun (f : function_decl) -> f.name = member) dependency.unit.signatures
               || List.exists
+                   (fun (d : effect_decl) -> d.effect_name = member && d.public_)
+                   dependency.unit.implementation.effect_declarations
+              || List.exists
                    (fun (r : record_decl) -> r.record_name = member && r.public_)
                    dependency.unit.implementation.records
               || List.exists
@@ -505,39 +514,50 @@ let load_source ~file source =
           then error at "%s is not exported by module %s" member alias;
           qualify dependency member
       | [ _ ] ->
-          let sum =
+          let effect =
             List.find_opt
-              (fun (d : sum_decl) -> d.sum_name = name || List.mem_assoc name d.variants)
-              loaded.unit.implementation.sums
+              (fun (d : effect_decl) -> d.effect_name = name)
+              loaded.unit.implementation.effect_declarations
           in
-          if Option.is_some sum then (
-            if public_only && not (Option.get sum).public_ then
-              error at "module interface cannot expose private sum %s" name;
+          if Option.is_some effect then (
+            if public_only && not (Option.get effect).public_ then
+              error at "module interface cannot expose private effect %s" name;
             qualify loaded name)
-          else if
-            List.exists
-              (fun (r : record_decl) -> r.record_name = name)
-              loaded.unit.implementation.records
-          then (
-            if
-              public_only
-              && not
-                   (List.exists
-                      (fun (r : record_decl) -> r.record_name = name && r.public_)
-                      loaded.unit.implementation.records)
-            then error at "module interface cannot expose private record %s" name;
-            qualify loaded name)
-          else if
-            List.exists
-              (fun (f : function_decl) -> f.name = name)
-              loaded.unit.implementation.functions
-          then (
-            if
-              public_only
-              && not (List.exists (fun (f : function_decl) -> f.name = name) loaded.unit.signatures)
-            then error at "module interface cannot refer to private function %s" name;
-            qualify loaded name)
-          else name
+          else
+            let sum =
+              List.find_opt
+                (fun (d : sum_decl) -> d.sum_name = name || List.mem_assoc name d.variants)
+                loaded.unit.implementation.sums
+            in
+            if Option.is_some sum then (
+              if public_only && not (Option.get sum).public_ then
+                error at "module interface cannot expose private sum %s" name;
+              qualify loaded name)
+            else if
+              List.exists
+                (fun (r : record_decl) -> r.record_name = name)
+                loaded.unit.implementation.records
+            then (
+              if
+                public_only
+                && not
+                     (List.exists
+                        (fun (r : record_decl) -> r.record_name = name && r.public_)
+                        loaded.unit.implementation.records)
+              then error at "module interface cannot expose private record %s" name;
+              qualify loaded name)
+            else if
+              List.exists
+                (fun (f : function_decl) -> f.name = name)
+                loaded.unit.implementation.functions
+            then (
+              if
+                public_only
+                && not
+                     (List.exists (fun (f : function_decl) -> f.name = name) loaded.unit.signatures)
+              then error at "module interface cannot refer to private function %s" name;
+              qualify loaded name)
+            else name
       | _ -> error at "module reference needs one alias and one member"
     in
     let record_type_count name =
@@ -737,7 +757,31 @@ let load_source ~file source =
             loaded.unit.implementation.sums)
         (List.rev !order)
     in
+    let effect_declarations =
+      List.concat_map
+        (fun loaded ->
+          List.map
+            (fun (d : effect_decl) ->
+              origins := (qualify loaded d.effect_name, loaded.file) :: !origins;
+              let outer = resolve loaded d.public_ in
+              let resolve =
+                {
+                  outer with
+                  lookup_name =
+                    (fun at name -> if name = d.parameter then name else outer.lookup_name at name);
+                }
+              in
+              {
+                d with
+                effect_name = qualify loaded d.effect_name;
+                request = typ resolve [] d.request;
+                response = Option.map (typ resolve []) d.response;
+              })
+            loaded.unit.implementation.effect_declarations)
+        (List.rev !order)
+    in
     {
+      effect_declarations;
       sums;
       records;
       functions;
@@ -752,6 +796,12 @@ let load_source ~file source =
               (fun (signature : function_decl) ->
                 (import.alias ^ "::" ^ signature.name, qualify dependency signature.name))
               dependency.unit.signatures
+            @ List.filter_map
+                (fun (d : effect_decl) ->
+                  if d.public_ then
+                    Some (import.alias ^ "::" ^ d.effect_name, qualify dependency d.effect_name)
+                  else None)
+                dependency.unit.implementation.effect_declarations
             @ List.filter_map
                 (fun (r : record_decl) ->
                   if r.public_ then
@@ -781,6 +831,10 @@ let public_name program at name =
     | None
       when List.mem_assoc name program.module_origins
            && (not (List.mem name program.module_exports))
+           && (not
+                 (List.exists
+                    (fun (d : effect_decl) -> d.effect_name = name && d.public_)
+                    program.effect_declarations))
            && (not
                  (List.exists
                     (fun (r : record_decl) -> r.record_name = name && r.public_)

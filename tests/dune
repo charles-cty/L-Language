@@ -28,6 +28,7 @@
   generic_records
   generic_functions
   effect_instances
+  custom_effects
   buffer_views
   buffer_contracts
   borrowed_parameters

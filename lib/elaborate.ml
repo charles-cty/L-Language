@@ -44,7 +44,14 @@ let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
       body = [ { Syntax.statement = Syntax.Return proposition; span = theorem.span } ];
     }
   in
-  let program = Syntax.program ~records ~sums (functions @ declarations @ [ formula ]) theorems in
+  let effects =
+    Option.fold ~none:[]
+      ~some:(fun (context : Syntax.program) -> context.effect_declarations)
+      context
+  in
+  let program =
+    Syntax.program ~effects ~records ~sums (functions @ declarations @ [ formula ]) theorems
+  in
   let program =
     match context with
     | None -> program

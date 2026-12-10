@@ -162,11 +162,14 @@ let validate root =
         computation scope returned;
         computation scope clause;
         require (compatible result.typ body.typ && compatible c.typ returned.typ);
-        match (instance.typ, argument) with
-        | Core.Capability ("Reader", payload), None -> require (compatible payload clause.typ)
-        | Core.Capability ("Fail", payload), Some b ->
-            require (compatible payload b.typ && compatible c.typ clause.typ)
-        | _ -> require false)
+        match Core.effect_signature instance.typ with
+        | Some (request, response) ->
+            require
+              (match argument with
+              | None -> request = Core.unit
+              | Some b -> compatible request b.typ);
+            require (compatible (Option.value response ~default:c.typ) clause.typ)
+        | None -> require false)
     | Execute instruction -> (
         match instruction with
         | Variant (name, payload) -> (

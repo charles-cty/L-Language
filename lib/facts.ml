@@ -315,7 +315,7 @@ let project program =
         let clause_value = visit scope clause_state clause in
         add "ValueFlow" [ term.id; normal ];
         (match instance.typ with
-        | Capability ("Fail", _) -> add "ValueFlow" [ term.id; clause_value ]
+        | typ when Core.abortive_effect typ -> add "ValueFlow" [ term.id; clause_value ]
         | _ -> ());
         add "Handler" [ term.id; instance.uid ];
         term.id
