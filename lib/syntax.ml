@@ -70,15 +70,22 @@ type function_decl = {
   span : span;
 }
 
-type proof_step = { relation : string; term : expr; lemma : string; span : span }
+type proof_reference = { lemma : string; arguments : expr list option; at : span }
+type proof_step = { relation : string; term : expr; reference : proof_reference; span : span }
+
+type proof_command =
+  | Calc of expr * proof_step list
+  | Assume of expr
+  | Have of expr * proof_reference
+  | Show of expr * proof_reference
 
 type theorem = {
   theorem_name : string;
   dimensions : string list;
   parameters : (string * typ) list;
   proposition : expr;
-  first : expr;
-  steps : proof_step list;
+  proof : proof_command list;
+  public_ : bool;
   span : span;
 }
 
@@ -292,6 +299,9 @@ let identifier p =
         "proof";
         "calc";
         "by";
+        "assume";
+        "have";
+        "show";
         "forall";
         "exists";
         "in";
@@ -808,7 +818,14 @@ let function_decl ?(signature = false) p total =
     span;
   }
 
-let theorem p =
+let proof_reference p =
+  let at = (current p).at in
+  let name = identifier p in
+  let lemma = if accept p "::" then name ^ "::" ^ identifier p else name in
+  let arguments = if accept p "(" then Some (separated p ")" (fun p -> expression p 0)) else None in
+  { lemma; arguments; at }
+
+let theorem p public_ =
   let span = (current p).at in
   expect p "theorem";
   let theorem_name = identifier p in
@@ -818,22 +835,40 @@ let theorem p =
   expect p ":";
   let proposition = expression p 0 in
   expect p "proof";
-  expect p "calc";
-  let first = expression p 6 in
-  let rec steps acc =
-    if accept p "end" then List.rev acc
-    else
-      let token = take p in
-      if not (List.mem token.text [ "=="; "iff"; "implies" ]) then
-        error token.at "expected calc relation";
-      let term = expression p (if token.text = "==" then 6 else 3) in
-      expect p "by";
-      let lemma = identifier p in
-      steps ({ relation = token.text; term; lemma; span = token.at } :: acc)
+  let rec commands acc =
+    match peek p with
+    | "end" ->
+        ignore (take p);
+        List.rev acc
+    | "assume" ->
+        ignore (take p);
+        commands (Assume (expression p 0) :: acc)
+    | ("have" | "show") as kind ->
+        ignore (take p);
+        let claim = expression p 0 in
+        expect p "by";
+        let reference = proof_reference p in
+        commands
+          ((if kind = "have" then Have (claim, reference) else Show (claim, reference)) :: acc)
+    | "calc" ->
+        ignore (take p);
+        let first = expression p 6 in
+        let rec steps acc =
+          if accept p "end" then List.rev acc
+          else
+            let token = take p in
+            if not (List.mem token.text [ "=="; "iff"; "implies" ]) then
+              error token.at "expected calc relation";
+            let term = expression p (if token.text = "==" then 6 else 3) in
+            expect p "by";
+            let reference = proof_reference p in
+            steps ({ relation = token.text; term; reference; span = token.at } :: acc)
+        in
+        commands (Calc (first, steps []) :: acc)
+    | _ -> error (current p).at "expected assume, have, show, calc, or end"
   in
-  let steps = steps [] in
-  expect p "end";
-  { theorem_name; dimensions; parameters; proposition; first; steps; span }
+  let proof = commands [] in
+  { theorem_name; dimensions; parameters; proposition; proof; public_; span }
 
 let record_decl p public_ =
   let at = (current p).at in
@@ -909,9 +944,11 @@ let parse_unit ~file source =
         declarations fs ts
     | "export" ->
         ignore (take p);
-        if peek p = "record" then records := record_decl p true :: !records
-        else sums := sum_decl p true :: !sums;
-        declarations fs ts
+        if peek p = "theorem" then declarations fs (theorem p true :: ts)
+        else (
+          if peek p = "record" then records := record_decl p true :: !records
+          else sums := sum_decl p true :: !sums;
+          declarations fs ts)
     | "type" ->
         sums := sum_decl p false :: !sums;
         declarations fs ts
@@ -941,7 +978,7 @@ let parse_unit ~file source =
         let f = function_decl p true in
         declarations (f :: fs) ts
     | "theorem" ->
-        let t = theorem p in
+        let t = theorem p false in
         declarations fs (t :: ts)
     | "effect" ->
         ignore (take p);

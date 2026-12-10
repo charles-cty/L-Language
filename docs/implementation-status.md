@@ -77,6 +77,11 @@ The wider plan is not complete. These items need further implementation:
   extensionality, map composition, pointwise arithmetic, quantifier-prefix
   domains, and array intermediate overflow obligations. General quantifier
   elimination and induction remain open.
+  [Structured proofs](structured-proofs.md) now support scoped implication
+  assumptions, checked intermediate claims, goal closure, explicit/inferred
+  user theorem applications, acyclic established dependencies, and exported
+  module theorems. General induction/case and function-body proof commands
+  remain open.
 - Generalize resource ownership, region/interval parameters, and transfer rules.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
@@ -175,6 +180,10 @@ Pointwise proof tests check bounded assumptions and witnesses, empty and nested
 domains, quantified entry reads, short-circuit domain order, array shapes,
 checked intermediate arithmetic, simultaneous recursive-call substitution,
 precondition domains in all CLI modes, replay, and sanitized native execution.
+Structured proof tests check local assumptions, failed-claim isolation,
+theorem substitution, static shape premises, forward/cyclic dependencies,
+bound-variable capture, module exports, stale replay, CLI policy, native
+proof erasure, and an independent asymmetric implication model.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

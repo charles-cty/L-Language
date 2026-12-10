@@ -129,6 +129,12 @@ The root file keeps its local names. Private and public functions still pass
 through the same type, SCI, admission, proof, and runtime checks. Imported
 theorems are also checked; an unused import does not skip its definitions.
 
+[User theorems](structured-proofs.md) use `export theorem` to make a statement
+available through `by Alias::name(args)`. Statements enforce public type and
+function visibility. Proofs can use private helpers and locally established
+theorems. Each client application requires the exported theorem's complete
+proof obligations to pass; an unproved export supplies no fact to the client.
+
 Files without a module header or imports retain ordinary single-file behavior.
 A root script with imports exposes its local functions as CLI entries. A root
 module exposes only its signature functions. `check`, `prove`, and analysis do
@@ -147,7 +153,7 @@ sources need the resolver. `Elaborate.check` accepts an already resolved AST.
 The checked source artifact contains function origins, exported names, root
 aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
 that artifact. Editing an imported source, including private code or comments,
-invalidates the old report. Reports use rule version `l-rules-17` and list the
+invalidates the old report. Reports use rule version `l-rules-18` and list the
 module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.

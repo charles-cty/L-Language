@@ -349,7 +349,8 @@ let load_source ~file source =
         unique at "declaration"
           (List.map (fun (f : function_decl) -> f.name) unit.implementation.functions
           @ List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records
-          @ List.map (fun (d : sum_decl) -> d.sum_name) unit.implementation.sums);
+          @ List.map (fun (d : sum_decl) -> d.sum_name) unit.implementation.sums
+          @ List.map (fun (t : theorem) -> t.theorem_name) unit.implementation.theorems);
         unique at "constructor"
           (List.concat_map (fun (d : sum_decl) -> List.map fst d.variants) unit.implementation.sums);
         List.iter
@@ -465,6 +466,33 @@ let load_source ~file source =
             loaded.unit.implementation.records)
         !order
     in
+    let resolve_reference loaded (reference : proof_reference) =
+      let lemma =
+        match String.split_on_char ':' reference.lemma with
+        | [ alias; ""; member ] ->
+            let dependency =
+              match List.find_opt (fun (import, _) -> import.alias = alias) loaded.dependencies with
+              | Some (_, dependency) -> dependency
+              | None -> error reference.at "unknown module alias %s" alias
+            in
+            if
+              not
+                (List.exists
+                   (fun (t : theorem) -> t.theorem_name = member && t.public_)
+                   dependency.unit.implementation.theorems)
+            then error reference.at "%s is not an exported theorem of module %s" member alias;
+            qualify dependency member
+        | [ _ ] ->
+            if
+              List.exists
+                (fun (t : theorem) -> t.theorem_name = reference.lemma)
+                loaded.unit.implementation.theorems
+            then qualify loaded reference.lemma
+            else reference.lemma
+        | _ -> error reference.at "theorem reference needs one alias and one member"
+      in
+      { reference with lemma }
+    in
     let resolve loaded public_only =
       { lookup_name = resolve_name loaded public_only; record_type_count }
     in
@@ -510,17 +538,37 @@ let load_source ~file source =
                   @ List.map (fun (n, _) -> (n, n)) t.parameters
                 in
                 let resolve = resolve loaded false in
+                let statement_resolve =
+                  { resolve with lookup_name = resolve_name loaded t.public_ }
+                in
+                let reference r =
+                  let r = resolve_reference loaded r in
+                  { r with arguments = Option.map (List.map (expression resolve env)) r.arguments }
+                in
                 {
                   t with
                   theorem_name = qualify loaded t.theorem_name;
-                  parameters = List.map (fun (n, ty) -> (n, typ resolve env ty)) t.parameters;
-                  proposition = expression resolve env t.proposition;
-                  first = expression resolve env t.first;
-                  steps =
+                  parameters =
+                    List.map (fun (n, ty) -> (n, typ statement_resolve env ty)) t.parameters;
+                  proposition = expression statement_resolve env t.proposition;
+                  proof =
                     List.map
-                      (fun (step : proof_step) ->
-                        { step with term = expression resolve env step.term })
-                      t.steps;
+                      (function
+                        | Assume claim -> Assume (expression resolve env claim)
+                        | Have (claim, r) -> Have (expression resolve env claim, reference r)
+                        | Show (claim, r) -> Show (expression resolve env claim, reference r)
+                        | Calc (first, steps) ->
+                            Calc
+                              ( expression resolve env first,
+                                List.map
+                                  (fun (step : proof_step) ->
+                                    {
+                                      step with
+                                      term = expression resolve env step.term;
+                                      reference = reference step.reference;
+                                    })
+                                  steps ))
+                      t.proof;
                 })
               loaded.unit.implementation.theorems
           in

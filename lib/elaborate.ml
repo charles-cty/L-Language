@@ -1,8 +1,31 @@
-let theorem_formula ?(records = []) ?(sums = []) functions (theorem : Syntax.theorem) proposition =
+let builtin_proof_rules = [ "maskSum"; "pointwiseMax"; "arithmetic"; "reflexivity"; "gradeSort" ]
+let theorem_function_name name = "$theorem$" ^ name
+
+let theorem_declaration (theorem : Syntax.theorem) =
+  {
+    Syntax.name = theorem_function_name theorem.theorem_name;
+    type_parameters = [];
+    instances = [];
+    dimensions = theorem.dimensions;
+    parameters = theorem.parameters;
+    result = "proof_result";
+    result_type = Syntax.Scalar Syntax.Bool;
+    witness = None;
+    requires = [];
+    ensures = [];
+    total = false;
+    effects = [];
+    span = theorem.span;
+    body = [ { Syntax.statement = Syntax.Return theorem.proposition; span = theorem.span } ];
+  }
+
+let theorem_environment ?(records = []) ?(sums = []) ?(theorems = []) functions
+    (theorem : Syntax.theorem) proposition =
+  let declarations = List.map theorem_declaration theorems in
   let rec unused_name suffix =
     let name = "proof_subject_" ^ string_of_int suffix in
     if
-      List.exists (fun f -> f.Syntax.name = name) functions
+      List.exists (fun f -> f.Syntax.name = name) (functions @ declarations)
       || List.exists (fun (r : Syntax.record_decl) -> r.record_name = name) records
       || List.exists
            (fun (d : Syntax.sum_decl) -> d.sum_name = name || List.mem_assoc name d.variants)
@@ -10,28 +33,40 @@ let theorem_formula ?(records = []) ?(sums = []) functions (theorem : Syntax.the
     then unused_name (suffix + 1)
     else name
   in
-  let name = unused_name 0 in
   let formula =
     {
-      Syntax.name;
-      type_parameters = [];
-      instances = [];
-      dimensions = theorem.dimensions;
-      parameters = theorem.parameters;
-      result = "proof_result";
-      result_type = Syntax.Scalar Syntax.Bool;
-      witness = None;
-      requires = [];
-      ensures = [];
-      total = false;
-      effects = [];
-      span = theorem.span;
+      (theorem_declaration theorem) with
+      Syntax.name = unused_name 0;
       body = [ { Syntax.statement = Syntax.Return proposition; span = theorem.span } ];
     }
   in
-  let checked = Core.check (Syntax.program ~records ~sums (functions @ [ formula ]) []) in
-  let fn = List.find (fun fn -> fn.Core.source.name = name) (Core.functions checked) in
-  match fn.body with [ { operation = Core.Return term; _ } ] -> term | _ -> assert false
+  let checked =
+    Core.check (Syntax.program ~records ~sums (functions @ declarations @ [ formula ]) [])
+  in
+  let fn = List.find (fun fn -> fn.Core.source.name = formula.name) (Core.functions checked) in
+  let term =
+    match fn.body with [ { operation = Core.Return term; _ } ] -> term | _ -> assert false
+  in
+  (checked, term)
+
+let theorem_formula ?records ?sums ?theorems functions theorem proposition =
+  snd (theorem_environment ?records ?sums ?theorems functions theorem proposition)
+
+let theorem_application ?records ?sums ~theorems functions theorem target arguments =
+  let application =
+    Syntax.expr theorem.Syntax.span
+      (Syntax.Call (Syntax.expr theorem.span (Syntax.Name (theorem_function_name target)), arguments))
+  in
+  let checked, term = theorem_environment ?records ?sums ~theorems functions theorem application in
+  let fn =
+    List.find
+      (fun fn -> fn.Core.source.name = theorem_function_name target)
+      (Core.functions checked)
+  in
+  match (term.node, fn.body) with
+  | Core.Call (_, arguments), [ { operation = Core.Return proposition; _ } ] ->
+      (fn, arguments, proposition)
+  | _ -> assert false
 
 let check (syntax : Syntax.program) =
   let checked = Core.check syntax in
@@ -40,18 +75,52 @@ let check (syntax : Syntax.program) =
     (fun (theorem : Syntax.theorem) ->
       if Hashtbl.mem names theorem.theorem_name then
         Diagnostic.error theorem.span "duplicate theorem %s" theorem.theorem_name;
-      Hashtbl.add names theorem.theorem_name ();
-      ignore
-        (theorem_formula ~records:syntax.records ~sums:syntax.sums syntax.functions theorem
-           theorem.proposition);
-      let previous = ref theorem.first in
+      if List.exists (fun fn -> fn.Syntax.name = theorem.theorem_name) syntax.functions then
+        Diagnostic.error theorem.span "theorem %s conflicts with a function" theorem.theorem_name;
+      Hashtbl.add names theorem.theorem_name ())
+    syntax.theorems;
+  List.iter
+    (fun (theorem : Syntax.theorem) ->
+      let typed =
+        theorem_formula ~records:syntax.records ~sums:syntax.sums ~theorems:syntax.theorems
+          syntax.functions theorem
+      in
+      let formula expression =
+        let term = typed expression in
+        if term.Core.typ <> Core.Scalar Syntax.Bool then
+          Diagnostic.error expression.Syntax.span "proof claim must be Bool"
+      in
+      let reference (r : Syntax.proof_reference) =
+        if not (List.mem r.lemma builtin_proof_rules || Hashtbl.mem names r.lemma) then
+          Diagnostic.error r.at "unknown proof rule or theorem %s" r.lemma;
+        if List.mem r.lemma builtin_proof_rules && not (Hashtbl.mem names r.lemma) then (
+          if r.arguments <> None then
+            Diagnostic.error r.at "builtin proof rule %s takes no arguments" r.lemma)
+        else
+          Option.iter
+            (fun arguments ->
+              ignore
+                (theorem_application ~records:syntax.records ~sums:syntax.sums
+                   ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments))
+            r.arguments
+      in
+      formula theorem.proposition;
       List.iter
-        (fun (step : Syntax.proof_step) ->
-          ignore
-            (theorem_formula ~records:syntax.records ~sums:syntax.sums syntax.functions theorem
-               (Syntax.expr step.span (Syntax.Binary (step.relation, !previous, step.term))));
-          previous := step.term)
-        theorem.steps)
+        (function
+          | Syntax.Assume claim -> formula claim
+          | Syntax.Have (claim, r) | Syntax.Show (claim, r) ->
+              formula claim;
+              reference r
+          | Syntax.Calc (first, steps) ->
+              let previous = ref first in
+              List.iter
+                (fun (step : Syntax.proof_step) ->
+                  formula
+                    (Syntax.expr step.span (Syntax.Binary (step.relation, !previous, step.term)));
+                  reference step.reference;
+                  previous := step.term)
+                steps)
+        theorem.proof)
     syntax.theorems;
   checked
 

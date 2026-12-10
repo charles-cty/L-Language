@@ -117,6 +117,11 @@ equalities by shape and valid coordinates. They support explicit lambda maps,
 scalar arithmetic, and borrowed slice postconditions while retaining source
 domain and intermediate overflow obligations.
 
+[Structured proofs](docs/structured-proofs.md) add checked `assume`, `have`, and
+`show` commands to theorem declarations. `calc` and local claims can apply
+established user theorems with explicit or inferred arguments. Modules export
+theorems with `export theorem`; unresolved and cyclic claims remain unproved.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See
