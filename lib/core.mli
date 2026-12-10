@@ -6,6 +6,7 @@ type typ =
   | Array of Syntax.scalar * dim list
   | Product of typ list
   | Record of string * (string * typ) list
+  | Sum of string * typ list * (string * typ option) list
   | Function of typ list * typ
   | Slice of Syntax.scalar * int * bool
   | Capability of string * typ
@@ -39,6 +40,8 @@ and node = private
   | Constructor of bool * term
   | Projection of term * int
   | MatchResult of term * binding * term * binding * term
+  | Variant of string * term option
+  | MatchSum of term * (string * binding option * term) list
 
 and statement = private { operation : operation; span : Diagnostic.span }
 

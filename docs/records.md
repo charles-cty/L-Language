@@ -90,7 +90,8 @@ Use `export record Point do x:I64,y:I64 end` inside a module to publish a
 concrete record definition. Clients use `Alias::Point` in types and constructors.
 An exported function signature or record cannot expose a private record.
 Imported nominal identities include their declaring module. Abstract record
-exports and generic type parameters remain open.
+exports and type parameters on record declarations remain open. Records can
+contain instantiated [generic sums](sums.md).
 
 CLI argument adapters accept exported qualified constructors and recover
 concrete dimensions for returned records. For a quantifier whose domain is a
@@ -104,9 +105,9 @@ and for shape checks, even when a later projection selects one field.
 Function postconditions describe successful execution; runtime failures keep
 their checked execution paths.
 
-Reports use `l-rules-6`. Replay checks the source artifact and reruns the trusted
+Reports use `l-rules-7`. Replay checks the source artifact and reruns the trusted
 verifier. Record declarations participate in source fingerprints. Recursive
-record storage, arrays of records, and general sum declarations remain open.
+record storage and arrays of records remain open.
 Lean/Rocq semantic mechanization remains deferred.
 
 [records.l](../examples/records.l) runs and builds from the repository root:

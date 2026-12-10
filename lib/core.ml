@@ -7,6 +7,7 @@ type typ =
   | Array of Syntax.scalar * dim list
   | Product of typ list
   | Record of string * (string * typ) list
+  | Sum of string * typ list * (string * typ option) list
   | Function of typ list * typ
   | Slice of Syntax.scalar * int * bool
   | Capability of string * typ
@@ -40,6 +41,8 @@ and node =
   | Constructor of bool * term
   | Projection of term * int
   | MatchResult of term * binding * term * binding * term
+  | Variant of string * term option
+  | MatchSum of term * (string * binding option * term) list
 
 and statement = { operation : operation; span : span }
 
@@ -144,6 +147,11 @@ let rec map_dimensions f = function
   | Array (s, ds) -> Array (s, List.map f ds)
   | Product ts -> Product (List.map (map_dimensions f) ts)
   | Record (name, fields) -> Record (name, List.map (fun (n, t) -> (n, map_dimensions f t)) fields)
+  | Sum (name, args, variants) ->
+      Sum
+        ( name,
+          List.map (map_dimensions f) args,
+          List.map (fun (n, t) -> (n, Option.map (map_dimensions f) t)) variants )
   | Result (a, b) -> Result (map_dimensions f a, map_dimensions f b)
   | Function (ps, r) -> Function (List.map (map_dimensions f) ps, map_dimensions f r)
   | t -> t
@@ -165,7 +173,9 @@ let source_type program at typ =
       | Syntax.Array (_, ds), Array (_, es) -> List.iter2 note ds es
       | Syntax.Product ts, Product us -> List.iter2 collect ts us
       | Syntax.Named (name, ds), Record (_, fields) ->
-          List.iter2 note ds (record_dimensions name fields)
+          List.iter2
+            (fun arg d -> note (Syntax.dimension_expression at arg) d)
+            ds (record_dimensions name fields)
       | _ -> ()
     in
     List.iter (fun (n, t) -> collect t (List.assoc n fields)) declaration.fields;
@@ -183,7 +193,13 @@ let source_type program at typ =
     | Array (Syntax.Nat, [ _ ]) -> Syntax.Bytes
     | Array _ -> error at "aggregate result needs stable array dimension witnesses"
     | Record (name, fields) ->
-        Syntax.Named (name, List.map dimension (record_dimensions name fields))
+        Syntax.Named
+          ( name,
+            List.map
+              (fun d -> Syntax.DimensionArgument (dimension d))
+              (record_dimensions name fields) )
+    | Sum (name, args, _) ->
+        Syntax.Named (name, List.map (fun t -> Syntax.TypeArgument (reify t)) args)
     | Product ts -> Syntax.Product (List.map reify ts)
     | Result (a, b) -> Syntax.Result (reify a, reify b)
     | Function (ps, r) -> Syntax.Function (List.map reify ps, reify r)
@@ -202,6 +218,8 @@ let rec type_name = function
               dims))
   | Product ts -> "(" ^ String.concat "," (List.map type_name ts) ^ ")"
   | Record (name, _) -> name
+  | Sum (name, args, _) ->
+      if args = [] then name else name ^ "[" ^ String.concat "," (List.map type_name args) ^ "]"
   | Function (args, r) -> "(" ^ String.concat "," (List.map type_name args) ^ ") -> " ^ type_name r
   | Slice (s, r, left) ->
       Printf.sprintf "MutSlice[%d,%s,%s]" r (scalar_name s) (if left then "left" else "right")
@@ -230,6 +248,9 @@ let rec term_has_effects term =
   | Binary (_, a, b) | Index (a, b) -> term_has_effects a || term_has_effects b
   | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists term_has_effects xs
   | RecordLiteral (_, members) -> List.exists (fun (_, x) -> term_has_effects x) members
+  | Variant (_, payload) -> List.exists term_has_effects (Option.to_list payload)
+  | MatchSum (x, arms) ->
+      term_has_effects x || List.exists (fun (_, _, t) -> term_has_effects t) arms
   | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> List.exists term_has_effects [ c; a; b ]
   | Quantify (_, _, d, p) -> term_has_effects d || term_has_effects p
   | Number _ | StringLiteral _ | Boolean _ | Variable _ -> false
@@ -257,6 +278,9 @@ let check (syntax : Syntax.program) =
     | Slice _ | Capability _ | Buffer _ -> true
     | Product ts -> List.exists contains_permission ts
     | Record (_, members) -> List.exists (fun (_, t) -> contains_permission t) members
+    | Sum (_, args, variants) ->
+        List.exists contains_permission args
+        || List.exists (fun (_, t) -> List.exists contains_permission (Option.to_list t)) variants
     | Result (a, b) -> contains_permission a || contains_permission b
     | _ -> false
   in
@@ -272,7 +296,23 @@ let check (syntax : Syntax.program) =
   unique nowhere (List.map (fun (r : Syntax.record_decl) -> r.record_name) syntax.records);
   unique nowhere
     (List.map (fun (f : Syntax.function_decl) -> f.name) syntax.functions
-    @ List.map (fun (r : Syntax.record_decl) -> r.record_name) syntax.records);
+    @ List.map (fun (r : Syntax.record_decl) -> r.record_name) syntax.records
+    @ List.map (fun (d : Syntax.sum_decl) -> d.sum_name) syntax.sums);
+  unique nowhere
+    (List.concat_map (fun (d : Syntax.sum_decl) -> List.map fst d.variants) syntax.sums);
+  List.iter
+    (fun (d : Syntax.sum_decl) ->
+      List.iter
+        (fun (n, _) ->
+          require d.at
+            (n = d.sum_name
+            || not
+                 (List.exists (fun (f : Syntax.function_decl) -> f.name = n) syntax.functions
+                 || List.exists (fun (r : Syntax.record_decl) -> r.record_name = n) syntax.records
+                 || List.exists (fun (s : Syntax.sum_decl) -> s.sum_name = n) syntax.sums))
+            "constructor conflicts with another declaration")
+        d.variants)
+    syntax.sums;
   let expanding = ref [] in
   let lookup at (env : (string * binding) list) name : binding =
     match List.assoc_opt name env with
@@ -282,81 +322,74 @@ let check (syntax : Syntax.program) =
         binding
     | None -> error at "unbound name %s" name
   in
-  let rec translate_type env at = function
-    | Syntax.Named (name, ds) ->
-        let declaration =
-          match
-            List.find_opt (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
-          with
-          | Some r -> r
-          | None -> error at "unknown record type %s" name
-        in
-        require at
-          (not (List.mem name !expanding))
-          "recursive record storage needs an explicit indirection";
-        require at
-          (List.length ds = List.length declaration.record_dimensions)
-          "record dimension argument count mismatch";
-        let actuals = List.map (translate_dimension env at) ds in
-        let fields =
-          List.map (fun (n, t) ->
-              let source_dimensions =
-                List.map
-                  (fun (name, d) -> (name, d))
-                  (List.combine declaration.record_dimensions actuals)
-              in
-              let rec substitute_type = function
-                | Syntax.Array (s, ds) ->
-                    Array
-                      ( s,
-                        List.map
-                          (fun (e : Syntax.expr) ->
-                            match e.node with
-                            | Syntax.Name name when List.mem_assoc name source_dimensions ->
-                                List.assoc name source_dimensions
-                            | _ -> translate_dimension env at e)
-                          ds )
-                | Syntax.Named (n, ds) ->
-                    let replacements =
-                      List.map
-                        (fun (e : Syntax.expr) ->
-                          match e.node with
-                          | Syntax.Name name when List.mem_assoc name source_dimensions -> (
-                              match List.assoc name source_dimensions with
-                              | Known n -> { e with node = Syntax.Number n }
-                              | Symbol (_, name) -> { e with node = Syntax.Name name }
-                              | Dynamic _ -> error at "record dimensions need stable witnesses")
-                          | _ -> e)
-                        ds
-                    in
-                    translate_type env at (Syntax.Named (n, replacements))
-                | Syntax.Product ts -> Product (List.map substitute_type ts)
-                | Syntax.Result (a, b) -> Result (substitute_type a, substitute_type b)
-                | Syntax.Function (ps, r) ->
-                    Function (List.map substitute_type ps, substitute_type r)
-                | t -> translate_type env at t
-              in
-              (n, substitute_type t))
-        in
-        expanding := name :: !expanding;
-        let members =
-          Fun.protect
-            ~finally:(fun () -> expanding := List.tl !expanding)
-            (fun () -> fields declaration.fields)
-        in
-        Record (name, members)
+  let with_expansion at name action =
+    require at
+      (not (List.mem name !expanding))
+      "recursive value storage needs an explicit indirection";
+    expanding := name :: !expanding;
+    Fun.protect ~finally:(fun () -> expanding := List.tl !expanding) action
+  in
+  let rec translate_type ?(parameters = []) ?(dimensions = []) env at source =
+    let recurse = translate_type ~parameters ~dimensions env at in
+    match source with
+    | Syntax.Named (name, []) when List.mem_assoc name parameters -> List.assoc name parameters
+    | Syntax.Named (name, arguments) -> (
+        match
+          List.find_opt (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
+        with
+        | Some declaration ->
+            require at
+              (List.length arguments = List.length declaration.record_dimensions)
+              "record dimension argument count mismatch";
+            let actuals =
+              List.map
+                (fun arg ->
+                  translate_dimension dimensions env at (Syntax.dimension_expression at arg))
+                arguments
+            in
+            with_expansion at name (fun () ->
+                let dimensions = List.combine declaration.record_dimensions actuals in
+                Record
+                  ( name,
+                    List.map
+                      (fun (n, t) -> (n, translate_type ~dimensions env at t))
+                      declaration.fields ))
+        | None ->
+            let declaration =
+              match List.find_opt (fun (d : Syntax.sum_decl) -> d.sum_name = name) syntax.sums with
+              | Some d -> d
+              | None -> error at "unknown named type %s" name
+            in
+            require at
+              (not (List.mem name !expanding))
+              "recursive value storage needs an explicit indirection";
+            require at
+              (List.length arguments = List.length declaration.type_parameters)
+              "sum type argument count mismatch";
+            let actuals =
+              List.map
+                (function
+                  | Syntax.TypeArgument t -> recurse t | _ -> error at "sum argument must be a type")
+                arguments
+            in
+            with_expansion at name (fun () ->
+                let parameters = List.combine declaration.type_parameters actuals in
+                Sum
+                  ( name,
+                    actuals,
+                    List.map
+                      (fun (n, t) -> (n, Option.map (translate_type ~parameters env at) t))
+                      declaration.variants )))
     | Syntax.Scalar s -> Scalar s
-    | Syntax.Product ts -> Product (List.map (translate_type env at) ts)
-    | Syntax.Result (ok, err) -> Result (translate_type env at ok, translate_type env at err)
+    | Syntax.Product ts -> Product (List.map recurse ts)
+    | Syntax.Result (a, b) -> Result (recurse a, recurse b)
     | Syntax.Bytes -> Array (Syntax.Nat, [ Dynamic (fresh ()) ])
-    | Syntax.Function (args, result) ->
-        Function (List.map (translate_type env at) args, translate_type env at result)
-    | Syntax.Array (s, ds) ->
-        let dims = List.map (translate_dimension env at) ds in
-        Array (s, dims)
-  and translate_dimension env at (e : Syntax.expr) =
+    | Syntax.Function (ps, r) -> Function (List.map recurse ps, recurse r)
+    | Syntax.Array (s, ds) -> Array (s, List.map (translate_dimension dimensions env at) ds)
+  and translate_dimension dimensions env at (e : Syntax.expr) =
     match e.node with
     | Syntax.Number n when Z.sign n >= 0 -> Known n
+    | Syntax.Name name when List.mem_assoc name dimensions -> List.assoc name dimensions
     | Syntax.Name name ->
         let b = lookup e.span env name in
         require at (b.typ = Scalar Syntax.Nat && not b.mutable_) "shape index must be a stable Nat";
@@ -374,7 +407,10 @@ let check (syntax : Syntax.program) =
         translate_type env r.at
           (Syntax.Named
              ( r.record_name,
-               List.map (fun (b : binding) -> Syntax.expr r.at (Syntax.Name b.name)) dimensions ))
+               List.map
+                 (fun (b : binding) ->
+                   Syntax.DimensionArgument (Syntax.expr r.at (Syntax.Name b.name)))
+                 dimensions ))
       in
       List.iter
         (fun (b : binding) ->
@@ -383,6 +419,32 @@ let check (syntax : Syntax.program) =
             "record dimension needs a stored array witness")
         dimensions)
     syntax.records;
+  List.iter
+    (fun (d : Syntax.sum_decl) ->
+      unique d.at d.type_parameters;
+      unique d.at (List.map fst d.variants);
+      let base name = List.hd (List.rev (String.split_on_char ':' name)) in
+      let builtins = [ "Result"; "Bool"; "I64"; "Nat"; "Integer"; "Unit"; "String"; "Bytes" ] in
+      require d.at (not (List.mem (base d.sum_name) builtins)) "built-in type cannot be redeclared";
+      require d.at
+        (List.for_all (fun n -> not (List.mem n builtins)) d.type_parameters)
+        "type parameter cannot shadow a built-in type";
+      require d.at
+        (List.for_all (fun (n, _) -> not (List.mem (base n) [ "Ok"; "Err" ])) d.variants)
+        "built-in Result constructors cannot be redeclared";
+      ignore
+        (translate_type [] d.at
+           (Syntax.Named
+              ( d.sum_name,
+                List.map
+                  (fun _ -> Syntax.TypeArgument (Syntax.Scalar Syntax.Unit))
+                  d.type_parameters ))))
+    syntax.sums;
+  let find_variant name =
+    List.find_map
+      (fun (d : Syntax.sum_decl) -> if List.mem_assoc name d.variants then Some d else None)
+      syntax.sums
+  in
   let interfaces =
     List.map
       (fun (source : Syntax.function_decl) ->
@@ -443,6 +505,16 @@ let check (syntax : Syntax.program) =
     | Record (name, fields), Record (other, values)
       when name = other && List.map fst fields = List.map fst values ->
         List.iter2 (fun (_, t) (_, u) -> compatible at t u) fields values
+    | Sum (n, args, variants), Sum (m, others, branches)
+      when n = m && List.length args = List.length others ->
+        List.iter2 (compatible at) args others;
+        List.iter2
+          (fun (_, a) (_, b) ->
+            match (a, b) with
+            | Some a, Some b -> compatible at a b
+            | None, None -> ()
+            | _ -> assert false)
+          variants branches
     | Function (ps, r), Function (qs, s) when List.length ps = List.length qs ->
         List.iter2 (compatible at) ps qs;
         compatible at r s
@@ -486,6 +558,14 @@ let check (syntax : Syntax.program) =
       | _ -> None
     in
     match e.node with
+    | Syntax.Name name when (not (List.mem_assoc name env)) && Option.is_some (find_variant name) ->
+        variant env context caller e expected name None
+    | Syntax.Call ({ node = Syntax.Name name; _ }, arguments)
+      when (not (List.mem_assoc name env)) && Option.is_some (find_variant name) ->
+        let payload =
+          match arguments with [ x ] -> x | xs -> Syntax.expr e.span (Syntax.Tuple xs)
+        in
+        variant env context caller e expected name (Some payload)
     | Syntax.RecordLiteral (name, members) ->
         unique e.span (List.map fst members);
         let record_type =
@@ -620,6 +700,7 @@ let check (syntax : Syntax.program) =
           let prefer =
             match (a.node, b.node) with
             | Syntax.Number _, Syntax.Name name -> Some (lookup b.span env name).typ
+            | _ when List.mem op [ "=="; "!="; "<"; "<="; ">"; ">=" ] -> None
             | _ -> expected
           in
           let a = recurse ?expected:prefer a in
@@ -635,6 +716,8 @@ let check (syntax : Syntax.program) =
               | Scalar _ | Array _ -> true
               | Product ts -> List.for_all comparable ts
               | Record (_, fields) -> List.for_all (fun (_, t) -> comparable t) fields
+              | Sum (_, _, variants) ->
+                  List.for_all (fun (_, t) -> List.for_all comparable (Option.to_list t)) variants
               | Result (a, b) -> comparable a && comparable b
               | _ -> false
             in
@@ -675,23 +758,60 @@ let check (syntax : Syntax.program) =
           | _ -> error e.span "product projection is out of range or not a product"
         in
         make typ (Projection (x, index))
-    | Syntax.MatchResult (x, ok, yes, err, no) ->
+    | Syntax.Match (x, arms) -> (
         let x = recurse x in
-        let a, b =
-          match x.typ with
-          | Result (a, b) -> (a, b)
-          | _ -> error e.span "match needs a Result value"
-        in
-        let ok = bind ok a and err = bind err b in
-        let yes = infer ((ok.name, ok) :: env) context caller ?expected yes in
-        let no =
-          infer ((err.name, err) :: env) context caller
-            ?expected:(if yes.typ = Bottom then expected else Some yes.typ)
-            no
-        in
-        let result = if yes.typ = Bottom then no.typ else yes.typ in
-        compatible e.span result no.typ;
-        make result (MatchResult (x, ok, yes, err, no))
+        unique e.span (List.map (fun (n, _, _) -> n) arms);
+        match x.typ with
+        | Sum (_, _, variants) ->
+            require e.span
+              (List.sort compare (List.map (fun (n, _, _) -> n) arms)
+              = List.sort compare (List.map fst variants))
+              "match must cover each constructor exactly once";
+            let result = ref expected in
+            let arms =
+              List.map
+                (fun (name, binder, body) ->
+                  let payload = List.assoc name variants in
+                  require e.span
+                    (Option.is_some binder = Option.is_some payload)
+                    "constructor pattern has the wrong payload arity";
+                  let b = Option.map (fun n -> bind n (Option.get payload)) binder in
+                  let env = List.map (fun (b : binding) -> (b.name, b)) (Option.to_list b) @ env in
+                  let body = infer env context caller ?expected:!result body in
+                  (match !result with
+                  | None when body.typ <> Bottom -> result := Some body.typ
+                  | Some t -> compatible body.span t body.typ
+                  | _ -> ());
+                  (name, b, body))
+                arms
+            in
+            make (Option.value !result ~default:Bottom) (MatchSum (x, arms))
+        | _ ->
+            require e.span
+              (List.sort compare (List.map (fun (n, _, _) -> n) arms) = [ "Err"; "Ok" ])
+              "Result match must cover Ok and Err exactly once";
+            let arm name =
+              let _, b, t = List.find (fun (n, _, _) -> n = name) arms in
+              match b with
+              | Some b -> (b, t)
+              | None -> error e.span "Result pattern needs a payload binding"
+            in
+            let ok, yes = arm "Ok" and err, no = arm "Err" in
+            let a, b =
+              match x.typ with
+              | Result (a, b) -> (a, b)
+              | _ -> error e.span "match needs a Result value"
+            in
+            let ok = bind ok a and err = bind err b in
+            let yes = infer ((ok.name, ok) :: env) context caller ?expected yes in
+            let no =
+              infer ((err.name, err) :: env) context caller
+                ?expected:(if yes.typ = Bottom then expected else Some yes.typ)
+                no
+            in
+            let result = if yes.typ = Bottom then no.typ else yes.typ in
+            compatible e.span result no.typ;
+            make result (MatchResult (x, ok, yes, err, no)))
     | Syntax.Index (x, i) -> (
         let x = recurse x in
         let i = recurse ~expected:(Scalar Syntax.Nat) i in
@@ -823,6 +943,9 @@ let check (syntax : Syntax.program) =
               source.effects <> [] || List.exists captures_mutable xs
           | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists captures_mutable xs
           | RecordLiteral (_, members) -> List.exists (fun (_, x) -> captures_mutable x) members
+          | Variant (_, x) -> List.exists captures_mutable (Option.to_list x)
+          | MatchSum (x, arms) ->
+              captures_mutable x || List.exists (fun (_, _, t) -> captures_mutable t) arms
           | Conditional (c, a, b) -> List.exists captures_mutable [ c; a; b ]
           | Quantify (_, _, d, p) -> captures_mutable d || captures_mutable p
           | Constructor (_, x) | Projection (x, _) -> captures_mutable x
@@ -848,6 +971,11 @@ let check (syntax : Syntax.program) =
           | Product ts -> Product (List.map hide_local_dimensions ts)
           | Record (n, fields) ->
               Record (n, List.map (fun (n, t) -> (n, hide_local_dimensions t)) fields)
+          | Sum (n, args, variants) ->
+              Sum
+                ( n,
+                  List.map hide_local_dimensions args,
+                  List.map (fun (n, t) -> (n, Option.map hide_local_dimensions t)) variants )
           | Result (a, b) -> Result (hide_local_dimensions a, hide_local_dimensions b)
           | Function (ps, r) -> Function (List.map hide_local_dimensions ps, hide_local_dimensions r)
           | t -> t
@@ -1028,6 +1156,11 @@ let check (syntax : Syntax.program) =
           | Result (a, b) -> Result (instantiate a, instantiate b)
           | Product ts -> Product (List.map instantiate ts)
           | Record (n, fields) -> Record (n, List.map (fun (n, t) -> (n, instantiate t)) fields)
+          | Sum (n, args, variants) ->
+              Sum
+                ( n,
+                  List.map instantiate args,
+                  List.map (fun (n, t) -> (n, Option.map instantiate t)) variants )
           | Function (ps, r) -> Function (List.map instantiate ps, instantiate r)
           | t -> t
         in
@@ -1488,6 +1621,56 @@ let check (syntax : Syntax.program) =
           "boolean array operation requires Bool";
         make (lifted e.span a.typ b.typ) (Primitive (name, xs))
     | _ -> error e.span "unsupported primitive %s" name
+  and variant env context caller e expected name payload =
+    let declaration = Option.get (find_variant name) in
+    let typ =
+      match expected with
+      | Some (Sum (n, _, _) as t) when n = declaration.sum_name -> t
+      | _ ->
+          require e.Syntax.span
+            (declaration.type_parameters = [])
+            "generic constructor needs an expected sum type";
+          translate_type env e.span (Syntax.Named (declaration.sum_name, []))
+    in
+    let variants = match typ with Sum (_, _, vs) -> vs | _ -> assert false in
+    let wanted = List.assoc name variants in
+    require e.span
+      (Option.is_some wanted = Option.is_some payload)
+      "constructor has the wrong payload arity";
+    let payload =
+      Option.map
+        (fun x ->
+          let t = infer env context caller ~expected:(Option.get wanted) x in
+          compatible t.span (Option.get wanted) t.typ;
+          require t.span
+            (not (contains_permission t.typ))
+            "resource permissions cannot be stored in a sum";
+          t)
+        payload
+    in
+    let substitutions = ref [] in
+    (match (wanted, payload) with
+    | Some t, Some x -> match_dimensions e.span substitutions t x.typ
+    | _ -> ());
+    let unknowns = Hashtbl.create 4 in
+    let typ =
+      map_dimensions
+        (function
+          | Symbol (uid, _) when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env) -> (
+              match List.assoc_opt uid !substitutions with
+              | Some d -> d
+              | None -> (
+                  match Hashtbl.find_opt unknowns uid with
+                  | Some d -> d
+                  | None ->
+                      let d = Dynamic (fresh ()) in
+                      Hashtbl.add unknowns uid d;
+                      d))
+          | d -> d)
+        typ
+    in
+    guard e.span "sum construction allocation and payload shape";
+    term e.span typ (Variant (name, payload))
   and function_argument env context caller at e parameters =
     match e.Syntax.node with
     | Syntax.Name name
@@ -1777,5 +1960,8 @@ let rec format_term fmt t =
            (fun f (n, x) -> fprintf f "%s=%a" n format_term x))
         members
   | MatchResult (x, _, _, _, _) -> fprintf fmt "match %a" format_term x
+  | Variant (name, None) -> pp_print_string fmt name
+  | Variant (name, Some payload) -> fprintf fmt "%s(%a)" name format_term payload
+  | MatchSum (x, _) -> fprintf fmt "match %a" format_term x
 
 let term_string t = Format.asprintf "%a" format_term t

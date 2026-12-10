@@ -69,6 +69,8 @@ let project program =
     | Binary (_, a, b) | Index (a, b) -> [ a; b ]
     | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) -> xs
     | RecordLiteral (_, fields) -> List.map snd fields
+    | Variant (_, payload) -> Option.to_list payload
+    | MatchSum (x, arms) -> x :: List.map (fun (_, _, t) -> t) arms
     | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
     | Quantify (_, _, d, p) -> [ d; p ]
     | Handle (_, a, _, b, _, c) -> [ a; b; c ]
@@ -87,6 +89,11 @@ let project program =
         List.fold_left
           (fun ids (_, t) -> IntSet.union ids (type_variables bound t))
           IntSet.empty fields
+    | Sum (_, args, variants) ->
+        List.fold_left
+          (fun ids t -> IntSet.union ids (type_variables bound t))
+          IntSet.empty
+          (args @ List.filter_map snd variants)
     | Result (a, b) -> IntSet.union (type_variables bound a) (type_variables bound b)
     | Function (ps, r) ->
         List.fold_left
@@ -99,6 +106,15 @@ let project program =
     let union xs = List.fold_left IntSet.union IntSet.empty xs in
     let syntax_variables =
       match term.node with
+      | MatchSum (x, arms) ->
+          union
+            (free x
+            :: List.map
+                 (fun (_, b, t) ->
+                   free_variables
+                     (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound (Option.to_list b))
+                     t)
+                 arms)
       | Variable b | Perform (b, _, _) ->
           let own = if IntSet.mem b.uid bound then IntSet.empty else IntSet.singleton b.uid in
           union (own :: List.map free (children term))
@@ -173,6 +189,8 @@ let project program =
     | Projection _ -> 18
     | MatchResult _ -> 19
     | RecordLiteral _ -> 21
+    | Variant _ -> 22
+    | MatchSum _ -> 23
   in
   let rec visit scope state (term : Core.term) =
     point scope term.id (kind term) term.span;
@@ -181,6 +199,23 @@ let project program =
       (children term);
     let visit_child = visit scope state in
     match term.node with
+    | MatchSum (x, arms) ->
+        let input = visit_child x in
+        List.iter
+          (fun (_, b, t) ->
+            let branch =
+              List.fold_left
+                (fun state b ->
+                  binding b;
+                  add "Def" [ b.uid; input ];
+                  add "ValueFlow" [ b.uid; input ];
+                  { state with values = IntMap.add b.uid input state.values })
+                state (Option.to_list b)
+            in
+            let output = visit scope branch t in
+            add "ValueFlow" [ term.id; output ])
+          arms;
+        term.id
     | Variable b ->
         binding b;
         add "Use" [ term.id; b.uid ];
@@ -320,6 +355,7 @@ let project program =
             add "ValueFlow" [ term.id; a ];
             add "ValueFlow" [ term.id; b ]
         | Constructor _, [ x ] | Projection _, [ x ] -> add "ValueFlow" [ term.id; x ]
+        | Variant _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | Tuple _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | RecordLiteral _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | _ -> ());

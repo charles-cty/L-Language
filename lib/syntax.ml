@@ -24,7 +24,7 @@ and expr_node =
   | Projection of expr * int
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
-  | MatchResult of expr * string * expr * string * expr
+  | Match of expr * (string * string option * expr) list
 
 and typ =
   | Scalar of scalar
@@ -33,8 +33,9 @@ and typ =
   | Result of typ * typ
   | Bytes
   | Function of typ list * typ
-  | Named of string * expr list
+  | Named of string * type_argument list
 
+and type_argument = TypeArgument of typ | DimensionArgument of expr
 and stmt = { statement : stmt_node; span : span }
 
 and stmt_node =
@@ -85,7 +86,16 @@ type record_decl = {
   at : span;
 }
 
+type sum_decl = {
+  sum_name : string;
+  type_parameters : string list;
+  variants : (string * typ option) list;
+  public_ : bool;
+  at : span;
+}
+
 type program = {
+  sums : sum_decl list;
   records : record_decl list;
   functions : function_decl list;
   theorems : theorem list;
@@ -104,8 +114,9 @@ type compilation_unit = {
   implementation : program;
 }
 
-let program ?(records = []) functions theorems =
+let program ?(records = []) ?(sums = []) functions theorems =
   {
+    sums;
     records;
     functions;
     theorems;
@@ -116,6 +127,22 @@ let program ?(records = []) functions theorems =
   }
 
 let expr span node = { node; span }
+
+let dimension_expression at = function
+  | DimensionArgument e -> e
+  | TypeArgument (Named (name, [])) -> expr at (Name name)
+  | TypeArgument (Scalar s) ->
+      expr at
+        (Name
+           (match s with
+           | Bool -> "Bool"
+           | Nat -> "Nat"
+           | I64 -> "I64"
+           | Integer -> "Integer"
+           | Unit -> "Unit"
+           | String -> "String"))
+  | TypeArgument Bytes -> expr at (Name "Bytes")
+  | _ -> error at "record argument must be a dimension"
 
 module Lexer = struct
   type token = { text : string; at : span }
@@ -204,6 +231,7 @@ module Lexer = struct
                         '>';
                         '=';
                         ';';
+                        '|';
                       ])
             then error (at (pos + 1)) "unsupported source character (ASCII identifiers required)";
             let token = { text = String.sub source pos width; at = at (pos + width) } in
@@ -286,6 +314,7 @@ let identifier p =
         "signature";
         "record";
         "export";
+        "type";
       ]
   then error token.at "reserved keyword %s cannot bind a name" token.text;
   token.text
@@ -358,20 +387,23 @@ let rec expression ?(fields = true) p minimum =
     | "match" ->
         let value = expression p 0 in
         expect p "with";
-        expect p "Ok";
-        expect p "(";
-        let ok = identifier p in
-        expect p ")";
-        expect p "=>";
-        let yes = expression p 0 in
-        expect p "Err";
-        expect p "(";
-        let err = identifier p in
-        expect p ")";
-        expect p "=>";
-        let no = expression p 0 in
-        expect p "end";
-        make (MatchResult (value, ok, yes, err, no))
+        let rec arms acc =
+          if accept p "end" then List.rev acc
+          else
+            let name = identifier p in
+            let name = if accept p "::" then name ^ "::" ^ identifier p else name in
+            let binder =
+              if accept p "(" then (
+                let n = identifier p in
+                expect p ")";
+                Some n)
+              else None
+            in
+            expect p "=>";
+            let body = expression p 0 in
+            arms ((name, binder, body) :: acc)
+        in
+        make (Match (value, arms []))
     | "handle" ->
         let instance = identifier p in
         expect p ":";
@@ -504,13 +536,24 @@ and parse_type p =
         if accept p "::" then qualified (name ^ "::" ^ identifier p) else name
       in
       let name = match scalar with None -> qualified token.text | Some _ -> token.text in
-      let dimensions =
-        if accept p "[" then Some (separated p "]" (fun p -> expression p 0)) else None
-      in
-      match (scalar, dimensions) with
-      | Some s, None -> Scalar s
-      | Some s, Some ds -> Array (s, ds)
-      | None, ds -> Named (name, Option.value ds ~default:[])
+      match scalar with
+      | Some s ->
+          if accept p "[" then Array (s, separated p "]" (fun p -> expression p 0)) else Scalar s
+      | None ->
+          let argument p =
+            let first = peek p in
+            if first = "-" || (first <> "" && first.[0] >= '0' && first.[0] <= '9') then
+              DimensionArgument (expression p 0)
+            else if
+              first = "Result"
+              && p.position + 1 < Array.length p.tokens
+              && List.mem p.tokens.(p.position + 1).text [ ","; "]" ]
+            then (
+              ignore (take p);
+              TypeArgument (Named ("Result", [])))
+            else TypeArgument (parse_type p)
+          in
+          Named (name, if accept p "[" then separated p "]" argument else [])
   in
   if accept p "->" then
     let parameters = match typ with Product ts -> ts | Scalar Unit -> [] | typ -> [ typ ] in
@@ -736,11 +779,36 @@ let record_decl p public_ =
   let fields = separated p "end" parameter in
   { record_name; record_dimensions; fields; public_; at }
 
+let sum_decl p public_ =
+  let at = (current p).at in
+  expect p "type";
+  let sum_name = identifier p in
+  let type_parameters = if accept p "[" then separated p "]" identifier else [] in
+  expect p "=";
+  let variant () =
+    let name = identifier p in
+    let payload =
+      if accept p "(" then
+        match separated p ")" parse_type with
+        | [] -> Some (Scalar Unit)
+        | [ t ] -> Some t
+        | ts -> Some (Product ts)
+      else None
+    in
+    (name, payload)
+  in
+  let rec variants acc =
+    let v = variant () in
+    if accept p "|" then variants (v :: acc) else List.rev (v :: acc)
+  in
+  { sum_name; type_parameters; variants = variants []; public_; at }
+
 let parse_unit ~file source =
   let p = { tokens = Lexer.scan ~file source; position = 0 } in
   let module_name = if accept p "module" then Some (identifier p) else None in
   let imports = ref [] and signatures = ref [] in
   let records = ref [] in
+  let sums = ref [] in
   let rec declarations fs ts =
     match peek p with
     | "<eof>" ->
@@ -748,14 +816,19 @@ let parse_unit ~file source =
           module_name;
           imports = List.rev !imports;
           signatures = List.rev !signatures;
-          implementation = program ~records:(List.rev !records) (List.rev fs) (List.rev ts);
+          implementation =
+            program ~records:(List.rev !records) ~sums:(List.rev !sums) (List.rev fs) (List.rev ts);
         }
     | "record" ->
         records := record_decl p false :: !records;
         declarations fs ts
     | "export" ->
         ignore (take p);
-        records := record_decl p true :: !records;
+        if peek p = "record" then records := record_decl p true :: !records
+        else sums := sum_decl p true :: !sums;
+        declarations fs ts
+    | "type" ->
+        sums := sum_decl p false :: !sums;
         declarations fs ts
     | "import" ->
         let at = (take p).at in

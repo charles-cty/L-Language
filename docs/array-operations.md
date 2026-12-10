@@ -92,7 +92,7 @@ shape has the same mathematical value as `iota`.
 
 These are trusted proof rules. They do not remove runtime checks or establish
 general tabulation induction and scatter laws. Proof reports use rule version
-`l-rules-6`; reports from earlier versions fail replay. The relation projection
+`l-rules-7`; reports from earlier versions fail replay. The relation projection
 records tabulation's callback and coordinate argument. Updated arrays receive
 no inherited ordering fact merely because their input was sorted.
 

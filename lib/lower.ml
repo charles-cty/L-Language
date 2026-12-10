@@ -100,6 +100,8 @@ let lower admitted ~entry =
           check (depth + 1) b
       | Product ts -> List.iter (check (depth + 1)) ts
       | Record (_, fields) -> List.iter (fun (_, t) -> check (depth + 1) t) fields
+      | Sum (_, args, variants) ->
+          List.iter (check (depth + 1)) (args @ List.filter_map snd variants)
       | Function (ps, result) ->
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
@@ -154,6 +156,22 @@ let lower admitted ~entry =
     | Record (_, fields) ->
         List.concat
           (List.mapi (fun i (_, t) -> shape_check t (call "l_project" [ value; int i ])) fields)
+    | Sum (name, _, variants) ->
+        let tag = call "l_variant_tag" [ value; Text name ] in
+        Eval tag
+        :: List.concat
+             (List.mapi
+                (fun index (_, payload) ->
+                  match payload with
+                  | None -> []
+                  | Some typ ->
+                      [
+                        If
+                          ( Binary ("==", tag, int index),
+                            shape_check typ (call "l_project" [ value; int 0 ]),
+                            [] );
+                      ])
+                variants)
     | Result (ok, err) ->
         let payload = call "l_project" [ value; int 0 ] in
         [ If (call "l_is_ok" [ value ], shape_check ok payload, shape_check err payload) ]
@@ -345,11 +363,57 @@ let lower admitted ~entry =
                     @ [ Assign (out, no_value) ] );
               ],
             out )
+      | MatchSum (x, arms) ->
+          let before, input = operand x in
+          let declaration, out = value unit in
+          let name, variants = match x.typ with Sum (n, _, vs) -> (n, vs) | _ -> assert false in
+          let rec branches = function
+            | [] -> [ fail "invalid sum tag" ]
+            | (label, binder, body) :: rest ->
+                let index = Option.get (List.find_index (fun (n, _) -> n = label) variants) in
+                let code, result = compute body in
+                let binders =
+                  List.map
+                    (fun b ->
+                      Declare ("LValue", binding_name b, Some (call "l_project" [ input; int 0 ])))
+                    (Option.to_list binder)
+                in
+                [
+                  If
+                    ( Binary ("==", call "l_variant_tag" [ input; Text name ], int index),
+                      binders @ code @ [ Assign (out, result) ],
+                      branches rest );
+                ]
+          in
+          (before @ declaration @ branches arms, out)
       | Execute instruction -> execute t instruction
     in
     (tick :: stmts, result)
   and execute (t : Cbpv.computation) (instruction : Cbpv.instruction) =
     match instruction with
+    | Cbpv.Variant (name, payload) ->
+        let before, values = operands (Option.to_list payload) in
+        let type_name, variants =
+          match t.typ with Sum (n, _, vs) -> (n, vs) | _ -> assert false
+        in
+        let index = Option.get (List.find_index (fun (n, _) -> n = name) variants) in
+        let payload_value = match values with [] -> unit | [ v ] -> v | _ -> assert false in
+        let wanted = List.assoc name variants in
+        let checks = match (wanted, values) with Some typ, [ v ] -> shape_check typ v | _ -> [] in
+        let allocation, out =
+          value
+            (call "l_variant"
+               [
+                 ctx;
+                 !arena;
+                 Text type_name;
+                 Text name;
+                 int index;
+                 payload_value;
+                 int (List.length values);
+               ])
+        in
+        (before @ checks @ allocation, out)
     | Read b -> value (id (binding_name b))
     | Text text -> value (call "l_string" [ ctx; !arena; Text text; int (String.length text) ])
     | Perform (instance, operation, args) ->

@@ -22,6 +22,7 @@ and operation = private
   | Execute of instruction
   | Case of value * computation * computation
   | MatchResult of value * Core.binding * computation * Core.binding * computation
+  | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of string * Core.binding * value * computation
   | Snapshot of computation
   | Handle of
@@ -34,6 +35,7 @@ and instruction = private
   | Tuple of value list
   | Record of string * (string * value) list
   | Constructor of bool * value
+  | Variant of string * value option
   | Projection of value * int
   | Unary of string * value
   | Binary of string * value * value

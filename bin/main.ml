@@ -69,6 +69,9 @@ let () =
           if
             List.exists (fun f -> f.Syntax.name = name) syntax.functions
             || List.exists (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
+            || List.exists
+                 (fun (d : Syntax.sum_decl) -> d.sum_name = name || List.mem_assoc name d.variants)
+                 syntax.sums
           then fresh_entry (index + 1)
           else name
         in

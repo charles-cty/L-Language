@@ -15,19 +15,19 @@ snapshot. Application forces that body with arguments. The C backend lifts
 escaping thunks into [native closures](closures.md), uses a finite dispatcher
 for dynamic applications, and retains literal inlining for array combinators.
 
-Computations contain `Return`, `Bind`, boolean `Case`, Result elimination,
+Computations contain `Return`, `Bind`, boolean `Case`, Result and sum elimination,
 bounded quantification, entry snapshots, scoped handlers, and atomic
 instructions. Instructions include mutable reads, allocation, arithmetic,
 array primitives, direct calls, and effect requests. Instruction arguments are
 values. High-level array primitive names remain available until native lowering.
-String, vector, product, and Result construction remain computations because
+String, vector, product, record, Result, and sum construction remain computations because
 they can fail during allocation. Source mutable bindings occur through `Read`.
 
 Normalization sequences operand computations from left to right with `Bind`.
 It associates nested producer binds to the right. Each produced value is bound
 before the next operand executes. Numbers and immutable references can occur
 directly in operand positions. Boolean short-circuit operators become `Case`;
-the unselected branch has no runtime work or allocation. Result elimination and
+the unselected branch has no runtime work or allocation. Result and sum elimination and
 bounded quantifiers also evaluate only the selected branch or required prefix.
 
 For example, an expression with a mutable subtotal and index becomes:

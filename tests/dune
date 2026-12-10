@@ -13,7 +13,8 @@
   rank
   closures
   modules
-  records)
+  records
+  sums)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

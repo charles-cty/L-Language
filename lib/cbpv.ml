@@ -16,6 +16,7 @@ and operation =
   | Execute of instruction
   | Case of value * computation * computation
   | MatchResult of value * Core.binding * computation * Core.binding * computation
+  | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of string * Core.binding * value * computation
   | Snapshot of computation
   | Handle of
@@ -28,6 +29,7 @@ and instruction =
   | Tuple of value list
   | Record of string * (string * value) list
   | Constructor of bool * value
+  | Variant of string * value option
   | Projection of value * int
   | Unary of string * value
   | Binary of string * value * value
@@ -59,6 +61,16 @@ let rec compatible a b =
       n = m
       && List.map fst fields = List.map fst values
       && List.for_all2 (fun (_, t) (_, u) -> compatible t u) fields values
+  | Core.Sum (n, args, vs), Core.Sum (m, others, us) ->
+      n = m
+      && List.length args = List.length others
+      && List.for_all2 compatible args others
+      && List.for_all2
+           (fun (n, t) (m, u) ->
+             n = m
+             &&
+             match (t, u) with Some t, Some u -> compatible t u | None, None -> true | _ -> false)
+           vs us
   | Core.Function (ps, r), Core.Function (qs, s) ->
       List.length ps = List.length qs && List.for_all2 compatible ps qs && compatible r s
   | _ -> false
@@ -87,6 +99,27 @@ let validate root =
     | Unit -> require (v.typ = Core.unit)
   and computation scope (c : computation) =
     match c.operation with
+    | MatchSum (v, arms) ->
+        value scope v;
+        let variants =
+          match v.typ with
+          | Core.Sum (_, _, vs) -> vs
+          | _ ->
+              require false;
+              []
+        in
+        require
+          (List.sort compare (List.map fst variants)
+          = List.sort compare (List.map (fun (n, _, _) -> n) arms));
+        List.iter
+          (fun (n, b, body) ->
+            (match (List.assoc n variants, b) with
+            | Some t, Some (b : Core.binding) -> require (compatible t b.typ)
+            | None, None -> ()
+            | _ -> require false);
+            computation scope body;
+            require (compatible c.typ body.typ))
+          arms
     | Return v ->
         value scope v;
         require (compatible c.typ v.typ)
@@ -131,6 +164,15 @@ let validate root =
         | _ -> require false)
     | Execute instruction -> (
         match instruction with
+        | Variant (name, payload) -> (
+            List.iter (value scope) (Option.to_list payload);
+            match c.typ with
+            | Core.Sum (_, _, vs) -> (
+                match (List.assoc name vs, payload) with
+                | Some t, Some v -> require (compatible t v.typ)
+                | None, None -> ()
+                | _ -> require false)
+            | _ -> require false)
         | Read b -> require (b.mutable_ && compatible b.typ c.typ)
         | Text _ -> require (c.typ = Core.Scalar Syntax.String)
         | Vector vs -> (
@@ -247,6 +289,13 @@ let normalize program =
           | Core.Conditional (c, a, b) -> unary c (fun v -> make (Case (v, term a, term b)))
           | Core.MatchResult (x, ok, yes, err, no) ->
               unary x (fun v -> make (MatchResult (v, ok, term yes, err, term no)))
+          | Core.Variant (name, payload) ->
+              operands (Option.to_list payload) (fun vs ->
+                  execute
+                    (Variant (name, match vs with [] -> None | [ v ] -> Some v | _ -> assert false)))
+          | Core.MatchSum (x, arms) ->
+              unary x (fun v ->
+                  make (MatchSum (v, List.map (fun (n, b, t) -> (n, b, term t)) arms)))
           | Core.Old x -> make (Snapshot (term x))
           | Core.Quantify (q, b, domain, body) ->
               unary domain (fun v -> make (Quantify (q, b, v, term body)))
@@ -307,6 +356,9 @@ let captures parameters body =
           ds
     | Core.Product ts -> List.iter (typ bound) ts
     | Core.Record (_, fields) -> List.iter (fun (_, t) -> typ bound t) fields
+    | Core.Sum (_, args, variants) ->
+        List.iter (typ bound) args;
+        List.iter (fun (_, t) -> List.iter (typ bound) (Option.to_list t)) variants
     | Core.Result (a, b) ->
         typ bound a;
         typ bound b
@@ -346,6 +398,11 @@ let captures parameters body =
         value bound v;
         computation (bind bound a) yes;
         computation (bind bound b) no
+    | MatchSum (v, arms) ->
+        value bound v;
+        List.iter
+          (fun (_, b, t) -> computation (List.fold_left bind bound (Option.to_list b)) t)
+          arms
     | Quantify (_, b, domain, body) ->
         value bound domain;
         computation (bind bound b) body
@@ -356,6 +413,7 @@ let captures parameters body =
         computation (List.fold_left bind bound (Option.to_list argument)) clause
     | Execute instruction -> (
         match instruction with
+        | Variant (_, v) -> List.iter (value bound) (Option.to_list v)
         | Read b -> binding bound b
         | Text _ -> ()
         | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, vs) -> List.iter (value bound) vs
@@ -394,6 +452,15 @@ and format fmt (c : computation) =
   | MatchResult (v, ok, a, err, b) ->
       fprintf fmt "match %a { Ok %s => (%a); Err %s => (%a) }" format_value v ok.name format a
         err.name format b
+  | MatchSum (v, arms) ->
+      fprintf fmt "match-sum %a { %a }" format_value v
+        (pp_print_list
+           ~pp_sep:(fun f () -> fprintf f "; ")
+           (fun f (name, binder, body) ->
+             fprintf f "%s%s => (%a)" name
+               (match binder with None -> "" | Some b -> "(" ^ b.Core.name ^ ")")
+               format body))
+        arms
   | Quantify (q, b, v, c) -> fprintf fmt "%s %s in %a. (%a)" q b.name format_value v format c
   | Snapshot c -> fprintf fmt "snapshot (%a)" format c
   | Handle (b, c, r, ret, arg, clause) ->
@@ -403,6 +470,8 @@ and format fmt (c : computation) =
         format clause
   | Execute i -> (
       match i with
+      | Variant (name, None) -> pp_print_string fmt name
+      | Variant (name, Some payload) -> fprintf fmt "%s(%a)" name format_value payload
       | Read b -> fprintf fmt "read %s#%d" b.name b.uid
       | Text s -> fprintf fmt "text %S" s
       | Vector vs -> fprintf fmt "vector [%a]" values vs

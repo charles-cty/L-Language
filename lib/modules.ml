@@ -1,6 +1,8 @@
 open Diagnostic
 open Syntax
 
+type resolver = { lookup_name : span -> string -> string; is_record : string -> bool }
+
 (* Resolve names on the source AST. Local bindings always take precedence over
    unqualified declarations. Qualified aliases name only declared exports. *)
 let rec expression resolve bound (e : expr) =
@@ -9,7 +11,9 @@ let rec expression resolve bound (e : expr) =
     match e.node with
     | Name name ->
         Name
-          (match List.assoc_opt name bound with Some name -> name | None -> resolve e.span name)
+          (match List.assoc_opt name bound with
+          | Some name -> name
+          | None -> resolve.lookup_name e.span name)
     | Number _ | StringLiteral _ | Boolean _ -> e.node
     | Vector xs -> Vector (List.map recurse xs)
     | Tuple xs -> Tuple (List.map recurse xs)
@@ -39,14 +43,19 @@ let rec expression resolve bound (e : expr) =
     | Projection (x, index) -> Projection (recurse x, index)
     | Field (x, name) -> Field (recurse x, name)
     | RecordLiteral (name, members) ->
-        RecordLiteral (resolve e.span name, List.map (fun (n, x) -> (n, recurse x)) members)
-    | MatchResult (x, ok, yes, err, no) ->
-        MatchResult
+        RecordLiteral
+          (resolve.lookup_name e.span name, List.map (fun (n, x) -> (n, recurse x)) members)
+    | Match (x, arms) ->
+        Match
           ( recurse x,
-            ok,
-            expression resolve ((ok, ok) :: bound) yes,
-            err,
-            expression resolve ((err, err) :: bound) no )
+            List.map
+              (fun (name, binder, body) ->
+                ( resolve.lookup_name e.span name,
+                  binder,
+                  expression resolve
+                    (List.map (fun n -> (n, n)) (Option.to_list binder) @ bound)
+                    body ))
+              arms )
   in
   { e with node }
 
@@ -56,7 +65,17 @@ and typ resolve bound = function
   | Result (a, b) -> Result (typ resolve bound a, typ resolve bound b)
   | Function (ps, r) -> Function (List.map (typ resolve bound) ps, typ resolve bound r)
   | Named (name, ds) ->
-      Named (resolve Diagnostic.nowhere name, List.map (expression resolve bound) ds)
+      let name = resolve.lookup_name Diagnostic.nowhere name in
+      Named
+        ( name,
+          List.map
+            (function
+              | DimensionArgument e -> DimensionArgument (expression resolve bound e)
+              | TypeArgument _ as arg when resolve.is_record name ->
+                  DimensionArgument
+                    (expression resolve bound (Syntax.dimension_expression Diagnostic.nowhere arg))
+              | TypeArgument t -> TypeArgument (typ resolve bound t))
+            ds )
   | (Scalar _ | Bytes) as t -> t
 
 let rec block resolve bound = function
@@ -146,12 +165,27 @@ let rec expression_key (e : expr) =
           recurse body;
         ]
   | Quantify (q, n, d, p) -> `List [ `String q; `String n; recurse d; recurse p ]
-  | MatchResult (x, ok, a, err, b) ->
-      `List [ `String "match"; recurse x; `String ok; recurse a; `String err; recurse b ]
+  | Match (x, arms) ->
+      `List
+        [
+          `String "match";
+          recurse x;
+          `List
+            (List.map
+               (fun (n, b, t) ->
+                 `List
+                   [ `String n; (match b with None -> `Null | Some n -> `String n); recurse t ])
+               arms);
+        ]
   | Perform _ | Handle _ -> error e.span "effectful expressions cannot occur in module interfaces"
 
 and type_key = function
-  | Named (name, ds) -> `List (`String ("record:" ^ name) :: List.map expression_key ds)
+  | Named (name, ds) ->
+      `List
+        (`String ("named:" ^ name)
+        :: List.map
+             (function TypeArgument t -> type_key t | DimensionArgument e -> expression_key e)
+             ds)
   | Scalar s ->
       `List
         [
@@ -259,7 +293,10 @@ let load_source ~file source =
           (List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records);
         unique at "declaration"
           (List.map (fun (f : function_decl) -> f.name) unit.implementation.functions
-          @ List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records);
+          @ List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records
+          @ List.map (fun (d : sum_decl) -> d.sum_name) unit.implementation.sums);
+        unique at "constructor"
+          (List.concat_map (fun (d : sum_decl) -> List.map fst d.variants) unit.implementation.sums);
         List.iter
           (fun (signature : function_decl) ->
             unique signature.span "signature binding"
@@ -306,7 +343,7 @@ let load_source ~file source =
     let qualify loaded name =
       if loaded.file = root.file then name else Option.get loaded.unit.module_name ^ "::" ^ name
     in
-    let resolve loaded public_only at name =
+    let resolve_name loaded public_only at name =
       match String.split_on_char ':' name with
       | [ alias; ""; member ] ->
           let dependency =
@@ -319,11 +356,24 @@ let load_source ~file source =
               (List.exists (fun (f : function_decl) -> f.name = member) dependency.unit.signatures
               || List.exists
                    (fun (r : record_decl) -> r.record_name = member && r.public_)
-                   dependency.unit.implementation.records)
+                   dependency.unit.implementation.records
+              || List.exists
+                   (fun (d : sum_decl) ->
+                     d.public_ && (d.sum_name = member || List.mem_assoc member d.variants))
+                   dependency.unit.implementation.sums)
           then error at "%s is not exported by module %s" member alias;
           qualify dependency member
       | [ _ ] ->
-          if
+          let sum =
+            List.find_opt
+              (fun (d : sum_decl) -> d.sum_name = name || List.mem_assoc name d.variants)
+              loaded.unit.implementation.sums
+          in
+          if Option.is_some sum then (
+            if public_only && not (Option.get sum).public_ then
+              error at "module interface cannot expose private sum %s" name;
+            qualify loaded name)
+          else if
             List.exists
               (fun (r : record_decl) -> r.record_name = name)
               loaded.unit.implementation.records
@@ -349,6 +399,15 @@ let load_source ~file source =
           else name
       | _ -> error at "module reference needs one alias and one member"
     in
+    let is_record name =
+      List.exists
+        (fun loaded ->
+          List.exists
+            (fun (r : record_decl) -> qualify loaded r.record_name = name)
+            loaded.unit.implementation.records)
+        !order
+    in
+    let resolve loaded public_only = { lookup_name = resolve_name loaded public_only; is_record } in
     let functions, theorems =
       List.fold_left
         (fun (fs, ts) loaded ->
@@ -424,7 +483,38 @@ let load_source ~file source =
             loaded.unit.implementation.records)
         (List.rev !order)
     in
+    let sums =
+      List.concat_map
+        (fun loaded ->
+          List.map
+            (fun (d : sum_decl) ->
+              let names = d.sum_name :: List.map fst d.variants in
+              List.iter
+                (fun name -> origins := (qualify loaded name, loaded.file) :: !origins)
+                names;
+              let enclosing = resolve loaded d.public_ in
+              let resolve =
+                {
+                  enclosing with
+                  lookup_name =
+                    (fun at name ->
+                      if List.mem name d.type_parameters then name
+                      else enclosing.lookup_name at name);
+                }
+              in
+              {
+                d with
+                sum_name = qualify loaded d.sum_name;
+                variants =
+                  List.map
+                    (fun (n, t) -> (qualify loaded n, Option.map (typ resolve []) t))
+                    d.variants;
+              })
+            loaded.unit.implementation.sums)
+        (List.rev !order)
+    in
     {
+      sums;
       records;
       functions;
       theorems;
@@ -442,7 +532,15 @@ let load_source ~file source =
                   if r.public_ then
                     Some (import.alias ^ "::" ^ r.record_name, qualify dependency r.record_name)
                   else None)
-                dependency.unit.implementation.records)
+                dependency.unit.implementation.records
+            @ List.concat_map
+                (fun (d : sum_decl) ->
+                  if d.public_ then
+                    List.map
+                      (fun n -> (import.alias ^ "::" ^ n, qualify dependency n))
+                      (d.sum_name :: List.map fst d.variants)
+                  else [])
+                dependency.unit.implementation.sums)
           root.dependencies;
       source_files = List.map (fun loaded -> (loaded.file, loaded.digest)) (List.rev !order);
     }
@@ -458,10 +556,21 @@ let public_name program at name =
     | None
       when List.mem_assoc name program.module_origins
            && (not (List.mem name program.module_exports))
+           && (not
+                 (List.exists
+                    (fun (r : record_decl) -> r.record_name = name && r.public_)
+                    program.records))
            && not
                 (List.exists
-                   (fun (r : record_decl) -> r.record_name = name && r.public_)
-                   program.records) ->
+                   (fun (d : sum_decl) ->
+                     d.public_ && (d.sum_name = name || List.mem_assoc name d.variants))
+                   program.sums) ->
+        error at "entry %s is private or absent from the module interface" name
+    | None
+      when List.exists
+             (fun (d : sum_decl) ->
+               (not d.public_) && (d.sum_name = name || List.mem_assoc name d.variants))
+             program.sums ->
         error at "entry %s is private or absent from the module interface" name
     | None -> name
 
@@ -471,4 +580,11 @@ let entry program name =
     error nowhere "entry %s is private or absent from the module interface" name;
   resolved
 
-let argument program value = expression (public_name program) [] value
+let argument program value =
+  expression
+    {
+      lookup_name = public_name program;
+      is_record =
+        (fun n -> List.exists (fun (r : record_decl) -> r.record_name = n) program.records);
+    }
+    [] value

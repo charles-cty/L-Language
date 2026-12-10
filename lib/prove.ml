@@ -39,10 +39,32 @@ let rec needs_shape_check expected actual =
       List.exists2 (fun (_, t) (_, u) -> needs_shape_check t u) ts us
   | Product ts, Product us -> List.exists2 needs_shape_check ts us
   | Result (a, b), Result (x, y) -> needs_shape_check a x || needs_shape_check b y
+  | Sum (_, _, vs), Sum (_, _, us) ->
+      List.exists2
+        (fun (_, t) (_, u) ->
+          match (t, u) with Some t, Some u -> needs_shape_check t u | _ -> false)
+        vs us
   | _ -> false
 
 let rec expression t =
   match t.node with
+  | Variant (name, payload) ->
+      let nominal = match t.typ with Sum (n, _, _) -> n | _ -> assert false in
+      Op
+        ( "variant",
+          [ Op (nominal, []); Op (name, []) ] @ List.map expression (Option.to_list payload) )
+  | MatchSum (x, arms) ->
+      Op
+        ( "match-sum",
+          expression x
+          :: List.map
+               (fun (n, b, t) ->
+                 Op
+                   ( "sum-arm",
+                     Op (n, [])
+                     :: List.map (fun (b : binding) -> V (b.uid, b.typ)) (Option.to_list b)
+                     @ [ expression t ] ))
+               arms )
   | Number n -> N n
   | StringLiteral value -> Op ("string:" ^ value, [])
   | Boolean b -> B b
@@ -84,6 +106,24 @@ let rec normalize = function
   | Op (name, args) -> (
       let args = List.map normalize args in
       match (name, args) with
+      | "match-sum", Op ("variant", _ :: Op (constructor, []) :: payload) :: arms -> (
+          match
+            List.find_opt
+              (function Op ("sum-arm", Op (n, []) :: _) -> n = constructor | _ -> false)
+              arms
+          with
+          | Some (Op ("sum-arm", [ _; body ])) when payload = [] -> body
+          | Some (Op ("sum-arm", [ _; V (uid, _); body ])) -> (
+              match payload with
+              | [ v ] -> normalize (substitute (IntMap.singleton uid v) body)
+              | _ -> Op (name, args))
+          | _ -> Op (name, args))
+      | "==", [ Op ("variant", a); Op ("variant", b) ] -> (
+          match (a, b) with
+          | [ na; ca ], [ nb; cb ] -> B (na = nb && ca = cb)
+          | [ na; ca; x ], [ nb; cb; y ] ->
+              if na = nb && ca = cb then normalize (Op ("==", [ x; y ])) else B false
+          | _ -> B false)
       | "projection", [ Op (constructor, fields); N index ]
         when (constructor = "tuple" || String.starts_with ~prefix:"record:" constructor)
              && Z.sign index >= 0
@@ -541,6 +581,25 @@ let rec domain_goals env context t =
     in
     match t.node with
     | Number _ | StringLiteral _ | Boolean _ | Variable _ | Lambda _ -> []
+    | Variant (name, payload) -> (
+        let variants = match t.typ with Sum (_, _, vs) -> vs | _ -> assert false in
+        List.concat_map domains (Option.to_list payload)
+        @
+        match (List.assoc name variants, payload) with
+        | Some expected, Some actual when needs_shape_check expected actual.typ ->
+            [ Op ("defined", [ value ]) ]
+        | _ -> [])
+    | MatchSum (x, arms) -> (
+        domains x
+        @
+        match normalize (substitute env (expression x)) with
+        | Op ("variant", _ :: Op (name, []) :: payload) ->
+            let _, binder, body = List.find (fun (n, _, _) -> n = name) arms in
+            let env =
+              match (binder, payload) with Some b, [ v ] -> IntMap.add b.uid v env | _ -> env
+            in
+            domain_goals env context body
+        | _ -> [ Op ("defined", [ value ]) ])
     | Vector xs | Tuple xs -> List.concat_map domains xs
     | RecordLiteral (_, fields) ->
         List.concat_map (fun (_, x) -> domains x) fields
@@ -795,6 +854,10 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
               let patches = ref IntMap.empty in
               let rec inspect term =
                 match term.node with
+                | Variant (_, x) -> List.iter inspect (Option.to_list x)
+                | MatchSum (x, arms) ->
+                    inspect x;
+                    List.iter (fun (_, _, t) -> inspect t) arms
                 | Primitive ("values", [ { node = Variable view; _ } ])
                   when view.uid = left.uid || view.uid = right.uid ->
                     patches :=
@@ -858,8 +921,8 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
   walk IntMap.empty initial_context fn.body (fun _ _ -> ());
   List.rev !goals
 
-let theorem_goals records functions (theorem : Syntax.theorem) =
-  let typed = Elaborate.theorem_formula ~records functions theorem in
+let theorem_goals records sums functions (theorem : Syntax.theorem) =
+  let typed = Elaborate.theorem_formula ~records ~sums functions theorem in
   let proposition = typed theorem.proposition in
   let rec partial t =
     let checked_arithmetic =
@@ -876,6 +939,8 @@ let theorem_goals records functions (theorem : Syntax.theorem) =
     match t.node with
     | Binary (_, a, b) | Index (a, b) -> partial a || partial b
     | Unary (_, x) | Old x -> partial x
+    | Variant (_, x) -> List.exists partial (Option.to_list x)
+    | MatchSum (x, arms) -> partial x || List.exists (fun (_, _, t) -> partial t) arms
     | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs -> List.exists partial xs
     | RecordLiteral (_, fields) -> List.exists (fun (_, x) -> partial x) fields
     | Conditional (c, a, b) -> List.exists partial [ c; a; b ]
@@ -961,6 +1026,8 @@ let run p =
     let finite = finite_term path in
     match term.node with
     | Lambda _ | Number _ | StringLiteral _ | Boolean _ | Variable _ -> true
+    | Variant (_, x) -> List.for_all finite (Option.to_list x)
+    | MatchSum (x, arms) -> finite x && List.for_all (fun (_, _, t) -> finite t) arms
     | Call (name, args) -> List.for_all finite args && terminating path name
     | Primitive (("apply" | "rank" | "map" | "foldl" | "foldr" | "scanl"), callback :: args) ->
         List.for_all finite args && finite_callback path callback
@@ -1026,7 +1093,7 @@ let run p =
     goals =
       goals
       @ List.concat_map
-          (theorem_goals (Core.syntax p).records (Core.syntax p).functions)
+          (theorem_goals (Core.syntax p).records (Core.syntax p).sums (Core.syntax p).functions)
           (Core.syntax p).theorems;
   }
 
@@ -1046,7 +1113,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-6");
+      ("rules_version", `String "l-rules-7");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

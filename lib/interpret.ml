@@ -8,6 +8,7 @@ type value =
   | Vector of value array
   | Tuple of value list
   | Record of string * (string * value) list
+  | VariantValue of string * string * value option
   | Matrix of int list * value array
   | ResultValue of bool * value
   | Text of string
@@ -99,6 +100,9 @@ let allocate state at n =
 
 let rec equal a b =
   match (a, b) with
+  | VariantValue (n, c, x), VariantValue (m, d, y) -> (
+      n = m && c = d
+      && match (x, y) with Some x, Some y -> equal x y | None, None -> true | _ -> false)
   | Num (s, x), Num (t, y) -> s = t && Z.equal x y
   | Bool x, Bool y -> x = y
   | Unit, Unit -> true
@@ -115,6 +119,8 @@ let rec equal a b =
   | _ -> false
 
 let rec display = function
+  | VariantValue (_, name, payload) -> (
+      match payload with None -> name | Some v -> name ^ "(" ^ display v ^ ")")
   | Num (_, n) -> Z.to_string n
   | Bool b -> string_of_bool b
   | Unit -> "()"
@@ -187,6 +193,11 @@ let lift state at op a b =
 
 let rec validate at dims typ value =
   match (typ, value) with
+  | Sum (n, _, variants), VariantValue (m, name, payload) when n = m -> (
+      match (List.assoc_opt name variants, payload) with
+      | Some (Some t), Some v -> validate at dims t v
+      | Some None, None -> ()
+      | _ -> fail at "invalid sum payload")
   | Scalar s, Num (t, n) when s = t -> ignore (checked at s n)
   | Scalar Syntax.Bool, Bool _ | Scalar Syntax.Unit, Unit -> ()
   | Array (s, [ d ]), Vector xs ->
@@ -244,6 +255,7 @@ let validate_local env at typ value =
     | Result (a, b) -> dimensions a @ dimensions b
     | Product ts -> List.concat_map dimensions ts
     | Core.Record (_, fields) -> List.concat_map (fun (_, t) -> dimensions t) fields
+    | Sum (_, args, variants) -> List.concat_map dimensions (args @ List.filter_map snd variants)
     | _ -> []
   in
   validate at (dimensions typ) typ value
@@ -310,6 +322,18 @@ and compute state env old (c : Cbpv.computation) continuation =
       let at = c.span in
       let value = eval_value env at in
       match c.operation with
+      | MatchSum (x, arms) -> (
+          match value x with
+          | VariantValue (_, name, payload) ->
+              let _, binder, body = List.find (fun (n, _, _) -> n = name) arms in
+              let env =
+                match (binder, payload) with
+                | Some b, Some v -> bind env b v
+                | None, None -> env
+                | _ -> fail at "invalid sum pattern"
+              in
+              compute state env old body k
+          | _ -> fail at "match requires a sum")
       | Return v -> k (value v)
       | Bind (id, producer, body) ->
           compute state env old producer (fun v ->
@@ -355,6 +379,13 @@ and execute state env (c : Cbpv.computation) instruction k =
   let value = eval_value env at in
   let values vs = List.map value vs in
   match instruction with
+  | Cbpv.Variant (name, payload) ->
+      let payload = Option.map value payload in
+      let type_name = match c.typ with Sum (n, _, _) -> n | _ -> assert false in
+      let v = VariantValue (type_name, name, payload) in
+      validate_local env at c.typ v;
+      allocate state at (if Option.is_some payload then 1 else 0);
+      k v
   | Cbpv.Read b -> k (lookup env at b)
   | Text text ->
       allocate state at (String.length text);
@@ -1000,6 +1031,10 @@ and invoke state at name args k =
         | Core.Record (_, fields), Record (_, values) ->
             List.iter2 (fun (_, t) (_, v) -> discover t v) fields values
         | Result (a, b), ResultValue (ok, v) -> discover (if ok then a else b) v
+        | Sum (_, _, variants), VariantValue (_, name, payload) -> (
+            match (List.assoc name variants, payload) with
+            | Some t, Some v -> discover t v
+            | _ -> ())
         | _ -> ()
       in
       List.iter2 (fun (p : binding) v -> discover p.typ v) fn.parameters args;
