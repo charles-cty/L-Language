@@ -207,6 +207,9 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[Content loop proofs](docs/content-loops.md) verify exact buffer contents for
+`iota` construction and prefix copying, including borrowed scalar slices.
+
 [Match proofs](docs/match-proofs.md) split Result and nominal sum cases,
 preserve branch-local resource state, and check active payload domains and
 call preconditions. The same paths support normal and Fail contracts.

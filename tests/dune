@@ -14,6 +14,7 @@
   ranked_values
   failure_contracts
   match_proofs
+  content_loops
   closures
   modules
   records

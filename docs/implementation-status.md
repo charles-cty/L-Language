@@ -103,6 +103,9 @@ The wider plan is not complete. These items need further implementation:
   [Scoped buffer state verification](buffer-contracts.md) now tracks append
   branches, reserve, snapshots, nested-view writes, evaluation order, and loop
   invariants. Unsupported effects invalidate tracked buffer state.
+  [Content invariants](content-loops.md) now prove sequence construction and
+  prefix copies with array-equality length/pointwise facts, fresh typed states,
+  preserved snapshots, and checked successor/loop measures.
   [Borrowed function parameters](borrowed-parameters.md) now accept exclusive
   scalar slices and buffers, enforce call disjointness and Reader capture
   footprints, retain callee growth in the caller's owner arena, and substitute
@@ -231,6 +234,11 @@ Match-proof tests cover known/symbolic constructors, nested Result and sum
 payloads, branch assumptions, buffer/slice updates, dead-arm and branch-local
 call admission, guarded domains, erased claims, opaque module interfaces,
 CLI policy, replay, native sanitizers, and independent nested tag models.
+Content-loop tests cover zero/singleton/successor cases, prefix copying,
+chained/reversed/conditional equalities, array extent consequences, borrowed
+slice reads, stale states, snapshots, wrong-step/element and domain rejection,
+module contracts, replay, erased claims, allocation boundaries, and independent
+sequence/copy models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

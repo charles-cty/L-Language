@@ -81,18 +81,22 @@ The generic buffer-state invariant supplies nonnegative length/capacity and
 state to source values. The verifier cannot reuse pre-loop contents as the
 post-loop contents.
 
+[Content loop proofs](content-loops.md) now use array-equality length facts and
+guarded pointwise consequences to prove `iota` construction and prefix copies.
+The rules retain fresh states and available scalar type information at havoc.
+
 [Borrowed state contracts](borrowed-contracts.md) extend this model across named
 function calls. They create fresh states for passed resources, preserve
 untouched resources and disjoint intervals, and use established postconditions.
-Handlers, higher-order operations, declared effects, and unsupported match or
-quantifier execution still invalidate tracked buffer state conservatively.
-Their results can remain unproved. General handler protocols and array
-induction remain open.
+[Fixed handlers](failure-contracts.md) and [matches](match-proofs.md) carry their
+inspected branch states. Higher-order operations, unknown Reader/external
+effects, and unsupported effectful quantifiers still invalidate tracked state
+conservatively. General handler protocols and array induction remain open.
 
 ## Evidence and runtime checks
 
 Proof records include `trusted buffer state rules` in the dependency list for
-goals under these rules. Reports use `l-rules-23`; replay rejects earlier rule
+goals under these rules. Reports use `l-rules-24`; replay rejects earlier rule
 versions and reruns the trusted verifier. State transitions, expression
 sequencing, domain translation, primitive implementations, and the selected
 SMT backend remain trusted components. Lean/Rocq mechanization is deferred.

@@ -100,7 +100,7 @@ Binder counts and instantiated interface structure must agree. Public types
 must remain visible through the interface. Imported generic names support
 direct calls, named array callbacks, and CLI argument adapters.
 
-Proof reports use `l-rules-23`. Replay checks the source and rule version and
+Proof reports use `l-rules-24`. Replay checks the source and rule version and
 reruns the trusted verifier. General higher-order behavioral contracts,
 type-class constraints, polymorphic local bindings, resource polymorphism,
 and abstract type exports remain open. Lean/Rocq mechanization remains

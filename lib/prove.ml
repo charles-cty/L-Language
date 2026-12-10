@@ -52,6 +52,8 @@ let rec expression_type = function
   | B _ -> Some (Scalar Syntax.Bool)
   | Op ("rankCallback", [ value ]) -> (
       match expression_type value with Some (Ranked (_, callback)) -> Some callback | _ -> None)
+  | Op ("bufferValues", [ V (id, Buffer scalar) ]) when scalar <> Syntax.Unit ->
+      Some (Array (Scalar scalar, [ Dynamic id ]))
   | Op ("projection", [ value; N index ]) when Z.fits_int index && Z.sign index >= 0 ->
       let fields =
         match expression_type value with
@@ -335,9 +337,14 @@ let rec normalize = function
       | "size", [ Op ("bufferValues", [ state ]) ] -> normalize (Op ("bufferLength", [ state ]))
       | "concat", [ Op ("vector", xs); Op ("vector", ys) ] -> Op ("vector", xs @ ys)
       | "concat", [ Op ("vector", []); xs ] | "concat", [ xs; Op ("vector", []) ] -> xs
+      | "iota", [ N n ] when Z.equal n Z.zero -> Op ("vector", [])
+      | "concat", [ Op ("iota", [ n ]); Op ("vector", [ next ]) ] when n = next ->
+          Op ("iota", [ normalize (Op ("+", [ n; N Z.one ])) ])
       | "size", [ Op ("concat", [ xs; ys ]) ] ->
           normalize (Op ("+", [ Op ("size", [ xs ]); Op ("size", [ ys ]) ]))
       | "size", [ Op ("iota", [ n ]) ] -> n
+      | "size", [ Op ("take", [ n; _ ]) ] -> n
+      | "size", [ Op ("drop", [ n; xs ]) ] -> normalize (Op ("-", [ Op ("size", [ xs ]); n ]))
       | "size", [ Op ("segment", [ _; _; length ]) ] -> length
       | "size", [ Op (("segmentFill" | "segmentWrite" | "segmentReplace"), contents :: _) ] ->
           normalize (Op ("size", [ contents ]))
@@ -668,6 +675,125 @@ let known_constructor context nominal subject =
       in
       List.find_map (fun condition -> find (normalize condition)) context
 
+let rec conjunction_facts = function
+  | Op ("and", [ a; b ]) -> conjunction_facts a @ conjunction_facts b
+  | value -> [ value ]
+
+let rec observes_resource = function
+  | Op (("bufferValues" | "bufferLength" | "bufferCapacity" | "values" | "viewLength" | "viewAt"), _)
+    ->
+      true
+  | Op (_, args) -> List.exists observes_resource args
+  | _ -> false
+
+let array_reference value =
+  match value with
+  | Op (name, _) when String.starts_with ~prefix:"call:" name -> true
+  | _ -> (
+      observes_resource value
+      || match expression_type value with Some (Array _) -> true | _ -> false)
+
+let rec contains_expression needle value =
+  value = needle
+  || match value with Op (_, args) -> List.exists (contains_expression needle) args | _ -> false
+
+let array_context context goal =
+  let original = normalize goal in
+  let facts = List.concat_map (fun fact -> conjunction_facts (normalize fact)) context in
+  let shapes =
+    List.concat_map
+      (function
+        | Op ("==", [ a; b ]) -> (
+            match (array_shape a, array_shape b) with
+            | Some left, Some right when List.length left = List.length right ->
+                List.map2 (fun a b -> normalize (Op ("==", [ a; b ]))) left right
+            | _ -> [])
+        | _ -> [])
+      facts
+  in
+  let rec has_read = function
+    | Op ("gather", _) -> true
+    | Op (_, args) -> List.exists has_read args
+    | _ -> false
+  in
+  let cells =
+    if not (has_read goal) then []
+    else
+      List.concat_map
+        (function
+          | equality when List.mem (Op ("array-cell-evidence", [ equality ])) facts -> []
+          | Op ("==", [ a; b ]) as equality -> (
+              match (array_shape a, array_shape b, scalar_element a, scalar_element b) with
+              | Some dimensions, Some other, left_scalar, right_scalar
+                when List.length dimensions = List.length other
+                     && (Option.is_some left_scalar || Option.is_some right_scalar) ->
+                  let coordinates =
+                    List.fold_left
+                      (fun indices _ ->
+                        indices
+                        @ [
+                            fresh_symbol ((goal :: indices) @ context) equality (Scalar Syntax.Nat);
+                          ])
+                      [] dimensions
+                  in
+                  let coordinate = match coordinates with [ i ] -> i | is -> Op ("tuple", is) in
+                  let body =
+                    Op ("==", [ Op ("gather", [ a; coordinate ]); Op ("gather", [ b; coordinate ]) ])
+                  in
+                  [
+                    Op ("array-cell-evidence", [ equality ]);
+                    List.fold_right2
+                      (fun index length body ->
+                        Op ("forall", [ index; Op ("iota", [ length ]); body ]))
+                      coordinates dimensions body
+                    |> normalize;
+                  ]
+              | _ -> [])
+          | _ -> [])
+        facts
+  in
+  let equalities =
+    List.filter_map
+      (function
+        | Op ("==", [ a; b ]) ->
+            if array_reference a && Option.is_some (array_shape b) then Some (a, b)
+            else if array_reference b && Option.is_some (array_shape a) then Some (b, a)
+            else None
+        | _ -> None)
+      facts
+  in
+  let apply equalities value =
+    List.fold_left (fun value (before, after) -> rewrite_value before after value) value equalities
+    |> normalize
+  in
+  let observations =
+    List.fold_left
+      (fun substitutions (before, after) ->
+        let left = apply substitutions before and right = apply substitutions after in
+        let candidate =
+          if array_reference left && Option.is_some (array_shape right) then Some (left, right)
+          else if array_reference right && Option.is_some (array_shape left) then Some (right, left)
+          else None
+        in
+        match candidate with
+        | Some (before, after) when not (contains_expression before after) ->
+            (before, after)
+            :: List.map
+                 (fun (key, value) -> (key, normalize (rewrite_value before after value)))
+                 substitutions
+        | _ -> substitutions)
+      [] equalities
+  in
+  let goal =
+    List.fold_left (fun goal (before, after) -> rewrite_value before after goal) goal observations
+    |> normalize
+  in
+  let evidence =
+    if shapes <> [] || cells <> [] || goal <> original then [ Op ("array-equality-rules", []) ]
+    else []
+  in
+  (List.sort_uniq compare (evidence @ facts @ shapes @ cells), goal)
+
 let rec logical_expression ?(reduce = true) ~entry env value =
   let recurse = logical_expression ~reduce ~entry env in
   let simplify value = if reduce then normalize value else value in
@@ -988,6 +1114,7 @@ let rec establish context goal =
   else if contains_unknown goal then None
   else
     let context = List.filter (fun fact -> not (contains_unknown fact)) context in
+    let context, goal = array_context context goal in
     let context = instantiate_universals context goal in
     match rule context goal with
     | Some rule -> Some rule
@@ -1160,6 +1287,24 @@ let rec establish context goal =
                     Some "complete prefix"
                 | _ -> smt context goal)
             | Op ("==", [ a; b ])
+              when match (a, b) with
+                   | ( Op ("concat", [ Op ("take", [ k; xs ]); Op ("vector", [ _ ]) ]),
+                       Op ("take", [ Op ("+", [ other; N one ]); zs ]) ) ->
+                       k = other && xs = zs && Z.equal one Z.one
+                   | _ -> false ->
+                let k, xs, element =
+                  match a with
+                  | Op ("concat", [ Op ("take", [ k; xs ]); Op ("vector", [ element ]) ]) ->
+                      (k, xs, element)
+                  | _ -> assert false
+                in
+                if
+                  Option.is_some (establish context (range_condition k (Op ("size", [ xs ]))))
+                  && Option.is_some
+                       (establish context (Op ("==", [ element; Op ("gather", [ xs; k ]) ])))
+                then Some "array prefix extension"
+                else None
+            | Op ("==", [ a; b ])
               when Option.is_some (array_shape a)
                    && Option.is_some (array_shape b)
                    && Option.is_some (scalar_element a)
@@ -1278,6 +1423,13 @@ let inline_calls p ~caller subject =
   expand [] subject
 
 let make_evidence subject goal assumptions proposition solved =
+  let equality_dependencies =
+    if Option.is_some solved then
+      let context, _ = array_context assumptions proposition in
+      if List.mem (Op ("array-equality-rules", [])) context then [ "trusted array equality rules" ]
+      else []
+    else []
+  in
   {
     subject;
     goal;
@@ -1286,14 +1438,16 @@ let make_evidence subject goal assumptions proposition solved =
     status = (if Option.is_some solved then "proved" else "unproved");
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
-      (List.filter_map
-         (function
-           | Op ("buffer-state-rules", []) -> Some "trusted buffer state rules"
-           | Op ("proof-dependency", [ Op (name, []) ]) -> Some name
-           | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
-           | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
-           | _ -> None)
-         assumptions
+      (equality_dependencies
+      @ List.filter_map
+          (function
+            | Op ("buffer-state-rules", []) -> Some "trusted buffer state rules"
+            | Op ("array-equality-rules", []) -> Some "trusted array equality rules"
+            | Op ("proof-dependency", [ Op (name, []) ]) -> Some name
+            | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
+            | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
+            | _ -> None)
+          assumptions
       @
       match solved with
       | Some "trusted cvc5/QF_LIA" -> [ "VC encoder"; "cvc5" ]
@@ -1301,7 +1455,8 @@ let make_evidence subject goal assumptions proposition solved =
           ( "single-element update frame" | "scatter coordinate frame" | "borrowed interval frame"
           | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
           | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists"
-          | "natural induction" | "induction hypothesis" | "exhaustive match cases" ) ->
+          | "natural induction" | "induction hypothesis" | "exhaustive match cases"
+          | "array prefix extension" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -2437,7 +2592,14 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         if is_buffer then (
           let id = !fresh in
           decr fresh;
-          V (id, Buffer Syntax.Unit))
+          let scalar =
+            match value with
+            | V (_, Buffer scalar) -> scalar
+            | Op ("buffer-state", [ _; contents ]) ->
+                Option.value (scalar_element contents) ~default:Syntax.Unit
+            | _ -> Syntax.Unit
+          in
+          V (id, Buffer scalar))
         else value)
       env
   in
@@ -3255,7 +3417,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-23");
+      ("rules_version", `String "l-rules-24");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
