@@ -1,0 +1,48 @@
+type value = private { typ : Core.typ; form : value_form }
+(** Normalized execution view of checked Core. Constructors are read-only. *)
+
+and value_form = private
+  | Number of Z.t
+  | Boolean of bool
+  | Unit
+  | Variable of Core.binding
+  | Temporary of int
+  | Thunk of Core.binding list * computation
+
+and computation = private {
+  source : int;
+  typ : Core.typ;
+  span : Diagnostic.span;
+  operation : operation;
+}
+
+and operation = private
+  | Return of value
+  | Bind of int * computation * computation
+  | Execute of instruction
+  | Case of value * computation * computation
+  | MatchResult of value * Core.binding * computation * Core.binding * computation
+  | Quantify of string * Core.binding * value * computation
+  | Snapshot of computation
+  | Handle of
+      Core.binding * computation * Core.binding * computation * Core.binding option * computation
+
+and instruction = private
+  | Read of Core.binding
+  | Text of string
+  | Vector of value list
+  | Tuple of value list
+  | Constructor of bool * value
+  | Projection of value * int
+  | Unary of string * value
+  | Binary of string * value * value
+  | Index of value * value
+  | Primitive of string * value list
+  | Call of string * value list
+  | Perform of Core.binding * string * value list
+
+type t
+
+val normalize : Core.t -> t
+val find : t -> Core.term -> computation
+val format : Format.formatter -> computation -> unit

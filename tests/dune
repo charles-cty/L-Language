@@ -1,5 +1,5 @@
 (tests
- (names integration property cli analysis native_arrays)
+ (names integration property cli analysis native_arrays cbpv)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

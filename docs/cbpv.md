@@ -1,0 +1,71 @@
+# Normalized execution Core
+
+The checked Core retains typed source structure for contracts, proof rules, and
+relational facts. `Cbpv.normalize` provides its execution view. The interpreter
+and C backend both consume this view. Each source expression maps to a typed
+computation. Structured statements retain their checked bindings and refer to
+these computations. `lc dump-core` prints the normalized expression bodies.
+
+## Values and computations
+
+Values contain numbers, booleans, unit, immutable source bindings,
+administrative temporaries, and function thunks. A thunk pairs parameters with
+a computation body. The interpreter closes it over an immutable environment
+snapshot. Application forces that body with arguments. The C backend currently
+inlines literal thunks for application and array combinators; its restrictions
+on general closures remain in force.
+
+Computations contain `Return`, `Bind`, boolean `Case`, Result elimination,
+bounded quantification, entry snapshots, scoped handlers, and atomic
+instructions. Instructions include mutable reads, allocation, arithmetic,
+array primitives, direct calls, and effect requests. Instruction arguments are
+values. High-level array primitive names remain available until native lowering.
+String, vector, product, and Result construction remain computations because
+they can fail during allocation. Source mutable bindings occur through `Read`.
+
+Normalization sequences operand computations from left to right with `Bind`.
+It associates nested producer binds to the right. Each produced value is bound
+before the next operand executes. Numbers and immutable references can occur
+directly in operand positions. Boolean short-circuit operators become `Case`;
+the unselected branch has no runtime work or allocation. Result elimination and
+bounded quantifiers also evaluate only the selected branch or required prefix.
+
+For example, an expression with a mutable subtotal and index becomes:
+
+```text
+bind previous <- read subtotal;
+bind index <- read i;
+bind selected <- index(x,index);
+bind positive <- max(0,selected);
++(previous,positive)
+```
+
+The interpreter stores administrative results in its environment and executes
+each computation through the existing trampoline. Native lowering assigns a
+fresh C temporary to each bind occurrence. Repeated inline handler clauses get
+separate C temporary names. Handler installation, return clauses, and operation
+clauses retain their checked instance identities and lexical scope. An abortive
+operation discards its suspended continuation.
+
+## Checks and evidence
+
+The module interface exposes read-only variants and an abstract normalized
+program. Normalization checks temporary scope and types, the separation of
+mutable reads from values, thunk signatures, branch representations, aggregate
+construction, and the supported handler protocols. Shape comparisons retain
+the checked Core's runtime obligations. A dynamic shape can share an array
+representation with a static shape; the required shape guard still executes.
+An abortive computation has type `Never` and can occur where no value returns.
+
+Source IDs, types, and spans remain attached to computations. Administrative
+temporaries use a separate negative ID range. Several administrative steps can
+have the same source origin. Proof and analysis records continue to refer to
+the checked source nodes. Execution still requires the admitted Core artifact.
+
+Normalization and native lowering remain trusted compiler transformations.
+Their structural checks do not establish semantic preservation. The tests
+compare both execution paths with explicit expected results for evaluation
+order, failure order, branch allocation, mutable reads, quantifier prefixes,
+dynamic shapes, and handler scope. Existing array models, recursion tests, and
+native sanitizers also exercise the normalized execution path. Lean/Rocq
+mechanization remains deferred.

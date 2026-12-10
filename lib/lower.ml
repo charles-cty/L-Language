@@ -31,7 +31,7 @@ type handler = {
   result : expression;
   label : string;
   argument : binding option;
-  clause : term;
+  clause : Cbpv.computation;
   outer : handler list;
 }
 
@@ -76,6 +76,7 @@ let fail message = Eval (call "l_fail" [ Text message ])
 
 let lower admitted ~entry =
   let p = Core.checked admitted in
+  let normalized = Cbpv.normalize p in
   let functions = Core.functions p in
   let names = List.mapi (fun i f -> (f.source.name, "l_fn" ^ string_of_int i)) functions in
   let find name = List.assoc name names in
@@ -158,115 +159,74 @@ let lower admitted ~entry =
                 dimensions)
     | _ -> []
   in
-  let rec term (t : term) =
+  let temporaries = ref [] in
+  let rec term (t : term) = compute (Cbpv.find normalized t)
+  and operand (v : Cbpv.value) =
+    match v.form with
+    | Number n ->
+        if not (Z.fits_int64 n) then
+          Diagnostic.error Diagnostic.nowhere
+            "native literal exceeds the supported size representation";
+        value (number (scalar_tag (Option.get (element v.typ))) n)
+    | Boolean b -> value (call "l_bool" [ int (if b then 1 else 0) ])
+    | Unit -> value unit
+    | Variable b -> ([], id (binding_name b))
+    | Temporary uid -> ([], List.assoc uid !temporaries)
+    | Thunk _ -> Diagnostic.error Diagnostic.nowhere "unsupported native first-class function value"
+  and operands xs =
+    List.fold_left
+      (fun (before, values) x ->
+        let code, result = operand x in
+        (before @ code, values @ [ result ]))
+      ([], []) xs
+  and compute (t : Cbpv.computation) =
     ensure_type t.span t.typ;
     let tick = Eval (call "l_tick" [ ctx ]) in
     let stmts, result =
-      match t.node with
-      | Number n ->
-          if not (Z.fits_int64 n) then
-            Diagnostic.error t.span "native literal exceeds the supported size representation";
-          value (number (scalar_tag (Option.get (element t.typ))) n)
-      | StringLiteral value_ ->
-          value (call "l_string" [ ctx; arena; Text value_; int (String.length value_) ])
-      | Boolean b -> value (call "l_bool" [ int (if b then 1 else 0) ])
-      | Variable b -> ([], id (binding_name b))
-      | Old _ -> Diagnostic.error t.span "old is restricted to specifications in native code"
+      match t.operation with
+      | Return v -> operand v
+      | Bind (uid, producer, body) ->
+          let before, produced = compute producer in
+          let declaration, captured = value produced in
+          let outer = !temporaries in
+          temporaries := (uid, captured) :: outer;
+          let code, result = compute body in
+          temporaries := outer;
+          (before @ declaration @ code, result)
+      | Snapshot _ -> Diagnostic.error t.span "old is restricted to specifications in native code"
       | Handle (instance, body, result, returned, argument, clause) ->
           let declaration, out = value unit in
           let label = temporary "handled" in
           let outer = !handlers in
           handlers :=
             { instance = instance.uid; result = out; label; argument; clause; outer } :: outer;
-          let body_code, body_value = term body in
+          let body_code, body_value = compute body in
           handlers := outer;
-          let return_code, return_value = term returned in
+          let return_code, return_value = compute returned in
           ( (declaration @ body_code
             @ [ Declare ("LValue", binding_name result, Some body_value) ]
             @ return_code
             @ [ Assign (out, return_value) ]
             @ match instance.typ with Capability ("Fail", _) -> [ Label label ] | _ -> []),
             out )
-      | Perform (instance, operation, args) ->
-          if instance.uid = -1 then
-            let before, args = terms args in
-            let after, out =
-              value
-                (call
-                   (if operation = "read" then "l_read_file" else "l_write_file")
-                   (ctx :: arena :: args))
-            in
-            (before @ after, out)
-          else
-            let handler = List.find (fun h -> h.instance = instance.uid) !handlers in
-            let out = handler.result and label = handler.label and argument = handler.argument in
-            let clause = handler.clause and outer = handler.outer in
-            let before, values = terms args in
-            let suspended = !handlers in
-            handlers := outer;
-            let code, result = term clause in
-            handlers := suspended;
-            if operation = "get" then (before @ code, result)
-            else
-              ( before
-                @ (match (argument, values) with
-                  | Some b, [ v ] -> [ Declare ("LValue", binding_name b, Some v) ]
-                  | _ -> [])
-                @ code
-                @ [ Assign (out, result); Goto label ],
-                unit )
-      | Vector xs ->
-          let before, values = terms xs in
-          let alloc, out = value (call "l_array" [ ctx; arena; int (List.length xs); id "true" ]) in
-          (before @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
-      | Unary ("not", x) ->
-          let before, x = term x in
-          let after, out = value (call "l_bool" [ Not (truth x) ]) in
-          (before @ after, out)
-      | Unary ("-", x) ->
-          let before, x = term x in
-          let after, out = value (call "l_negate" [ ctx; arena; x ]) in
-          (before @ after, out)
-      | Unary _ -> Diagnostic.error t.span "unsupported native unary operator"
-      | Binary ((("and" | "or" | "implies") as op), a, b) ->
-          let before, a = term a in
-          let decl, out = value (call "l_bool" [ int (if op = "and" then 0 else 1) ]) in
-          let body, b = term b in
-          let condition =
-            if op = "or" then Not (truth a) else if op = "implies" then truth a else truth a
-          in
-          (before @ decl @ [ If (condition, body @ [ Assign (out, b) ], []) ], out)
-      | Binary ((("==" | "!=" | "iff") as op), a, b) ->
-          let before, xs = terms [ a; b ] in
-          let expr = call "l_equal" xs in
-          let expr = if op = "!=" then Not expr else expr in
-          let after, out = value (call "l_bool" [ expr ]) in
-          (before @ after, out)
-      | Binary (operator, a, b) ->
-          let before, xs = terms [ a; b ] in
-          let after, out = value (call "l_binary" (ctx :: arena :: id (op operator) :: xs)) in
-          (before @ after, out)
-      | Index (x, i) ->
-          let before, xs = terms [ x; i ] in
-          let after, out = value (call "l_index" (ctx :: arena :: xs)) in
-          (before @ after, out)
-      | Conditional (c, a, b) ->
-          let before, c = term c in
-          let decl, out = value unit in
-          let yes, a = term a in
-          let no, b = term b in
-          ( before @ decl @ [ If (truth c, yes @ [ Assign (out, a) ], no @ [ Assign (out, b) ]) ],
+      | Case (condition, yes, no) ->
+          let before, condition = operand condition in
+          let declaration, out = value unit in
+          let yes_code, yes_result = compute yes in
+          let no_code, no_result = compute no in
+          ( before @ declaration
+            @ [
+                If
+                  ( truth condition,
+                    yes_code @ [ Assign (out, yes_result) ],
+                    no_code @ [ Assign (out, no_result) ] );
+              ],
             out )
-      | Primitive (name, args) -> primitive t name args
-      | Call (name, args) ->
-          let before, xs = terms args in
-          let after, out = value (call (find name) (ctx :: arena :: xs)) in
-          (before @ after, out)
       | Quantify (q, b, domain, body) ->
-          let before, domain = term domain in
+          let before, domain = operand domain in
           let decl, out = value (call "l_bool" [ int (if q = "forall" then 1 else 0) ]) in
           let index = temporary "i" in
-          let body_code, predicate = term body in
+          let body_code, predicate = compute body in
           let test = if q = "forall" then Not (truth predicate) else truth predicate in
           ( before @ decl
             @ [
@@ -285,25 +245,10 @@ let lower admitted ~entry =
                       ] );
               ],
             out )
-      | Tuple [] -> value unit
-      | Tuple xs ->
-          let before, values = terms xs in
-          let allocation, out = value (call "l_product" [ ctx; arena; int (List.length xs) ]) in
-          (before @ allocation @ List.mapi (fun i x -> Assign (item out (int i), x)) values, out)
-      | Constructor (ok, payload) ->
-          let before, payload = term payload in
-          let after, out =
-            value (call "l_result" [ ctx; arena; id (if ok then "true" else "false"); payload ])
-          in
-          (before @ after, out)
-      | Projection (x, index) ->
-          let before, x = term x in
-          let after, out = value (call "l_project" [ x; int index ]) in
-          (before @ after, out)
       | MatchResult (x, ok, yes, err, no) ->
-          let before, x = term x in
+          let before, x = operand x in
           let declaration, out = value unit in
-          let yes_code, yes_value = term yes and no_code, no_value = term no in
+          let yes_code, yes_value = compute yes and no_code, no_value = compute no in
           ( before @ declaration
             @ [
                 If
@@ -316,23 +261,95 @@ let lower admitted ~entry =
                     @ [ Assign (out, no_value) ] );
               ],
             out )
-      | Lambda _ -> Diagnostic.error t.span "unsupported native first-class function value"
+      | Execute instruction -> execute t instruction
     in
     (tick :: stmts, result)
-  and terms xs =
-    List.fold_left
-      (fun (before, values) x ->
-        let code, value = term x in
-        (before @ code, values @ [ value ]))
-      ([], []) xs
+  and execute (t : Cbpv.computation) (instruction : Cbpv.instruction) =
+    match instruction with
+    | Read b -> value (id (binding_name b))
+    | Text text -> value (call "l_string" [ ctx; arena; Text text; int (String.length text) ])
+    | Perform (instance, operation, args) ->
+        if instance.uid = -1 then
+          let before, args = operands args in
+          let after, out =
+            value
+              (call
+                 (if operation = "read" then "l_read_file" else "l_write_file")
+                 (ctx :: arena :: args))
+          in
+          (before @ after, out)
+        else
+          let handler = List.find (fun h -> h.instance = instance.uid) !handlers in
+          let out = handler.result and label = handler.label and argument = handler.argument in
+          let clause = handler.clause and outer = handler.outer in
+          let before, values = operands args in
+          let suspended = !handlers in
+          handlers := outer;
+          let code, result = compute clause in
+          handlers := suspended;
+          if operation = "get" then (before @ code, result)
+          else
+            ( before
+              @ (match (argument, values) with
+                | Some b, [ v ] -> [ Declare ("LValue", binding_name b, Some v) ]
+                | _ -> [])
+              @ code
+              @ [ Assign (out, result); Goto label ],
+              unit )
+    | Vector xs ->
+        let before, values = operands xs in
+        let alloc, out = value (call "l_array" [ ctx; arena; int (List.length xs); id "true" ]) in
+        (before @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
+    | Unary ("not", x) ->
+        let before, x = operand x in
+        let after, out = value (call "l_bool" [ Not (truth x) ]) in
+        (before @ after, out)
+    | Unary ("-", x) ->
+        let before, x = operand x in
+        let after, out = value (call "l_negate" [ ctx; arena; x ]) in
+        (before @ after, out)
+    | Unary _ -> Diagnostic.error t.span "unsupported native unary operator"
+    | Binary ((("==" | "!=" | "iff") as op), a, b) ->
+        let before, xs = operands [ a; b ] in
+        let expr = call "l_equal" xs in
+        let expr = if op = "!=" then Not expr else expr in
+        let after, out = value (call "l_bool" [ expr ]) in
+        (before @ after, out)
+    | Binary (operator, a, b) ->
+        let before, xs = operands [ a; b ] in
+        let after, out = value (call "l_binary" (ctx :: arena :: id (op operator) :: xs)) in
+        (before @ after, out)
+    | Index (x, i) ->
+        let before, xs = operands [ x; i ] in
+        let after, out = value (call "l_index" (ctx :: arena :: xs)) in
+        (before @ after, out)
+    | Tuple xs ->
+        let before, values = operands xs in
+        let allocation, out = value (call "l_product" [ ctx; arena; int (List.length xs) ]) in
+        (before @ allocation @ List.mapi (fun i x -> Assign (item out (int i), x)) values, out)
+    | Constructor (ok, payload) ->
+        let before, payload = operand payload in
+        let after, out =
+          value (call "l_result" [ ctx; arena; id (if ok then "true" else "false"); payload ])
+        in
+        (before @ after, out)
+    | Projection (x, index) ->
+        let before, x = operand x in
+        let after, out = value (call "l_project" [ x; int index ]) in
+        (before @ after, out)
+    | Primitive (name, args) -> primitive t name args
+    | Call (name, args) ->
+        let before, xs = operands args in
+        let after, out = value (call (find name) (ctx :: arena :: xs)) in
+        (before @ after, out)
   and primitive t name args =
     let unary helper args =
-      let before, xs = terms args in
+      let before, xs = operands args in
       let after, out = value (call helper xs) in
       (before @ after, out)
     in
     let allocated helper args =
-      let before, xs = terms args in
+      let before, xs = operands args in
       let after, out = value (call helper (ctx :: arena :: xs)) in
       (before @ after, out)
     in
@@ -340,7 +357,7 @@ let lower admitted ~entry =
     | "transpose", _ -> allocated "l_transpose" args
     | "permuteAxes", _ -> allocated "l_permute_axes" args
     | "sums", [ x ] ->
-        let before, x = term x in
+        let before, x = operand x in
         let after, out =
           value (call "l_sums" [ ctx; arena; x; id (scalar_tag (Option.get (element t.typ))) ])
         in
@@ -348,35 +365,35 @@ let lower admitted ~entry =
     | "reshape", _ -> allocated "l_reshape" args
     | "shape", _ -> allocated "l_shape" args
     | "rowSum", [ x ] ->
-        let before, x = term x in
+        let before, x = operand x in
         let after, out =
           value (call "l_row_sum" [ ctx; arena; x; id (scalar_tag (Option.get (element t.typ))) ])
         in
         (before @ after, out)
-    | "apply", { node = Lambda (parameters, body); _ } :: args ->
-        let before, values = terms args in
+    | "apply", { Cbpv.form = Thunk (parameters, body); _ } :: args ->
+        let before, values = operands args in
         let bindings =
           List.map2
             (fun b value -> Declare ("LValue", binding_name b, Some value))
             parameters values
         in
-        let code, result = term body in
+        let code, result = compute body in
         (before @ bindings @ code, result)
     | "fill", _ -> unary "l_fill" args
     | "values", _ -> allocated "l_snapshot" args
     | "independent", _ -> value (call "l_bool" [ int 1 ])
     | ("max" | "min" | "add" | "sub" | "mul" | "eq" | "boolAnd" | "boolOr"), _ ->
-        let before, xs = terms args in
+        let before, xs = operands args in
         let after, out = value (call "l_binary" (ctx :: arena :: id (op name) :: xs)) in
         (before @ after, out)
     | "size", [ x ] ->
-        let before, x = term x in
+        let before, x = operand x in
         let after, out = value (call "l_number" [ id "L_NAT"; length x ]) in
         (before @ after, out)
     | "compress", _ -> allocated "l_compress" args
     | "concat", _ -> allocated "l_concat" args
     | "take", _ | "drop", _ ->
-        let before, xs = terms args in
+        let before, xs = operands args in
         let after, out =
           value
             (call "l_slice"
@@ -384,7 +401,7 @@ let lower admitted ~entry =
         in
         (before @ after, out)
     | "grade", _ | "sort", _ ->
-        let before, xs = terms args in
+        let before, xs = operands args in
         let after, out =
           value
             (call "l_order"
@@ -392,7 +409,7 @@ let lower admitted ~entry =
         in
         (before @ after, out)
     | ("sum" | "product"), [ x ] ->
-        let before, x = term x in
+        let before, x = operand x in
         let seed =
           number (scalar_tag (Option.get (element t.typ))) (if name = "sum" then Z.zero else Z.one)
         in
@@ -401,7 +418,7 @@ let lower admitted ~entry =
         in
         (before @ after, out)
     | ("minimum" | "maximum"), [ x ] ->
-        let before, x = term x in
+        let before, x = operand x in
         let decl, out = value unit in
         let index = temporary "i" in
         ( before @ decl
@@ -424,7 +441,7 @@ let lower admitted ~entry =
             ],
           out )
     | ("all" | "any"), [ x ] ->
-        let before, x = term x in
+        let before, x = operand x in
         let decl, out = value (call "l_bool" [ int (if name = "all" then 1 else 0) ]) in
         let index = temporary "i" in
         let v = truth (item x (id index)) in
@@ -445,7 +462,7 @@ let lower admitted ~entry =
             ],
           out )
     | "sorted", [ x ] ->
-        let before, x = term x in
+        let before, x = operand x in
         let decl, out = value (call "l_bool" [ int 1 ]) in
         let index = temporary "i" in
         let i = id index in
@@ -470,7 +487,7 @@ let lower admitted ~entry =
             ],
           out )
     | "iota", [ n ] ->
-        let before, n = term n in
+        let before, n = operand n in
         let alloc, out = value (call "l_array" [ ctx; arena; Field (n, "number"); id "true" ]) in
         let i = temporary "i" in
         ( before @ alloc
@@ -479,7 +496,7 @@ let lower admitted ~entry =
             ],
           out )
     | "reverse", [ x ] ->
-        let before, x = term x in
+        let before, x = operand x in
         let alloc, out = value (call "l_array" [ ctx; arena; length x; id "true" ]) in
         let i = temporary "i" in
         ( before @ alloc
@@ -494,11 +511,11 @@ let lower admitted ~entry =
             ],
           out )
     | "boolNot", args -> allocated "l_bool_not" args
-    | "map", [ { node = Lambda (params, body); _ }; xs ] ->
-        let before, xs = term xs in
+    | "map", [ { Cbpv.form = Thunk (params, body); _ }; xs ] ->
+        let before, xs = operand xs in
         let alloc, out = value (call "l_array" [ ctx; arena; length xs; id "true" ]) in
         let index = temporary "i" in
-        let code, result = term body in
+        let code, result = compute body in
         ( before @ alloc
           @ [
               For
@@ -509,8 +526,8 @@ let lower admitted ~entry =
                   @ [ Assign (item out (id index), result) ] );
             ],
           out )
-    | ("foldl" | "foldr" | "scanl"), [ { node = Lambda (params, body); _ }; seed; xs ] ->
-        let before, values = terms [ seed; xs ] in
+    | ("foldl" | "foldr" | "scanl"), [ { Cbpv.form = Thunk (params, body); _ }; seed; xs ] ->
+        let before, values = operands [ seed; xs ] in
         let seed = List.hd values and xs = List.nth values 1 in
         let decl, acc = value seed in
         let alloc, out =
@@ -526,7 +543,7 @@ let lower admitted ~entry =
         let bindings =
           List.map2 (fun b x -> Declare ("LValue", binding_name b, Some x)) params args
         in
-        let code, result = term body in
+        let code, result = compute body in
         ( before @ decl @ alloc
           @ (if name = "scanl" then [ Assign (item out (int 0), seed) ] else [])
           @ [

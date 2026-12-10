@@ -1,0 +1,312 @@
+type value = { typ : Core.typ; form : value_form }
+
+and value_form =
+  | Number of Z.t
+  | Boolean of bool
+  | Unit
+  | Variable of Core.binding
+  | Temporary of int
+  | Thunk of Core.binding list * computation
+
+and computation = { source : int; typ : Core.typ; span : Diagnostic.span; operation : operation }
+
+and operation =
+  | Return of value
+  | Bind of int * computation * computation
+  | Execute of instruction
+  | Case of value * computation * computation
+  | MatchResult of value * Core.binding * computation * Core.binding * computation
+  | Quantify of string * Core.binding * value * computation
+  | Snapshot of computation
+  | Handle of
+      Core.binding * computation * Core.binding * computation * Core.binding option * computation
+
+and instruction =
+  | Read of Core.binding
+  | Text of string
+  | Vector of value list
+  | Tuple of value list
+  | Constructor of bool * value
+  | Projection of value * int
+  | Unary of string * value
+  | Binary of string * value * value
+  | Index of value * value
+  | Primitive of string * value list
+  | Call of string * value list
+  | Perform of Core.binding * string * value list
+
+type t = (int, computation) Hashtbl.t
+
+module Temps = Map.Make (Int)
+
+(* Shape equality can be guarded in checked Core. Normalization preserves those
+   guards and must accept the same representation on both sides of a branch. *)
+let compatible a b =
+  a = Core.Bottom || b = Core.Bottom || Core.same_type a b
+  ||
+  match (a, b) with
+  | Core.Array (s, ds), Core.Array (t, es) ->
+      s = t
+      && List.length ds = List.length es
+      && List.for_all2
+           (fun d e -> match (d, e) with Core.Known x, Core.Known y -> Z.equal x y | _ -> true)
+           ds es
+  | _ -> false
+
+(* Source bindings have already passed Core's scope and resource checks. Check
+   the new administrative scope and the value/computation boundary here. *)
+let validate root =
+  let require condition = if not condition then invalid_arg "invalid CBPV normalization" in
+  let rec value scope (v : value) =
+    match v.form with
+    | Temporary id ->
+        require (match Temps.find_opt id scope with Some t -> compatible t v.typ | None -> false)
+    | Variable b -> require ((not b.mutable_) && compatible b.typ v.typ)
+    | Thunk (parameters, body) -> (
+        match v.typ with
+        | Core.Function (arguments, result) ->
+            require (List.length parameters = List.length arguments);
+            List.iter2
+              (fun (b : Core.binding) t -> require (compatible b.typ t))
+              parameters arguments;
+            require (compatible result body.typ);
+            computation scope body
+        | _ -> require false)
+    | Number _ -> require (Core.numeric_type v.typ)
+    | Boolean _ -> require (v.typ = Core.bool)
+    | Unit -> require (v.typ = Core.unit)
+  and computation scope (c : computation) =
+    match c.operation with
+    | Return v ->
+        value scope v;
+        require (compatible c.typ v.typ)
+    | Bind (id, producer, body) ->
+        require (id < -1 && not (Temps.mem id scope));
+        computation scope producer;
+        computation (Temps.add id producer.typ scope) body;
+        require (compatible c.typ body.typ)
+    | Case (v, yes, no) ->
+        value scope v;
+        require (compatible Core.bool v.typ);
+        computation scope yes;
+        computation scope no;
+        require (compatible c.typ yes.typ && compatible c.typ no.typ)
+    | MatchResult (v, ok, yes, err, no) ->
+        value scope v;
+        (match v.typ with
+        | Core.Result (a, b) -> require (compatible a ok.typ && compatible b err.typ)
+        | _ -> require false);
+        computation scope yes;
+        computation scope no;
+        require (compatible c.typ yes.typ && compatible c.typ no.typ)
+    | Quantify (_, b, domain, body) ->
+        value scope domain;
+        (match domain.typ with
+        | Core.Array (s, [ _ ]) -> require (b.typ = Core.Scalar s)
+        | _ -> require false);
+        computation scope body;
+        require (compatible Core.bool body.typ && c.typ = Core.bool)
+    | Snapshot body ->
+        computation scope body;
+        require (compatible c.typ body.typ)
+    | Handle (instance, body, result, returned, argument, clause) -> (
+        computation scope body;
+        computation scope returned;
+        computation scope clause;
+        require (compatible result.typ body.typ && compatible c.typ returned.typ);
+        match (instance.typ, argument) with
+        | Core.Capability ("Reader", payload), None -> require (compatible payload clause.typ)
+        | Core.Capability ("Fail", payload), Some b ->
+            require (compatible payload b.typ && compatible c.typ clause.typ)
+        | _ -> require false)
+    | Execute instruction -> (
+        match instruction with
+        | Read b -> require (b.mutable_ && compatible b.typ c.typ)
+        | Text _ -> require (c.typ = Core.Scalar Syntax.String)
+        | Vector vs -> (
+            List.iter (value scope) vs;
+            match c.typ with
+            | Core.Array (s, [ Core.Known n ]) ->
+                require (Z.equal n (Z.of_int (List.length vs)));
+                List.iter (fun (v : value) -> require (v.typ = Core.Scalar s)) vs
+            | _ -> require false)
+        | Tuple vs ->
+            List.iter (value scope) vs;
+            require (c.typ = Core.Product (List.map (fun (v : value) -> v.typ) vs))
+        | Constructor (ok, v) -> (
+            value scope v;
+            match c.typ with
+            | Core.Result (a, b) -> require (compatible (if ok then a else b) v.typ)
+            | _ -> require false)
+        | Projection (v, i) -> (
+            value scope v;
+            match v.typ with
+            | Core.Product ts when i >= 0 && i < List.length ts ->
+                require (compatible c.typ (List.nth ts i))
+            | _ -> require false)
+        | Primitive (_, vs) | Call (_, vs) | Perform (_, _, vs) -> List.iter (value scope) vs
+        | Unary (_, v) ->
+            value scope v;
+            require (compatible c.typ v.typ)
+        | Binary (_, a, b) | Index (a, b) ->
+            value scope a;
+            value scope b)
+  in
+  computation Temps.empty root
+
+let normalize program =
+  let terms = Hashtbl.create 128 and next = ref (-2) in
+  let fresh () =
+    let id = !next in
+    decr next;
+    id
+  in
+  let rec term (t : Core.term) =
+    match Hashtbl.find_opt terms t.id with
+    | Some c -> c
+    | None ->
+        let make operation = { source = t.id; typ = t.typ; span = t.span; operation } in
+        let return form = make (Return { typ = t.typ; form }) in
+        let rec sequence id producer body =
+          match producer.operation with
+          | Bind (inner, prefix, suffix) -> make (Bind (inner, prefix, sequence id suffix body))
+          | _ -> make (Bind (id, producer, body))
+        in
+        let rec operands xs finish =
+          match xs with
+          | [] -> finish []
+          | x :: rest -> (
+              let producer = term x in
+              let continue v = operands rest (fun vs -> finish (v :: vs)) in
+              match producer.operation with
+              | Return v -> continue v
+              | _ ->
+                  let id = fresh () in
+                  sequence id producer (continue { typ = x.typ; form = Temporary id }))
+        in
+        let unary x f = operands [ x ] (function [ v ] -> f v | _ -> assert false) in
+        let binary a b f = operands [ a; b ] (function [ a; b ] -> f a b | _ -> assert false) in
+        let execute instruction = make (Execute instruction) in
+        let c =
+          match t.node with
+          | Core.Number n -> return (Number n)
+          | Core.Boolean b -> return (Boolean b)
+          | Core.Variable b when not b.mutable_ -> return (Variable b)
+          | Core.Variable b -> execute (Read b)
+          | Core.StringLiteral s -> execute (Text s)
+          | Core.Tuple [] -> return Unit
+          | Core.Vector xs -> operands xs (fun vs -> execute (Vector vs))
+          | Core.Tuple xs -> operands xs (fun vs -> execute (Tuple vs))
+          | Core.Lambda (parameters, body) -> return (Thunk (parameters, term body))
+          | Core.Constructor (ok, x) -> unary x (fun v -> execute (Constructor (ok, v)))
+          | Core.Projection (x, i) -> unary x (fun v -> execute (Projection (v, i)))
+          | Core.Unary (op, x) -> unary x (fun v -> execute (Unary (op, v)))
+          | Core.Binary (op, a, b) when List.mem op [ "and"; "or"; "implies" ] ->
+              unary a (fun v ->
+                  let constant b = make (Return { typ = Core.bool; form = Boolean b }) in
+                  let yes, no =
+                    match op with
+                    | "and" -> (term b, constant false)
+                    | "or" -> (constant true, term b)
+                    | _ -> (term b, constant true)
+                  in
+                  make (Case (v, yes, no)))
+          | Core.Binary (op, a, b) -> binary a b (fun a b -> execute (Binary (op, a, b)))
+          | Core.Index (a, b) -> binary a b (fun a b -> execute (Index (a, b)))
+          | Core.Primitive (name, args) -> operands args (fun vs -> execute (Primitive (name, vs)))
+          | Core.Call (name, args) -> operands args (fun vs -> execute (Call (name, vs)))
+          | Core.Perform (instance, op, args) ->
+              operands args (fun vs -> execute (Perform (instance, op, vs)))
+          | Core.Conditional (c, a, b) -> unary c (fun v -> make (Case (v, term a, term b)))
+          | Core.MatchResult (x, ok, yes, err, no) ->
+              unary x (fun v -> make (MatchResult (v, ok, term yes, err, term no)))
+          | Core.Old x -> make (Snapshot (term x))
+          | Core.Quantify (q, b, domain, body) ->
+              unary domain (fun v -> make (Quantify (q, b, v, term body)))
+          | Core.Handle (instance, body, result, returned, argument, clause) ->
+              make (Handle (instance, term body, result, term returned, argument, term clause))
+        in
+        Hashtbl.add terms t.id c;
+        c
+  in
+  let expression t =
+    let c = term t in
+    validate c
+  in
+  let rec block body =
+    List.iter
+      (fun (s : Core.statement) ->
+        match s.operation with
+        | Core.Bind (_, x)
+        | Core.Set (_, x)
+        | Core.Return x
+        | Core.Assert x
+        | Core.Eval x
+        | Core.Unpack (_, _, x) ->
+            expression x
+        | Core.Loop (c, invariants, decreases, body) ->
+            List.iter expression (c :: invariants);
+            Option.iter expression decreases;
+            block body
+        | Core.Branch (c, a, b) ->
+            expression c;
+            block a;
+            block b
+        | Core.Borrow (_, cut, _, _, body) ->
+            expression cut;
+            block body)
+      body
+  in
+  List.iter
+    (fun (f : Core.function_decl) ->
+      List.iter expression (f.requires @ f.ensures);
+      block f.body)
+    (Core.functions program);
+  terms
+
+let find program (term : Core.term) = Hashtbl.find program term.id
+
+let rec format_value fmt (v : value) =
+  match v.form with
+  | Number n -> Format.pp_print_string fmt (Z.to_string n)
+  | Boolean b -> Format.pp_print_bool fmt b
+  | Unit -> Format.pp_print_string fmt "()"
+  | Variable b -> Format.fprintf fmt "%s#%d" b.name b.uid
+  | Temporary id -> Format.fprintf fmt "t%d" (-id)
+  | Thunk (bs, c) ->
+      Format.fprintf fmt "thunk (lambda (%s) %a)"
+        (String.concat "," (List.map (fun (b : Core.binding) -> b.name) bs))
+        format c
+
+and format fmt (c : computation) =
+  let open Format in
+  let values fmt vs = pp_print_list ~pp_sep:(fun fmt () -> fprintf fmt ", ") format_value fmt vs in
+  match c.operation with
+  | Return v -> fprintf fmt "return %a" format_value v
+  | Bind (id, a, b) -> fprintf fmt "@[<v 0>bind t%d <- (%a);@,%a@]" (-id) format a format b
+  | Case (v, a, b) ->
+      fprintf fmt "case %a { true => (%a); false => (%a) }" format_value v format a format b
+  | MatchResult (v, ok, a, err, b) ->
+      fprintf fmt "match %a { Ok %s => (%a); Err %s => (%a) }" format_value v ok.name format a
+        err.name format b
+  | Quantify (q, b, v, c) -> fprintf fmt "%s %s in %a. (%a)" q b.name format_value v format c
+  | Snapshot c -> fprintf fmt "snapshot (%a)" format c
+  | Handle (b, c, r, ret, arg, clause) ->
+      fprintf fmt "handle %s#%d (%a) return %s => (%a) op %s => (%a)" b.name b.uid format c r.name
+        format ret
+        (match arg with None -> "()" | Some b -> b.name)
+        format clause
+  | Execute i -> (
+      match i with
+      | Read b -> fprintf fmt "read %s#%d" b.name b.uid
+      | Text s -> fprintf fmt "text %S" s
+      | Vector vs -> fprintf fmt "vector [%a]" values vs
+      | Tuple vs -> fprintf fmt "tuple (%a)" values vs
+      | Constructor (ok, v) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_value v
+      | Projection (v, i) -> fprintf fmt "project %a.%d" format_value v i
+      | Unary (op, v) -> fprintf fmt "%s(%a)" op format_value v
+      | Binary (op, a, b) -> fprintf fmt "%s(%a,%a)" op format_value a format_value b
+      | Index (a, b) -> fprintf fmt "index(%a,%a)" format_value a format_value b
+      | Primitive (name, vs) -> fprintf fmt "%s(%a)" name values vs
+      | Call (name, vs) -> fprintf fmt "call %s(%a)" name values vs
+      | Perform (b, op, vs) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op values vs)

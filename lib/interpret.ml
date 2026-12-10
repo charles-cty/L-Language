@@ -10,7 +10,7 @@ type value =
   | Matrix of int list * value array
   | ResultValue of bool * value
   | Text of string
-  | Closure of binding list * term * environment
+  | Closure of binding list * Cbpv.computation * environment
   | Slice of slice
 
 and environment = value ref IntMap.t
@@ -34,13 +34,14 @@ type handler = {
   env : environment;
   old : environment;
   argument : binding option;
-  clause : term;
+  clause : Cbpv.computation;
   outer : handler list;
   finish : value -> step;
 }
 
 type state = {
   program : Core.t;
+  normalized : Cbpv.t;
   limits : limits;
   mutable steps : int;
   mutable allocated : int;
@@ -217,43 +218,37 @@ let validate_local env at typ value =
   in
   validate at dims typ value
 
+let eval_value env at (v : Cbpv.value) =
+  match v.form with
+  | Number n -> checked at (Option.get (element v.typ)) n
+  | Boolean b -> Bool b
+  | Unit -> Unit
+  | Variable b -> lookup env at b
+  | Temporary id -> !(IntMap.find id env)
+  | Thunk (params, body) -> Closure (params, body, snapshot env)
+
 let rec eval state env old (t : term) continuation =
+  compute state env old (Cbpv.find state.normalized t) continuation
+
+and compute state env old (c : Cbpv.computation) continuation =
   let k value = More (fun () -> continuation value) in
   More
     (fun () ->
-      let at = t.span in
-      match t.node with
-      | Number n -> k (checked at (Option.get (element t.typ)) n)
-      | StringLiteral value ->
-          allocate state at (String.length value);
-          k (Text value)
-      | Boolean b -> k (Bool b)
-      | Variable b -> k (lookup env at b)
-      | Vector xs ->
-          eval_list state env old xs (fun values ->
-              allocate state at (List.length values);
-              k (Vector (Array.of_list values)))
-      | Tuple [] -> k Unit
-      | Tuple xs ->
-          eval_list state env old xs (fun values ->
-              allocate state at (List.length values);
-              k (Tuple values))
-      | Constructor (ok, payload) ->
-          eval state env old payload (fun value ->
-              allocate state at 1;
-              k (ResultValue (ok, value)))
-      | Projection (x, index) ->
-          eval state env old x (fun value ->
-              match value with
-              | Tuple xs when index < List.length xs -> k (List.nth xs index)
-              | _ -> fail at "invalid product projection")
-      | MatchResult (x, ok, yes, err, no) ->
-          eval state env old x (fun value ->
-              match value with
-              | ResultValue (true, value) -> eval state (bind env ok value) old yes k
-              | ResultValue (false, value) -> eval state (bind env err value) old no k
-              | _ -> fail at "match requires a Result")
-      | Old x -> eval state old old x k
+      let at = c.span in
+      let value = eval_value env at in
+      match c.operation with
+      | Return v -> k (value v)
+      | Bind (id, producer, body) ->
+          compute state env old producer (fun v ->
+              compute state (IntMap.add id (ref v) env) old body k)
+      | Case (condition, yes, no) ->
+          compute state env old (if boolean at (value condition) then yes else no) k
+      | MatchResult (x, ok, yes, err, no) -> (
+          match value x with
+          | ResultValue (true, v) -> compute state (bind env ok v) old yes k
+          | ResultValue (false, v) -> compute state (bind env err v) old no k
+          | _ -> fail at "match requires a Result")
+      | Snapshot body -> compute state old old body k
       | Handle (instance, body, result, returned, argument, clause) ->
           let outer = state.handlers in
           let kind = match instance.typ with Capability (kind, _) -> kind | _ -> assert false in
@@ -261,171 +256,173 @@ let rec eval state env old (t : term) continuation =
             { instance = instance.uid; kind; env; old; argument; clause; outer; finish = k }
           in
           state.handlers <- handler :: outer;
-          eval state env old body (fun value ->
+          compute state env old body (fun v ->
               state.handlers <- outer;
-              eval state (bind env result value) old returned k)
-      | Perform (instance, operation, args) ->
-          eval_list state env old args (fun args ->
-              if instance.uid = -1 then
-                try
-                  match (operation, args) with
-                  | "read", [ path ] ->
-                      let path = path_value at path in
-                      let channel = open_in_bin path in
-                      let value =
-                        Fun.protect
-                          ~finally:(fun () -> close_in_noerr channel)
-                          (fun () ->
-                            if
-                              (Unix.fstat (Unix.descr_of_in_channel channel)).Unix.st_kind
-                              <> Unix.S_REG
-                            then fail at "IoError";
-                            let length = in_channel_length channel in
-                            allocate state at length;
-                            let bytes = really_input_string channel length in
-                            let result =
-                              Vector
-                                (Array.init length (fun i ->
-                                     Num (Syntax.Nat, Z.of_int (Char.code bytes.[i]))))
-                            in
-                            close_in channel;
-                            result)
-                      in
-                      k value
-                  | "write", [ path; bytes ] ->
-                      let path = path_value at path and bytes = vector at bytes in
-                      Array.iter
-                        (fun byte ->
-                          let n = number at byte in
-                          if Z.sign n < 0 || Z.gt n (Z.of_int 255) then
-                            fail at "DomainError: byte outside 0..255")
-                        bytes;
-                      let channel = open_out_bin path in
-                      Fun.protect
-                        ~finally:(fun () -> close_out_noerr channel)
-                        (fun () ->
-                          Array.iter
-                            (fun byte -> output_char channel (Char.chr (Z.to_int (number at byte))))
-                            bytes;
-                          close_out channel);
-                      k Unit
-                  | _ -> fail at "invalid file protocol"
-                with Sys_error _ | End_of_file -> fail at "IoError"
-              else
-                let handler =
-                  match List.find_opt (fun h -> h.instance = instance.uid) state.handlers with
-                  | Some h -> h
-                  | None -> fail at "UnhandledEffect"
-                in
-                let suspended = state.handlers in
-                state.handlers <- handler.outer;
-                if operation = "get" then
-                  eval state handler.env handler.old handler.clause (fun value ->
-                      state.handlers <- suspended;
-                      k value)
-                else
-                  let clause_env =
-                    match (handler.argument, args) with
-                    | Some b, [ value ] -> bind handler.env b value
-                    | _ -> fail at "invalid failure payload"
-                  in
-                  eval state clause_env handler.old handler.clause handler.finish)
-      | Unary (op, x) ->
-          eval state env old x (fun value ->
-              let one = function
-                | Num (s, n) when op = "-" -> checked at s (Z.neg n)
-                | Bool b when op = "not" || op = "boolNot" -> Bool (not b)
-                | _ -> fail at "invalid unary operation"
-              in
-              match value with
-              | Vector xs ->
-                  allocate state at (Array.length xs);
-                  k (Vector (Array.map one xs))
-              | Matrix (shape, xs) ->
-                  allocate state at (Array.length xs);
-                  k (Matrix (shape, Array.map one xs))
-              | _ -> k (one value))
-      | Binary (op, a, b) when List.mem op [ "and"; "or"; "implies" ] ->
-          eval state env old a (fun value ->
-              let a = boolean at value in
-              if (op = "and" && not a) || (op = "or" && a) || (op = "implies" && not a) then
-                k (Bool (if op = "and" then false else true))
-              else eval state env old b k)
-      | Binary (op, a, b) ->
-          eval state env old a (fun a ->
-              eval state env old b (fun b ->
-                  k
-                    (if op = "==" then Bool (equal a b)
-                     else if op = "!=" then Bool (not (equal a b))
-                     else if op = "iff" then Bool (boolean at a = boolean at b)
-                     else lift state at op a b)))
-      | Conditional (c, a, b) ->
-          eval state env old c (fun c -> eval state env old (if boolean at c then a else b) k)
-      | Index (x, i) ->
-          eval state env old x (fun x ->
-              eval state env old i (fun i ->
-                  match (x, i) with
-                  | Matrix (shape, xs), Tuple indices when List.length shape = List.length indices
-                    ->
-                      let offset =
-                        List.fold_left2
-                          (fun offset dimension index ->
-                            let index = number at index in
-                            if Z.sign index < 0 || Z.geq index (Z.of_int dimension) then
-                              fail at "BoundsError";
-                            (offset * dimension) + Z.to_int index)
-                          0 shape indices
-                      in
-                      k xs.(offset)
-                  | Matrix ([], xs), Unit -> k xs.(0)
-                  | _ -> (
-                      let xs = vector at x in
-                      let get i =
-                        let n = number at i in
-                        if Z.sign n < 0 || Z.geq n (Z.of_int (Array.length xs)) then
-                          fail at "BoundsError";
-                        xs.(Z.to_int n)
-                      in
-                      match i with
-                      | Vector indices ->
-                          allocate state at (Array.length indices);
-                          k (Vector (Array.map get indices))
-                      | _ -> k (get i))))
-      | Lambda (params, body) -> k (Closure (params, body, snapshot env))
-      | Primitive (name, args) ->
-          eval_list state env old args (fun args -> primitive state at t.typ name args k)
-      | Call (name, args) -> eval_list state env old args (fun args -> invoke state at name args k)
+              compute state (bind env result v) old returned k)
       | Quantify (q, b, domain, body) ->
-          eval state env old domain (fun domain ->
-              let xs = vector at domain in
-              let rec loop i =
-                More
-                  (fun () ->
-                    if i = Array.length xs then k (Bool (q = "forall"))
-                    else
-                      eval state
-                        (bind env b xs.(i))
-                        old body
-                        (fun v ->
-                          let yes = boolean at v in
-                          if (q = "forall" && not yes) || (q = "exists" && yes) then k (Bool yes)
-                          else loop (i + 1)))
-              in
-              loop 0))
+          let xs = vector at (value domain) in
+          let rec loop i =
+            More
+              (fun () ->
+                if i = Array.length xs then k (Bool (q = "forall"))
+                else
+                  compute state
+                    (bind env b xs.(i))
+                    old body
+                    (fun v ->
+                      let yes = boolean at v in
+                      if (q = "forall" && not yes) || (q = "exists" && yes) then k (Bool yes)
+                      else loop (i + 1)))
+          in
+          loop 0
+      | Execute instruction -> execute state env c instruction k)
 
-and eval_list state env old xs continuation =
-  let k values = More (fun () -> continuation values) in
-  match xs with
-  | [] -> More (fun () -> k [])
-  | x :: rest ->
-      eval state env old x (fun v -> eval_list state env old rest (fun vs -> k (v :: vs)))
+and execute state env (c : Cbpv.computation) instruction k =
+  let at = c.span in
+  let value = eval_value env at in
+  let values vs = List.map value vs in
+  match instruction with
+  | Cbpv.Read b -> k (lookup env at b)
+  | Text text ->
+      allocate state at (String.length text);
+      k (Text text)
+  | Vector vs ->
+      let vs = values vs in
+      allocate state at (List.length vs);
+      k (Vector (Array.of_list vs))
+  | Tuple vs ->
+      let vs = values vs in
+      allocate state at (List.length vs);
+      k (Tuple vs)
+  | Constructor (ok, v) ->
+      let v = value v in
+      allocate state at 1;
+      k (ResultValue (ok, v))
+  | Projection (v, index) -> (
+      match value v with
+      | Tuple xs when index < List.length xs -> k (List.nth xs index)
+      | _ -> fail at "invalid product projection")
+  | Perform (instance, operation, args) ->
+      let args = values args in
+      if instance.uid = -1 then
+        try
+          match (operation, args) with
+          | "read", [ path ] ->
+              let path = path_value at path in
+              let channel = open_in_bin path in
+              let value =
+                Fun.protect
+                  ~finally:(fun () -> close_in_noerr channel)
+                  (fun () ->
+                    if (Unix.fstat (Unix.descr_of_in_channel channel)).Unix.st_kind <> Unix.S_REG
+                    then fail at "IoError";
+                    let length = in_channel_length channel in
+                    allocate state at length;
+                    let bytes = really_input_string channel length in
+                    let result =
+                      Vector
+                        (Array.init length (fun i ->
+                             Num (Syntax.Nat, Z.of_int (Char.code bytes.[i]))))
+                    in
+                    close_in channel;
+                    result)
+              in
+              k value
+          | "write", [ path; bytes ] ->
+              let path = path_value at path and bytes = vector at bytes in
+              Array.iter
+                (fun byte ->
+                  let n = number at byte in
+                  if Z.sign n < 0 || Z.gt n (Z.of_int 255) then
+                    fail at "DomainError: byte outside 0..255")
+                bytes;
+              let channel = open_out_bin path in
+              Fun.protect
+                ~finally:(fun () -> close_out_noerr channel)
+                (fun () ->
+                  Array.iter
+                    (fun byte -> output_char channel (Char.chr (Z.to_int (number at byte))))
+                    bytes;
+                  close_out channel);
+              k Unit
+          | _ -> fail at "invalid file protocol"
+        with Sys_error _ | End_of_file -> fail at "IoError"
+      else
+        let handler =
+          match List.find_opt (fun h -> h.instance = instance.uid) state.handlers with
+          | Some h -> h
+          | None -> fail at "UnhandledEffect"
+        in
+        let suspended = state.handlers in
+        state.handlers <- handler.outer;
+        if operation = "get" then
+          compute state handler.env handler.old handler.clause (fun value ->
+              state.handlers <- suspended;
+              k value)
+        else
+          let clause_env =
+            match (handler.argument, args) with
+            | Some b, [ value ] -> bind handler.env b value
+            | _ -> fail at "invalid failure payload"
+          in
+          compute state clause_env handler.old handler.clause handler.finish
+  | Unary (op, x) -> (
+      let value = value x in
+      let one = function
+        | Num (s, n) when op = "-" -> checked at s (Z.neg n)
+        | Bool b when op = "not" || op = "boolNot" -> Bool (not b)
+        | _ -> fail at "invalid unary operation"
+      in
+      match value with
+      | Vector xs ->
+          allocate state at (Array.length xs);
+          k (Vector (Array.map one xs))
+      | Matrix (shape, xs) ->
+          allocate state at (Array.length xs);
+          k (Matrix (shape, Array.map one xs))
+      | _ -> k (one value))
+  | Binary (op, a, b) ->
+      let a = value a and b = value b in
+      k
+        (if op = "==" then Bool (equal a b)
+         else if op = "!=" then Bool (not (equal a b))
+         else if op = "iff" then Bool (boolean at a = boolean at b)
+         else lift state at op a b)
+  | Index (x, i) -> (
+      let x = value x and i = value i in
+      match (x, i) with
+      | Matrix (shape, xs), Tuple indices when List.length shape = List.length indices ->
+          let offset =
+            List.fold_left2
+              (fun offset dimension index ->
+                let index = number at index in
+                if Z.sign index < 0 || Z.geq index (Z.of_int dimension) then fail at "BoundsError";
+                (offset * dimension) + Z.to_int index)
+              0 shape indices
+          in
+          k xs.(offset)
+      | Matrix ([], xs), Unit -> k xs.(0)
+      | _ -> (
+          let xs = vector at x in
+          let get i =
+            let n = number at i in
+            if Z.sign n < 0 || Z.geq n (Z.of_int (Array.length xs)) then fail at "BoundsError";
+            xs.(Z.to_int n)
+          in
+          match i with
+          | Vector indices ->
+              allocate state at (Array.length indices);
+              k (Vector (Array.map get indices))
+          | _ -> k (get i)))
+  | Primitive (name, args) -> primitive state at c.typ name (values args) k
+  | Call (name, args) -> invoke state at name (values args) k
 
 and apply state at fn args k =
   match fn with
   | Closure (params, body, env) when List.length params = List.length args ->
       List.iter2 (fun (b : binding) v -> validate_local env at b.typ v) params args;
       let env = List.fold_left2 bind env params args in
-      eval state env (snapshot env) body k
+      compute state env (snapshot env) body k
   | _ -> fail at "invalid function application"
 
 and primitive state at typ name args k =
@@ -763,7 +760,14 @@ let drive state step =
 
 let run ?(limits = default_limits) admitted ~entry arguments =
   let state =
-    { program = Core.checked admitted; limits; steps = 0; allocated = 0; handlers = [] }
+    {
+      program = Core.checked admitted;
+      normalized = Cbpv.normalize (Core.checked admitted);
+      limits;
+      steps = 0;
+      allocated = 0;
+      handlers = [];
+    }
   in
   try
     Ok (drive state (invoke state Diagnostic.nowhere entry arguments (fun value -> Done value)))
@@ -774,7 +778,14 @@ let run ?(limits = default_limits) admitted ~entry arguments =
 
 let eval_closed ?(limits = default_limits) admitted term =
   let state =
-    { program = Core.checked admitted; limits; steps = 0; allocated = 0; handlers = [] }
+    {
+      program = Core.checked admitted;
+      normalized = Cbpv.normalize (Core.checked admitted);
+      limits;
+      steps = 0;
+      allocated = 0;
+      handlers = [];
+    }
   in
   try Ok (drive state (eval state IntMap.empty IntMap.empty term (fun value -> Done value)))
   with Failure failure -> Error failure

@@ -7,7 +7,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 
 | Plan area | Implemented and tested |
 |---|---|
-| Stage 0 | Source parser, unique binding IDs, abstract checked/admitted Core, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
+| Stage 0 | Source parser, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
 | Stage 1 | Map/folds/scanl/selection/gather, fixed shapes, reshape, transpose and row sums, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
@@ -32,9 +32,11 @@ remain trusted as applicable.
 
 The wider plan is not complete. These items need further implementation:
 
-- Complete the value/computation split and CBPV normalization. The current typed
-  structured Core and trampoline establish a working path, but do not implement
-  the full Core calculus from the design.
+- Extend the [normalized execution Core](cbpv.md) when new source constructs are
+  added. Values, computations, operand sequencing, thunks, and short-circuit
+  cases now execute in both backends for their accepted subsets. Structured
+  statements retain checked source bindings. General region, continuation, and
+  recursive forms from the design still require their source and runtime rules.
 - Generalize the source type system, arrays of ADTs, named records, generic sum
   types, effect rows and instance parameters, higher-order behavioral contracts,
   and the source module/interface system. Pure arrow-typed parameters and

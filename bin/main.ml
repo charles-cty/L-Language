@@ -184,6 +184,8 @@ let () =
         Emit_c.build ~runtime:!runtime ~output:!output ~sanitize:!sanitize ~limits admitted
           ~entry:!entry
     | "dump-core" ->
+        let normalized = Cbpv.normalize p in
+        let term_string term = Format.asprintf "%a" Cbpv.format (Cbpv.find normalized term) in
         let rec block depth body =
           List.iter
             (fun (s : Core.statement) ->
@@ -191,25 +193,24 @@ let () =
               match s.operation with
               | Bind (b, x) ->
                   Printf.printf "%s%s#%d : %s = %s\n" prefix b.name b.uid (Core.type_name b.typ)
-                    (Core.term_string x)
+                    (term_string x)
               | Unpack (w, b, x) ->
                   Printf.printf "%sunpack %s#%d,%s#%d = %s\n" prefix w.name w.uid b.name b.uid
-                    (Core.term_string x)
-              | Set (b, x) ->
-                  Printf.printf "%s%s#%d := %s\n" prefix b.name b.uid (Core.term_string x)
-              | Return x -> Printf.printf "%sreturn %s\n" prefix (Core.term_string x)
-              | Assert x -> Printf.printf "%sassert %s\n" prefix (Core.term_string x)
+                    (term_string x)
+              | Set (b, x) -> Printf.printf "%s%s#%d := %s\n" prefix b.name b.uid (term_string x)
+              | Return x -> Printf.printf "%sreturn %s\n" prefix (term_string x)
+              | Assert x -> Printf.printf "%sassert %s\n" prefix (term_string x)
               | Loop (c, _, _, body) ->
-                  Printf.printf "%swhile %s\n" prefix (Core.term_string c);
+                  Printf.printf "%swhile %s\n" prefix (term_string c);
                   block (depth + 2) body
               | Branch (c, a, b) ->
-                  Printf.printf "%sif %s\n" prefix (Core.term_string c);
+                  Printf.printf "%sif %s\n" prefix (term_string c);
                   block (depth + 2) a;
                   block (depth + 2) b
               | Borrow (b, cut, _, _, body) ->
-                  Printf.printf "%sborrow splitMut(%s,%s)\n" prefix b.name (Core.term_string cut);
+                  Printf.printf "%sborrow splitMut(%s,%s)\n" prefix b.name (term_string cut);
                   block (depth + 2) body
-              | Eval x -> Printf.printf "%s%s\n" prefix (Core.term_string x))
+              | Eval x -> Printf.printf "%s%s\n" prefix (term_string x))
             body
         in
         List.iter

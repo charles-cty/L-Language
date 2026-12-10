@@ -70,7 +70,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | Area | Current implementation |
 |---|---|
 | Source | ASCII names, byte spans, UTF-8 string literals, vector/product literals, Result constructors and exhaustive matching, functions, bounded quantifiers, contracts, `calc`, local variables, loops, branches, and existential vector unpacking |
-| Core and admission | Abstract checked/admitted program types, unique binding IDs, typed structured terms, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
+| Core and admission | Abstract checked/admitted program types, unique binding IDs, typed source structure, shared normalized values/computations, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
 | Interpreter | Trampolined evaluation and calls, exact integers, checked I64, value arrays, closures over immutable values, local mutation, failures, and execution budgets |
 | Arrays | Scalar lifting, map, left/right folds, `scanl`, right-fold `sum` and `sums`, stable selection, grade, gather, sorting, slices, concat, reshape, shape, transpose, static axis permutations, and `rank(sum,1)` |
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
@@ -91,9 +91,9 @@ limit before entering L code. The stack envelope includes a platform/runtime
 reserve and remains part of the trusted backend policy.
 
 The implementation is a staged subset of the
-[implementation plan](docs/language-implementation.md). Its structured Core is
-not yet the complete CBPV calculus in the design. Full CBPV normalization,
-general higher-order resource contracts, general effect rows and instance
+[implementation plan](docs/language-implementation.md). Both execution backends
+consume the [normalized Core](docs/cbpv.md). General higher-order resource
+contracts, general effect rows and instance
 parameters, user-defined handlers, explicit source regions, generic records and
 sum types, network capabilities, and a general native closure ABI
 remain open. Higher-rank polymorphism, arbitrary broadcasts, independent proof
