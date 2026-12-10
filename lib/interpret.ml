@@ -922,6 +922,27 @@ and primitive state env at typ name args k =
            (Array.map
               (fun (i, x) -> if name = "grade" then Num (Syntax.Nat, Z.of_int i) else x)
               pairs))
+  | ("ancestorAt" | "ancestor"), [ Vector parent; Num (_, start); Num (_, last) ] ->
+      let length = Z.of_int (Array.length parent) in
+      let valid index = Z.sign index >= 0 && Z.lt index length in
+      let rec validate i =
+        More
+          (fun () ->
+            if i = Array.length parent then
+              traverse start (if name = "ancestor" then length else last)
+            else if valid (number at parent.(i)) then validate (i + 1)
+            else fail at "BoundsError")
+      and traverse current remaining =
+        More
+          (fun () ->
+            if name = "ancestor" && Z.equal current last then k (Bool true)
+            else if Z.equal remaining Z.zero then
+              k (if name = "ancestor" then Bool false else Num (Syntax.Nat, current))
+            else traverse (number at parent.(Z.to_int current)) (Z.pred remaining))
+      in
+      if (not (valid start)) || Z.sign last < 0 || (name = "ancestor" && not (valid last)) then
+        fail at "BoundsError";
+      validate 0
   | "sorted", [ Vector xs ] ->
       let good = ref true in
       for i = 1 to Array.length xs - 1 do

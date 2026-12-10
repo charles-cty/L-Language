@@ -2121,6 +2121,22 @@ let check (syntax : Syntax.program) =
             make
               (if name = "grade" then Array (Scalar Syntax.Nat, dimensions_of x.typ) else x.typ)
               (Primitive (name, [ x ])))
+    | "ancestorAt" | "ancestor" ->
+        arity 3;
+        let parent =
+          infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
+        in
+        require parent.span
+          (vector parent = Scalar Syntax.Nat)
+          "ancestry requires a Nat parent vector";
+        let index = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 1) in
+        let last = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 2) in
+        compatible index.span (Scalar Syntax.Nat) index.typ;
+        compatible last.span (Scalar Syntax.Nat) last.typ;
+        guard e.span "parent vector and ancestry index bounds before traversal";
+        make
+          (if name = "ancestorAt" then Scalar Syntax.Nat else bool)
+          (Primitive (name, [ parent; index; last ]))
     | "sorted" ->
         unary (fun x ->
             let s = vector x in

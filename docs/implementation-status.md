@@ -1,6 +1,6 @@
 # Implementation status
 
-Updated 2026-12-10. This file maps the implementation plan to working code and
+Updated 2026-12-11. This file maps the implementation plan to working code and
 remaining requirements. [README](../README.md) contains build and use commands.
 
 ## Working paths
@@ -73,8 +73,12 @@ The wider plan is not complete. These items need further implementation:
   CFG liveness remains deferred until buffer reuse needs it, as permitted by the
   implementation plan.
 - Extend proof rules for general array induction, arbitrary loops,
-  parent-vector ancestry, high-order contracts, and general handler protocols.
+  higher-order contracts, and general handler protocols.
   Unsupported cases remain unproved.
+  [Parent vector proofs](parent-vectors.md) now verify valid-index powers,
+  uniform jump composition, finite forest roots, strict depth descent, and
+  renumbering squares. Both model operations execute with bounds and step
+  guards. General graph algorithms and deletion mappings remain open.
   [Pointwise proofs](pointwise-proofs.md) now support bounded universal
   introduction/instantiation, finite existential witnesses, scalar array
   extensionality, map composition, pointwise arithmetic, quantifier-prefix
@@ -246,6 +250,11 @@ Guarded-induction tests cover specialized bounds, nonempty first-successor
 cases, rejected predecessor premises, fixed-array Integer prefix sums, false
 base/successor claims, retained I64 fold domains, module imports, replay,
 erased claims, and independent signed-prefix models.
+Parent-vector tests check power composition, exact graph/depth premises,
+n-1 forest saturation, rejected cycles and nonuniform jumps, range domains,
+module proofs, replay, CLI admission, sanitized native traversal, step budgets,
+independent reachability/renumbering models, and exhaustive forests up to four
+nodes.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

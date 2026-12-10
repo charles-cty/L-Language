@@ -1,8 +1,17 @@
-fn forestRoots[n: Nat](parent: Nat[n]) returns (roots: Nat[n]) do
+total fn forestRoots[n: Nat](parent: Nat[n],depth: Nat[n]) returns (roots: Nat[n])
+    requires all(parent < n)
+    requires forall i in iota(n).
+        parent[i] == i or depth[parent[i]] < depth[i]
+    ensures all(roots < n)
+    ensures parent[roots] == roots
+    ensures forall i in iota(n). ancestor(parent,i,roots[i])
+do
     var jumps = parent
     var span: Nat = 1
     while span < n
+        invariant 1 <= span
         invariant all(jumps < n)
+        invariant forall i in iota(n). jumps[i] == ancestorAt(parent,i,span)
         decreases n-min(span,n)
     do
         jumps := jumps[jumps]
@@ -12,5 +21,5 @@ fn forestRoots[n: Nat](parent: Nat[n]) returns (roots: Nat[n]) do
 end
 
 fn main() returns (r: Nat[5]) do
-    return forestRoots([0,0,1,3,3])
+    return forestRoots([0,0,1,3,3],[0,1,2,0,1])
 end

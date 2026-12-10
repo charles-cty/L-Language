@@ -50,6 +50,7 @@ let rec expression_type = function
   | V (_, typ) -> Some typ
   | N _ -> Some (Scalar Syntax.Integer)
   | B _ -> Some (Scalar Syntax.Bool)
+  | Op ("ancestorAt", _) -> Some (Scalar Syntax.Nat)
   | Op ("rankCallback", [ value ]) -> (
       match expression_type value with Some (Ranked (_, callback)) -> Some callback | _ -> None)
   | Op ("bufferValues", [ V (id, Buffer scalar) ]) when scalar <> Syntax.Unit ->
@@ -120,6 +121,9 @@ let rec array_shape = function
       | Some [ n ], Some [ m ] -> Some [ Op ("+", [ n; m ]) ]
       | _ -> None)
   | Op ("map", [ _; array ]) -> array_shape array
+  | Op ("gather", [ array; indices ])
+    when array_shape array |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
+      array_shape indices
   | Op
       ( ( "+" | "-" | "*" | "/" | "max" | "min" | ">" | ">=" | "<" | "<=" | "eq" | "boolAnd"
         | "boolOr" ),
@@ -166,6 +170,16 @@ let fresh_symbol context goal typ =
 
 let range_condition index length =
   Op ("and", [ Op (">=", [ index; N Z.zero ]); Op ("<", [ index; length ]) ])
+
+let valid_parents parent =
+  let index = fresh_symbol [] parent (Scalar Syntax.Nat) in
+  Op
+    ( "forall",
+      [
+        index;
+        Op ("iota", [ Op ("size", [ parent ]) ]);
+        range_condition (Op ("gather", [ parent; index ])) (Op ("size", [ parent ]));
+      ] )
 
 let quantify_cells quantifier array predicate =
   match array_shape array with
@@ -448,6 +462,12 @@ let rec normalize = function
       | "gather", [ Op ("vector", xs); N i ]
         when Z.fits_int i && Z.sign i >= 0 && Z.lt i (Z.of_int (List.length xs)) ->
           List.nth xs (Z.to_int i)
+      | "gather", [ Op ("gather", [ array; indices ]); index ]
+        when array_shape indices |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
+          normalize (Op ("gather", [ array; Op ("gather", [ indices; index ]) ]))
+      | "ancestorAt", [ _; index; N steps ] when Z.equal steps Z.zero -> index
+      | "ancestorAt", [ parent; index; N steps ] when Z.equal steps Z.one ->
+          normalize (Op ("gather", [ parent; index ]))
       | "gather", [ Op ("iota", [ _ ]); index ] -> index
       | "gather", [ Op ("concat", [ a; b ]); index ] ->
           normalize
@@ -960,6 +980,7 @@ let smt context goal =
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> raise Unsupported)
     | Op ("sum", [ Op ("iota", [ _ ]) ]) as value -> atom value Syntax.Nat
+    | Op ("ancestorAt", _) as value -> atom value Syntax.Nat
     | Op ("sum", [ Op ("take", [ _; array ]) ]) as value
       when scalar_element array = Some Syntax.Integer ->
         atom value Syntax.Integer
@@ -1117,6 +1138,196 @@ let instantiate_universals context goal =
   in
   List.sort_uniq compare (context @ List.map normalize (List.concat_map (visit []) context))
 
+(* A parent vector denotes a total function on its finite index set. A graph
+   premise records a power of that function, rather than only idempotence. *)
+let parent_vector_rule context goal =
+  let facts = List.concat_map conjunction_facts context in
+  let scalar goal =
+    let goal = normalize goal in
+    let context = instantiate_universals context goal in
+    Option.is_some (rule context goal) || Option.is_some (smt context goal)
+  in
+  let size array = normalize (Op ("size", [ array ])) in
+  let equal a b = scalar (Op ("==", [ a; b ])) in
+  let nonnegative value = scalar (Op (">=", [ value; N Z.zero ])) in
+  let vector value =
+    (scalar_element value = Some Syntax.Nat
+    ||
+    match value with
+    | Op ("vector", values) -> List.for_all (function N n -> Z.sign n >= 0 | _ -> false) values
+    | _ -> false)
+    && match array_shape value with Some [ _ ] -> true | _ -> false
+  in
+  let parents =
+    let rec collect = function
+      | Op ("ancestorAt", parent :: args) | Op ("ancestor", parent :: args) ->
+          parent :: List.concat_map collect args
+      | Op (_, args) -> List.concat_map collect args
+      | _ -> []
+    in
+    List.sort_uniq compare (List.concat_map collect (goal :: facts))
+  in
+  let valid parent =
+    let index = fresh_symbol context goal (Scalar Syntax.Nat) in
+    let context = range_condition index (size parent) :: context in
+    let goal = range_condition (Op ("gather", [ parent; index ])) (size parent) in
+    let rec prove = function
+      | Op ("and", [ a; b ]) -> prove a && prove b
+      | goal ->
+          let goal = normalize goal in
+          let context = instantiate_universals context goal in
+          Option.is_some (rule context goal) || Option.is_some (smt context goal)
+    in
+    vector parent && prove goal
+  in
+  let solve parent =
+    let summaries =
+      List.filter_map
+        (function
+          | Op
+              ( "forall",
+                [
+                  V (id, _);
+                  Op ("iota", [ length ]);
+                  Op
+                    ( "==",
+                      [
+                        Op ("gather", [ array; V (index, _) ]);
+                        Op ("ancestorAt", [ source; V (start, _); steps ]);
+                      ] );
+                ] )
+            when id = index && id = start && source = parent && vector array
+                 && equal length (size array)
+                 && equal length (size parent)
+                 && nonnegative steps
+                 && (not (contains_expression (V (id, Scalar Syntax.Nat)) steps))
+                 && (not (contains_expression (V (id, Scalar Syntax.Nat)) parent))
+                 && not (contains_expression (V (id, Scalar Syntax.Nat)) array) ->
+              Some (array, steps)
+          | _ -> None)
+        facts
+    in
+    let rec path = function
+      | Op ("ancestorAt", [ source; index; steps ]) when source = parent && nonnegative steps ->
+          let start, previous, _ = path index in
+          (start, normalize (Op ("+", [ previous; steps ])), true)
+      | Op ("gather", [ array; index ]) when array = parent || List.mem_assoc array summaries ->
+          let steps = if array = parent then N Z.one else List.assoc array summaries in
+          let start, previous, _ = path index in
+          (start, normalize (Op ("+", [ previous; steps ])), true)
+      | index -> (index, N Z.zero, false)
+    in
+    let in_range index = nonnegative index && scalar (Op ("<", [ index; size parent ])) in
+    let forest_depths () =
+      List.filter_map
+        (function
+          | Op
+              ( "forall",
+                [
+                  (V (_, _) as index);
+                  Op ("iota", [ length ]);
+                  Op
+                    ( "or",
+                      [
+                        Op ("==", [ Op ("gather", [ source; same ]); other ]);
+                        Op
+                          ( "<",
+                            [
+                              Op ("gather", [ depth; Op ("gather", [ source2; same2 ]) ]);
+                              Op ("gather", [ depth2; same3 ]);
+                            ] );
+                      ] );
+                ] ) ->
+              if
+                source = parent && source2 = parent && same = index && other = index
+                && same2 = index && same3 = index && depth = depth2 && vector depth
+                && (not (contains_expression index depth))
+                && (not (contains_expression index parent))
+                && equal length (size parent)
+                && equal (size depth) (size parent)
+              then Some depth
+              else None
+          | _ -> None)
+        facts
+    in
+    let solved =
+      match goal with
+      | Op ("==", [ left; right ]) ->
+          let start, steps, advanced = path left in
+          let other, count, advanced2 = path right in
+          (advanced || advanced2) && equal start other && in_range start
+          && (equal steps count
+             || forest_depths () <> []
+                && scalar (Op (">=", [ steps; Op ("-", [ size parent; N Z.one ]) ]))
+                && scalar (Op (">=", [ count; Op ("-", [ size parent; N Z.one ]) ])))
+      | Op ("<", [ Op ("gather", [ depth; endpoint ]); Op ("gather", [ same; index ]) ])
+        when depth = same && List.mem depth (forest_depths ()) ->
+          let start, steps, _ = path endpoint in
+          equal start index && in_range index
+          && scalar (Op (">", [ steps; N Z.zero ]))
+          && scalar (Op ("!=", [ Op ("gather", [ parent; index ]); index ]))
+      | Op ("<", [ endpoint; bound ]) ->
+          let start, _, advanced = path endpoint in
+          advanced && in_range start && scalar (Op ("<=", [ size parent; bound ]))
+      | Op (">=", [ endpoint; N zero ]) when Z.equal zero Z.zero ->
+          let start, _, advanced = path endpoint in
+          advanced && in_range start
+      | Op ("ancestor", [ source; index; endpoint ]) when source = parent ->
+          let start, _, _ = path endpoint in
+          equal start index && in_range index
+      | _ -> false
+    in
+    solved && valid parent
+  in
+  let commutes left right =
+    match (left, right) with
+    | ( Op ("gather", [ rename; Op ("ancestorAt", [ parent; start; steps ]) ]),
+        Op ("ancestorAt", [ renamed; Op ("gather", [ same; other ]); count ]) )
+      when rename = same && equal start other && equal steps count && nonnegative steps
+           && vector rename
+           && equal (size rename) (size parent)
+           && nonnegative start
+           && scalar (Op ("<", [ start; size parent ])) ->
+        let point = fresh_symbol context goal (Scalar Syntax.Nat) in
+        let assumptions = range_condition point (size parent) :: context in
+        let target_bound = Op ("<", [ Op ("gather", [ rename; point ]); size renamed ]) in
+        let bounded =
+          let target_bound = normalize target_bound in
+          let assumptions = instantiate_universals assumptions target_bound in
+          Option.is_some (rule assumptions target_bound)
+          || Option.is_some (smt assumptions target_bound)
+        in
+        let graph =
+          List.exists
+            (function
+              | Op
+                  ( "forall",
+                    [
+                      (V (_, _) as index);
+                      Op ("iota", [ length ]);
+                      Op
+                        ( "==",
+                          [
+                            Op ("gather", [ next; Op ("gather", [ mapping; same ]) ]);
+                            Op ("gather", [ mapping2; Op ("gather", [ previous; same2 ]) ]);
+                          ] );
+                    ] ) ->
+                  next = renamed && mapping = rename && mapping2 = rename && previous = parent
+                  && same = index && same2 = index
+                  && equal length (size parent)
+                  && not (List.exists (contains_expression index) [ parent; renamed; rename ])
+              | _ -> false)
+            facts
+        in
+        bounded && graph && valid parent && valid renamed
+    | _ -> false
+  in
+  let renamed =
+    match goal with Op ("==", [ a; b ]) -> commutes a b || commutes b a | _ -> false
+  in
+  if renamed || List.exists solve parents then Some "parent vector powers and finite forest bound"
+  else None
+
 let rec establish context goal =
   if match goal with Op (("forall" | "exists"), [ _; Op ("vector", []); _ ]) -> true | _ -> false
   then match goal with Op ("forall", _) -> Some "empty bounded forall" | _ -> None
@@ -1127,6 +1338,8 @@ let rec establish context goal =
     let context = instantiate_universals context goal in
     match rule context goal with
     | Some rule -> Some rule
+    | None when Option.is_some (parent_vector_rule context (normalize goal)) ->
+        Some "parent vector powers and finite forest bound"
     | None -> (
         match List.find_map first_match (List.map normalize (goal :: context)) with
         | Some selected ->
@@ -1439,6 +1652,11 @@ let make_evidence subject goal assumptions proposition solved =
       else []
     else []
   in
+  let rec ancestry = function
+    | Op (("ancestorAt" | "ancestor"), _) -> true
+    | Op (_, args) -> List.exists ancestry args
+    | _ -> false
+  in
   {
     subject;
     goal;
@@ -1448,6 +1666,9 @@ let make_evidence subject goal assumptions proposition solved =
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
       (equality_dependencies
+      @ (if Option.is_some solved && List.exists ancestry (proposition :: assumptions) then
+           [ "trusted parent vector model and finite forest rules" ]
+         else [])
       @ List.filter_map
           (function
             | Op ("buffer-state-rules", []) -> Some "trusted buffer state rules"
@@ -1465,7 +1686,8 @@ let make_evidence subject goal assumptions proposition solved =
           | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
           | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists"
           | "natural induction" | "induction hypothesis" | "exhaustive match cases"
-          | "array prefix extension" | "inconsistent induction premises" ) ->
+          | "array prefix extension" | "inconsistent induction premises"
+          | "parent vector powers and finite forest bound" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -1714,7 +1936,28 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                        [ Op (">=", [ coordinate; N Z.zero ]); Op ("<", [ coordinate; extent ]) ])
                      coordinates ds)
             | None -> [ Op ("defined", [ value ]) ])
+        | Array (Scalar (Syntax.Nat | I64 | Integer), _)
+          when List.length (Core.dimensions_of x.typ) = 1 ->
+            [
+              forall_cells
+                (substitute env (expression i))
+                (fun coordinate ->
+                  range_condition
+                    (Op ("gather", [ substitute env (expression i); coordinate ]))
+                    (Op ("size", [ substitute env (expression x) ])));
+            ]
         | _ -> [ Op ("defined", [ value ]) ])
+    | Primitive (("ancestorAt" | "ancestor"), [ parent; index; last ]) ->
+        let parent_value = substitute env (expression parent) in
+        domains parent @ domains index @ domains last
+        @ [
+            valid_parents parent_value;
+            range_condition (substitute env (expression index)) (Op ("size", [ parent_value ]));
+          ]
+        @
+        if match t.node with Primitive ("ancestor", _) -> true | _ -> false then
+          [ range_condition (substitute env (expression last)) (Op ("size", [ parent_value ])) ]
+        else []
     | Primitive (("sum" | "product" | "sums"), xs) ->
         List.concat_map domains xs
         @ if Core.element t.typ = Some Syntax.I64 then [ Op ("defined", [ value ]) ] else []
@@ -3458,7 +3701,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-25");
+      ("rules_version", `String "l-rules-26");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

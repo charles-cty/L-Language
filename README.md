@@ -207,6 +207,9 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[Parent vector proofs](docs/parent-vectors.md) verify jump composition,
+renumbering, strict depth descent, and the root contract of a forest traversal.
+
 [Guarded induction](docs/guarded-induction.md) proves Nat-indexed properties
 under local premises, including exact Integer bounds for fixed-array prefixes.
 

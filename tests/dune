@@ -16,6 +16,7 @@
   match_proofs
   content_loops
   guarded_induction
+  parent_vectors
   closures
   modules
   records

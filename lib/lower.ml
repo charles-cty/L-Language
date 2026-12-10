@@ -970,6 +970,14 @@ let lower admitted ~entry =
                   ] );
             ],
           out )
+    | ("ancestorAt" | "ancestor"), _ ->
+        let before, xs = operands args in
+        let after, out =
+          value
+            (call "l_ancestor"
+               ((ctx :: xs) @ [ id (if name = "ancestor" then "true" else "false") ]))
+        in
+        (before @ after, out)
     | "sorted", [ x ] ->
         let before, x = operand x in
         let decl, out = value (call "l_bool" [ int 1 ]) in
