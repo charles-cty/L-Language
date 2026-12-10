@@ -92,11 +92,11 @@ overlap. These facts remain conservative analysis results and do not authorize
 check removal.
 
 The original straight-line array split/fill proof rule remains available.
-General buffer state and nested-view contracts remain open. Unsupported state
-claims stay unproved. Ordinary contracts that do not need that state can still
-pass. View lengths have a stable nonnegative scalar model, so zero and full-view
+[Buffer state verification](buffer-contracts.md) now models scoped append,
+reserve, snapshots, and nested-view writes. Unsupported state claims stay
+unproved. View lengths have a stable nonnegative scalar model, so zero and full-view
 split bounds can be established without a buffer state contract.
-Reports use `l-rules-13`; replay rejects earlier rule versions. Runtime
+Reports use `l-rules-14`; replay rejects earlier rule versions. Runtime
 bounds and allocation checks remain enabled in development and normal builds.
 Lean/Rocq mechanization remains deferred.
 
@@ -104,13 +104,13 @@ Run these commands from the repository root:
 
 ```sh
 dune exec lc -- run examples/buffer_views.l
-dune exec lc -- build examples/buffer_views.l --development --sanitize -o _build/buffer-views
+dune exec lc -- build examples/buffer_views.l --sanitize -o _build/buffer-views
 _build/buffer-views
 ```
 
-The example uses `assert tryAppend(...)`; proving that state-dependent result
-needs buffer state rules. Development mode defers that functional goal and
-retains the same memory-safety checks.
+The example's append and separation assertions pass the scoped state rules.
+Development mode retains the same memory-safety checks when other functional
+goals remain unresolved.
 
 [buffer_views.ml](../tests/buffer_views.ml) checks prefix/capacity separation,
 empty and endpoint views, relative access, nested separation, suspension and

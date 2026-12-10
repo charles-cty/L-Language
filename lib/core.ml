@@ -1715,7 +1715,10 @@ let check (syntax : Syntax.program) =
               (Array (Scalar Syntax.Nat, [ Known (Z.of_int (List.length ds)) ]))
               (Primitive (name, [ x ])))
     | "tryAppend" | "bufferReserve" | "bufferValues" | "bufferLength" | "bufferCapacity" ->
-        require e.span (not !specification) "buffer operations need an execution state";
+        require e.span
+          ((not !specification)
+          || List.mem name [ "bufferLength"; "bufferCapacity"; "bufferValues" ])
+          "buffer mutation cannot occur in a specification";
         arity (if name = "tryAppend" || name = "bufferReserve" then 2 else 1);
         let buffer = infer_arg (List.hd args) in
         let scalar =

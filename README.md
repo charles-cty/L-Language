@@ -97,7 +97,7 @@ capture lifetime, dynamic shape checks, and the native resource policy.
 The implementation is a staged subset of the
 [implementation plan](docs/language-implementation.md). Both execution backends
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
-contracts, polymorphic effect rows, user-defined handlers, buffer state contracts and pools,
+contracts, polymorphic effect rows, user-defined handlers, resource-parameter state contracts and pools,
 network capabilities, and resource-capturing closures
 remain open. Stored rank-polymorphic derived functions, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source
@@ -116,6 +116,11 @@ and failures unwind temporary storage to the matching handler. See
 elements and permit nested split borrows. The parent stays suspended until its
 child permissions return. [buffer_views.l](examples/buffer_views.l) shows fills
 and relative writes over disjoint descendants.
+
+[Buffer state verification](docs/buffer-contracts.md) tracks append success and
+rejection, reserve, snapshots, nested-view writes, and loop invariants. The
+[buffer contract example](examples/buffer_contracts.l) proves an exact copy and
+a concrete sequence of disjoint writes.
 
 See [array operations](docs/array-operations.md) for tabulation order, coordinate
 types, value-update checks, and eager selection. Native tabulation accepts pure

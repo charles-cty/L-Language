@@ -98,7 +98,7 @@ The trusted verifier supports rank identity value laws. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-13`.
+be equated with the original array. Reports use rule version `l-rules-14`.
 General rank induction and callback behavioral contracts remain open.
 
 [rank.ml](../tests/rank.ml) compares interpreter and sanitized native outcomes

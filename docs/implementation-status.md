@@ -76,12 +76,15 @@ The wider plan is not complete. These items need further implementation:
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
   now support checked append, reserve, and initialized-prefix snapshots. Buffer
-  state contracts, reusable pools, ownership transfer
+  resource-parameter state contracts, reusable pools, ownership transfer
   of arbitrary linear values, and their partial-construction protocols remain
   open. Current aggregate elements have value semantics and no user destructor.
   [Buffer views and nested splits](buffer-views.md) now lend the initialized
   prefix, suspend parents, check dynamic split/index bounds, retain split-tree
   separation, and restore permissions in ordered failure cleanup.
+  [Scoped buffer state verification](buffer-contracts.md) now tracks append
+  branches, reserve, snapshots, nested-view writes, evaluation order, and loop
+  invariants. Unsupported effects invalidate tracked buffer state.
 - Add the general effect/cleanup protocol machinery. Current Reader and Fail
   handlers are fixed, scoped templates with explicit instance forwarding.
   Source continuations cannot escape or
@@ -143,6 +146,10 @@ Buffer-view tests check initialized-prefix bounds, nested separation, repeated
 borrow generations, permission suspension/escape, allocation-free descriptors,
 relative reads/writes, snapshots, result lifetime, failure cleanup, modules,
 proof replay, relational facts, and independent two-boundary models.
+Buffer-state proof tests check false contracts, append rejection, reserve,
+snapshots, nested writes, argument/short-circuit order, loop invariants,
+effect invalidation, source-expression domains, replay, and independent
+capacity/contents models.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

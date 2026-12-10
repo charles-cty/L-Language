@@ -69,9 +69,9 @@ refunding the cumulative budget. Descriptor metadata follows the runtime's
 existing uncharged metadata policy.
 
 The relational projection records buffer ownership, region ancestry, reads,
-and writes. Buffer observations are state-dependent in proof translation.
-They cannot supply ordinary pure array identities. General contracts that
-describe buffer state, general borrowed view parameters, linear element construction,
+and writes. [Buffer state verification](buffer-contracts.md) tracks capacity,
+initialized contents, append branches, reserve, snapshots, view writes, and
+loop invariants. General resource-parameter state contracts, borrowed view parameters, linear element construction,
 recoverable reserve failure, and ownership transfer remain further work.
 
 ## Validation
