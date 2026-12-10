@@ -208,6 +208,11 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[Stable selection](docs/stable-selection.md) verifies a buffer loop and an
+array implementation against the same exact subsequence specification.
+[Controlled comparisons](benchmarks/README.md) record proof effort, actual
+solver checks, replay, execution, and memory for those implementations.
+
 [User-defined effects](docs/custom-effects.md) support typed request/response
 operations with mixed tail-once and abortive clauses and explicit instance
 forwarding. [multi_effects.l](examples/multi_effects.l) runs three operations

@@ -114,6 +114,7 @@ let rec array_shape = function
       array_shape array
   | Op ("segment", [ _; _; length ]) -> Some [ length ]
   | Op ("take", [ length; _ ]) -> Some [ length ]
+  | Op ("compress", [ _; _ ]) as array -> Some [ Op ("size", [ array ]) ]
   | Op ("drop", [ length; array ]) ->
       Option.map (function [ n ] -> [ Op ("-", [ n; length ]) ] | ds -> ds) (array_shape array)
   | Op ("concat", [ a; b ]) -> (
@@ -148,6 +149,7 @@ let rec scalar_element = function
   | Op ("map", [ Op ("lambda", [ _; body ]); _ ]) ->
       if array_shape body = None then scalar_element body else None
   | Op ("reshape", [ _; array ]) | Op (("take" | "drop"), [ _; array ]) -> scalar_element array
+  | Op ("compress", [ _; array ]) -> scalar_element array
   | Op ("if", [ _; yes; _ ]) -> scalar_element yes
   | Op ("gather", [ array; _ ]) -> (
       match expression_type array with
@@ -351,6 +353,14 @@ let rec normalize = function
       | "size", [ Op ("bufferValues", [ state ]) ] -> normalize (Op ("bufferLength", [ state ]))
       | "concat", [ Op ("vector", xs); Op ("vector", ys) ] -> Op ("vector", xs @ ys)
       | "concat", [ Op ("vector", []); xs ] | "concat", [ xs; Op ("vector", []) ] -> xs
+      | "compress", [ Op ("vector", mask); Op ("vector", values) ]
+        when List.length mask = List.length values
+             && List.for_all (function B _ -> true | _ -> false) mask ->
+          Op
+            ( "vector",
+              List.filter_map
+                (fun (selected, value) -> if selected = B true then Some value else None)
+                (List.combine mask values) )
       | "iota", [ N n ] when Z.equal n Z.zero -> Op ("vector", [])
       | "concat", [ Op ("iota", [ n ]); Op ("vector", [ next ]) ] when n = next ->
           Op ("iota", [ normalize (Op ("+", [ n; N Z.one ])) ])
@@ -980,6 +990,7 @@ let smt context goal =
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> raise Unsupported)
     | Op ("sum", [ Op ("iota", [ _ ]) ]) as value -> atom value Syntax.Nat
+    | Op ("size", [ Op ("compress", _) ]) as value -> atom value Syntax.Nat
     | Op ("ancestorAt", _) as value -> atom value Syntax.Nat
     | Op ("sum", [ Op ("take", [ _; array ]) ]) as value
       when scalar_element array = Some Syntax.Integer ->
@@ -1328,6 +1339,93 @@ let parent_vector_rule context goal =
   if renamed || List.exists solve parents then Some "parent vector powers and finite forest bound"
   else None
 
+let selection_context context goal =
+  let scalar proposition =
+    let proposition = normalize proposition in
+    Option.is_some (rule context proposition) || Option.is_some (smt context proposition)
+  in
+  let rec collect = function
+    | Op (("forall" | "exists" | "lambda" | "sum-arm"), _) -> []
+    | Op ("compress", [ mask; data ]) as selected ->
+        let bounds =
+          match (array_shape mask, array_shape data) with
+          | Some [ m ], Some [ n ]
+            when scalar_element mask = Some Syntax.Bool
+                 && scalar (Op ("==", [ m; n ]))
+                 &&
+                 match normalize n with
+                 | N value -> Z.sign value >= 0
+                 | V (_, Scalar Syntax.Nat) -> true
+                 | _ -> scalar (Op (">=", [ n; N Z.zero ])) ->
+              [ Op ("<=", [ Op ("size", [ selected ]); n ]) ]
+          | _ -> []
+        in
+        bounds @ collect mask @ collect data
+    | Op (_, args) -> List.concat_map collect args
+    | _ -> []
+  in
+  let bounds = List.sort_uniq compare (List.concat_map collect (goal :: context)) in
+  if bounds = [] then context else (Op ("selection-rules", []) :: bounds) @ context
+
+let selection_prefix_rule context goal =
+  let scalar proposition =
+    let proposition = normalize proposition in
+    Option.is_some (rule context proposition) || Option.is_some (smt context proposition)
+  in
+  let equal left right = scalar (Op ("==", [ left; right ])) in
+  let prefix = function
+    | Op ("compress", [ Op ("take", [ i; mask ]); Op ("take", [ j; data ]) ]) when i = j ->
+        Some (i, mask, data)
+    | _ -> None
+  in
+  let valid i mask data =
+    scalar_element mask = Some Syntax.Bool
+    &&
+    match (array_shape mask, array_shape data) with
+    | Some [ m ], Some [ n ] -> equal m n && scalar (range_condition i n)
+    | _ -> false
+  in
+  let extension selected complete value =
+    match (prefix selected, prefix complete) with
+    | Some (i, mask, data), Some (next, other, source)
+      when mask = other && data = source && valid i mask data
+           && equal next (Op ("+", [ i; N Z.one ])) -> (
+        let decision = normalize (Op ("gather", [ mask; i ])) in
+        match value with
+        | Some value -> scalar decision && equal value (Op ("gather", [ data; i ]))
+        | None -> scalar (Op ("not", [ decision ])))
+    | _ -> false
+  in
+  let complete selected full =
+    match (prefix selected, full) with
+    | Some (i, mask, data), Op ("compress", [ other; source ]) when mask = other && data = source
+      -> (
+        match (array_shape mask, array_shape data) with
+        | Some [ m ], Some [ n ] -> scalar_element mask = Some Syntax.Bool && equal m n && equal i n
+        | _ -> false)
+    | _ -> false
+  in
+  let prove a b =
+    let empty =
+      match (a, b) with
+      | Op ("compress", [ mask; data ]), Op ("vector", []) -> (
+          scalar_element mask = Some Syntax.Bool
+          &&
+          match (array_shape mask, array_shape data) with
+          | Some [ m ], Some [ n ] -> equal m (N Z.zero) && equal n (N Z.zero)
+          | _ -> false)
+      | _ -> false
+    in
+    empty || complete a b || extension a b None
+    ||
+    match a with
+    | Op ("concat", [ selected; Op ("vector", [ value ]) ]) -> extension selected b (Some value)
+    | _ -> false
+  in
+  match normalize goal with
+  | Op ("==", [ a; b ]) when prove a b || prove b a -> Some "stable selection prefix"
+  | _ -> None
+
 let rec establish context goal =
   if match goal with Op (("forall" | "exists"), [ _; Op ("vector", []); _ ]) -> true | _ -> false
   then match goal with Op ("forall", _) -> Some "empty bounded forall" | _ -> None
@@ -1335,9 +1433,12 @@ let rec establish context goal =
   else
     let context = List.filter (fun fact -> not (contains_unknown fact)) context in
     let context, goal = array_context context goal in
+    let context = selection_context context goal in
     let context = instantiate_universals context goal in
     match rule context goal with
     | Some rule -> Some rule
+    | None when Option.is_some (selection_prefix_rule context goal) ->
+        Some "stable selection prefix"
     | None when Option.is_some (parent_vector_rule context (normalize goal)) ->
         Some "parent vector powers and finite forest bound"
     | None -> (
@@ -1657,6 +1758,11 @@ let make_evidence subject goal assumptions proposition solved =
     | Op (_, args) -> List.exists ancestry args
     | _ -> false
   in
+  let rec selection = function
+    | Op ("compress", _) -> true
+    | Op (_, args) -> List.exists selection args
+    | _ -> false
+  in
   {
     subject;
     goal;
@@ -1666,6 +1772,9 @@ let make_evidence subject goal assumptions proposition solved =
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
       (equality_dependencies
+      @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
+           [ "trusted stable selection rules" ]
+         else [])
       @ (if Option.is_some solved && List.exists ancestry (proposition :: assumptions) then
            [ "trusted parent vector model and finite forest rules" ]
          else [])
@@ -1673,6 +1782,7 @@ let make_evidence subject goal assumptions proposition solved =
           (function
             | Op ("buffer-state-rules", []) -> Some "trusted buffer state rules"
             | Op ("array-equality-rules", []) -> Some "trusted array equality rules"
+            | Op ("selection-rules", []) -> Some "trusted stable selection rules"
             | Op ("proof-dependency", [ Op (name, []) ]) -> Some name
             | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
             | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
@@ -1686,7 +1796,7 @@ let make_evidence subject goal assumptions proposition solved =
           | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
           | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists"
           | "natural induction" | "induction hypothesis" | "exhaustive match cases"
-          | "array prefix extension" | "inconsistent induction premises"
+          | "array prefix extension" | "stable selection prefix" | "inconsistent induction premises"
           | "parent vector powers and finite forest bound" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
@@ -3728,7 +3838,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-31");
+      ("rules_version", `String "l-rules-32");
       ( "effect_interfaces",
         `List
           (List.map

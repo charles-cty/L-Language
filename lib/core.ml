@@ -2331,7 +2331,12 @@ let check (syntax : Syntax.program) =
     | "compress" ->
         arity 2;
         let mask = infer_arg (List.nth args 0) in
-        let x = infer_arg ?expected (List.nth args 1) in
+        let input_expected =
+          match expected with
+          | Some (Array (element, [ _ ])) -> Some (Array (element, [ Dynamic (fresh ()) ]))
+          | _ -> None
+        in
+        let x = infer_arg ?expected:input_expected (List.nth args 1) in
         require e.span (vector mask = Scalar Syntax.Bool) "compress mask must be Bool";
         ignore (vector x);
         compatible e.span (Array (Scalar Syntax.Bool, dimensions_of x.typ)) mask.typ;

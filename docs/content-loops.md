@@ -23,6 +23,8 @@ end
 [content_loops.l](../examples/content_loops.l) includes a total sequence
 constructor and a total scalar copy with the invariant
 `bufferValues(output)==take(i,input)`. Both functions verify their exact result.
+The [stable-selection rules](stable-selection.md) also verify a buffer loop
+that conditionally appends elements under a Boolean mask.
 
 ## Array equality facts
 
@@ -88,7 +90,7 @@ and higher-order mutation protocols require further work.
 
 ## Evidence and tests
 
-Reports use `l-rules-31`. Array-equality consequences report
+Reports use `l-rules-32`. Array-equality consequences report
 `trusted array equality rules`; prefix extension also reports its scalar
 solver dependencies. Replay rejects older rule records and reruns the trusted
 verifier. The frontend, equality substitution, pointwise consequences, loop

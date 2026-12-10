@@ -126,6 +126,8 @@ The wider plan is not complete. These items need further implementation:
   [Content invariants](content-loops.md) now prove sequence construction and
   prefix copies with array-equality length/pointwise facts, fresh typed states,
   preserved snapshots, and checked successor/loop measures.
+  [Stable selection](stable-selection.md) now proves exact buffer-loop
+  selection through selected/omitted prefix rules and scoped cardinality bounds.
   [Borrowed function parameters](borrowed-parameters.md) now accept exclusive
   scalar slices and buffers, enforce call disjointness and Reader capture
   footprints, retain callee growth in the caller's owner arena, and substitute
@@ -164,7 +166,10 @@ The wider plan is not complete. These items need further implementation:
   when a suitable checker is selected. Current proof records explicitly report
   `certificate_checked: false`.
 - Run the research comparisons in plan §10.2 against equal specifications and
-  error models. Test counts alone do not establish reduced proof effort.
+  error models. The [stable-selection comparison](../benchmarks/README.md)
+  now measures loop and array implementations with identical contracts, proof
+  effort, actual solver checks, replay, unrelated edits, execution, and memory.
+  Additional algorithms and comparisons with other tools remain open.
 
 Lean/Rocq semantic models and rule mechanization are deferred by user decision.
 They are not project dependencies and are not part of the current implementation
@@ -293,6 +298,10 @@ shared type/constructor names, public specification scope, private payload
 types, generic active/inactive shapes, transitive modules, CLI adapters,
 region/closure/failure lifetimes, masked output, replay, native sanitizers,
 and independent construction/observation models.
+Stable-selection tests cover exact selected/omitted prefixes, missing or wrong
+branch/data premises, empty and complete prefixes, invalid shapes and bounds,
+quantifier scope, rule dependencies/replay, source result-shape inference,
+allocation errors, exhaustive short masks, signed values, and native sanitizers.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

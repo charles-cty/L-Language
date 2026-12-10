@@ -1,0 +1,220 @@
+{
+  "case": "stable selection",
+  "trials": 9,
+  "same_signature_and_contract": true,
+  "compiler_source_fingerprint": "664e886581b59e82ca2515f54bff89ab",
+  "certificate_checked": false,
+  "native_sanitized": false,
+  "runtime_guards_retained": true,
+  "execution_steps_limit": 1000000,
+  "execution_elements_limit": 1000000,
+  "expected_workload_result": "13152",
+  "ocaml_version": "5.2.0+ox",
+  "platform": "Linux 6.18.58.1-microsoft-standard-WSL2 x86_64",
+  "cvc5_version": "cvc5 1.4.2 [git 282d5e0 on branch HEAD]",
+  "c_compiler": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "variants": [
+    {
+      "source": "benchmarks/stable-selection/loop.l",
+      "source_fingerprint": "3ba27c42ca73917c553c429cb2aae181",
+      "signature": {
+        "type_parameters": [],
+        "dimensions": [
+          "n"
+        ],
+        "instances": [],
+        "parameters": [
+          [
+            "mask",
+            [
+              [
+                "scalar",
+                0
+              ],
+              "n"
+            ]
+          ],
+          [
+            "input",
+            [
+              [
+                "scalar",
+                2
+              ],
+              "n"
+            ]
+          ]
+        ],
+        "result": "result",
+        "result_type": [
+          [
+            "scalar",
+            2
+          ],
+          "k"
+        ],
+        "witness": "k",
+        "total": true,
+        "effects": [],
+        "requires": [],
+        "ensures": [
+          [
+            "<=",
+            "k",
+            "n"
+          ],
+          [
+            "==",
+            "result",
+            [
+              "call",
+              "compress",
+              "mask",
+              "input"
+            ]
+          ]
+        ],
+        "fails": []
+      },
+      "rules_version": "l-rules-32",
+      "manual_invariants": 3,
+      "manual_loop_measures": 1,
+      "manual_claims": 1,
+      "manual_theorems": 0,
+      "solver_specific_annotations": 0,
+      "select_obligations": 33,
+      "select_goals_without_reported_smt_dependency": 15,
+      "residual_obligations": 0,
+      "residual_quantifiers": 0,
+      "check_seconds": 6.699562072753906e-05,
+      "prove_seconds": 0.0934150218963623,
+      "prove_smt_queries": 24,
+      "record_admission_seconds": 0.09270000457763672,
+      "replay_seconds": 0.18805694580078125,
+      "replay_smt_queries": 48,
+      "unused_function_prove_seconds": 0.09108304977416992,
+      "unused_function_smt_queries": 24,
+      "unused_function_same_obligations": true,
+      "unused_function_invalidates_record": true,
+      "interpreter_seconds_per_trial": 0.0013040966457790798,
+      "minimum_interpreter_element_budget": 4672,
+      "native": {
+        "build_seconds": 0.4001781940460205,
+        "wall_seconds": [
+          0.002201080322265625,
+          0.001795053482055664,
+          0.0018568038940429688,
+          0.001766204833984375,
+          0.0017189979553222656,
+          0.0015590190887451172,
+          0.0016841888427734375,
+          0.0016019344329833984,
+          0.0014870166778564453
+        ],
+        "median_wall_seconds": 0.0017189979553222656,
+        "peak_rss_kib": 1784
+      }
+    },
+    {
+      "source": "benchmarks/stable-selection/array.l",
+      "source_fingerprint": "24c403840cb2625d3d18148e4915b105",
+      "signature": {
+        "type_parameters": [],
+        "dimensions": [
+          "n"
+        ],
+        "instances": [],
+        "parameters": [
+          [
+            "mask",
+            [
+              [
+                "scalar",
+                0
+              ],
+              "n"
+            ]
+          ],
+          [
+            "input",
+            [
+              [
+                "scalar",
+                2
+              ],
+              "n"
+            ]
+          ]
+        ],
+        "result": "result",
+        "result_type": [
+          [
+            "scalar",
+            2
+          ],
+          "k"
+        ],
+        "witness": "k",
+        "total": true,
+        "effects": [],
+        "requires": [],
+        "ensures": [
+          [
+            "<=",
+            "k",
+            "n"
+          ],
+          [
+            "==",
+            "result",
+            [
+              "call",
+              "compress",
+              "mask",
+              "input"
+            ]
+          ]
+        ],
+        "fails": []
+      },
+      "rules_version": "l-rules-32",
+      "manual_invariants": 0,
+      "manual_loop_measures": 0,
+      "manual_claims": 0,
+      "manual_theorems": 0,
+      "solver_specific_annotations": 0,
+      "select_obligations": 3,
+      "select_goals_without_reported_smt_dependency": 3,
+      "residual_obligations": 0,
+      "residual_quantifiers": 0,
+      "check_seconds": 2.7894973754882812e-05,
+      "prove_seconds": 8.988380432128906e-05,
+      "prove_smt_queries": 0,
+      "record_admission_seconds": 7.581710815429688e-05,
+      "replay_seconds": 0.00013113021850585938,
+      "replay_smt_queries": 0,
+      "unused_function_prove_seconds": 5.888938903808594e-05,
+      "unused_function_smt_queries": 0,
+      "unused_function_same_obligations": true,
+      "unused_function_invalidates_record": true,
+      "interpreter_seconds_per_trial": 0.00015801853603786894,
+      "minimum_interpreter_element_budget": 1760,
+      "native": {
+        "build_seconds": 0.34172511100769043,
+        "wall_seconds": [
+          0.0013608932495117188,
+          0.0012848377227783203,
+          0.0013530254364013672,
+          0.001397848129272461,
+          0.0013501644134521484,
+          0.0013699531555175781,
+          0.00133514404296875,
+          0.0013010501861572266,
+          0.0013430118560791016
+        ],
+        "median_wall_seconds": 0.0013501644134521484,
+        "peak_rss_kib": 1652
+      }
+    }
+  ]
+}

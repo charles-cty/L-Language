@@ -1,0 +1,3 @@
+(executable
+ (name compare)
+ (libraries l_language unix))

@@ -1,8 +1,11 @@
 type result = Unsat | Sat | Unknown of string
 
+let queries = ref 0
+let query_count () = !queries
 let executable () = Option.value (Sys.getenv_opt "L_CVC5") ~default:"cvc5"
 
 let check script =
+  incr queries;
   let file = Temp.file "l-vc-" ".smt2" in
   Fun.protect
     ~finally:(fun () -> Sys.remove file)
