@@ -7,6 +7,9 @@
 .decl InRegion(node:Id, region:Id)
 .decl Function(fn:Id)
 .decl FunctionRegion(fn:Id, region:Id)
+.decl Module(module:Id)
+.decl ModuleMember(fn:Id, module:Id)
+.decl Exported(fn:Id)
 .decl Def(binding:Id, node:Id)
 .decl Use(node:Id, binding:Id)
 .decl ValueVersion(value:Id, binding:Id, region:Id, epoch:Id)
@@ -49,6 +52,9 @@
 .input InRegion
 .input Function
 .input FunctionRegion
+.input Module
+.input ModuleMember
+.input Exported
 .input Def
 .input Use
 .input ValueVersion
@@ -103,6 +109,8 @@ Target(out,fn) :- Flow(out,source), Target(source,fn).
 CallTarget(site,caller,callee) :- DirectCall(site,caller,callee).
 CallTarget(site,caller,callee) :- IndirectCall(site,caller,value), Target(value,callee).
 Call(caller,callee) :- CallTarget(_,caller,callee).
+.decl CrossModuleCall(caller:Id, callee:Id)
+CrossModuleCall(caller,callee) :- Call(caller,callee), ModuleMember(caller,left), ModuleMember(callee,right), left!=right.
 
 .decl HasTarget(site:Id)
 .decl UnknownEffect(fn:Id)
@@ -167,6 +175,7 @@ Subsequence(out,source) :- Filter(out,source,_).
 Sorted(out) :- Subsequence(out,source), Sorted(source).
 Subsequence(out,source) :- Subsequence(out,middle), Subsequence(middle,source).
 .output CallTarget
+.output CrossModuleCall
 .output Call
 .output UnknownEffect
 .output MayRequest

@@ -1,0 +1,145 @@
+# Source modules and checked interfaces
+
+Modules organize source files while keeping one checked Core and one execution
+admission path. The current compiler links a source dependency graph before
+checking, proving, or lowering. A module header names a file's namespace.
+
+```text
+module Numbers
+
+signature fn next(value:I64) returns (result:I64)
+    requires value>=0
+    requires value<9223372036854775807
+    ensures result==value+1
+end
+
+fn increment(value:I64) returns (result:I64) do
+    return value+1
+end
+
+fn next(input:I64) returns (output:I64) do
+    return increment(input)
+end
+```
+
+`next` is public because it has a signature. `increment` is private. The body
+of `next` inherits the signature's contracts after the checker maps its header
+binders. Parameter names, dimension names, normal result names, and existential
+witness names can differ between signature and implementation.
+
+A client imports a relative file path and chooses a local alias:
+
+```text
+import "numbers.l" as N
+
+fn main() returns (answer:I64) do
+    return N::next(3)
+end
+```
+
+Qualification uses `::`; numeric product projection still uses `.`. Imports
+never open another file's unqualified names. A local binding or local function
+continues to shadow an unqualified standard primitive. A qualified reference
+resolves through its imported alias and the declared export table. Imported
+functions can also be used as checked array callbacks.
+
+The executable examples are in [examples/modules](../examples/modules/main.l).
+Run these commands from the repository root:
+
+```sh
+dune exec lc -- run examples/modules/main.l
+dune exec lc -- prove examples/modules/main.l
+dune exec lc -- build examples/modules/main.l --sanitize -o _build/modules-example
+_build/modules-example
+dune exec lc -- run examples/modules/main.l --entry Arithmetic::next --arg 3
+```
+
+## Interface checks
+
+Signatures require a module declaration and an implementation in the same file.
+Arity, scalar types,
+array shapes, function/product/Result structure, existential result packaging,
+and declared external effects must match after header-binder renaming.
+Duplicate signature binders are rejected. `Bytes` and an explicit Nat vector
+remain distinct source type spellings for this interface comparison.
+
+An implementation can omit its contract clauses and use the signature's
+clauses. If it writes clauses, their source expression structure must match
+after the same header renaming. This first rule avoids silently choosing
+between two competing contracts. General behavioral interface refinement,
+including weaker preconditions or stronger postconditions, still needs further
+implementation. A total signature makes its implementation subject to the
+existing termination checks. An implementation cannot add `total` behind a
+signature that omits it.
+
+Signatures can refer to exported functions in their own module and to exports
+through imported aliases. They cannot expose a private helper in a contract.
+The present module interface carries function declarations over existing source
+types. Generic type exports, abstract types, effect-instance parameters, and
+separate `.li` interface files remain further work.
+
+The resolver does not trust a signature as an axiom. Its contracts replace the
+implementation's public interface and generate ordinary obligations for that
+implementation. Calls must establish its preconditions. The verifier exports
+postconditions only after the callee's generated obligations pass. Across a
+module boundary it does not inline the hidden implementation to prove the
+client. A missing or false exported postcondition therefore cannot become a
+client assumption.
+
+Development builds can defer functional goals under the existing policy, and
+retain runtime safety checks. That policy does not establish an unproved export
+contract. Imported functions retain their external-effect declarations; a caller
+must declare the corresponding effect as for any other call.
+
+## Loading and identity
+
+Import paths are nonempty relative paths without NUL. They resolve against the
+importing file's directory. Every imported file needs a module header. Module
+names are unique within the source dependency graph. The loader rejects cyclic
+imports and duplicate aliases. Canonical paths identify files, so diamond
+dependencies, `./` spellings, and symlink aliases load one module instance.
+
+The resolver rewrites function references on the source AST. It preserves
+lexical binders, contracts, theorem expressions, source spans, and the original
+file for diagnostics. Imported function names become `Module::member` in Core.
+The root file keeps its local names. Private and public functions still pass
+through the same type, SCI, admission, proof, and runtime checks. Imported
+theorems are also checked; an unused import does not skip its definitions.
+
+Files without a module header or imports retain ordinary single-file behavior.
+A root script with imports exposes its local functions as CLI entries. A root
+module exposes only its signature functions. `check`, `prove`, and analysis do
+not require a public `main`. `run` and `build` resolve their entry through the
+public table. CLI argument expressions receive the same public-name check and
+cannot call a private function by constructing a qualified argument AST.
+
+`Syntax.parse_unit` reads one unresolved source unit. `Modules.load` reads and
+resolves its dependency graph. `Elaborate.parse_and_check` resolves modules for
+in-memory root text using its supplied file path as the import base. The plain
+`Syntax.parse` helper accepts single-file sources and reports that module
+sources need the resolver. `Elaborate.check` accepts an already resolved AST.
+
+## Reports and relations
+
+The checked source artifact contains function origins, exported names, root
+aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
+that artifact. Editing an imported source, including private code or comments,
+invalidates the old report. Reports use rule version `l-rules-5` and list the
+module source manifest. They still replay through the trusted verifier rather
+than an independent certificate checker. The digest is an invalidation key;
+it is not an authentication mechanism.
+
+The relational projection emits `Module`, `ModuleMember`, and `Exported`.
+Lambdas inherit their enclosing module identity. Souffle derives
+`CrossModuleCall` without removing private resource effects or authorizing any
+optimization. Module name resolution and interface checks remain trusted
+frontend work.
+
+[modules.ml](../tests/modules.ml) checks complete source loading through proof,
+CLI use, sanitized native execution, imported closures, qualified callbacks,
+effect interfaces, and Souffle facts. Negative cases cover hidden members,
+cycles, alias/name conflicts, signature mismatches, absent implementations,
+unproved export contracts, and stale proof reports. Tests also check canonical
+path identity and alpha-renamed dimension/existential binders. Separate object
+compilation, binary interface loading, and incremental module proof caches are
+not implemented yet.

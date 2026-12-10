@@ -7,7 +7,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 
 | Plan area | Implemented and tested |
 |---|---|
-| Stage 0 | Source parser, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
+| Stage 0 | Source parser, module/import resolution and checked function interfaces, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, vectors, empty arrays, and explicit runtime failures |
 | Stage 1 | General fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and fixed inline Reader/Fail handlers |
@@ -39,7 +39,9 @@ The wider plan is not complete. These items need further implementation:
   transfer forms from the design still require their source and runtime rules.
 - Generalize the source type system, arrays of ADTs, named records, generic sum
   types, effect rows and instance parameters, higher-order behavioral contracts,
-  and the source module/interface system. Pure arrow-typed parameters and
+  and abstract/generic type exports for the [module/interface system](modules.md).
+  Source module linking, qualified exports, interface conformance, and opaque
+  cross-module proof use now execute through the existing Core. Pure arrow-typed parameters and
   [immutable closures](closures.md) now execute in both backends.
 - Complete stored rank-polymorphic derived functions and generic rank interfaces.
   [Cell/frame lifting](rank.md) now supports multiple arguments, equal or empty
@@ -102,6 +104,9 @@ reclamation under a 64 MiB address-space limit.
 Closure tests check captured data and dimension witnesses after return/region
 exit, higher-order shape guards, finite dispatch, direct/indirect recursion,
 native stack/copy limits, and rejection of unsupported termination claims.
+Module tests check dependency graphs, lexical/qualified names, interface
+conformance, opaque contract use, imported source invalidation, and native
+closure/callback lifetimes across module boundaries.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

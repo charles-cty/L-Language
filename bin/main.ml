@@ -1,11 +1,5 @@
 open L_language
 
-let read path =
-  let ch = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in ch)
-    (fun () -> really_input_string ch (in_channel_length ch))
-
 let write path text =
   let ch = open_out_bin path in
   Fun.protect ~finally:(fun () -> close_out ch) (fun () -> output_string ch text)
@@ -49,8 +43,8 @@ let () =
     done;
     if !steps < 1 || !elements < 0 then
       failwith "budgets must be nonnegative; steps must be positive";
-    let source = read file in
-    let syntax = Syntax.parse ~file source in
+    let syntax = Modules.load ~file in
+    if command = "run" || command = "build" then entry := Modules.entry syntax !entry;
     let syntax =
       if !arguments = [] then syntax
       else
@@ -67,7 +61,7 @@ let () =
               in
               let argument = Syntax.expression parser 0 in
               Syntax.expect parser "<eof>";
-              argument)
+              Modules.argument syntax argument)
             !arguments
         in
         let rec fresh_entry index =

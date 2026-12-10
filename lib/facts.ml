@@ -22,6 +22,16 @@ let project program =
   in
   let note id category name span = symbols := { id; category; name; span } :: !symbols in
   let binding (b : binding) = note b.uid "binding" b.name Diagnostic.nowhere in
+  let syntax = Core.syntax program in
+  let module_ids =
+    List.map
+      (fun (file, _) ->
+        let id = fresh "module" file { Diagnostic.nowhere with file } in
+        add "Module" [ id ];
+        (file, id))
+      syntax.source_files
+  in
+  let owner_modules = Hashtbl.create 16 in
   let functions =
     List.map
       (fun fn ->
@@ -29,6 +39,13 @@ let project program =
         let region = fresh "region" (fn.source.name ^ ".scratch") fn.source.span in
         add "Function" [ owner ];
         add "FunctionRegion" [ owner; region ];
+        Option.iter
+          (fun file ->
+            let module_id = List.assoc file module_ids in
+            Hashtbl.add owner_modules owner module_id;
+            add "ModuleMember" [ owner; module_id ])
+          (List.assoc_opt fn.source.name syntax.module_origins);
+        if List.mem fn.source.name syntax.module_exports then add "Exported" [ owner ];
         (fn, { owner; region }))
       (Core.functions program)
   in
@@ -170,6 +187,11 @@ let project program =
         add "Function" [ term.id ];
         add "Closure" [ term.id; term.id ];
         add "FunctionRegion" [ term.id; scope.region ];
+        Option.iter
+          (fun module_id ->
+            Hashtbl.add owner_modules term.id module_id;
+            add "ModuleMember" [ term.id; module_id ])
+          (Hashtbl.find_opt owner_modules scope.owner);
         IntSet.iter
           (fun uid ->
             let current = Option.value (IntMap.find_opt uid state.values) ~default:uid in
@@ -557,6 +579,9 @@ let schemas =
     ("InRegion", 2);
     ("Function", 1);
     ("FunctionRegion", 2);
+    ("Module", 1);
+    ("ModuleMember", 2);
+    ("Exported", 1);
     ("Def", 2);
     ("Use", 2);
     ("ValueVersion", 4);

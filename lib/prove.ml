@@ -374,7 +374,11 @@ let admit p =
       Option.is_some
         (establish (dimensions @ List.map expression goal.context) (expression goal.proposition)))
 
-let inline_calls p subject =
+let inline_calls p ~caller subject =
+  let origins = (Core.syntax p).module_origins in
+  let same_module name =
+    origins = [] || List.assoc_opt caller origins = List.assoc_opt name origins
+  in
   let rec expand path = function
     | Op (name, Op ("callsite", [ N site ]) :: args) when String.starts_with ~prefix:"call:" name
       -> (
@@ -383,7 +387,7 @@ let inline_calls p subject =
         let fn = find_function p name in
         let residual = Op ("call:" ^ name, Op ("callsite", [ N site ]) :: args) in
         if fn.source.effects <> [] then Unknown (Z.to_int site)
-        else if List.mem name path || fn.requires <> [] then residual
+        else if List.mem name path || fn.requires <> [] || not (same_module name) then residual
         else
           let env =
             List.fold_left2 (fun env b a -> IntMap.add b.uid a env) IntMap.empty fn.parameters args
@@ -588,7 +592,7 @@ let rec domain_goals env context t =
 let prove_function ?(termination = false) ?(contracts = []) p fn =
   let goals = ref [] and fresh = ref (-1) in
   let emit label context proposition =
-    let proposition = inline_calls p proposition in
+    let proposition = inline_calls p ~caller:fn.source.name proposition in
     let solved = establish context proposition in
     goals := make_evidence fn.source.name label context proposition solved :: !goals
   in
@@ -970,7 +974,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-4");
+      ("rules_version", `String "l-rules-5");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
@@ -1010,6 +1014,12 @@ let json p report =
           (List.map
              (fun s -> `String s)
              [ "frontend"; "admission checker"; "runtime"; "primitive implementations" ]) );
+      ( "modules",
+        `List
+          (List.map
+             (fun (file, digest) ->
+               `Assoc [ ("file", `String file); ("source_digest", `String digest) ])
+             (Core.syntax p).source_files) );
       ( "goals",
         `List
           (List.map

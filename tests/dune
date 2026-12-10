@@ -11,11 +11,13 @@
   buffers
   array_operations
   rank
-  closures)
+  closures
+  modules)
  (libraries l_language unix)
  (deps
   ../bin/main.exe
   (glob_files ../examples/*.l)
+  (source_tree ../examples/modules)
   (glob_files ../stdlib/*.l)
   ../analysis/analysis.dl
   ../runtime/l_runtime.h))

@@ -22,6 +22,7 @@ capability. These IDs have no runtime meaning.
 | `Node(node,kind)`, `Child(parent,ordinal,child)` | Typed structure and ordered child edges |
 | `Owner(node,fn)`, `InRegion(node,region)` | Owning function/lambda and lexical region |
 | `Function(fn)`, `FunctionRegion(fn,region)` | Named functions/lambdas and region context |
+| `Module(module)`, `ModuleMember(fn,module)`, `Exported(fn)` | Resolved source-file identity, membership, and checked public declarations |
 | `Def(binding,node)`, `Use(node,binding)` | Definitions and resolved uses |
 | `ValueVersion(value,binding,region,epoch)` | Immutable observation of a mutable location |
 | `Equivalent(out,input)` | Equal values on the represented success path |
@@ -64,6 +65,9 @@ inherit the input's ordering facts.
 Rank lifting contributes its callback and one abstract cell argument per
 parameter. Open function parameters retain unknown effects. No actual frame or
 array dimension is enumerated to discover those targets.
+`CrossModuleCall(caller,callee)` compares resolved member identities. Lambdas
+inherit module membership. This relation describes call boundaries and does not
+hide private read/write effects or establish interface contracts.
 
 This is a context-insensitive may-analysis. Invocations can share abstract
 values for target discovery. These flow links cannot serve as value equality

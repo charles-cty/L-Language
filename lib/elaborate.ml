@@ -20,7 +20,7 @@ let theorem_formula functions (theorem : Syntax.theorem) proposition =
       body = [ { Syntax.statement = Syntax.Return proposition; span = theorem.span } ];
     }
   in
-  let checked = Core.check { Syntax.functions = functions @ [ formula ]; theorems = [] } in
+  let checked = Core.check (Syntax.program (functions @ [ formula ]) []) in
   let fn = List.find (fun fn -> fn.Core.source.name = name) (Core.functions checked) in
   match fn.body with [ { operation = Core.Return term; _ } ] -> term | _ -> assert false
 
@@ -44,4 +44,4 @@ let check (syntax : Syntax.program) =
     syntax.theorems;
   checked
 
-let parse_and_check ~file source = check (Syntax.parse ~file source)
+let parse_and_check ~file source = check (Modules.load_source ~file source)

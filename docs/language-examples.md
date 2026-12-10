@@ -529,6 +529,45 @@ Assignment into an outer mutable value promotes the complete value before the
 local region exits. The executable [region example](../examples/regions.l)
 returns `[0,6,7]` after an outer assignment and a split borrow.
 
+## 12. A checked module boundary
+
+A module publishes a function through a signature. Its helper stays private.
+
+```text
+module Numbers
+
+signature fn next(value:Integer) returns (result:Integer)
+    ensures result==value+1
+end
+
+fn addOne(value:Integer) returns (result:Integer) do
+    return value+1
+end
+
+fn next(input:Integer) returns (output:Integer) do
+    return addOne(input)
+end
+```
+
+In a separate root file:
+
+```text
+import "numbers.l" as N
+
+fn main() returns (answer:Integer)
+    ensures answer==4
+do
+    return N::next(3)
+end
+```
+
+The implementation of `next` must establish the signature contract. The
+client uses that established contract; its proof cannot unfold the private
+helper. `N::addOne` is rejected by name resolution. Interface binders map to
+the corresponding implementation binders, so `value/result` can become
+`input/output`. The executable [module example](../examples/modules/main.l)
+uses checked I64 and includes the overflow precondition needed by its interface.
+
 ## Checks for an implementation
 
 These examples are candidates for source-level integration tests as the
@@ -548,6 +587,7 @@ implementation grows. Check both accepted programs and rejected variants.
 | File I/O | Preserve binary bytes; recover missing-file and close errors; close handles before result-allocation failure; repeat failures under a file-descriptor limit. |
 | Buffer | Check empty, full, and over-capacity appends; preserve the old contents after rejection; publish only the initialized prefix; keep snapshots valid after growth and exit. |
 | Region | Preserve promoted outer values and borrowed updates; reclaim repeated temporary allocations; release nested regions on early return and failure. |
+| Module | Reject private members and signature mismatches; establish exports before client proofs; invalidate evidence when an imported source changes. |
 | Shared evidence | Use the split and frame facts for the sum contract; reject attempts to use an unproved contract or a stale view to authorize access. |
 
 Executable counterparts for a supported subset now live in

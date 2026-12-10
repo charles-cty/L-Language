@@ -74,7 +74,33 @@ type theorem = {
   span : span;
 }
 
-type program = { functions : function_decl list; theorems : theorem list }
+type program = {
+  functions : function_decl list;
+  theorems : theorem list;
+  module_origins : (string * string) list;
+  module_exports : string list;
+  module_aliases : (string * string) list;
+  source_files : (string * string) list;
+}
+
+type import = { path : string; alias : string; at : span }
+
+type compilation_unit = {
+  module_name : string option;
+  imports : import list;
+  signatures : function_decl list;
+  implementation : program;
+}
+
+let program functions theorems =
+  {
+    functions;
+    theorems;
+    module_origins = [];
+    module_exports = [];
+    module_aliases = [];
+    source_files = [];
+  }
 
 let expr span node = { node; span }
 
@@ -141,7 +167,7 @@ module Lexer = struct
         | c ->
             let two = if pos + 1 < length then String.sub source pos 2 else "" in
             let width =
-              if List.mem two [ ":="; "=="; "<="; ">="; "->"; "=>"; "!=" ] then 2 else 1
+              if List.mem two [ ":="; "=="; "<="; ">="; "->"; "=>"; "!="; "::" ] then 2 else 1
             in
             if
               width = 1
@@ -242,6 +268,9 @@ let identifier p =
         "not";
         "implies";
         "iff";
+        "module";
+        "import";
+        "signature";
       ]
   then error token.at "reserved keyword %s cannot bind a name" token.text;
   token.text
@@ -376,7 +405,15 @@ let rec expression p minimum =
   suffix p minimum left
 
 and suffix p minimum left =
-  if
+  if minimum <= 9 && accept p "::" then
+    let member = identifier p in
+    let name =
+      match left.node with
+      | Name name -> name ^ "::" ^ member
+      | _ -> error left.span "module qualification requires an alias and member name"
+    in
+    suffix p minimum (expr left.span (Name name))
+  else if
     minimum <= 9
     && peek p = "."
     && p.position + 1 < Array.length p.tokens
@@ -558,7 +595,7 @@ and statement p =
   in
   { statement; span = at }
 
-let function_decl p total =
+let function_decl ?(signature = false) p total =
   let span = (current p).at in
   expect p "fn";
   let name = identifier p in
@@ -596,12 +633,17 @@ let function_decl p total =
         expect p "{";
         effects := !effects @ separated p "}" identifier;
         contracts req ens
-    | "do" -> (List.rev req, List.rev ens)
+    | "do" when not signature -> (List.rev req, List.rev ens)
+    | "end" when signature -> (List.rev req, List.rev ens)
     | _ -> error (current p).at "unsupported function clause %s" (peek p)
   in
   let requires, ensures = contracts [] [] in
-  expect p "do";
-  let body = statements p [ "end" ] in
+  let body =
+    if signature then []
+    else (
+      expect p "do";
+      statements p [ "end" ])
+  in
   expect p "end";
   {
     name;
@@ -645,11 +687,37 @@ let theorem p =
   expect p "end";
   { theorem_name; dimensions; parameters; proposition; first; steps; span }
 
-let parse ~file source =
+let parse_unit ~file source =
   let p = { tokens = Lexer.scan ~file source; position = 0 } in
+  let module_name = if accept p "module" then Some (identifier p) else None in
+  let imports = ref [] and signatures = ref [] in
   let rec declarations fs ts =
     match peek p with
-    | "<eof>" -> { functions = List.rev fs; theorems = List.rev ts }
+    | "<eof>" ->
+        {
+          module_name;
+          imports = List.rev !imports;
+          signatures = List.rev !signatures;
+          implementation = program (List.rev fs) (List.rev ts);
+        }
+    | "import" ->
+        let at = (take p).at in
+        let token = take p in
+        let path =
+          if String.length token.text > 0 && token.text.[0] = '\000' then
+            String.sub token.text 1 (String.length token.text - 1)
+          else error token.at "import needs a quoted relative file path"
+        in
+        expect p "as";
+        let alias = identifier p in
+        imports := { path; alias; at } :: !imports;
+        declarations fs ts
+    | "signature" ->
+        ignore (take p);
+        let total = accept p "total" in
+        let fn = function_decl ~signature:true p total in
+        signatures := fn :: !signatures;
+        declarations fs ts
     | "fn" ->
         let f = function_decl p false in
         declarations (f :: fs) ts
@@ -690,3 +758,9 @@ let parse ~file source =
     | _ -> error (current p).at "unsupported declaration %s" (peek p)
   in
   declarations [] []
+
+let parse ~file source =
+  let unit = parse_unit ~file source in
+  if unit.module_name <> None || unit.imports <> [] || unit.signatures <> [] then
+    error { nowhere with file } "module sources require the module resolver";
+  unit.implementation

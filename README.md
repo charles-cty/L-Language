@@ -71,7 +71,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 
 | Area | Current implementation |
 |---|---|
-| Source | ASCII names, byte spans, UTF-8 string literals, vector/product literals, Result constructors and exhaustive matching, functions, bounded quantifiers, contracts, `calc`, local variables, loops, branches, and existential vector unpacking |
+| Source | ASCII names, byte spans, UTF-8 strings, source modules/imports/signatures, vector/product literals, Result and exhaustive matching, functions, quantifiers, contracts/calc, local variables, loops, branches, and existential unpacking |
 | Core and admission | Abstract checked/admitted program types, unique binding IDs, typed source structure, shared normalized values/computations, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
 | Interpreter | Trampolined evaluation and calls, exact integers, checked I64, value arrays, closures over immutable values, local mutation, failures, and execution budgets |
 | Arrays | Scalar lifting, general fixed-rank cell/frame lifting, tabulate, value update/scatter, eager select, map, folds/scanl, right-fold sum/sums, stable selection, grade, gather, sorting, slices, concat, reshape, shape/rankOf, transpose, and static axis permutations |
@@ -111,6 +111,11 @@ array rules. No allocation-changing optimization is enabled.
 See [array operations](docs/array-operations.md) for tabulation order, coordinate
 types, value-update checks, and eager selection. Native tabulation accepts pure
 function values. Scatter currently accepts vector indices.
+
+[Source modules](docs/modules.md) use relative imports, explicit aliases, and
+checked function signatures. Cross-module proofs use established export
+contracts. The current compiler links source modules into one admitted program;
+separate object compilation and abstract type exports remain open.
 
 The host binds `files` for functions that declare `effects { files }`. A caller
 must declare its callee's external effects. `perform files.read(path)` returns
