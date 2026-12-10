@@ -20,7 +20,8 @@ and expr_node =
   | Quantify of string * string * expr * expr
   | Old of expr
   | Perform of string * string * expr list
-  | Handle of string * string * typ * expr * string * expr * string * string option * expr * bool
+  | Handle of
+      string * string * typ * expr * string * expr * (string * string option * expr * bool) list
   | Projection of expr * int
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
@@ -114,12 +115,12 @@ type sum_decl = {
   at : span;
 }
 
+type effect_operation = { operation : string; request : typ; response : typ option }
+
 type effect_decl = {
   effect_name : string;
   parameter : string;
-  operation : string;
-  request : typ;
-  response : typ option;
+  operations : effect_operation list;
   public_ : bool;
   at : span;
 }
@@ -461,35 +462,37 @@ let rec expression ?(fields = true) p minimum =
         let result = identifier p in
         expect p "=>";
         let returned = expression p 0 in
-        let operation = identifier p in
-        expect p "(";
-        let argument =
-          if accept p ")" then None
+        let rec clauses acc =
+          if accept p "end" then List.rev acc
           else
-            let name = identifier p in
-            expect p ")";
-            Some name
-        in
-        let abortive, clause =
-          if accept p "resume" then (
-            let continuation = identifier p in
-            expect p "=>";
-            expect p "resume";
-            let resumed = identifier p in
-            if resumed <> continuation then
-              error token.at "tail-once handler must resume its own continuation";
+            let operation = identifier p in
             expect p "(";
-            let value = expression p 0 in
-            expect p ")";
-            (false, value))
-          else (
-            expect p "=>";
-            (true, expression p 0))
+            let argument =
+              if accept p ")" then None
+              else
+                let name = identifier p in
+                expect p ")";
+                Some name
+            in
+            let abortive, clause =
+              if accept p "resume" then (
+                let continuation = identifier p in
+                expect p "=>";
+                expect p "resume";
+                let resumed = identifier p in
+                if resumed <> continuation then
+                  error token.at "tail-once handler must resume its own continuation";
+                expect p "(";
+                let value = expression p 0 in
+                expect p ")";
+                (false, value))
+              else (
+                expect p "=>";
+                (true, expression p 0))
+            in
+            clauses ((operation, argument, clause, abortive) :: acc)
         in
-        expect p "end";
-        make
-          (Handle
-             (instance, kind, payload, body, result, returned, operation, argument, clause, abortive))
+        make (Handle (instance, kind, payload, body, result, returned, clauses []))
     | s when s.[0] >= '0' && s.[0] <= '9' -> make (Number (Z.of_string s))
     | s when match s.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false -> make (Name s)
     | _ -> error token.at "expected expression, found %s" token.text
@@ -1008,27 +1011,34 @@ let effect_decl p public_ =
   let parameter = identifier p in
   expect p "]";
   expect p "do";
-  let operation = identifier p in
-  expect p ":";
-  let signature = parse_type p in
-  let request, response =
-    match signature with
-    | Function ([], response) -> (Scalar Unit, response)
-    | Function ([ request ], response) -> (request, response)
-    | Function (requests, response) -> (Product requests, response)
-    | _ -> error at "effect operation requires a request -> response type"
+  let rec operations acc =
+    if accept p "end" then List.rev acc
+    else
+      let operation = identifier p in
+      expect p ":";
+      let signature = parse_type p in
+      let request, response =
+        match signature with
+        | Function ([], response) -> (Scalar Unit, response)
+        | Function ([ request ], response) -> (request, response)
+        | Function (requests, response) -> (Product requests, response)
+        | _ -> error at "effect operation requires a request -> response type"
+      in
+      expect p "resume";
+      let grade = take p in
+      let response =
+        match (grade.text, response) with
+        | "never", Named ("Never", []) -> None
+        | "tail_once", Named ("Never", []) ->
+            error grade.at "tail-once operation needs a response type"
+        | "tail_once", response -> Some response
+        | _ -> error grade.at "operation protocol must be tail_once or Never resume never"
+      in
+      operations ({ operation; request; response } :: acc)
   in
-  expect p "resume";
-  let grade = take p in
-  let response =
-    match (grade.text, response) with
-    | "never", Named ("Never", []) -> None
-    | "tail_once", Named ("Never", []) -> error grade.at "tail-once operation needs a response type"
-    | "tail_once", response -> Some response
-    | _ -> error grade.at "operation protocol must be tail_once or Never resume never"
-  in
-  expect p "end";
-  { effect_name; parameter; operation; request; response; public_; at }
+  let operations = operations [] in
+  if operations = [] then error at "effect interface needs at least one operation";
+  { effect_name; parameter; operations; public_; at }
 
 let parse_unit ~file source =
   let p = { tokens = Lexer.scan ~file source; position = 0 } in
@@ -1047,10 +1057,8 @@ let parse_unit ~file source =
     in
     match standard with
     | Some (operation, request, response) ->
-        if
-          declaration.operation <> operation
-          || declaration.request <> request || declaration.response <> response
-        then error declaration.at "standard effect declaration has an invalid protocol"
+        if declaration.operations <> [ { operation; request; response } ] then
+          error declaration.at "standard effect declaration has an invalid protocol"
     | None -> effects := declaration :: !effects
   in
   let rec declarations fs ts =

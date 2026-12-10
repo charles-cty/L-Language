@@ -39,7 +39,7 @@ and node = private
   | Quantify of string * binding * term * term
   | Old of term
   | Perform of binding * string * term list
-  | Handle of binding * term * binding * term * binding option * term
+  | Handle of binding * term * binding * term * (string * binding option * term) list
   | Constructor of bool * term
   | Projection of term * int
   | MatchResult of term * binding * term * binding * term
@@ -132,7 +132,8 @@ val numeric_type : typ -> bool
 val same_type : typ -> typ -> bool
 val same_failure_type : typ -> typ -> bool
 val term_has_effects : term -> bool
-val effect_signature : typ -> (typ * typ option) option
+val effect_operations : typ -> (string * typ * typ option) list
+val effect_signature : typ -> string -> (typ * typ option) option
 val abortive_effect : typ -> bool
 val resumable_effect : typ -> bool
 val format_term : Format.formatter -> term -> unit

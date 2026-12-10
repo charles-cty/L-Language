@@ -28,7 +28,7 @@ type statement =
 
 type fn = { name : string; parameters : string list; body : statement list }
 type program = { functions : fn list; entry : string; stack_required : int }
-type handler = { instance : int; abortive : bool; label : string; cleanups : statement list }
+type handler = { instance : int; ordinal : int; label : string; cleanups : statement list }
 
 let id s = Id s
 let call name args = Call (name, args)
@@ -104,8 +104,7 @@ let lower admitted ~entry =
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
       | Ranked (_, callback) -> check (depth + 1) callback
-      | Capability (_, payload) when Option.is_some (Core.effect_signature ty) ->
-          check (depth + 1) payload
+      | Capability (_, payload) when Core.effect_operations ty <> [] -> check (depth + 1) payload
       | Bottom | TypeParameter _ -> ()
       | Scalar Syntax.Integer | Array (Scalar Syntax.Integer, _) ->
           Diagnostic.error at "native Integer execution is unsupported; use I64 or the interpreter"
@@ -284,20 +283,22 @@ let lower admitted ~entry =
     (allocation @ assignments @ after @ propagate (), result)
   and propagate () =
     let branches =
-      List.filter_map
+      List.map
         (fun handler ->
-          if not handler.abortive then None
-          else
-            let rec abandoned = function
-              | cleanups when cleanups == handler.cleanups -> []
-              | cleanup :: rest -> cleanup :: abandoned rest
-              | [] -> invalid_arg "handler arena is outside its native function"
-            in
-            Some
-              (If
-                 ( call "l_effect_matches" [ ctx; id ("v" ^ string_of_int handler.instance) ],
-                   abandoned !scope_cleanups @ [ Goto handler.label ],
-                   [] )))
+          let rec abandoned = function
+            | cleanups when cleanups == handler.cleanups -> []
+            | cleanup :: rest -> cleanup :: abandoned rest
+            | [] -> invalid_arg "handler arena is outside its native function"
+          in
+          If
+            ( call "l_effect_matches"
+                [
+                  ctx;
+                  call "l_effect_operation"
+                    [ id ("v" ^ string_of_int handler.instance); int handler.ordinal ];
+                ],
+              abandoned !scope_cleanups @ [ Goto handler.label ],
+              [] ))
         !handlers
     in
     [
@@ -306,8 +307,9 @@ let lower admitted ~entry =
           branches @ !scope_cleanups @ [ Eval (call "l_leave" [ ctx ]); Return unit ],
           [] );
     ]
-  and effect_evidence (instance : binding) argument (clause : Cbpv.computation) =
-    let request, response = Option.get (Core.effect_signature instance.typ) in
+  and effect_evidence (instance : binding) operation descriptor argument (clause : Cbpv.computation)
+      =
+    let request, response = Option.get (Core.effect_signature instance.typ operation) in
     let abortive = Option.is_none response in
     let payload = Option.value response ~default:request in
     let captures =
@@ -372,7 +374,6 @@ let lower admitted ~entry =
       scope_cleanups := outer_cleanups;
       temporaries := outer_temporaries;
       handlers := outer_handlers);
-    let name = temporary "effect" in
     let references = temporary "effectRefs" and owners = temporary "effectOwners" in
     let declarations =
       if captures = [] then []
@@ -396,14 +397,12 @@ let lower admitted ~entry =
     in
     declarations
     @ [
-        Declare ("LHandler", name, None);
-        Assign (Field (id name, "code"), int code);
-        Assign (Field (id name, "abortive"), id (if abortive then "true" else "false"));
-        Assign (Field (id name, "references"), id (if captures = [] then "NULL" else references));
-        Assign (Field (id name, "owners"), id (if captures = [] then "NULL" else owners));
-        Assign (Field (id name, "count"), int (List.length captures));
-        Assign (Field (id name, "destination"), !arena);
-        Declare ("LValue", binding_name instance, Some (call "l_effect" [ Address (id name) ]));
+        Assign (Field (descriptor, "code"), int code);
+        Assign (Field (descriptor, "abortive"), id (if abortive then "true" else "false"));
+        Assign (Field (descriptor, "references"), id (if captures = [] then "NULL" else references));
+        Assign (Field (descriptor, "owners"), id (if captures = [] then "NULL" else owners));
+        Assign (Field (descriptor, "count"), int (List.length captures));
+        Assign (Field (descriptor, "destination"), !arena);
       ]
   and operands xs =
     List.fold_left
@@ -426,41 +425,72 @@ let lower admitted ~entry =
           temporaries := outer;
           (before @ declaration @ code, result)
       | Snapshot _ -> Diagnostic.error t.span "old is restricted to specifications in native code"
-      | Handle (instance, body, result, returned, argument, clause) ->
+      | Handle (instance, body, result, returned, clauses) ->
           let declaration, out = value unit in
-          let label = temporary "handled" in
           let finished = temporary "effectDone" in
-          let evidence = effect_evidence instance argument clause in
+          let operations = Core.effect_operations instance.typ in
+          let descriptors = temporary "effects" in
+          let ordered =
+            List.mapi
+              (fun ordinal (operation, _, response) ->
+                let _, argument, clause = List.find (fun (op, _, _) -> op = operation) clauses in
+                (ordinal, operation, response, argument, clause, temporary "handled"))
+              operations
+          in
+          let evidence =
+            [ DeclareArray ("LHandler", descriptors, List.length operations) ]
+            @ List.concat_map
+                (fun (ordinal, op, _, arg, clause, _) ->
+                  effect_evidence instance op (Subscript (id descriptors, int ordinal)) arg clause)
+                ordered
+            @ [
+                Declare
+                  ( "LValue",
+                    binding_name instance,
+                    Some
+                      (call "l_effect"
+                         [
+                           Address (Subscript (id descriptors, int 0)); int (List.length operations);
+                         ]) );
+              ]
+          in
           let outer = !handlers in
           handlers :=
-            {
-              instance = instance.uid;
-              abortive = Core.abortive_effect instance.typ;
-              label;
-              cleanups = !scope_cleanups;
-            }
-            :: outer;
+            List.filter_map
+              (fun (ordinal, _, response, _, _, label) ->
+                if Option.is_some response then None
+                else Some { instance = instance.uid; ordinal; label; cleanups = !scope_cleanups })
+              ordered
+            @ outer;
           let body_code, body_value = compute body in
           handlers := outer;
           let return_code, return_value = compute returned in
           let failure_code =
-            if not (Core.abortive_effect instance.typ) then []
-            else
-              let code, value = compute clause in
-              let taken =
-                match argument with
-                | None -> [ Eval (call "l_effect_take" [ ctx; id (binding_name instance) ]) ]
-                | Some argument ->
-                    [
-                      Declare
-                        ( "LValue",
-                          binding_name argument,
-                          Some (call "l_effect_take" [ ctx; id (binding_name instance) ]) );
-                    ]
-                    @ shape_check argument.typ (id (binding_name argument))
-              in
-              [ Goto finished; Label label ] @ taken @ code
-              @ [ Assign (out, value); Label finished ]
+            List.concat_map
+              (fun (ordinal, _, response, argument, clause, label) ->
+                if Option.is_some response then []
+                else
+                  let evidence =
+                    call "l_effect_operation" [ id (binding_name instance); int ordinal ]
+                  in
+                  let code, value = compute clause in
+                  let taken =
+                    match argument with
+                    | None -> [ Eval (call "l_effect_take" [ ctx; evidence ]) ]
+                    | Some argument ->
+                        [
+                          Declare
+                            ( "LValue",
+                              binding_name argument,
+                              Some (call "l_effect_take" [ ctx; evidence ]) );
+                        ]
+                        @ shape_check argument.typ (id (binding_name argument))
+                  in
+                  [ Label label ] @ taken @ code @ [ Assign (out, value); Goto finished ])
+              ordered
+          in
+          let failure_code =
+            if failure_code = [] then [] else (Goto finished :: failure_code) @ [ Label finished ]
           in
           ( declaration @ evidence @ body_code
             @ [ Declare ("LValue", binding_name result, Some body_value) ]
@@ -589,11 +619,15 @@ let lower admitted ~entry =
           in
           (before @ after, out)
         else
-          let evidence = id (binding_name instance) in
+          let ordinal =
+            List.find_index (fun (op, _, _) -> op = operation) (Core.effect_operations instance.typ)
+            |> Option.get
+          in
+          let evidence = call "l_effect_operation" [ id (binding_name instance); int ordinal ] in
           let before, values = operands args in
-          let request, _ = Option.get (Core.effect_signature instance.typ) in
+          let request, response = Option.get (Core.effect_signature instance.typ operation) in
           let payload = match values with [] -> unit | [ value ] -> value | _ -> assert false in
-          if Core.resumable_effect instance.typ then
+          if Option.is_some response then
             let code, result = value (call "l_effect_apply" [ ctx; !arena; evidence; payload ]) in
             ( before @ shape_check request payload @ code @ propagate () @ shape_check t.typ result,
               result )

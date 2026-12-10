@@ -26,7 +26,11 @@ and operation = private
   | Quantify of string * Core.binding * value * computation
   | Snapshot of computation
   | Handle of
-      Core.binding * computation * Core.binding * computation * Core.binding option * computation
+      Core.binding
+      * computation
+      * Core.binding
+      * computation
+      * (string * Core.binding option * computation) list
 
 and instruction = private
   | Read of Core.binding

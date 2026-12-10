@@ -2938,13 +2938,14 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         | None -> env)
       env callee.dimensions
   in
-  let failure_exit env context (instance : binding) payload =
+  let failure_exit env context (instance : binding) operation payload =
     List.iter
       (fun ((error : binding), condition) ->
         match instance.typ with
         | typ
-          when Core.abortive_effect typ
-               && Core.same_failure_type error.typ (fst (Option.get (Core.effect_signature typ))) ->
+          when Option.is_none (snd (Option.get (Core.effect_signature typ operation)))
+               && Core.same_failure_type error.typ
+                    (fst (Option.get (Core.effect_signature typ operation))) ->
             emit_term
               ~prefix:("fails " ^ error.name ^ ": ")
               (IntMap.add error.uid payload env)
@@ -2964,8 +2965,8 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
       | Rank (_, f, args) -> f :: args
       | RecordLiteral (_, fields) -> List.map snd fields
       | Variant (_, payload) -> Option.to_list payload
-      | Conditional (c, a, b) | MatchResult (c, _, a, _, b) | Handle (_, c, _, a, _, b) ->
-          [ c; a; b ]
+      | Handle (_, c, _, a, clauses) -> c :: a :: List.map (fun (_, _, b) -> b) clauses
+      | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
       | Quantify (_, _, d, p) -> [ d; p ]
       | MatchSum (x, arms) -> x :: List.map (fun (_, _, body) -> body) arms
       | Number _ | Boolean _ | StringLiteral _ | Variable _ -> []
@@ -3079,42 +3080,52 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
       finish (IntMap.map resolve after) normal_context (resolve result);
     List.iter2
       (fun (formal : binding) (actual : binding) ->
-        match formal.typ with
-        | typ when Core.abortive_effect typ && List.mem formal.name callee.source.effects ->
-            let payload_type = fst (Option.get (Core.effect_signature typ)) in
-            let actual_payload = fst (Option.get (Core.effect_signature actual.typ)) in
-            let payload = fresh_value actual_payload in
-            let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
-            let conditions =
-              if List.mem name contracts then
-                List.filter_map
-                  (fun ((error : binding), condition) ->
-                    if Core.same_failure_type error.typ payload_type then
-                      Some
-                        (contract_expression ~entry:before
-                           (IntMap.add error.uid payload instantiated)
-                           (expression condition))
-                    else None)
-                  callee.failures
-              else []
-            in
-            let resolve = resolve_post conditions in
-            let failure_context =
-              List.map resolve (conditions @ facts)
-              @ context
-              @ if List.mem name contracts then [ Op ("contract:" ^ name, []) ] else []
-            in
-            if not (List.exists (fun condition -> normalize condition = B false) failure_context)
-            then
-              request (IntMap.map resolve after) failure_context actual
-                [ resolve payload ]
-                (fun _ _ _ -> assert false)
-        | typ when Core.resumable_effect typ && List.mem formal.name callee.source.effects ->
-            let request_type = fst (Option.get (Core.effect_signature actual.typ)) in
-            request after context actual
-              (if request_type = Core.unit then [] else [ fresh_value request_type ])
-              (fun _ _ _ -> ())
-        | _ -> ())
+        if List.mem formal.name callee.source.effects then
+          List.iter
+            (fun (operation, payload_type, response) ->
+              match response with
+              | None ->
+                  let actual_payload =
+                    fst (Option.get (Core.effect_signature actual.typ operation))
+                  in
+                  let payload = fresh_value actual_payload in
+                  let instantiated =
+                    instantiate callee (List.map2 (snapshot after) arguments values)
+                  in
+                  let conditions =
+                    if List.mem name contracts then
+                      List.filter_map
+                        (fun ((error : binding), condition) ->
+                          if Core.same_failure_type error.typ payload_type then
+                            Some
+                              (contract_expression ~entry:before
+                                 (IntMap.add error.uid payload instantiated)
+                                 (expression condition))
+                          else None)
+                        callee.failures
+                    else []
+                  in
+                  let resolve = resolve_post conditions in
+                  let failure_context =
+                    List.map resolve (conditions @ facts)
+                    @ context
+                    @ if List.mem name contracts then [ Op ("contract:" ^ name, []) ] else []
+                  in
+                  if
+                    not
+                      (List.exists (fun condition -> normalize condition = B false) failure_context)
+                  then
+                    request (IntMap.map resolve after) failure_context actual operation
+                      [ resolve payload ]
+                      (fun _ _ _ -> assert false)
+              | Some _ ->
+                  let request_type =
+                    fst (Option.get (Core.effect_signature actual.typ operation))
+                  in
+                  request after context actual operation
+                    (if request_type = Core.unit then [] else [ fresh_value request_type ])
+                    (fun _ _ _ -> ()))
+            (Core.effect_operations formal.typ))
       callee.instances (Core.call_instances p t)
   in
   let rec evaluate ?(verify = false) ?(handlers = []) env context (t : term) finish =
@@ -3126,17 +3137,15 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         (normalize value)
     in
     let recurse = evaluate ~verify ~handlers in
-    let request env context (instance : binding) arguments finish =
-      match List.assoc_opt instance.uid handlers with
+    let request env context (instance : binding) operation arguments finish =
+      match List.assoc_opt (instance.uid, operation) handlers with
       | Some handler -> handler env context arguments finish
       | None -> (
-          match (instance.typ, arguments) with
-          | typ, arguments when Core.abortive_effect typ ->
-              failure_exit env context instance
+          match Core.effect_signature instance.typ operation with
+          | Some (_, None) ->
+              failure_exit env context instance operation
                 (match arguments with [] -> Op ("tuple", []) | [ p ] -> p | _ -> assert false)
-          | typ, _ when Core.resumable_effect typ ->
-              finish (forget_buffers env) context
-                (fresh_value (Option.get (snd (Option.get (Core.effect_signature typ)))))
+          | Some (_, Some response) -> finish (forget_buffers env) context (fresh_value response)
           | _ -> finish (forget_buffers env) context (Unknown t.id))
     in
     match t.node with
@@ -3244,32 +3253,41 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                   operands env context (value :: values) rest)
         in
         operands env context [] arguments
-    | Perform (instance, _, arguments) ->
+    | Perform (instance, operation, arguments) ->
         let rec operands env context values = function
-          | [] -> request env context instance (List.rev values) done_
+          | [] -> request env context instance operation (List.rev values) done_
           | argument :: rest ->
               recurse env context argument (fun env context value ->
                   operands env context (value :: values) rest)
         in
         operands env context [] arguments
-    | Handle (instance, body, result, returned, argument, clause) ->
-        let handler env context arguments resume =
-          let env =
-            match (argument, arguments) with
-            | Some binder, [ payload ] -> IntMap.add binder.uid payload env
-            | Some binder, [] -> IntMap.add binder.uid (Op ("tuple", [])) env
-            | None, [] -> env
-            | None, [ _ ] when fst (Option.get (Core.effect_signature instance.typ)) = Core.unit ->
-                env
-            | _ -> assert false
-          in
-          evaluate ~verify ~handlers env context clause (fun env context value ->
-              match instance.typ with
-              | typ when Core.abortive_effect typ -> done_ env context value
-              | _ -> resume env context value)
+    | Handle (instance, body, result, returned, clauses) ->
+        let installed =
+          List.map
+            (fun (operation, argument, clause) ->
+              let handler env context arguments resume =
+                let env =
+                  match (argument, arguments) with
+                  | Some binder, [ payload ] -> IntMap.add binder.uid payload env
+                  | Some binder, [] -> IntMap.add binder.uid (Op ("tuple", [])) env
+                  | None, [] -> env
+                  | None, [ _ ]
+                    when fst (Option.get (Core.effect_signature instance.typ operation)) = Core.unit
+                    ->
+                      env
+                  | _ -> assert false
+                in
+                evaluate ~verify ~handlers env context clause (fun env context value ->
+                    if
+                      Option.is_none
+                        (snd (Option.get (Core.effect_signature instance.typ operation)))
+                    then done_ env context value
+                    else resume env context value)
+              in
+              ((instance.uid, operation), handler))
+            clauses
         in
-        evaluate ~verify ~handlers:((instance.uid, handler) :: handlers) env context body
-          (fun env context value ->
+        evaluate ~verify ~handlers:(installed @ handlers) env context body (fun env context value ->
             evaluate ~verify ~handlers (IntMap.add result.uid value env) context returned done_)
     | MatchSum _ | MatchResult _ ->
         let subject, nominal, arms =
@@ -3601,8 +3619,9 @@ let run_with_calls p =
     | RecordLiteral (_, fields) -> List.for_all (fun (_, x) -> finite x) fields
     | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) -> finite x
     | Binary (_, a, b) | Index (a, b) -> finite a && finite b
-    | Conditional (a, b, c) | MatchResult (a, _, b, _, c) | Handle (_, a, _, b, _, c) ->
-        List.for_all finite [ a; b; c ]
+    | Handle (_, a, _, b, clauses) ->
+        List.for_all finite (a :: b :: List.map (fun (_, _, c) -> c) clauses)
+    | Conditional (a, b, c) | MatchResult (a, _, b, _, c) -> List.for_all finite [ a; b; c ]
     | Quantify (_, _, domain, body) -> finite domain && finite body
   and finite_block path body =
     List.for_all
@@ -3709,7 +3728,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-29");
+      ("rules_version", `String "l-rules-30");
       ( "effect_interfaces",
         `List
           (List.map
@@ -3717,8 +3736,18 @@ let json p report =
                `Assoc
                  [
                    ("family", `String d.effect_name);
-                   ("operation", `String d.operation);
-                   ("protocol", `String (if Option.is_none d.response then "never" else "tail_once"));
+                   ( "operations",
+                     `List
+                       (List.map
+                          (fun (op : Syntax.effect_operation) ->
+                            `Assoc
+                              [
+                                ("operation", `String op.operation);
+                                ( "protocol",
+                                  `String
+                                    (if Option.is_none op.response then "never" else "tail_once") );
+                              ])
+                          d.operations) );
                  ])
              (Core.syntax p).effect_declarations) );
       ( "opaque_records",

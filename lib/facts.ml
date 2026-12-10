@@ -95,7 +95,7 @@ let project program =
     | MatchSum (x, arms) -> x :: List.map (fun (_, _, t) -> t) arms
     | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
     | Quantify (_, _, d, p) -> [ d; p ]
-    | Handle (_, a, _, b, _, c) -> [ a; b; c ]
+    | Handle (_, a, _, b, clauses) -> a :: b :: List.map (fun (_, _, c) -> c) clauses
   in
   let rec type_variables bound = function
     | Array (element, ds) ->
@@ -153,15 +153,20 @@ let project program =
               free_variables (IntSet.add a.uid bound) yes;
               free_variables (IntSet.add b.uid bound) no;
             ]
-      | Handle (instance, body, result, returned, argument, clause) ->
+      | Handle (instance, body, result, returned, clauses) ->
           union
-            [
-              free_variables (IntSet.add instance.uid bound) body;
-              free_variables (IntSet.add result.uid bound) returned;
-              free_variables
-                (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound (Option.to_list argument))
-                clause;
-            ]
+            ([
+               free_variables (IntSet.add instance.uid bound) body;
+               free_variables (IntSet.add result.uid bound) returned;
+             ]
+            @ List.map
+                (fun (_, argument, clause) ->
+                  free_variables
+                    (List.fold_left
+                       (fun ids b -> IntSet.add b.uid ids)
+                       bound (Option.to_list argument))
+                    clause)
+                clauses)
       | _ -> union (List.map free (children term))
     in
     IntSet.union (type_variables bound term.typ) syntax_variables
@@ -288,7 +293,7 @@ let project program =
            equality. Their expression is retained by the checked Core. *)
         add "SpecificationOnly" [ term.id ];
         term.id
-    | Handle (instance, body, result, returned, argument, clause) ->
+    | Handle (instance, body, result, returned, clauses) ->
         binding instance;
         let region = fresh "region" (instance.name ^ ".handler") term.span in
         add "RegionParent" [ region; scope.region ];
@@ -304,19 +309,21 @@ let project program =
         add "Def" [ result.uid; term.id ];
         let normal_state = { state with values = IntMap.add result.uid body_value state.values } in
         let normal = visit scope normal_state returned in
-        let clause_state =
-          match argument with
-          | None -> state
-          | Some b ->
-              binding b;
-              add "Def" [ b.uid; term.id ];
-              { state with values = IntMap.add b.uid b.uid state.values }
-        in
-        let clause_value = visit scope clause_state clause in
         add "ValueFlow" [ term.id; normal ];
-        (match instance.typ with
-        | typ when Core.abortive_effect typ -> add "ValueFlow" [ term.id; clause_value ]
-        | _ -> ());
+        List.iter
+          (fun (operation, argument, clause) ->
+            let clause_state =
+              match argument with
+              | None -> state
+              | Some b ->
+                  binding b;
+                  add "Def" [ b.uid; term.id ];
+                  { state with values = IntMap.add b.uid b.uid state.values }
+            in
+            let clause_value = visit scope clause_state clause in
+            if Option.is_none (snd (Option.get (Core.effect_signature instance.typ operation))) then
+              add "ValueFlow" [ term.id; clause_value ])
+          clauses;
         add "Handler" [ term.id; instance.uid ];
         term.id
     | Quantify (_, b, domain, body) ->

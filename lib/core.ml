@@ -21,18 +21,31 @@ type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
 
 (* The nominal family and explicit type argument stay in the capability even
    when the operation types do not mention that argument. *)
-let effect_signature = function
-  | Capability ("Reader", payload) -> Some (Scalar Syntax.Unit, Some payload)
-  | Capability ("Fail", payload) -> Some (payload, None)
-  | Capability (kind, Product [ _; request; response ])
-    when String.starts_with ~prefix:"$tail:" kind ->
-      Some (request, Some response)
-  | Capability (kind, Product [ _; request ]) when String.starts_with ~prefix:"$abort:" kind ->
-      Some (request, None)
-  | _ -> None
+let effect_operations = function
+  | Capability ("Reader", payload) -> [ ("get", Scalar Syntax.Unit, Some payload) ]
+  | Capability ("Fail", payload) -> [ ("fail", payload, None) ]
+  | Capability (kind, Product [ _; Record (_, _, _, operations) ])
+    when String.starts_with ~prefix:"$effect:" kind ->
+      List.map
+        (function
+          | name, Function ([ request ], response) ->
+              (name, request, if response = Bottom then None else Some response)
+          | _ -> assert false)
+        operations
+  | _ -> []
 
-let abortive_effect typ = match effect_signature typ with Some (_, None) -> true | _ -> false
-let resumable_effect typ = match effect_signature typ with Some (_, Some _) -> true | _ -> false
+let effect_signature typ operation =
+  List.find_map
+    (fun (name, request, response) -> if name = operation then Some (request, response) else None)
+    (effect_operations typ)
+
+let abortive_effect typ =
+  match effect_operations typ with
+  | [] -> false
+  | operations -> List.for_all (fun (_, _, response) -> Option.is_none response) operations
+
+let resumable_effect typ =
+  List.exists (fun (_, _, response) -> Option.is_some response) (effect_operations typ)
 
 type term = { id : int; typ : typ; node : node; span : span }
 
@@ -55,7 +68,7 @@ and node =
   | Quantify of string * binding * term * term
   | Old of term
   | Perform of binding * string * term list
-  | Handle of binding * term * binding * term * binding option * term
+  | Handle of binding * term * binding * term * (string * binding option * term) list
   | Constructor of bool * term
   | Projection of term * int
   | MatchResult of term * binding * term * binding * term
@@ -265,9 +278,8 @@ let rec type_name = function
            (List.map
               (fun (split, left) -> Printf.sprintf "%d:%s" split (if left then "left" else "right"))
               path))
-  | Capability (kind, Product (argument :: _))
-    when String.starts_with ~prefix:"$tail:" kind || String.starts_with ~prefix:"$abort:" kind ->
-      let offset = if String.starts_with ~prefix:"$tail:" kind then 6 else 7 in
+  | Capability (kind, Product (argument :: _)) when String.starts_with ~prefix:"$effect:" kind ->
+      let offset = 8 in
       String.sub kind offset (String.length kind - offset) ^ "[" ^ type_name argument ^ "]"
   | Capability (kind, ty) -> kind ^ "[" ^ type_name ty ^ "]"
   | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
@@ -543,18 +555,23 @@ let check (syntax : Syntax.program) =
         | None -> error at "unknown effect family %s" kind
       in
       let parameters = (declaration.parameter, payload) :: parameters in
-      let request = translate_type ~parameters env at declaration.request in
-      let response = Option.map (translate_type ~parameters env at) declaration.response in
-      require at
-        ((not (contains_permission request))
-        && List.for_all (fun t -> not (contains_permission t)) (Option.to_list response))
-        "effect types cannot contain resource permissions";
-      match response with
-      | Some response -> Capability ("$tail:" ^ kind, Product [ payload; request; response ])
-      | None -> Capability ("$abort:" ^ kind, Product [ payload; request ])
+      let operations =
+        List.map
+          (fun (op : Syntax.effect_operation) ->
+            let request = translate_type ~parameters env at op.request in
+            let response = Option.map (translate_type ~parameters env at) op.response in
+            require at
+              ((not (contains_permission request))
+              && List.for_all (fun t -> not (contains_permission t)) (Option.to_list response))
+              "effect types cannot contain resource permissions";
+            (op.operation, Function ([ request ], Option.value response ~default:Bottom)))
+          declaration.operations
+      in
+      Capability ("$effect:" ^ kind, Product [ payload; Record ("$operations", [], [], operations) ])
   in
   List.iter
     (fun (d : Syntax.effect_decl) ->
+      unique d.at (List.map (fun (op : Syntax.effect_operation) -> op.operation) d.operations);
       let base = List.hd (List.rev (String.split_on_char ':' d.effect_name)) in
       require d.at
         (not
@@ -1358,20 +1375,12 @@ let check (syntax : Syntax.program) =
               let argument = recurse ~expected:payload argument in
               compatible e.span payload argument.typ;
               make Bottom (Perform (instance, operation, [ argument ]))
-          | Capability (kind, _), _, arguments
-            when String.starts_with ~prefix:"$tail:" kind
-                 || String.starts_with ~prefix:"$abort:" kind ->
-              let prefix = if String.starts_with ~prefix:"$tail:" kind then 6 else 7 in
-              let family = String.sub kind prefix (String.length kind - prefix) in
-              let declaration =
-                List.find
-                  (fun (d : Syntax.effect_decl) -> d.effect_name = family)
-                  syntax.effect_declarations
+          | Capability (kind, _), _, arguments when String.starts_with ~prefix:"$effect:" kind ->
+              let request, response =
+                match effect_signature instance.typ operation with
+                | Some signature -> signature
+                | None -> error e.span "operation does not match its effect instance"
               in
-              require e.span
-                (operation = declaration.operation)
-                "operation does not match its effect instance";
-              let request, response = Option.get (effect_signature instance.typ) in
               let arguments =
                 match (request, arguments) with
                 | Scalar Syntax.Unit, [] -> []
@@ -1385,28 +1394,16 @@ let check (syntax : Syntax.program) =
                 (Option.value response ~default:Bottom)
                 (Perform (instance, operation, arguments))
           | _ -> error e.span "operation does not match its effect instance")
-    | Syntax.Handle
-        (name, kind, payload, body, result, returned, operation, argument, clause, abortive) ->
+    | Syntax.Handle (name, kind, payload, body, result, returned, clauses) ->
         require e.span (not !specification) "handlers cannot occur in a specification";
         require e.span (name <> "files") "files is a reserved external capability";
         let payload = translate_local caller env e.span payload in
         let typ = effect_type env (Hashtbl.find type_environments caller) e.span kind payload in
-        let request, response = Option.get (effect_signature typ) in
-        let wanted =
-          if kind = "Reader" then "get"
-          else if kind = "Fail" then "fail"
-          else
-            (List.find
-               (fun (d : Syntax.effect_decl) -> d.effect_name = kind)
-               syntax.effect_declarations)
-              .operation
-        in
+        unique e.span (List.map (fun (op, _, _, _) -> op) clauses);
         require e.span
-          (operation = wanted && abortive = Option.is_none response)
-          "handler operation or resumption protocol does not match its effect family";
-        require e.span
-          (Option.is_some argument || request = unit)
-          "handler clause needs its request binder";
+          (List.sort compare (List.map (fun (op, _, _, _) -> op) clauses)
+          = List.sort compare (List.map (fun (op, _, _) -> op) (effect_operations typ)))
+          "handler must cover each operation exactly once";
         let instance = bind name typ in
         let body_expected =
           match returned.node with Syntax.Name name when name = result -> expected | _ -> None
@@ -1414,18 +1411,37 @@ let check (syntax : Syntax.program) =
         let body = infer ((name, instance) :: env) context caller ?expected:body_expected body in
         let result = bind result body.typ in
         let returned = infer ((result.name, result) :: env) context caller ?expected returned in
-        let argument = Option.map (fun name -> bind name request) argument in
-        let clause_env = List.map (fun b -> (b.name, b)) (Option.to_list argument) @ env in
-        let clause_expected =
-          if Option.is_some response then response
-          else if returned.typ = Bottom then expected
-          else Some returned.typ
+        let result_type = ref returned.typ in
+        let clauses =
+          List.map
+            (fun (operation, argument, clause, abortive) ->
+              let request, response = Option.get (effect_signature typ operation) in
+              require e.span
+                (abortive = Option.is_none response)
+                "handler resumption protocol does not match its operation";
+              require e.span
+                (Option.is_some argument || request = unit)
+                "handler clause needs its request binder";
+              let argument = Option.map (fun name -> bind name request) argument in
+              let clause_env = List.map (fun b -> (b.name, b)) (Option.to_list argument) @ env in
+              let clause_expected =
+                if Option.is_some response then response
+                else if !result_type = Bottom then expected
+                else Some !result_type
+              in
+              let clause = infer clause_env context caller ?expected:clause_expected clause in
+              Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
+              if Option.is_none response && !result_type = Bottom then result_type := clause.typ;
+              (operation, argument, clause))
+            clauses
         in
-        let clause = infer clause_env context caller ?expected:clause_expected clause in
-        Hashtbl.add handler_clauses instance.uid clause;
-        Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
-        let result_type = if returned.typ = Bottom then clause.typ else returned.typ in
-        make result_type (Handle (instance, body, result, returned, argument, clause))
+        Hashtbl.add handler_clauses instance.uid
+          (List.filter_map
+             (fun (op, _, clause) ->
+               if Option.is_some (snd (Option.get (effect_signature typ op))) then Some clause
+               else None)
+             clauses);
+        make !result_type (Handle (instance, body, result, returned, clauses))
     | Syntax.Quantify (q, name, domain, body) ->
         let domain = recurse domain in
         let s =
@@ -2649,9 +2665,11 @@ let check (syntax : Syntax.program) =
                 (List.exists
                    (fun (instance : binding) ->
                      match instance.typ with
-                     | typ when abortive_effect typ ->
-                         same_failure_type payload (fst (Option.get (effect_signature typ)))
-                     | _ -> false)
+                     | typ ->
+                         List.exists
+                           (fun (_, request, response) ->
+                             Option.is_none response && same_failure_type payload request)
+                           (effect_operations typ))
                    instances)
                 "fails requires a matching Fail instance parameter";
               let failure = bind name payload in
@@ -2941,7 +2959,10 @@ let check (syntax : Syntax.program) =
     else
       match Hashtbl.find_opt handler_clauses instance.uid with
       | None -> None
-      | Some clause -> captures (instance.uid :: visiting) clause
+      | Some clauses ->
+          let results = List.map (captures (instance.uid :: visiting)) clauses in
+          if List.exists Option.is_none results then None
+          else Some (List.concat_map Option.get results)
   and captures visiting (t : term) =
     let combine xs =
       if List.exists Option.is_none xs then None else Some (List.concat_map Option.get xs)
@@ -2971,7 +2992,7 @@ let check (syntax : Syntax.program) =
     | Rank (_, f, args) -> descend (f :: args)
     | RecordLiteral (_, fields) -> descend (List.map snd fields)
     | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> descend [ c; a; b ]
-    | Handle (_, a, _, b, _, c) -> descend [ a; b; c ]
+    | Handle (_, a, _, b, clauses) -> descend (a :: b :: List.map (fun (_, _, c) -> c) clauses)
     | MatchSum (x, arms) -> descend (x :: List.map (fun (_, _, x) -> x) arms)
     | Variant (_, x) -> descend (Option.to_list x)
     | Quantify (_, _, a, b) -> descend [ a; b ]
@@ -3031,8 +3052,13 @@ let check (syntax : Syntax.program) =
       | Lambda (ps, body) -> Lambda (List.map binding ps, term body)
       | Quantify (q, b, d, p) -> Quantify (q, binding b, term d, term p)
       | Perform (b, n, args) -> Perform (binding b, n, List.map term args)
-      | Handle (b, x, r, ret, a, clause) ->
-          Handle (binding b, term x, binding r, term ret, Option.map binding a, term clause)
+      | Handle (b, x, r, ret, clauses) ->
+          Handle
+            ( binding b,
+              term x,
+              binding r,
+              term ret,
+              List.map (fun (op, a, c) -> (op, Option.map binding a, term c)) clauses )
       | Constructor (ok, x) -> Constructor (ok, term x)
       | Projection (x, i) -> Projection (term x, i)
       | MatchResult (x, a, yes, b, no) ->
@@ -3137,7 +3163,7 @@ let rec format_term fmt t =
   | Quantify (q, b, d, p) -> fprintf fmt "%s %s in %a. %a" q b.name format_term d format_term p
   | Old x -> fprintf fmt "old(%a)" format_term x
   | Perform (b, op, args) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op terms args
-  | Handle (b, body, _, _, _, _) -> fprintf fmt "handle %s#%d in %a" b.name b.uid format_term body
+  | Handle (b, body, _, _, _) -> fprintf fmt "handle %s#%d in %a" b.name b.uid format_term body
   | Constructor (ok, x) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_term x
   | Projection (x, index) -> fprintf fmt "%a.%d" format_term x index
   | RecordLiteral (name, members) ->

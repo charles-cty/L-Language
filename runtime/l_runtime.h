@@ -180,8 +180,14 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
 static LValue l_copy(LContext *ctx, LArena *dst, LValue value) {
   return l_copy_depth(ctx,dst,value,0);
 }
-static LValue l_effect(LHandler *handler) {
-  return (LValue){.tag=L_EFFECT,.handler=handler};
+static LValue l_effect(LHandler *handler, size_t operations) {
+  return (LValue){.tag=L_EFFECT,.handler=handler,.length=operations};
+}
+static LValue l_effect_operation(LValue evidence, size_t operation) {
+  if(evidence.tag!=L_EFFECT || operation>=evidence.length) l_fail("invalid effect operation");
+  evidence.handler+=operation;
+  evidence.length=1;
+  return evidence;
 }
 static LHandler *l_effect_handler(LValue evidence) {
   if(evidence.tag!=L_EFFECT || !evidence.handler) l_fail("invalid effect evidence");

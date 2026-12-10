@@ -20,7 +20,11 @@ and operation =
   | Quantify of string * Core.binding * value * computation
   | Snapshot of computation
   | Handle of
-      Core.binding * computation * Core.binding * computation * Core.binding option * computation
+      Core.binding
+      * computation
+      * Core.binding
+      * computation
+      * (string * Core.binding option * computation) list
 
 and instruction =
   | Read of Core.binding
@@ -157,19 +161,25 @@ let validate root =
     | Snapshot body ->
         computation scope body;
         require (compatible c.typ body.typ)
-    | Handle (instance, body, result, returned, argument, clause) -> (
+    | Handle (instance, body, result, returned, clauses) ->
         computation scope body;
         computation scope returned;
-        computation scope clause;
         require (compatible result.typ body.typ && compatible c.typ returned.typ);
-        match Core.effect_signature instance.typ with
-        | Some (request, response) ->
-            require
-              (match argument with
-              | None -> request = Core.unit
-              | Some b -> compatible request b.typ);
-            require (compatible (Option.value response ~default:c.typ) clause.typ)
-        | None -> require false)
+        let declared = List.map (fun (op, _, _) -> op) (Core.effect_operations instance.typ) in
+        let handled = List.map (fun (op, _, _) -> op) clauses in
+        require (declared <> [] && List.sort compare declared = List.sort compare handled);
+        List.iter
+          (fun (operation, argument, clause) ->
+            computation scope clause;
+            match Core.effect_signature instance.typ operation with
+            | Some (request, response) ->
+                require
+                  (match argument with
+                  | None -> request = Core.unit
+                  | Some (b : Core.binding) -> compatible request b.typ);
+                require (compatible (Option.value response ~default:c.typ) clause.typ)
+            | None -> require false)
+          clauses
     | Execute instruction -> (
         match instruction with
         | Variant (name, payload) -> (
@@ -329,8 +339,14 @@ let normalize program =
           | Core.Old x -> make (Snapshot (term x))
           | Core.Quantify (q, b, domain, body) ->
               unary domain (fun v -> make (Quantify (q, b, v, term body)))
-          | Core.Handle (instance, body, result, returned, argument, clause) ->
-              make (Handle (instance, term body, result, term returned, argument, term clause))
+          | Core.Handle (instance, body, result, returned, clauses) ->
+              make
+                (Handle
+                   ( instance,
+                     term body,
+                     result,
+                     term returned,
+                     List.map (fun (op, a, c) -> (op, a, term c)) clauses ))
         in
         Hashtbl.add terms t.id c;
         c
@@ -445,10 +461,13 @@ let captures ?(types = []) parameters body =
         value bound domain;
         computation (bind bound b) body
     | Snapshot body -> computation bound body
-    | Handle (instance, body, result, returned, argument, clause) ->
+    | Handle (instance, body, result, returned, clauses) ->
         computation (bind bound instance) body;
         computation (bind bound result) returned;
-        computation (List.fold_left bind bound (Option.to_list argument)) clause
+        List.iter
+          (fun (_, argument, clause) ->
+            computation (List.fold_left bind bound (Option.to_list argument)) clause)
+          clauses
     | Execute instruction -> (
         match instruction with
         | Variant (_, v) -> List.iter (value bound) (Option.to_list v)
@@ -507,11 +526,14 @@ and format fmt (c : computation) =
         arms
   | Quantify (q, b, v, c) -> fprintf fmt "%s %s in %a. (%a)" q b.name format_value v format c
   | Snapshot c -> fprintf fmt "snapshot (%a)" format c
-  | Handle (b, c, r, ret, arg, clause) ->
-      fprintf fmt "handle %s#%d (%a) return %s => (%a) op %s => (%a)" b.name b.uid format c r.name
-        format ret
-        (match arg with None -> "()" | Some b -> b.name)
-        format clause
+  | Handle (b, c, r, ret, clauses) ->
+      fprintf fmt "handle %s#%d (%a) return %s => (%a)" b.name b.uid format c r.name format ret;
+      List.iter
+        (fun (op, arg, clause) ->
+          fprintf fmt " %s(%s) => (%a)" op
+            (match arg with None -> "" | Some b -> b.Core.name)
+            format clause)
+        clauses
   | Execute i -> (
       match i with
       | Variant (name, None) -> pp_print_string fmt name

@@ -1,7 +1,7 @@
 # User-defined effect interfaces
 
-A source declaration can introduce a nominal effect family with one type
-parameter and one operation:
+A source declaration introduces a nominal effect family with one type
+parameter and one or more operations:
 
 ```text
 effect Ask[A] do
@@ -10,6 +10,12 @@ end
 
 effect Stop[E] do
     stop: E -> Never resume never
+end
+
+effect Service[A] do
+    read: Unit -> A resume tail_once
+    adjust: A -> A resume tail_once
+    stop: A -> Never resume never
 end
 ```
 
@@ -64,7 +70,30 @@ The result is 20. The rest of the suspended computation and its return clause
 are skipped. A Unit request can use `operation()` with no binder. An explicit
 Unit binder can also be supplied.
 
-The parser and checker reject the wrong operation, wrong protocol, missing
+An installation covers every declared operation exactly once. Clause order
+can differ from declaration order. Each operation has its own request binder,
+response type, and resumption protocol. All operations share the installed
+instance identity, including when a function receives that instance more than
+once. Tail-once and abortive operations can belong to the same family:
+
+```text
+handle service:Service[Nat] in
+    perform service.stop(perform service.adjust(perform service.read()))
+with
+    return value=>value
+    stop(error)=>error+1
+    adjust(value) resume k=>resume k(value+7)
+    read() resume k=>resume k(19)
+end
+```
+
+The result is 27. The abortive `stop` clause skips the return clause. A resumable
+clause returns its declared response type; an abortive clause returns the
+handler's result type. Sibling clauses and the return clause have separate
+local binders. The installed instance is available only in the handled body.
+
+The parser and checker reject empty families, duplicate operations, missing
+or duplicate clauses, the wrong operation, wrong protocol, missing
 non-Unit request binder, wrong request or response type, and resumption of a
 different continuation. Continuations cannot be saved, duplicated, returned,
 or used in a non-tail position. Operations and handler installation remain
@@ -83,8 +112,16 @@ refer to the enclosing live bindings; they can observe current mutable values
 and resources. The request binder is an explicit clause parameter rather than
 a captured outer binding. An escaping closure still cannot capture capabilities.
 
-The SCI call check includes captures of every resumable family. A clause that
-reads a buffer cannot run through a call that exclusively borrows that same
+The native backend stores one descriptor per operation in a scoped stack array.
+An instance argument forwards the whole array. Requests select the declaration
+ordinal by operation name; handler clause order does not select the ordinal.
+Abortive propagation checks the selected descriptor before it enters that
+operation's clause. The existing compiler frame limit applies to descriptor
+arrays and captures.
+
+The SCI call check includes the union of all resumable clauses' captures in
+each installed family, including clauses that a particular callee does not
+request. A clause that reads a buffer cannot run through a call that exclusively borrows that same
 buffer. Unknown resumable capture footprints are rejected for borrowed calls.
 
 Abortive requests copy their payload into the target handler's destination
@@ -112,10 +149,13 @@ The verifier inspects direct handlers and retains fresh arbitrary response
 symbols for open resumable requests. It generalizes normal and failure call
 summaries to the declared protocol. Existing `fails error:E ensures P` clauses
 also describe custom abortive exits, including borrowed exit states and entry
-snapshots. Clauses still match escaping failure payload types. General
-operation trace protocols and higher-order handler contracts remain open.
+snapshots. Clauses match escaping failure payload types across all abortive
+operations, including mixed families. Operations with the same payload type
+share those failure clauses. Call summaries consider every operation in a
+declared instance row. General operation trace protocols and higher-order
+handler contracts remain open.
 
-Reports use `l-rules-29` and list `effect_interfaces` with family names,
+Reports use `l-rules-30` and list `effect_interfaces` with family names,
 operations, and resumption protocols. Replay checks source and rule versions
 and reruns the trusted verifier. Certificate checking and Lean/Rocq
 mechanization remain deferred.
@@ -129,12 +169,19 @@ dune exec lc -- build examples/custom_effects.l --sanitize -o _build/custom-effe
 _build/custom-effects
 ```
 
+The [multi-operation example](../examples/multi_effects.l) forwards a mixed
+family across a call and prints 27. Use the same commands with
+`examples/multi_effects.l` as the input path.
+
 [custom_effects.ml](../tests/custom_effects.ml) checks request/response types,
 Unit and product requests, nested identities and forwarding, shape failure
 boundaries, argument failures, normal and abortive borrowed state, payload
 lifetime, protocol and capture rejection, module visibility and conformance,
 analysis facts, CLI proof use, replay, and ASan/UBSan native execution. Structured
 signed inputs compare nested routing and repeated requests with independent
-arithmetic models. Multiple operations per family, multiple type parameters,
-polymorphic effect rows, and escaping or multi-shot resumptions need further
+arithmetic models. [multi_effects.ml](../tests/multi_effects.ml) adds mixed
+protocols, multiple abortive payload types, all-clause SCI checks, secondary
+operation shape guards, reversed clause order, module exports, and independent
+asymmetric routing models. Multiple type parameters, polymorphic effect rows,
+and escaping or multi-shot resumptions need further
 source, resource, and execution rules.

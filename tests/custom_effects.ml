@@ -161,7 +161,6 @@ let bad =
     "effect Bad[A] do op:A -> A resume once end";
     "effect Bad[A] do op:A -> A resume never end";
     "effect Bad[A] do op:A -> Never resume tail_once end";
-    "effect Bad[A] do first:Unit -> A resume tail_once second:A -> Unit resume tail_once end";
     "effect Bad[A] do op:Missing -> A resume tail_once end";
     "effect Bad[Nat] do op:Unit -> Nat resume tail_once end";
     "effect Ask[A] do ask:A -> A resume tail_once end effect Ask[B] do ask:B -> B resume tail_once \

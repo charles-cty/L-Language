@@ -35,8 +35,7 @@ let rec expression resolve bound (e : expr) =
     | Perform (instance, op, args) ->
         Perform
           (Option.value (List.assoc_opt instance bound) ~default:instance, op, List.map recurse args)
-    | Handle (instance, kind, payload, body, result, returned, operation, argument, clause, abortive)
-      ->
+    | Handle (instance, kind, payload, body, result, returned, clauses) ->
         let add name = (name, name) :: bound in
         Handle
           ( instance,
@@ -45,10 +44,15 @@ let rec expression resolve bound (e : expr) =
             expression resolve (add instance) body,
             result,
             expression resolve (add result) returned,
-            operation,
-            argument,
-            expression resolve (match argument with None -> bound | Some name -> add name) clause,
-            abortive )
+            List.map
+              (fun (operation, argument, clause, abortive) ->
+                ( operation,
+                  argument,
+                  expression resolve
+                    (match argument with None -> bound | Some name -> add name)
+                    clause,
+                  abortive ))
+              clauses )
     | Projection (x, index) -> Projection (recurse x, index)
     | Field (x, name) -> Field (recurse x, name)
     | RecordLiteral (name, members) ->
@@ -774,8 +778,15 @@ let load_source ~file source =
               {
                 d with
                 effect_name = qualify loaded d.effect_name;
-                request = typ resolve [] d.request;
-                response = Option.map (typ resolve []) d.response;
+                operations =
+                  List.map
+                    (fun (op : effect_operation) ->
+                      {
+                        op with
+                        request = typ resolve [] op.request;
+                        response = Option.map (typ resolve []) op.response;
+                      })
+                    d.operations;
               })
             loaded.unit.implementation.effect_declarations)
         (List.rev !order)

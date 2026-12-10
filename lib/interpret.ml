@@ -42,12 +42,10 @@ type step = Done of value | More of (unit -> step)
 
 type handler = {
   instance : int;
-  payload : typ;
-  kind : string;
+  operations : (string * typ * typ option) list;
   env : environment;
   old : environment;
-  argument : binding option;
-  clause : Cbpv.computation;
+  clauses : (string * binding option * Cbpv.computation) list;
   outer : handler list;
   finish : value -> step;
   cleanups : (unit -> unit) list;
@@ -388,24 +386,17 @@ and compute state env old (c : Cbpv.computation) continuation =
           | ResultValue (false, v) -> compute state (bind env err v) old no k
           | _ -> fail at "match requires a Result")
       | Snapshot body -> compute state old old body k
-      | Handle (instance, body, result, returned, argument, clause) ->
+      | Handle (instance, body, result, returned, clauses) ->
           let identity = state.next_instance in
           state.next_instance <- identity + 1;
           let outer = state.handlers in
-          let kind, payload =
-            let request, response = Option.get (Core.effect_signature instance.typ) in
-            ( (if Option.is_none response then "abort" else "tail"),
-              Option.value response ~default:request )
-          in
           let handler =
             {
               instance = identity;
-              payload;
-              kind;
+              operations = Core.effect_operations instance.typ;
               env;
               old;
-              argument;
-              clause;
+              clauses;
               outer;
               finish = k;
               cleanups = state.cleanups;
@@ -511,38 +502,40 @@ and execute state env (c : Cbpv.computation) instruction k =
         in
         let suspended = state.handlers in
         state.handlers <- handler.outer;
-        if Core.resumable_effect instance.typ then (
-          let request, _ = Option.get (Core.effect_signature instance.typ) in
+        let request, response = Option.get (Core.effect_signature instance.typ operation) in
+        let _, handler_request, handler_response =
+          List.find (fun (op, _, _) -> op = operation) handler.operations
+        in
+        let _, argument, clause = List.find (fun (op, _, _) -> op = operation) handler.clauses in
+        if Option.is_some response then (
           List.iter (validate_local env at request) args;
           let clause_env =
-            match (handler.argument, args) with
+            match (argument, args) with
             | None, [] -> handler.env
             | None, [ Unit ] when request = Core.unit -> handler.env
             | Some b, [ value ] -> bind handler.env b value
             | Some b, [] when request = Core.unit -> bind handler.env b Unit
             | _ -> fail at "invalid request payload"
           in
-          compute state clause_env handler.old handler.clause (fun value ->
-              validate_local handler.env at handler.payload value;
+          List.iter (validate_local handler.env at handler_request) args;
+          compute state clause_env handler.old clause (fun value ->
+              validate_local handler.env at (Option.get handler_response) value;
               validate_local env at c.typ value;
               state.handlers <- suspended;
               k value))
         else
-          let () =
-            let request, _ = Option.get (Core.effect_signature instance.typ) in
-            List.iter (validate_local env at request) args
-          in
+          let () = List.iter (validate_local env at request) args in
           let () = unwind state handler.cleanups in
           let clause_env =
-            match (handler.argument, args) with
+            match (argument, args) with
             | Some b, [ value ] -> bind handler.env b value
             | None, [] -> handler.env
             | None, [ Unit ] -> handler.env
             | Some b, [] -> bind handler.env b Unit
             | _ -> fail at "invalid failure payload"
           in
-          List.iter (validate_local handler.env at handler.payload) args;
-          compute state clause_env handler.old handler.clause handler.finish
+          List.iter (validate_local handler.env at handler_request) args;
+          compute state clause_env handler.old clause handler.finish
   | Unary (op, x) -> (
       let value = value x in
       let one = function

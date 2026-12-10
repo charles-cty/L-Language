@@ -10,7 +10,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 0 | Source parser, module/import resolution and checked generic function interfaces, generic records with explicit type/dimension arguments, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
 | Stage 1 | Stored rank-derived values with per-call frames and generic interfaces, general fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
-| Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, nested split borrow and named borrowed parameters, call interference checks, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail and custom single-operation handlers with explicit instances and cross-call cleanup |
+| Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, nested split borrow and named borrowed parameters, call interference checks, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail and custom multi-operation handlers with explicit instances and cross-call cleanup |
 | Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, records and generic sums, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
 
@@ -52,8 +52,8 @@ The wider plan is not complete. These items need further implementation:
   [Effect instance parameters](effect-instances.md) now support explicit Reader
   and Fail arguments, finite instance rows, fresh runtime identities, module
   signature renaming, cross-call cleanup, and relational request substitution.
-  [User-defined effect families](custom-effects.md) now support one typed
-  operation and type parameter, tail-once requests, abortive exits, module
+  [User-defined effect families](custom-effects.md) now support multiple typed
+  operations and one type parameter, mixed tail-once requests and abortive exits, module
   exports, request-aware captures, and ordinary state/failure proof paths.
   [Behavioral module refinement](module-refinement.md) now checks weaker
   implementation preconditions, stronger normal/failure clauses, totality,
@@ -138,7 +138,7 @@ The wider plan is not complete. These items need further implementation:
   cases, branch-local state and call admission, guarded payload domains,
   alpha-renamed binders, and nested normal/failure continuations.
 - Add the general effect/cleanup protocol machinery. Current Reader, Fail,
-  and user-defined single-operation handlers use scoped tail-once/abortive
+  and user-defined multi-operation handlers use scoped tail-once/abortive
   protocols with explicit instance forwarding.
   Their inspected symbolic paths now support direct requests and established
   normal/failure call summaries. Uninspected effectful quantifiers
@@ -281,6 +281,10 @@ nested routing and aliasing, shape/argument failures, borrowed capture rejection
 abortive cleanup and payload lifetime, normal/failure contracts, module export
 and type conformance, relational facts, replay, CLI proofs, native sanitizers,
 and independent signed request-routing models.
+Multi-operation tests cover mixed protocols, declaration-independent clause
+order, distinct abortive payload types, secondary-operation shape guards and
+operand failures, all-clause SCI captures, module signatures and private types,
+Souffle request substitution, false contract rejection, and native sanitizers.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

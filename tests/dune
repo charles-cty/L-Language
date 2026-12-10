@@ -29,6 +29,7 @@
   generic_functions
   effect_instances
   custom_effects
+  multi_effects
   buffer_views
   buffer_contracts
   borrowed_parameters
