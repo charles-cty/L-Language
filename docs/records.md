@@ -3,6 +3,8 @@
 Records give structured values a nominal type. The parser, checked Core,
 normalized execution, interpreter, native backend, module loader, relational
 projection, and proof rules support them.
+Records also accept [type parameters](generic-records.md), including declarations
+that mix types and Nat dimensions.
 
 ```text
 record Point do x:I64,y:I64 end
@@ -90,11 +92,12 @@ Use `export record Point do x:I64,y:I64 end` inside a module to publish a
 concrete record definition. Clients use `Alias::Point` in types and constructors.
 An exported function signature or record cannot expose a private record.
 Imported nominal identities include their declaring module. Abstract record
-exports and type parameters on record declarations remain open. Records can
+exports remain open. [Generic records](generic-records.md) now support type
+arguments and mixed dimension parameters. Records can
 contain instantiated [generic sums](sums.md).
 
-CLI argument adapters accept exported qualified constructors and recover
-concrete dimensions for returned records. For a quantifier whose domain is a
+CLI argument adapters accept exported qualified constructors and preserve
+explicit type and dimension arguments from Core return types. For a quantifier whose domain is a
 record field, parenthesize the domain: `forall x in (packet.data). x>=0`.
 
 Proof expressions retain nominal constructors and declaration-order fields.
@@ -105,7 +108,7 @@ and for shape checks, even when a later projection selects one field.
 Function postconditions describe successful execution; runtime failures keep
 their checked execution paths.
 
-Reports use `l-rules-9`. Replay checks the source artifact and reruns the trusted
+Reports use `l-rules-10`. Replay checks the source artifact and reruns the trusted
 verifier. Record declarations participate in source fingerprints. Recursive
 record storage remains open. [Arrays of records](value-arrays.md) now execute
 with recursive shape checks and value promotion.

@@ -6,7 +6,7 @@ type typ =
   | Scalar of Syntax.scalar
   | Array of typ * dim list
   | Product of typ list
-  | Record of string * (string * typ) list
+  | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
   | Function of typ list * typ
   | Slice of Syntax.scalar * int * bool
@@ -135,7 +135,7 @@ let rec dimension_path uid = function
         (fun axis -> function Symbol (id, _) when id = uid -> Some ([], axis) | _ -> None)
         ds
   | Product ts -> dimension_member uid ts
-  | Record (_, fields) -> dimension_member uid (List.map snd fields)
+  | Record (_, _, _, fields) -> dimension_member uid (List.map snd fields)
   | _ -> None
 
 and dimension_member uid ts =
@@ -147,7 +147,12 @@ and dimension_member uid ts =
 let rec map_dimensions f = function
   | Array (s, ds) -> Array (map_dimensions f s, List.map f ds)
   | Product ts -> Product (List.map (map_dimensions f) ts)
-  | Record (name, fields) -> Record (name, List.map (fun (n, t) -> (n, map_dimensions f t)) fields)
+  | Record (name, args, ds, fields) ->
+      Record
+        ( name,
+          List.map (map_dimensions f) args,
+          List.map f ds,
+          List.map (fun (n, t) -> (n, map_dimensions f t)) fields )
   | Sum (name, args, variants) ->
       Sum
         ( name,
@@ -157,31 +162,7 @@ let rec map_dimensions f = function
   | Function (ps, r) -> Function (List.map (map_dimensions f) ps, map_dimensions f r)
   | t -> t
 
-let source_type program at typ =
-  let rec record_dimensions name fields =
-    let declaration =
-      List.find (fun (r : Syntax.record_decl) -> r.record_name = name) program.syntax.records
-    in
-    let found = ref [] in
-    let note (source : Syntax.expr) actual =
-      match source.node with
-      | Syntax.Name name when List.mem name declaration.record_dimensions ->
-          if not (List.mem_assoc name !found) then found := (name, actual) :: !found
-      | _ -> ()
-    in
-    let rec collect source actual =
-      match (source, actual) with
-      | Syntax.Array (_, ds), Array (_, es) -> List.iter2 note ds es
-      | Syntax.Product ts, Product us -> List.iter2 collect ts us
-      | Syntax.Named (name, ds), Record (_, fields) ->
-          List.iter2
-            (fun arg d -> note (Syntax.dimension_expression at arg) d)
-            ds (record_dimensions name fields)
-      | _ -> ()
-    in
-    List.iter (fun (n, t) -> collect t (List.assoc n fields)) declaration.fields;
-    List.map (fun name -> List.assoc name !found) declaration.record_dimensions
-  in
+let source_type at typ =
   let dimension = function
     | Known n -> Syntax.expr at (Syntax.Number n)
     | Symbol (_, name) -> Syntax.expr at (Syntax.Name name)
@@ -193,12 +174,11 @@ let source_type program at typ =
         Syntax.Array (reify s, List.map dimension ds)
     | Array (Scalar Syntax.Nat, [ _ ]) -> Syntax.Bytes
     | Array _ -> error at "aggregate result needs stable array dimension witnesses"
-    | Record (name, fields) ->
+    | Record (name, args, ds, _) ->
         Syntax.Named
           ( name,
-            List.map
-              (fun d -> Syntax.DimensionArgument (dimension d))
-              (record_dimensions name fields) )
+            List.map (fun t -> Syntax.TypeArgument (reify t)) args
+            @ List.map (fun d -> Syntax.DimensionArgument (dimension d)) ds )
     | Sum (name, args, _) ->
         Syntax.Named (name, List.map (fun t -> Syntax.TypeArgument (reify t)) args)
     | Product ts -> Syntax.Product (List.map reify ts)
@@ -221,7 +201,15 @@ let rec type_name = function
                dims)
         |> fun s -> if s = "" then "" else "," ^ s )
   | Product ts -> "(" ^ String.concat "," (List.map type_name ts) ^ ")"
-  | Record (name, _) -> name
+  | Record (name, args, ds, _) ->
+      let arguments =
+        List.map type_name args
+        @ List.map
+            (function
+              | Known n -> Z.to_string n | Symbol (_, n) -> n | Dynamic n -> "?" ^ string_of_int n)
+            ds
+      in
+      if arguments = [] then name else name ^ "[" ^ String.concat "," arguments ^ "]"
   | Sum (name, args, _) ->
       if args = [] then name else name ^ "[" ^ String.concat "," (List.map type_name args) ^ "]"
   | Function (args, r) -> "(" ^ String.concat "," (List.map type_name args) ^ ") -> " ^ type_name r
@@ -283,7 +271,9 @@ let check (syntax : Syntax.program) =
   let rec contains_permission = function
     | Slice _ | Capability _ | Buffer _ -> true
     | Product ts -> List.exists contains_permission ts
-    | Record (_, members) -> List.exists (fun (_, t) -> contains_permission t) members
+    | Record (_, args, _, members) ->
+        List.exists contains_permission args
+        || List.exists (fun (_, t) -> contains_permission t) members
     | Sum (_, args, variants) ->
         List.exists contains_permission args
         || List.exists (fun (_, t) -> List.exists contains_permission (Option.to_list t)) variants
@@ -345,21 +335,33 @@ let check (syntax : Syntax.program) =
           List.find_opt (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
         with
         | Some declaration ->
+            let type_count = List.length declaration.record_types in
             require at
-              (List.length arguments = List.length declaration.record_dimensions)
-              "record dimension argument count mismatch";
+              (List.length arguments = type_count + List.length declaration.record_dimensions)
+              "record argument count mismatch";
+            let type_arguments = List.filteri (fun i _ -> i < type_count) arguments in
+            let actual_types =
+              List.map
+                (function
+                  | Syntax.TypeArgument t -> recurse t
+                  | _ -> error at "record type parameter needs a type argument")
+                type_arguments
+            in
             let actuals =
               List.map
                 (fun arg ->
                   translate_dimension dimensions env at (Syntax.dimension_expression at arg))
-                arguments
+                (List.filteri (fun i _ -> i >= type_count) arguments)
             in
             with_expansion at name (fun () ->
                 let dimensions = List.combine declaration.record_dimensions actuals in
+                let parameters = List.combine declaration.record_types actual_types in
                 Record
                   ( name,
+                    actual_types,
+                    actuals,
                     List.map
-                      (fun (n, t) -> (n, translate_type ~dimensions env at t))
+                      (fun (n, t) -> (n, translate_type ~parameters ~dimensions env at t))
                       declaration.fields ))
         | None ->
             let declaration =
@@ -406,7 +408,15 @@ let check (syntax : Syntax.program) =
   in
   List.iter
     (fun (r : Syntax.record_decl) ->
-      unique r.at r.record_dimensions;
+      unique r.at (r.record_types @ r.record_dimensions);
+      require r.at
+        (List.for_all
+           (fun n ->
+             not
+               (List.mem n
+                  [ "Array"; "Result"; "Bool"; "Nat"; "I64"; "Integer"; "Unit"; "String"; "Bytes" ]))
+           r.record_types)
+        "record type parameter cannot shadow a built-in type";
       unique r.at (List.map fst r.fields);
       require r.at
         (not
@@ -420,10 +430,11 @@ let check (syntax : Syntax.program) =
         translate_type env r.at
           (Syntax.Named
              ( r.record_name,
-               List.map
-                 (fun (b : binding) ->
-                   Syntax.DimensionArgument (Syntax.expr r.at (Syntax.Name b.name)))
-                 dimensions ))
+               List.map (fun _ -> Syntax.TypeArgument (Syntax.Scalar Syntax.Unit)) r.record_types
+               @ List.map
+                   (fun (b : binding) ->
+                     Syntax.DimensionArgument (Syntax.expr r.at (Syntax.Name b.name)))
+                   dimensions ))
       in
       List.iter
         (fun (b : binding) ->
@@ -518,8 +529,10 @@ let check (syntax : Syntax.program) =
         compatible at b y
     | Product ts, Product us when List.length ts = List.length us ->
         List.iter2 (compatible at) ts us
-    | Record (name, fields), Record (other, values)
+    | Record (name, args, ds, fields), Record (other, others, es, values)
       when name = other && List.map fst fields = List.map fst values ->
+        List.iter2 (compatible at) args others;
+        compatible at (Array (unit, ds)) (Array (unit, es));
         List.iter2 (fun (_, t) (_, u) -> compatible at t u) fields values
     | Sum (n, args, variants), Sum (m, others, branches)
       when n = m && List.length args = List.length others ->
@@ -563,7 +576,10 @@ let check (syntax : Syntax.program) =
             | _ -> compatible at (Array (s, [ d ])) (Array (t, [ v ])))
           ds es
     | Product ts, Product us when List.length ts = List.length us -> List.iter2 descend ts us
-    | Record (n, ts), Record (m, us) when n = m && List.map fst ts = List.map fst us ->
+    | Record (n, args, ds, ts), Record (m, others, es, us)
+      when n = m && List.map fst ts = List.map fst us ->
+        List.iter2 descend args others;
+        descend (Array (unit, ds)) (Array (unit, es));
         List.iter2 (fun (_, t) (_, u) -> descend t u) ts us
     | _ -> compatible at expected actual
   in
@@ -573,7 +589,7 @@ let check (syntax : Syntax.program) =
         shapes_established t u
         && List.length ds = List.length es
         && List.for_all2 (fun d e -> d = e || match d with Dynamic _ -> true | _ -> false) ds es
-    | Record (_, ts), Record (_, us) ->
+    | Record (_, _, _, ts), Record (_, _, _, us) ->
         List.for_all2 (fun (_, t) (_, u) -> shapes_established t u) ts us
     | Product ts, Product us -> List.for_all2 shapes_established ts us
     | Result (a, b), Result (x, y) -> shapes_established a x && shapes_established b y
@@ -605,10 +621,12 @@ let check (syntax : Syntax.program) =
         unique e.span (List.map fst members);
         let record_type =
           match expected with
-          | Some (Record (other, _) as t) when name = other -> t
+          | Some (Record (other, _, _, _) as t) when name = other -> t
           | _ -> translate_type env e.span (Syntax.Named (name, []))
         in
-        let fields = match record_type with Record (_, fields) -> fields | _ -> assert false in
+        let fields =
+          match record_type with Record (_, _, _, fields) -> fields | _ -> assert false
+        in
         require e.span
           (List.sort compare (List.map fst members) = List.sort compare (List.map fst fields))
           "record constructor must initialize each declared field exactly once";
@@ -628,12 +646,21 @@ let check (syntax : Syntax.program) =
         List.iter
           (fun (n, x) -> match_dimensions x.span substitutions (List.assoc n fields) x.typ)
           members;
+        let unknowns = Hashtbl.create 4 in
         let record_type =
           map_dimensions
             (function
-              | Symbol (uid, _) as d
-                when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env) ->
-                  Option.value (List.assoc_opt uid !substitutions) ~default:d
+              | Symbol (uid, _) when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env)
+                -> (
+                  match List.assoc_opt uid !substitutions with
+                  | Some d -> d
+                  | None -> (
+                      match Hashtbl.find_opt unknowns uid with
+                      | Some d -> d
+                      | None ->
+                          let d = Dynamic (fresh ()) in
+                          Hashtbl.add unknowns uid d;
+                          d))
               | d -> d)
             record_type
         in
@@ -643,7 +670,7 @@ let check (syntax : Syntax.program) =
         let x = recurse x in
         let fields =
           match x.typ with
-          | Record (_, fields) -> fields
+          | Record (_, _, _, fields) -> fields
           | _ -> error e.span "named field access needs a record"
         in
         let index =
@@ -773,7 +800,7 @@ let check (syntax : Syntax.program) =
               | Scalar _ -> true
               | Array (t, _) -> comparable t
               | Product ts -> List.for_all comparable ts
-              | Record (_, fields) -> List.for_all (fun (_, t) -> comparable t) fields
+              | Record (_, _, _, fields) -> List.for_all (fun (_, t) -> comparable t) fields
               | Sum (_, _, variants) ->
                   List.for_all (fun (_, t) -> List.for_all comparable (Option.to_list t)) variants
               | Result (a, b) -> comparable a && comparable b
@@ -1030,8 +1057,18 @@ let check (syntax : Syntax.program) =
                       | d -> d)
                     ds )
           | Product ts -> Product (List.map hide_local_dimensions ts)
-          | Record (n, fields) ->
-              Record (n, List.map (fun (n, t) -> (n, hide_local_dimensions t)) fields)
+          | Record (n, args, ds, fields) ->
+              let map_dim d =
+                match d with
+                | Symbol (uid, _) when List.exists (fun (b : binding) -> b.uid = uid) params ->
+                    Dynamic (fresh ())
+                | d -> d
+              in
+              Record
+                ( n,
+                  List.map hide_local_dimensions args,
+                  List.map map_dim ds,
+                  List.map (fun (n, t) -> (n, hide_local_dimensions t)) fields )
           | Sum (n, args, variants) ->
               Sum
                 ( n,
@@ -1219,7 +1256,20 @@ let check (syntax : Syntax.program) =
                     ds )
           | Result (a, b) -> Result (instantiate a, instantiate b)
           | Product ts -> Product (List.map instantiate ts)
-          | Record (n, fields) -> Record (n, List.map (fun (n, t) -> (n, instantiate t)) fields)
+          | Record (n, args, ds, fields) ->
+              let ds =
+                List.map
+                  (function
+                    | Symbol (uid, _) as d ->
+                        Option.value (List.assoc_opt uid !substitutions) ~default:d
+                    | d -> d)
+                  ds
+              in
+              Record
+                ( n,
+                  List.map instantiate args,
+                  ds,
+                  List.map (fun (n, t) -> (n, instantiate t)) fields )
           | Sum (n, args, variants) ->
               Sum
                 ( n,
@@ -1671,7 +1721,7 @@ let check (syntax : Syntax.program) =
           | Rank _ -> false
           | RecordLiteral (_, fields) -> (
               match t.typ with
-              | Record (_, types) ->
+              | Record (_, _, _, types) ->
                   List.for_all
                     (fun (n, x) -> total x && shapes_established (List.assoc n types) x.typ)
                     fields

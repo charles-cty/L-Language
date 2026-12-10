@@ -98,7 +98,7 @@ The implementation is a staged subset of the
 [implementation plan](docs/language-implementation.md). Both execution backends
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
 contracts, general effect rows and instance
-parameters, user-defined handlers, buffer state contracts and pools, type-generic records,
+parameters, user-defined handlers, buffer state contracts and pools,
 type-polymorphic functions, network capabilities, and resource-capturing closures
 remain open. Stored rank-polymorphic derived functions, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source
@@ -122,6 +122,11 @@ separate object compilation and abstract type exports remain open.
 field contracts, and concrete module exports. Shape witnesses pass through
 record and product fields. [records.l](examples/records.l) shows checked record
 copying across a region exit.
+
+[Generic records](docs/generic-records.md) add type parameters before dimensions,
+retain unused argument identity, and support concrete module exports. The
+[generic record example](examples/generic_records.l) combines them with Option
+and checked region return.
 
 [Generic sums](docs/sums.md) support nominal type applications, nullary and
 payload constructors, exhaustive matches, module exports, and active-payload

@@ -58,8 +58,10 @@ let rec compatible a b =
   | Core.Result (a, b), Core.Result (x, y) -> compatible a x && compatible b y
   | Core.Product ts, Core.Product us ->
       List.length ts = List.length us && List.for_all2 compatible ts us
-  | Core.Record (n, fields), Core.Record (m, values) ->
+  | Core.Record (n, args, ds, fields), Core.Record (m, others, es, values) ->
       n = m
+      && List.for_all2 compatible args others
+      && compatible (Core.Array (Core.unit, ds)) (Core.Array (Core.unit, es))
       && List.map fst fields = List.map fst values
       && List.for_all2 (fun (_, t) (_, u) -> compatible t u) fields values
   | Core.Sum (n, args, vs), Core.Sum (m, others, us) ->
@@ -189,7 +191,7 @@ let validate root =
         | Record (name, fields) -> (
             List.iter (fun (_, v) -> value scope v) fields;
             match c.typ with
-            | Core.Record (n, types) ->
+            | Core.Record (n, _, _, types) ->
                 require
                   (n = name
                   && List.sort compare (List.map fst fields)
@@ -208,7 +210,7 @@ let validate root =
             match v.typ with
             | Core.Product ts when i >= 0 && i < List.length ts ->
                 require (compatible c.typ (List.nth ts i))
-            | Core.Record (_, fields) when i >= 0 && i < List.length fields ->
+            | Core.Record (_, _, _, fields) when i >= 0 && i < List.length fields ->
                 require (compatible c.typ (snd (List.nth fields i)))
             | _ -> require false)
         | Rank (ranks, f, args) ->
@@ -364,7 +366,10 @@ let captures parameters body =
           (function Core.Symbol (uid, _) -> add bound uid (Core.Scalar Syntax.Nat) | _ -> ())
           ds
     | Core.Product ts -> List.iter (typ bound) ts
-    | Core.Record (_, fields) -> List.iter (fun (_, t) -> typ bound t) fields
+    | Core.Record (_, args, ds, fields) ->
+        List.iter (typ bound) args;
+        typ bound (Core.Array (Core.unit, ds));
+        List.iter (fun (_, t) -> typ bound t) fields
     | Core.Sum (_, args, variants) ->
         List.iter (typ bound) args;
         List.iter (fun (_, t) -> List.iter (typ bound) (Option.to_list t)) variants

@@ -5,7 +5,7 @@ type typ =
   | Scalar of Syntax.scalar
   | Array of typ * dim list
   | Product of typ list
-  | Record of string * (string * typ) list
+  | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
   | Function of typ list * typ
   | Slice of Syntax.scalar * int * bool
@@ -93,7 +93,7 @@ type admitted
 
 val dimension_path : int -> typ -> (int list * int) option
 val array_element : typ -> typ option
-val source_type : t -> Diagnostic.span -> typ -> Syntax.typ
+val source_type : Diagnostic.span -> typ -> Syntax.typ
 val check : Syntax.program -> t
 val functions : t -> function_decl list
 val syntax : t -> Syntax.program

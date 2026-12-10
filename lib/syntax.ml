@@ -80,6 +80,7 @@ type theorem = {
 
 type record_decl = {
   record_name : string;
+  record_types : string list;
   record_dimensions : string list;
   fields : (string * typ) list;
   public_ : bool;
@@ -782,10 +783,30 @@ let record_decl p public_ =
   let at = (current p).at in
   expect p "record";
   let record_name = identifier p in
-  let record_dimensions = dimensions p in
+  let binders =
+    if accept p "[" then
+      separated p "]" (fun p ->
+          let name = identifier p in
+          let dimension =
+            if accept p ":" then (
+              expect p "Nat";
+              true)
+            else false
+          in
+          (name, dimension))
+    else []
+  in
+  let seen_dimension = ref false in
+  List.iter
+    (fun (_, is_dimension) ->
+      if is_dimension then seen_dimension := true
+      else if !seen_dimension then error at "record type parameters must precede dimensions")
+    binders;
+  let record_types = List.filter_map (fun (n, d) -> if d then None else Some n) binders in
+  let record_dimensions = List.filter_map (fun (n, d) -> if d then Some n else None) binders in
   expect p "do";
   let fields = separated p "end" parameter in
-  { record_name; record_dimensions; fields; public_; at }
+  { record_name; record_types; record_dimensions; fields; public_; at }
 
 let sum_decl p public_ =
   let at = (current p).at in

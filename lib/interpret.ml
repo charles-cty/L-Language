@@ -226,7 +226,8 @@ let rec validate at dims typ value =
         ds shape;
       Array.iter (validate at dims s) xs
   | Product ts, Tuple vs when List.length ts = List.length vs -> List.iter2 (validate at dims) ts vs
-  | Core.Record (n, fields), Record (m, vs) when n = m && List.map fst fields = List.map fst vs ->
+  | Core.Record (n, _, _, fields), Record (m, vs)
+    when n = m && List.map fst fields = List.map fst vs ->
       List.iter2 (fun (_, t) (_, v) -> validate at dims t v) fields vs
   | Function _, Closure _ -> ()
   | Result (a, b), ResultValue (ok, value) -> validate at dims (if ok then a else b) value
@@ -255,7 +256,9 @@ let validate_local env at typ value =
             ds
     | Result (a, b) -> dimensions a @ dimensions b
     | Product ts -> List.concat_map dimensions ts
-    | Core.Record (_, fields) -> List.concat_map (fun (_, t) -> dimensions t) fields
+    | Core.Record (_, args, ds, fields) ->
+        dimensions (Product (Array (unit, ds) :: args))
+        @ List.concat_map (fun (_, t) -> dimensions t) fields
     | Sum (_, args, variants) -> List.concat_map dimensions (args @ List.filter_map snd variants)
     | _ -> []
   in
@@ -403,7 +406,7 @@ and execute state env (c : Cbpv.computation) instruction k =
       k (Tuple vs)
   | Cbpv.Record (name, fields) ->
       let fields = List.map (fun (n, v) -> (n, value v)) fields in
-      let declared = match c.typ with Core.Record (_, types) -> types | _ -> assert false in
+      let declared = match c.typ with Core.Record (_, _, _, types) -> types | _ -> assert false in
       let fields = List.map (fun (n, _) -> (n, List.assoc n fields)) declared in
       let record = Record (name, fields) in
       validate_local env at c.typ record;
@@ -1030,7 +1033,7 @@ and invoke state at name args k =
                 | _ -> ())
               ds shape
         | Product ts, Tuple vs -> List.iter2 discover ts vs
-        | Core.Record (_, fields), Record (_, values) ->
+        | Core.Record (_, _, _, fields), Record (_, values) ->
             List.iter2 (fun (_, t) (_, v) -> discover t v) fields values
         | Result (a, b), ResultValue (ok, v) -> discover (if ok then a else b) v
         | Sum (_, _, variants), VariantValue (_, name, payload) -> (

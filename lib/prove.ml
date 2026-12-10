@@ -25,7 +25,7 @@ let rec expression_type = function
   | Op ("projection", [ value; N index ]) when Z.fits_int index && Z.sign index >= 0 ->
       let fields =
         match expression_type value with
-        | Some (Record (_, fields)) -> List.map snd fields
+        | Some (Record (_, _, _, fields)) -> List.map snd fields
         | Some (Product ts) -> ts
         | _ -> []
       in
@@ -36,7 +36,7 @@ let rec expression_type = function
 let rec needs_shape_check expected actual =
   match (expected, actual) with
   | Array (t, ds), Array (u, es) -> ds <> es || needs_shape_check t u
-  | Record (_, ts), Record (_, us) ->
+  | Record (_, _, _, ts), Record (_, _, _, us) ->
       List.exists2 (fun (_, t) (_, u) -> needs_shape_check t u) ts us
   | Product ts, Product us -> List.exists2 needs_shape_check ts us
   | Result (a, b), Result (x, y) -> needs_shape_check a x || needs_shape_check b y
@@ -95,7 +95,7 @@ let rec expression t =
       Op ("call:" ^ name, Op ("callsite", [ N (Z.of_int t.id) ]) :: List.map expression args)
   | Tuple xs -> Op ("tuple", List.map expression xs)
   | RecordLiteral (name, fields) ->
-      let declared = match t.typ with Record (_, types) -> types | _ -> assert false in
+      let declared = match t.typ with Record (_, _, _, types) -> types | _ -> assert false in
       Op
         ( "record:" ^ name,
           List.map (fun (label, _) -> expression (List.assoc label fields)) declared )
@@ -315,7 +315,7 @@ let dimension_argument uid parameters arguments =
                   (fun t i ->
                     match t with
                     | Product ts -> List.nth ts i
-                    | Record (_, fields) -> snd (List.nth fields i)
+                    | Record (_, _, _, fields) -> snd (List.nth fields i)
                     | _ -> assert false)
                   parameter.typ path
               in
@@ -688,7 +688,7 @@ let rec domain_goals env context t =
     | RecordLiteral (_, fields) ->
         List.concat_map (fun (_, x) -> domains x) fields
         @
-        let declared = match t.typ with Record (_, ts) -> ts | _ -> assert false in
+        let declared = match t.typ with Record (_, _, _, ts) -> ts | _ -> assert false in
         if List.exists (fun (n, x) -> needs_shape_check (List.assoc n declared) x.typ) fields then
           [ Op ("defined", [ value ]) ]
         else []
@@ -1287,7 +1287,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-9");
+      ("rules_version", `String "l-rules-10");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

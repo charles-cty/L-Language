@@ -33,8 +33,8 @@ end
 ```
 
 `unwrap(Some(7))` also supplies that context. The current compiler instantiates
-each declared generic sum at its use sites. Generic function binders and type
-parameters on record declarations remain open.
+each declared generic sum at its use sites. [Generic records](generic-records.md)
+also support type parameters. Generic function binders remain open.
 
 ## Constructors and matching
 
@@ -110,7 +110,7 @@ reduce through matching and equality rules. Payload evaluation and shape
 obligations remain visible in specifications, including when an arm discards
 the payload. General symbolic sum case analysis remains unproved when the
 current rules cannot establish it. Function postconditions describe successful
-execution. Reports use rule version `l-rules-9` and replay through the trusted
+execution. Reports use rule version `l-rules-10` and replay through the trusted
 verifier. Semantic mechanization remains deferred.
 
 The normalized Core has sum construction instructions and sum elimination

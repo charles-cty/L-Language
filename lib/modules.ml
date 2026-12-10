@@ -1,7 +1,7 @@
 open Diagnostic
 open Syntax
 
-type resolver = { lookup_name : span -> string -> string; is_record : string -> bool }
+type resolver = { lookup_name : span -> string -> string; record_type_count : string -> int option }
 
 (* Resolve names on the source AST. Local bindings always take precedence over
    unqualified declarations. Qualified aliases name only declared exports. *)
@@ -68,10 +68,13 @@ and typ resolve bound = function
       let name = resolve.lookup_name Diagnostic.nowhere name in
       Named
         ( name,
-          List.map
-            (function
+          List.mapi
+            (fun index -> function
               | DimensionArgument e -> DimensionArgument (expression resolve bound e)
-              | TypeArgument _ as arg when resolve.is_record name ->
+              | TypeArgument _ as arg
+                when match resolve.record_type_count name with
+                     | Some count -> index >= count
+                     | _ -> false ->
                   DimensionArgument
                     (expression resolve bound (Syntax.dimension_expression Diagnostic.nowhere arg))
               | TypeArgument t -> TypeArgument (typ resolve bound t))
@@ -399,15 +402,19 @@ let load_source ~file source =
           else name
       | _ -> error at "module reference needs one alias and one member"
     in
-    let is_record name =
-      List.exists
+    let record_type_count name =
+      List.find_map
         (fun loaded ->
-          List.exists
-            (fun (r : record_decl) -> qualify loaded r.record_name = name)
+          List.find_map
+            (fun (r : record_decl) ->
+              if qualify loaded r.record_name = name then Some (List.length r.record_types)
+              else None)
             loaded.unit.implementation.records)
         !order
     in
-    let resolve loaded public_only = { lookup_name = resolve_name loaded public_only; is_record } in
+    let resolve loaded public_only =
+      { lookup_name = resolve_name loaded public_only; record_type_count }
+    in
     let functions, theorems =
       List.fold_left
         (fun (fs, ts) loaded ->
@@ -473,7 +480,15 @@ let load_source ~file source =
           List.map
             (fun (r : record_decl) ->
               origins := (qualify loaded r.record_name, loaded.file) :: !origins;
-              let resolve = resolve loaded r.public_ in
+              let enclosing = resolve loaded r.public_ in
+              let resolve =
+                {
+                  enclosing with
+                  lookup_name =
+                    (fun at name ->
+                      if List.mem name r.record_types then name else enclosing.lookup_name at name);
+                }
+              in
               let bound = List.map (fun n -> (n, n)) r.record_dimensions in
               {
                 r with
@@ -584,7 +599,11 @@ let argument program value =
   expression
     {
       lookup_name = public_name program;
-      is_record =
-        (fun n -> List.exists (fun (r : record_decl) -> r.record_name = n) program.records);
+      record_type_count =
+        (fun n ->
+          List.find_map
+            (fun (r : record_decl) ->
+              if r.record_name = n then Some (List.length r.record_types) else None)
+            program.records);
     }
     [] value

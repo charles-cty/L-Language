@@ -99,7 +99,10 @@ let lower admitted ~entry =
           check (depth + 1) a;
           check (depth + 1) b
       | Product ts -> List.iter (check (depth + 1)) ts
-      | Record (_, fields) -> List.iter (fun (_, t) -> check (depth + 1) t) fields
+      | Record (_, args, ds, fields) ->
+          List.iter (check (depth + 1)) args;
+          check depth (Array (Core.unit, ds));
+          List.iter (fun (_, t) -> check (depth + 1) t) fields
       | Sum (_, args, variants) ->
           List.iter (check (depth + 1)) (args @ List.filter_map snd variants)
       | Function (ps, result) ->
@@ -157,7 +160,7 @@ let lower admitted ~entry =
     | Product ts ->
         List.concat
           (List.mapi (fun index typ -> shape_check typ (call "l_project" [ value; int index ])) ts)
-    | Record (_, fields) ->
+    | Record (_, _, _, fields) ->
         List.concat
           (List.mapi (fun i (_, t) -> shape_check t (call "l_project" [ value; int i ])) fields)
     | Sum (name, _, variants) ->
@@ -488,7 +491,9 @@ let lower admitted ~entry =
         (before @ allocation @ List.mapi (fun i x -> Assign (item out (int i), x)) values, out)
     | Cbpv.Record (name, fields) ->
         let before, vs = operands (List.map snd fields) in
-        let declared = match t.typ with Core.Record (_, types) -> types | _ -> assert false in
+        let declared =
+          match t.typ with Core.Record (_, _, _, types) -> types | _ -> assert false
+        in
         let fields = List.combine (List.map fst fields) vs in
         let names = String.concat "," (List.map fst declared) in
         let allocation, out =

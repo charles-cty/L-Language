@@ -86,10 +86,11 @@ let project program =
           (type_variables bound element) ds
     | Product ts ->
         List.fold_left (fun ids t -> IntSet.union ids (type_variables bound t)) IntSet.empty ts
-    | Record (_, fields) ->
+    | Record (_, args, ds, fields) ->
         List.fold_left
           (fun ids (_, t) -> IntSet.union ids (type_variables bound t))
-          IntSet.empty fields
+          (type_variables bound (Product (Array (unit, ds) :: args)))
+          fields
     | Sum (_, args, variants) ->
         List.fold_left
           (fun ids t -> IntSet.union ids (type_variables bound t))

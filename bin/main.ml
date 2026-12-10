@@ -110,7 +110,7 @@ let () =
           | Core.Array (s, dimensions)
             when List.for_all (function Core.Known _ -> true | _ -> false) dimensions ->
               ( Syntax.Array
-                  ( Core.source_type checked_probe fn.span s,
+                  ( Core.source_type fn.span s,
                     List.map
                       (function
                         | Core.Known n -> Syntax.expr fn.span (Syntax.Number n) | _ -> assert false)
@@ -118,12 +118,11 @@ let () =
                 None )
           | Core.Array (s, [ _ ]) ->
               ( Syntax.Array
-                  ( Core.source_type checked_probe fn.span s,
-                    [ Syntax.expr fn.span (Syntax.Name "cli_size") ] ),
+                  (Core.source_type fn.span s, [ Syntax.expr fn.span (Syntax.Name "cli_size") ]),
                 Some "cli_size" )
           | Core.Array _ ->
               Diagnostic.error fn.span "CLI result needs concrete multidimensional shape witnesses"
-          | _ -> (Core.source_type checked_probe fn.span inferred, None)
+          | _ -> (Core.source_type fn.span inferred, None)
         in
         let adapter =
           {
