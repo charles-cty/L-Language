@@ -34,6 +34,7 @@ and typ =
   | Bytes
   | Function of typ list * typ
   | Named of string * type_argument list
+  | Borrowed of string * scalar
 
 and type_argument = TypeArgument of typ | DimensionArgument of expr
 and stmt = { statement : stmt_node; span : span }
@@ -515,7 +516,19 @@ and suffix ?(fields = true) p minimum left =
 
 and parse_type p =
   let typ =
-    if accept p "Array" then (
+    if accept p "borrow" then (
+      let family = identifier p in
+      if family <> "MutSlice" && family <> "Buffer" then
+        error (current p).at "borrowed parameters require MutSlice[T] or Buffer[T]";
+      expect p "[";
+      let scalar =
+        match parse_type p with
+        | Scalar s -> s
+        | _ -> error (current p).at "borrowed resources require scalar elements"
+      in
+      expect p "]";
+      Borrowed (family, scalar))
+    else if accept p "Array" then (
       expect p "[";
       let element = parse_type p in
       if accept p "]" then Array (element, [])

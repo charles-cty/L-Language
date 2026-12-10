@@ -76,6 +76,7 @@ let rec compatible a b =
            vs us
   | Core.Function (ps, r), Core.Function (qs, s) ->
       List.length ps = List.length qs && List.for_all2 compatible ps qs && compatible r s
+  | Core.Slice (s, _, _), Core.Slice (t, _, _) -> s = t
   | _ -> false
 
 (* Source bindings have already passed Core's scope and resource checks. Check

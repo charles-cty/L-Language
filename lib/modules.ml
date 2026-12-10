@@ -81,7 +81,7 @@ and typ resolve bound = function
                     (expression resolve bound (Syntax.dimension_expression Diagnostic.nowhere arg))
               | TypeArgument t -> TypeArgument (typ resolve bound t))
             ds )
-  | (Scalar _ | Bytes) as t -> t
+  | (Scalar _ | Bytes | Borrowed _) as t -> t
 
 let rec block resolve bound = function
   | [] -> []
@@ -227,6 +227,8 @@ let rec expression_key (e : expr) =
   | Perform _ | Handle _ -> error e.span "effectful expressions cannot occur in module interfaces"
 
 and type_key = function
+  | Borrowed (family, scalar) ->
+      `List [ `String "borrowed"; `String family; type_key (Scalar scalar) ]
   | Named (name, ds) ->
       `List
         (`String ("named:" ^ name)

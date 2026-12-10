@@ -48,8 +48,14 @@ let () =
     if command = "run" || command = "build" then
       List.iter
         (fun (fn : Syntax.function_decl) ->
-          if fn.name = !entry && fn.instances <> [] then
-            Diagnostic.error fn.span "entry effect instances must be supplied by an L handler")
+          if fn.name = !entry then (
+            if fn.instances <> [] then
+              Diagnostic.error fn.span "entry effect instances must be supplied by an L handler";
+            if
+              List.exists
+                (fun (_, typ) -> match typ with Syntax.Borrowed _ -> true | _ -> false)
+                fn.parameters
+            then Diagnostic.error fn.span "entry borrowed resources must be supplied by an L owner"))
         syntax.functions;
     let syntax =
       if !arguments = [] then syntax

@@ -122,6 +122,11 @@ rejection, reserve, snapshots, nested-view writes, and loop invariants. The
 [buffer contract example](examples/buffer_contracts.l) proves an exact copy and
 a concrete sequence of disjoint writes.
 
+[Borrowed parameters](docs/borrowed-parameters.md) let named helpers receive
+exclusive slices and buffers. Calls require disjoint resource footprints and
+check Reader captures. Buffer growth in a callee retains the caller's owner
+arena. See [borrowed_parameters.l](examples/borrowed_parameters.l).
+
 See [array operations](docs/array-operations.md) for tabulation order, coordinate
 types, value-update checks, and eager selection. Native tabulation accepts pure
 function values. [Coordinate scatter](docs/scatter.md) accepts fixed-rank arrays

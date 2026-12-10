@@ -21,7 +21,8 @@
   generic_functions
   effect_instances
   buffer_views
-  buffer_contracts)
+  buffer_contracts
+  borrowed_parameters)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

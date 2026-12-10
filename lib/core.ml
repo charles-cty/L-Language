@@ -243,6 +243,16 @@ let unit = Scalar Syntax.Unit
 let numeric_type ty = match element ty with Some s -> numeric s | None -> false
 let same_type a b = a = b
 
+let disjoint_resources (a : binding) (b : binding) =
+  let root (b : binding) = match b.typ with Slice (_, root, _) -> root | _ -> b.uid in
+  let rec separate xs ys =
+    match (xs, ys) with
+    | (split, x) :: xs, (other, y) :: ys when split = other -> x <> y || separate xs ys
+    | _ -> false
+  in
+  root a <> root b
+  || match (a.typ, b.typ) with Slice (_, _, xs), Slice (_, _, ys) -> separate xs ys | _ -> false
+
 let rec map_type_parameters f = function
   | TypeParameter (uid, name) -> f uid name
   | Array (t, ds) -> Array (map_type_parameters f t, ds)
@@ -294,6 +304,8 @@ let check (syntax : Syntax.program) =
   let guards = ref [] and calls = ref [] in
   let typed_calls = ref [] in
   let instance_calls = ref [] in
+  let resource_calls = ref [] in
+  let handler_clauses = Hashtbl.create 16 in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let specification = ref false in
   let in_specification action =
@@ -366,6 +378,8 @@ let check (syntax : Syntax.program) =
   let rec translate_type ?(parameters = []) ?(dimensions = []) env at source =
     let recurse = translate_type ~parameters ~dimensions env at in
     match source with
+    | Syntax.Borrowed _ ->
+        error at "borrowed types are permitted only as direct named function parameters"
     | Syntax.Named (name, []) when List.mem_assoc name parameters -> List.assoc name parameters
     | Syntax.Named (name, arguments) -> (
         match
@@ -567,7 +581,17 @@ let check (syntax : Syntax.program) =
         let parameters =
           List.map
             (fun (name, ty) ->
-              bind name (translate_type ~parameters:type_parameters env source.span ty))
+              match ty with
+              | Syntax.Borrowed (family, scalar) ->
+                  require source.span
+                    (numeric scalar || scalar = Syntax.Bool)
+                    "borrowed resources support numeric and Bool elements";
+                  let b = bind name unit in
+                  {
+                    b with
+                    typ = (if family = "MutSlice" then Slice (scalar, b.uid, []) else Buffer scalar);
+                  }
+              | _ -> bind name (translate_type ~parameters:type_parameters env source.span ty))
             source.parameters
         in
         List.iter
@@ -661,6 +685,7 @@ let check (syntax : Syntax.program) =
         compatible at r s
     | Capability (kind, payload), Capability (other, value) when kind = other ->
         compatible at payload value
+    | Slice (s, _, _), Slice (t, _, _) when s = t -> ()
     | _ when expected = actual -> ()
     | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
   in
@@ -1115,6 +1140,7 @@ let check (syntax : Syntax.program) =
           else Some returned.typ
         in
         let clause = infer clause_env context caller ?expected:clause_expected clause in
+        Hashtbl.add handler_clauses instance.uid clause;
         Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
         let result_type = if returned.typ = Bottom then clause.typ else returned.typ in
         make result_type (Handle (instance, body, result, returned, argument, clause))
@@ -1399,6 +1425,9 @@ let check (syntax : Syntax.program) =
               Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, n)))
         in
         let formal_types = List.map (fun (b : binding) -> instantiate_types b.typ) parameters in
+        require e.span
+          ((not !specification) || not (List.exists contains_permission formal_types))
+          "borrowed resources cannot be passed in specifications";
         let result_type = instantiate_types result.typ in
         List.iter2
           (fun (formal : binding) (actual : binding) ->
@@ -1437,6 +1466,29 @@ let check (syntax : Syntax.program) =
               argument)
             formal_types args
         in
+        let resources =
+          List.filter_map
+            (fun (typ, (argument : term)) ->
+              if contains_permission typ then
+                match argument.node with
+                | Variable b -> Some b
+                | _ -> error argument.span "borrowed argument must be a direct resource binding"
+              else None)
+            (List.combine formal_types args)
+        in
+        let rec distinct = function
+          | [] -> ()
+          | resource :: rest ->
+              List.iter
+                (fun other ->
+                  require e.span
+                    (disjoint_resources resource other)
+                    "borrowed arguments require distinct resources or disjoint view paths")
+                rest;
+              distinct rest
+        in
+        distinct resources;
+        resource_calls := (e.span, resources, supplied_instances) :: !resource_calls;
         let substitutions = ref [] in
         List.iter2
           (fun typ (a : term) ->
@@ -2118,7 +2170,13 @@ let check (syntax : Syntax.program) =
            && not (List.mem_assoc name env) ->
         (match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces with
         | Some (source, _, _, _, _) ->
-            require at (source.effects = []) "array callbacks cannot perform external effects"
+            require at (source.effects = []) "array callbacks cannot perform external effects";
+            require at
+              (not
+                 (List.exists
+                    (fun (_, typ) -> match typ with Syntax.Borrowed _ -> true | _ -> false)
+                    source.parameters))
+              "borrowed functions require direct calls; array callbacks have value parameters"
         | None -> ());
         let ps = List.mapi (fun i ty -> bind ("arg" ^ string_of_int i) ty) parameters in
         let args = List.map (fun b -> Syntax.expr at (Syntax.Name b.name)) ps in
@@ -2379,6 +2437,71 @@ let check (syntax : Syntax.program) =
         })
       interfaces
   in
+  let rec reader_captures visiting (instance : binding) =
+    if List.mem instance.uid visiting then None
+    else
+      match Hashtbl.find_opt handler_clauses instance.uid with
+      | None -> None
+      | Some clause -> captures (instance.uid :: visiting) clause
+  and captures visiting (t : term) =
+    let combine xs =
+      if List.exists Option.is_none xs then None else Some (List.concat_map Option.get xs)
+    in
+    let descend xs = combine (List.map (captures visiting) xs) in
+    match t.node with
+    | Variable b ->
+        Some (if match b.typ with Slice _ | Buffer _ -> true | _ -> b.mutable_ then [ b ] else [])
+    | Call (_, args) ->
+        let instances = List.assoc t.id !instance_calls in
+        combine
+          (descend args
+          :: List.filter_map
+               (fun (b : binding) ->
+                 match b.typ with
+                 | Capability ("Reader", _) -> Some (reader_captures visiting b)
+                 | _ -> None)
+               instances)
+    | Perform (b, _, args) -> (
+        match b.typ with
+        | Capability ("Reader", _) -> combine [ descend args; reader_captures visiting b ]
+        | _ -> descend args)
+    | Unary (_, x) | Old x | Projection (x, _) | Constructor (_, x) | Lambda (_, x) ->
+        captures visiting x
+    | Binary (_, a, b) | Index (a, b) -> descend [ a; b ]
+    | Vector xs | Tuple xs | Primitive (_, xs) -> descend xs
+    | Rank (_, f, args) -> descend (f :: args)
+    | RecordLiteral (_, fields) -> descend (List.map snd fields)
+    | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> descend [ c; a; b ]
+    | Handle (_, a, _, b, _, c) -> descend [ a; b; c ]
+    | MatchSum (x, arms) -> descend (x :: List.map (fun (_, _, x) -> x) arms)
+    | Variant (_, x) -> descend (Option.to_list x)
+    | Quantify (_, _, a, b) -> descend [ a; b ]
+    | Number _ | Boolean _ | StringLiteral _ -> Some []
+  in
+  List.iter
+    (fun (at, resources, instances) ->
+      if resources <> [] then
+        List.iter
+          (fun (instance : binding) ->
+            match instance.typ with
+            | Capability ("Reader", _) ->
+                let captured =
+                  match reader_captures [] instance with
+                  | Some captured -> captured
+                  | None -> error at "Reader capture footprint is unknown for a borrowed call"
+                in
+                List.iter
+                  (fun borrowed ->
+                    List.iter
+                      (fun captured ->
+                        require at
+                          (disjoint_resources borrowed captured)
+                          "Reader clause overlaps an exclusively borrowed argument")
+                      captured)
+                  resources
+            | _ -> ())
+          instances)
+    !resource_calls;
   let checked_type typ =
     let typ = resolve_type typ in
     ignore

@@ -97,6 +97,10 @@ supported. Reader/Fail instance parameters also support header renaming; see
 [effect instances](effect-instances.md). Abstract types and separate `.li`
 interface files remain further work.
 
+Signatures can also declare [borrowed slice and buffer parameters](borrowed-parameters.md).
+The family and scalar type must agree after parameter renaming. Call-site
+permissions and interference checks apply across module boundaries.
+
 The resolver does not trust a signature as an axiom. Its contracts replace the
 implementation's public interface and generate ordinary obligations for that
 implementation. Calls must establish its preconditions. The verifier exports
@@ -143,7 +147,7 @@ sources need the resolver. `Elaborate.check` accepts an already resolved AST.
 The checked source artifact contains function origins, exported names, root
 aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
 that artifact. Editing an imported source, including private code or comments,
-invalidates the old report. Reports use rule version `l-rules-14` and list the
+invalidates the old report. Reports use rule version `l-rules-15` and list the
 module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.

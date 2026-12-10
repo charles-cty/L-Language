@@ -120,7 +120,8 @@ let lower admitted ~entry =
                   Diagnostic.error at "native array dimension exceeds its size representation"
               | _ -> ())
             dimensions
-      | Scalar _ | Slice _ -> ()
+      | Scalar _ -> ()
+      | Slice (s, _, _) -> check (depth + 1) (Scalar s)
       | Buffer s -> check (depth + 1) (Scalar s)
       | _ -> Diagnostic.error at "unsupported native type %s" (Core.type_name ty)
     in
@@ -1233,7 +1234,14 @@ let lower admitted ~entry =
   in
   let lowered =
     List.map
-      (fun fn ->
+      (fun (fn : Core.function_decl) ->
+        List.iter
+          (fun (b : binding) ->
+            match b.typ with
+            | Buffer _ ->
+                Hashtbl.replace binding_arenas b.uid (call "l_buffer_owner" [ id (binding_name b) ])
+            | _ -> ())
+          fn.parameters;
         result_type :=
           if Option.is_some fn.witness then
             match fn.result.typ with Array (s, _) -> Array (s, [ Dynamic (-1) ]) | t -> t

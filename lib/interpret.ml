@@ -218,6 +218,14 @@ let lift state at op a b =
 
 let rec validate at dims typ value =
   match (typ, value) with
+  | Core.Slice (s, _, _), Slice view when view.active ->
+      for index = view.lo to view.hi - 1 do
+        validate at dims (Scalar s) view.storage.(index)
+      done
+  | Core.Buffer s, Buffer owned when owned.active && not owned.borrowed ->
+      for index = 0 to owned.used - 1 do
+        validate at dims (Scalar s) owned.data.(index)
+      done
   | TypeParameter _, _ -> ()
   | Capability _, Instance _ -> ()
   | Sum (n, _, variants), VariantValue (m, name, payload) when n = m -> (
@@ -1156,6 +1164,27 @@ and invoke ?(instances = []) state at name args k =
       if List.length args <> List.length fn.parameters then fail at "entry argument count mismatch";
       if List.length instances <> List.length fn.instances then
         fail at "entry requires effect instances";
+      let borrowed =
+        List.filter_map
+          (fun ((parameter : binding), value) ->
+            match parameter.typ with Slice _ | Buffer _ -> Some value | _ -> None)
+          (List.combine fn.parameters args)
+      in
+      let overlap a b =
+        match (a, b) with
+        | Buffer x, Buffer y -> x == y
+        | Slice x, Slice y -> x == y || (x.storage == y.storage && x.lo < y.hi && y.lo < x.hi)
+        | Buffer x, Slice y | Slice y, Buffer x -> x.data == y.storage
+        | _ -> false
+      in
+      let rec separate = function
+        | [] -> ()
+        | x :: rest ->
+            if List.exists (overlap x) rest then
+              fail at "BorrowConflict: overlapping call arguments";
+            separate rest
+      in
+      separate borrowed;
       let dims = ref [] in
       let rec discover typ v =
         match (typ, v) with

@@ -10,7 +10,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 0 | Source parser, module/import resolution and checked generic function interfaces, generic records with explicit type/dimension arguments, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
 | Stage 1 | General fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
-| Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, split borrow, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail handlers with explicit instance parameters and cross-call failure cleanup |
+| Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, nested split borrow and named borrowed parameters, call interference checks, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail handlers with explicit instance parameters and cross-call failure cleanup |
 | Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, records and generic sums, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
 
@@ -72,7 +72,7 @@ The wider plan is not complete. These items need further implementation:
 - Extend proof rules for general array induction, quantifiers, arbitrary loops,
   parent-vector ancestry, high-order contracts, and general handler protocols.
   Unsupported cases remain unproved.
-- Generalize ownership beyond lexical scalar buffer/view borrows.
+- Generalize resource ownership, region/interval parameters, and transfer rules.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
   now support checked append, reserve, and initialized-prefix snapshots. Buffer
@@ -85,6 +85,10 @@ The wider plan is not complete. These items need further implementation:
   [Scoped buffer state verification](buffer-contracts.md) now tracks append
   branches, reserve, snapshots, nested-view writes, evaluation order, and loop
   invariants. Unsupported effects invalidate tracked buffer state.
+  [Borrowed function parameters](borrowed-parameters.md) now accept exclusive
+  scalar slices and buffers, enforce call disjointness and Reader capture
+  footprints, retain callee growth in the caller's owner arena, and substitute
+  actual resources in read/write summaries. General ownership transfer remains open.
 - Add the general effect/cleanup protocol machinery. Current Reader and Fail
   handlers are fixed, scoped templates with explicit instance forwarding.
   Source continuations cannot escape or
@@ -150,6 +154,10 @@ Buffer-state proof tests check false contracts, append rejection, reserve,
 snapshots, nested writes, argument/short-circuit order, loop invariants,
 effect invalidation, source-expression domains, replay, and independent
 capacity/contents models.
+Borrowed-parameter tests check anti-aliasing, nested call forwarding, recursion,
+growth ownership, region lifetime, Fail cleanup, Reader footprints, module
+signatures, allocation boundaries, CLI policy, replay, stale-state rejection,
+relational resource substitution, and independent relative-index models.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

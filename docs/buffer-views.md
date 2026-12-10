@@ -80,7 +80,8 @@ is copied to the target handler before that cleanup can invalidate storage.
 
 A scoped Reader clause can use an active view under the existing evidence
 rules. Forwarded requests and Fail unwinding keep the borrow's lifetime.
-General view parameters, resource ownership transfer, and escaping resource
+[Borrowed function parameters](borrowed-parameters.md) now pass exclusive
+views to named helpers. Resource ownership transfer and escaping resource
 closures remain open.
 
 ## Analysis and proofs
@@ -96,7 +97,7 @@ The original straight-line array split/fill proof rule remains available.
 reserve, snapshots, and nested-view writes. Unsupported state claims stay
 unproved. View lengths have a stable nonnegative scalar model, so zero and full-view
 split bounds can be established without a buffer state contract.
-Reports use `l-rules-14`; replay rejects earlier rule versions. Runtime
+Reports use `l-rules-15`; replay rejects earlier rule versions. Runtime
 bounds and allocation checks remain enabled in development and normal builds.
 Lean/Rocq mechanization remains deferred.
 

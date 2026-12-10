@@ -93,6 +93,7 @@ or as proof that all invocation results have an array property.
 | `ResourceBase`, `Disjoint` | Allocation identity and established child separation |
 | `ResourceRegion`, `ResourceValue` | Lifetime context and carried permission |
 | `ResourceIn(fn,origin,instance)`, `ResourceOrigin(instance,origin)` | Function-relative resource environment |
+| `BorrowedParameter(fn,ordinal,binding)` | Exclusive resource parameters that require actual-resource substitution at calls |
 | `LocalRead`, `LocalWrite`, `ReadValue`, `WriteValue` | Direct accesses and accesses through values |
 | `MayRead`, `MayWrite`, `MayOverlap` | Conservative storage summaries |
 | `EffectRequest`, `Handler`, `MayRequest` | Requests, handled instances, outward requests |
@@ -104,6 +105,9 @@ caller. Read/write propagation substitutes through `ResourceOrigin` and
 `ResourceIn`. Repeated/recursive activations share an allocation-site
 abstraction, which conservatively approximates overlap. The file capability
 keeps its shared identity across calls.
+Read/write summaries for borrowed parameters substitute the call's actual
+resource. Their formal resource IDs do not become unrelated private allocation
+sites in the caller. Recursive forwarding retains this substitution.
 Effect requests substitute formal instance parameters at each call before
 handler removal. This preserves the distinction between two supplied instances
 of the same family. Runtime recursive installations remain fresh; the finite

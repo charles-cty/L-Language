@@ -13,6 +13,7 @@
 
 typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER, L_CLOSURE, L_RECORD, L_SUM, L_EFFECT } LTag;
 typedef struct LHandler LHandler;
+typedef struct LArena LArena;
 typedef struct LValue LValue;
 struct LValue {
   LTag tag;
@@ -24,10 +25,10 @@ struct LValue {
   const char *record_name;
   const char *field_names;
   LHandler *handler;
+  LArena *owner;
 };
 typedef struct LAllocation LAllocation;
 struct LAllocation { LAllocation *previous; LValue *items; };
-typedef struct LArena LArena;
 struct LArena { LAllocation *top; LArena *previous; };
 struct LHandler {
   int64_t code;
@@ -341,6 +342,7 @@ static LValue l_snapshot(LContext *ctx, LArena *dst, LValue value) {
 static LValue l_buffer_new(LContext *ctx, LArena *owner, LValue capacity) {
   LValue result=l_array(ctx,owner,1,false);
   result.tag=L_BUFFER;
+  result.owner=owner;
   result.items[0]=l_array(ctx,owner,(size_t)capacity.number,true);
   return result;
 }
@@ -350,6 +352,11 @@ static LValue *l_buffer_state(LValue buffer) {
   if (state->tag!=L_VECTOR || state->rank>state->length) l_fail("invalid buffer state");
   if (state->number) l_fail("BorrowConflict: buffer permission is suspended");
   return state;
+}
+static LArena *l_buffer_owner(LValue buffer) {
+  (void)l_buffer_state(buffer);
+  if(!buffer.owner) l_fail("invalid buffer owner");
+  return buffer.owner;
 }
 static LValue l_buffer_append(LValue buffer, LValue values) {
   LValue *state=l_buffer_state(buffer);

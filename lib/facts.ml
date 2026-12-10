@@ -616,7 +616,17 @@ let project program =
             add "Parameter" [ scope.owner; ordinal; b.uid ];
             (match b.typ with Function _ -> add "OpenFunctionValue" [ b.uid ] | _ -> ());
             add "Def" [ b.uid; scope.owner ];
-            { state with values = IntMap.add b.uid b.uid state.values })
+            match b.typ with
+            | Slice _ | Buffer _ ->
+                add "BorrowedParameter" [ scope.owner; ordinal; b.uid ];
+                resource 0 b.uid scope.region b.uid;
+                Hashtbl.replace resource_owners b.uid scope.owner;
+                add "ResourceValue" [ b.uid; b.uid ];
+                {
+                  values = IntMap.add b.uid b.uid state.values;
+                  resources = IntMap.add b.uid b.uid state.resources;
+                }
+            | _ -> { state with values = IntMap.add b.uid b.uid state.values })
           initial
           (List.mapi (fun i b -> (i, b)) fn.parameters)
       in
@@ -726,6 +736,7 @@ let schemas =
     ("Closure", 2);
     ("OpenFunctionValue", 1);
     ("Parameter", 3);
+    ("BorrowedParameter", 3);
     ("InstanceParameter", 3);
     ("InstanceActual", 3);
     ("Actual", 3);

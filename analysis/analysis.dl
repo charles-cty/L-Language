@@ -34,6 +34,7 @@
 .decl Closure(value:Id, fn:Id)
 .decl OpenFunctionValue(value:Id)
 .decl Parameter(fn:Id, ordinal:Id, binding:Id)
+.decl BorrowedParameter(fn:Id, ordinal:Id, binding:Id)
 .decl InstanceParameter(fn:Id, ordinal:Id, binding:Id)
 .decl InstanceActual(site:Id, ordinal:Id, instance:Id)
 .decl Actual(site:Id, ordinal:Id, value:Id)
@@ -81,6 +82,7 @@
 .input Closure
 .input OpenFunctionValue
 .input Parameter
+.input BorrowedParameter
 .input InstanceParameter
 .input InstanceActual
 .input Actual
@@ -141,8 +143,12 @@ MayRead(fn,instance) :- LocalRead(fn,origin), ResourceIn(fn,origin,instance).
 MayWrite(fn,instance) :- LocalWrite(fn,origin), ResourceIn(fn,origin,instance).
 MayRead(fn,instance) :- ReadValue(fn,value), ValueResource(value,origin), ResourceIn(fn,origin,instance).
 MayWrite(fn,instance) :- WriteValue(fn,value), ValueResource(value,origin), ResourceIn(fn,origin,instance).
-MayRead(caller,actual) :- Call(caller,callee), MayRead(callee,formal), ResourceOrigin(formal,origin), ResourceIn(caller,origin,actual).
-MayWrite(caller,actual) :- Call(caller,callee), MayWrite(callee,formal), ResourceOrigin(formal,origin), ResourceIn(caller,origin,actual).
+.decl BorrowedOrigin(fn:Id, origin:Id)
+BorrowedOrigin(fn,origin) :- BorrowedParameter(fn,_,parameter), ResourceBase(origin,parameter).
+MayRead(caller,actual) :- Call(caller,callee), MayRead(callee,formal), ResourceOrigin(formal,origin), ResourceIn(caller,origin,actual), !BorrowedOrigin(callee,origin).
+MayWrite(caller,actual) :- Call(caller,callee), MayWrite(callee,formal), ResourceOrigin(formal,origin), ResourceIn(caller,origin,actual), !BorrowedOrigin(callee,origin).
+MayRead(caller,actual) :- CallTarget(site,caller,callee), BorrowedParameter(callee,ordinal,formal), MayRead(callee,resource), ResourceOrigin(resource,source), ResourceBase(source,formal), Actual(site,ordinal,value), ValueResource(value,origin), ResourceIn(caller,origin,actual).
+MayWrite(caller,actual) :- CallTarget(site,caller,callee), BorrowedParameter(callee,ordinal,formal), MayWrite(callee,resource), ResourceOrigin(resource,source), ResourceBase(source,formal), Actual(site,ordinal,value), ValueResource(value,origin), ResourceIn(caller,origin,actual).
 .decl MayOverlap(a:Id, b:Id)
 MayOverlap(a,b) :- ResourceBase(a,base), ResourceBase(b,base), !Disjoint(a,b).
 
