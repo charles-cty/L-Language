@@ -10,7 +10,7 @@ type typ =
   | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
   | Function of typ list * typ
-  | Slice of Syntax.scalar * int * bool
+  | Slice of Syntax.scalar * int * (int * bool) list
   | Capability of string * typ
   | Result of typ * typ
   | Bottom
@@ -57,6 +57,7 @@ and operation =
   | Branch of term * statement list * statement list
   | Eval of term
   | Borrow of binding * term * binding * binding * statement list
+  | BufferView of binding * binding * statement list
   | Region of binding * statement list
   | BufferScope of binding * term * statement list
   | Unpack of binding * binding * term
@@ -222,8 +223,12 @@ let rec type_name = function
   | Sum (name, args, _) ->
       if args = [] then name else name ^ "[" ^ String.concat "," (List.map type_name args) ^ "]"
   | Function (args, r) -> "(" ^ String.concat "," (List.map type_name args) ^ ") -> " ^ type_name r
-  | Slice (s, r, left) ->
-      Printf.sprintf "MutSlice[%d,%s,%s]" r (scalar_name s) (if left then "left" else "right")
+  | Slice (s, r, path) ->
+      Printf.sprintf "MutSlice[%d,%s,%s]" r (scalar_name s)
+        (String.concat "/"
+           (List.map
+              (fun (split, left) -> Printf.sprintf "%d:%s" split (if left then "left" else "right"))
+              path))
   | Capability (kind, ty) -> kind ^ "[" ^ type_name ty ^ "]"
   | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
   | Bottom -> "Never"
@@ -262,7 +267,8 @@ let rec term_has_effects term =
   match term.node with
   | Perform _ | Handle _ | Call _
   | Primitive
-      ( ("fill" | "tryAppend" | "bufferReserve" | "bufferValues" | "bufferLength" | "bufferCapacity"),
+      ( ( "fill" | "viewAt" | "viewWrite" | "tryAppend" | "bufferReserve" | "bufferValues"
+        | "bufferLength" | "bufferCapacity" ),
         _ ) ->
       true
   | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) ->
@@ -1010,6 +1016,10 @@ let check (syntax : Syntax.program) =
         let x = recurse x in
         let i = recurse ~expected:(Scalar Syntax.Nat) i in
         match (x.typ, i.typ) with
+        | Slice (s, _, _), Scalar Syntax.Nat ->
+            require e.span (not !specification) "view element reads need an execution state";
+            guard e.span "view index bounds before access";
+            make (Scalar s) (Primitive ("viewAt", [ x; i ]))
         | Array (s, [ _ ]), Scalar t when numeric t ->
             guard e.span "index bounds";
             make s (Index (x, i))
@@ -1742,6 +1752,21 @@ let check (syntax : Syntax.program) =
           | _ -> Scalar Syntax.Nat
         in
         make result (Primitive (name, arguments))
+    | "viewWrite" ->
+        require e.span (not !specification) "view writes need an execution state";
+        arity 3;
+        let view = infer_arg (List.hd args) in
+        let scalar =
+          match view.typ with
+          | Slice (s, _, _) -> s
+          | _ -> error e.span "viewWrite needs an exclusive borrowed slice"
+        in
+        let index = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 1) in
+        compatible index.span (Scalar Syntax.Nat) index.typ;
+        let value = infer_arg ~expected:(Scalar scalar) (List.nth args 2) in
+        compatible value.span (Scalar scalar) value.typ;
+        guard e.span "view index bounds before write";
+        make unit (Primitive (name, [ view; index; value ]))
     | "fill" ->
         arity 2;
         let view = infer_arg (List.hd args) in
@@ -1753,22 +1778,32 @@ let check (syntax : Syntax.program) =
         let value = infer_arg ~expected:(Scalar s) (List.nth args 1) in
         compatible value.span (Scalar s) value.typ;
         make unit (Primitive (name, [ view; value ]))
-    | "values" ->
+    | "values" | "viewLength" ->
         unary (fun view ->
             let s =
               match view.typ with
               | Slice (s, _, _) -> s
-              | _ -> error e.span "values needs a borrowed slice"
+              | _ -> error e.span "%s needs a borrowed slice" name
             in
-            guard e.span "slice snapshot allocation";
-            make (Array (Scalar s, [ Dynamic (fresh ()) ])) (Primitive (name, [ view ])))
+            let typ =
+              if name = "viewLength" then Scalar Syntax.Nat
+              else (
+                guard e.span "slice snapshot allocation";
+                Array (Scalar s, [ Dynamic (fresh ()) ]))
+            in
+            make typ (Primitive (name, [ view ])))
     | "independent" -> (
         arity 2;
         let xs = List.map infer_arg args in
+        let rec separate a b =
+          match (a, b) with
+          | (fork, x) :: xs, (other, y) :: ys when fork = other -> x <> y || separate xs ys
+          | _ -> false
+        in
         match ((List.hd xs).typ, (List.nth xs 1).typ) with
-        | Slice (_, a, left), Slice (_, b, right) when a = b && left <> right ->
+        | Slice (_, a, left), Slice (_, b, right) when a = b && separate left right ->
             make bool (Primitive (name, xs))
-        | _ -> error e.span "independence requires the two children of one split")
+        | _ -> error e.span "independence requires disjoint paths in one borrow tree")
     | "sum" | "product" | "minimum" | "maximum" | "sums" ->
         unary ?expected:arithmetic_context (fun x ->
             let s =
@@ -2225,13 +2260,18 @@ let check (syntax : Syntax.program) =
                       block env (if term_has_effects c then context else not_c :: context) no
                     in
                     (Branch (c, yes, no), env, requires)
-                | Syntax.Borrow (name, cut, left, right, body) ->
+                | Syntax.Borrow (checked, name, cut, left, right, body) ->
                     let parent = lookup s.span env name in
-                    require s.span parent.mutable_ "split borrow requires an owned mutable vector";
-                    let scalar =
+                    let scalar, root, path, size =
                       match parent.typ with
-                      | Array (Scalar s, [ _ ]) -> s
-                      | _ -> error s.span "split borrow requires a scalar-element vector"
+                      | Array (Scalar scalar, [ _ ]) when parent.mutable_ ->
+                          (scalar, parent.uid, [], "size")
+                      | Slice (scalar, root, path) -> (scalar, root, path, "viewLength")
+                      | Buffer scalar when checked -> (scalar, parent.uid, [], "bufferLength")
+                      | _ ->
+                          error s.span
+                            "split borrow requires a mutable vector or view; buffers require \
+                             splitMutChecked"
                     in
                     require s.span
                       (left <> right && left <> name && right <> name)
@@ -2240,21 +2280,26 @@ let check (syntax : Syntax.program) =
                     compatible cut.span (Scalar Syntax.Nat) cut.typ;
                     let length =
                       term s.span (Scalar Syntax.Nat)
-                        (Primitive ("size", [ term s.span parent.typ (Variable parent) ]))
+                        (Primitive (size, [ term s.span parent.typ (Variable parent) ]))
                     in
                     let proposition = term s.span bool (Binary ("<=", cut, length)) in
-                    obligations :=
-                      {
-                        at = s.span;
-                        caller = source.name;
-                        reason = "splitMut boundary";
-                        proposition;
-                        context;
-                      }
-                      :: !obligations;
-                    let left = bind left (Slice (scalar, parent.uid, true))
-                    and right = bind right (Slice (scalar, parent.uid, false)) in
-                    guard s.span "borrow snapshot allocation";
+                    if not checked then
+                      obligations :=
+                        {
+                          at = s.span;
+                          caller = source.name;
+                          reason = "splitMut boundary";
+                          proposition;
+                          context;
+                        }
+                        :: !obligations;
+                    let fork = fresh () in
+                    let left = bind left (Slice (scalar, root, path @ [ (fork, true) ]))
+                    and right = bind right (Slice (scalar, root, path @ [ (fork, false) ])) in
+                    (match parent.typ with
+                    | Array _ -> guard s.span "borrow snapshot allocation"
+                    | _ -> ());
+                    if checked then guard s.span "checked split boundary before view formation";
                     Hashtbl.add frozen parent.uid ();
                     let body, _ =
                       Fun.protect
@@ -2263,6 +2308,22 @@ let check (syntax : Syntax.program) =
                           block ((left.name, left) :: (right.name, right) :: env) context body)
                     in
                     (Borrow (parent, cut, left, right, body), env, requires)
+                | Syntax.BufferView (name, view, body) ->
+                    let parent = lookup s.span env name in
+                    let scalar =
+                      match parent.typ with
+                      | Buffer scalar -> scalar
+                      | _ -> error s.span "bufferView requires a scoped buffer"
+                    in
+                    require s.span (name <> view) "view name must differ from its buffer";
+                    let view = bind view (Slice (scalar, parent.uid, [])) in
+                    Hashtbl.add frozen parent.uid ();
+                    let body, _ =
+                      Fun.protect
+                        ~finally:(fun () -> Hashtbl.remove frozen parent.uid)
+                        (fun () -> block ((view.name, view) :: env) context body)
+                    in
+                    (BufferView (parent, view, body), env, requires)
                 | Syntax.Region (name, body) ->
                     let region = bind name (Capability ("Region", unit)) in
                     let body, _ = block env context body in
@@ -2289,7 +2350,11 @@ let check (syntax : Syntax.program) =
           | { operation = Return _; _ } :: _ -> true
           | { operation = Branch (_, a, b); _ } :: rest -> (returns a && returns b) || returns rest
           | {
-              operation = Region (_, body) | Borrow (_, _, _, _, body) | BufferScope (_, _, body);
+              operation =
+                ( Region (_, body)
+                | Borrow (_, _, _, _, body)
+                | BufferScope (_, _, body)
+                | BufferView (_, _, body) );
               _;
             }
             :: rest ->
@@ -2370,6 +2435,7 @@ let check (syntax : Syntax.program) =
               Borrow (binding b, term cut, binding a, binding c, block body)
           | Region (b, body) -> Region (binding b, block body)
           | BufferScope (b, capacity, body) -> BufferScope (binding b, term capacity, block body)
+          | BufferView (parent, view, body) -> BufferView (binding parent, binding view, block body)
         in
         { s with operation })
       statements

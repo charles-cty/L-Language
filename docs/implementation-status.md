@@ -72,13 +72,16 @@ The wider plan is not complete. These items need further implementation:
 - Extend proof rules for general array induction, quantifiers, arbitrary loops,
   parent-vector ancestry, high-order contracts, and general handler protocols.
   Unsupported cases remain unproved.
-- Generalize ownership beyond lexical split borrows of local mutable vectors.
+- Generalize ownership beyond lexical scalar buffer/view borrows.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
   now support checked append, reserve, and initialized-prefix snapshots. Buffer
-  views and state contracts, reusable pools, ownership transfer
+  state contracts, reusable pools, ownership transfer
   of arbitrary linear values, and their partial-construction protocols remain
   open. Current aggregate elements have value semantics and no user destructor.
+  [Buffer views and nested splits](buffer-views.md) now lend the initialized
+  prefix, suspend parents, check dynamic split/index bounds, retain split-tree
+  separation, and restore permissions in ordered failure cleanup.
 - Add the general effect/cleanup protocol machinery. Current Reader and Fail
   handlers are fixed, scoped templates with explicit instance forwarding.
   Source continuations cannot escape or
@@ -136,6 +139,10 @@ Effect-instance tests cover dynamic freshness, argument substitution, outer
 requests, recursive failure unwinding, active buffer/slice captures, payload
 shape/lifetime, module renaming, CLI entry policy, proof replay, Souffle request
 summaries, independent models, and discarded-arena reclamation.
+Buffer-view tests check initialized-prefix bounds, nested separation, repeated
+borrow generations, permission suspension/escape, allocation-free descriptors,
+relative reads/writes, snapshots, result lifetime, failure cleanup, modules,
+proof replay, relational facts, and independent two-boundary models.
 Sum tests check generic substitution, phantom parameter identity, active tags
 and payloads, exhaustive matches, allocation boundaries, captured dimensions,
 module visibility, CLI adapters, specification domains, and proof replay.

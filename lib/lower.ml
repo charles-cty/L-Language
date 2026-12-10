@@ -32,7 +32,7 @@ type handler = {
   instance : int;
   label : string;
   argument : binding option;
-  arenas : expression list;
+  cleanups : statement list;
 }
 
 let id s = Id s
@@ -78,7 +78,8 @@ let lower admitted ~entry =
   let p = Core.checked admitted in
   let normalized = Cbpv.normalize p in
   let arena = ref function_arena in
-  let arena_stack = ref [ function_arena ] in
+  let function_cleanup = Eval (call "l_arena_clear" [ function_arena ]) in
+  let scope_cleanups = ref [ function_cleanup ] in
   let binding_arenas = Hashtbl.create 32 in
   let home (b : binding) = Hashtbl.find binding_arenas b.uid in
   let functions = Core.functions p in
@@ -211,10 +212,10 @@ let lower admitted ~entry =
           let captures = Cbpv.captures parameters body in
           List.iter (fun (_, typ) -> ensure_type body.span typ) captures;
           Hashtbl.add closures body.source (code, captures);
-          let outer_arena = !arena and outer_stack = !arena_stack in
+          let outer_arena = !arena and outer_cleanups = !scope_cleanups in
           let outer_temporaries = !temporaries and outer_handlers = !handlers in
           arena := function_arena;
-          arena_stack := [ function_arena ];
+          scope_cleanups := [ function_cleanup ];
           temporaries := [];
           handlers := [];
           let declarations =
@@ -256,7 +257,7 @@ let lower admitted ~entry =
           in
           lifted := fn :: !lifted;
           arena := outer_arena;
-          arena_stack := outer_stack;
+          scope_cleanups := outer_cleanups;
           temporaries := outer_temporaries;
           handlers := outer_handlers;
           (code, captures)
@@ -284,7 +285,6 @@ let lower admitted ~entry =
     let after, result = value (call "l_apply" [ ctx; !arena; callback; packed ]) in
     (allocation @ assignments @ after @ propagate (), result)
   and propagate () =
-    let cleanup arenas = List.map (fun arena -> Eval (call "l_arena_clear" [ arena ])) arenas in
     let branches =
       List.filter_map
         (fun handler ->
@@ -292,21 +292,21 @@ let lower admitted ~entry =
           | None -> None
           | Some _ ->
               let rec abandoned = function
-                | arenas when arenas = handler.arenas -> []
-                | arena :: rest -> arena :: abandoned rest
+                | cleanups when cleanups == handler.cleanups -> []
+                | cleanup :: rest -> cleanup :: abandoned rest
                 | [] -> invalid_arg "handler arena is outside its native function"
               in
               Some
                 (If
                    ( call "l_effect_matches" [ ctx; id ("v" ^ string_of_int handler.instance) ],
-                     cleanup (abandoned !arena_stack) @ [ Goto handler.label ],
+                     abandoned !scope_cleanups @ [ Goto handler.label ],
                      [] )))
         !handlers
     in
     [
       If
         ( call "l_effect_pending" [ ctx ],
-          branches @ cleanup !arena_stack @ [ Eval (call "l_leave" [ ctx ]); Return unit ],
+          branches @ !scope_cleanups @ [ Eval (call "l_leave" [ ctx ]); Return unit ],
           [] );
     ]
   and effect_evidence (instance : binding) argument (clause : Cbpv.computation) =
@@ -318,11 +318,11 @@ let lower admitted ~entry =
     let code = if abortive then -1 else !effect_count in
     if not abortive then (
       incr effect_count;
-      let outer_arena = !arena and outer_stack = !arena_stack in
+      let outer_arena = !arena and outer_cleanups = !scope_cleanups in
       let outer_temporaries = !temporaries and outer_handlers = !handlers in
       let saved_owners = Hashtbl.copy binding_arenas in
       arena := function_arena;
-      arena_stack := [ function_arena ];
+      scope_cleanups := [ function_cleanup ];
       temporaries := [];
       handlers := [];
       let declarations =
@@ -363,7 +363,7 @@ let lower admitted ~entry =
       Hashtbl.clear binding_arenas;
       Hashtbl.iter (Hashtbl.add binding_arenas) saved_owners;
       arena := outer_arena;
-      arena_stack := outer_stack;
+      scope_cleanups := outer_cleanups;
       temporaries := outer_temporaries;
       handlers := outer_handlers);
     let name = temporary "effect" in
@@ -426,7 +426,8 @@ let lower admitted ~entry =
           let finished = temporary "effectDone" in
           let evidence = effect_evidence instance argument clause in
           let outer = !handlers in
-          handlers := { instance = instance.uid; label; argument; arenas = !arena_stack } :: outer;
+          handlers :=
+            { instance = instance.uid; label; argument; cleanups = !scope_cleanups } :: outer;
           let body_code, body_value = compute body in
           handlers := outer;
           let return_code, return_value = compute returned in
@@ -737,9 +738,9 @@ let lower admitted ~entry =
         in
         let scratch_name = temporary "rankScratch" in
         let scratch = Address (id scratch_name) in
-        let stack = !arena_stack in
+        let stack = !scope_cleanups in
         arena := scratch;
-        arena_stack := scratch :: stack;
+        scope_cleanups := Eval (call "l_arena_clear" [ scratch ]) :: stack;
         let cell_code, cells =
           List.fold_left2
             (fun (code, cells) (rank, input) own_frame ->
@@ -769,7 +770,7 @@ let lower admitted ~entry =
           | _ -> assert false
         in
         arena := outer;
-        arena_stack := stack;
+        scope_cleanups := stack;
         let loop =
           Scope
             (Declare ("LArena", scratch_name, None)
@@ -882,13 +883,15 @@ let lower admitted ~entry =
         let code, result = apply_values fn values in
         (before @ arguments_code @ checks @ code @ shape_check result_type result, result)
     | "fill", _ -> unary "l_fill" args
+    | "viewAt", _ -> unary "l_view_at" args
+    | "viewWrite", _ -> unary "l_view_write" args
     | "values", _ -> allocated "l_snapshot" args
     | "independent", _ -> value (call "l_bool" [ int 1 ])
     | ("max" | "min" | "add" | "sub" | "mul" | "eq" | "boolAnd" | "boolOr"), _ ->
         let before, xs = operands args in
         let after, out = value (call "l_binary" (ctx :: !arena :: id (op name) :: xs)) in
         (before @ after, out)
-    | "size", [ x ] ->
+    | ("size" | "viewLength"), [ x ] ->
         let before, x = operand x in
         let after, out = value (call "l_number" [ id "L_NAT"; length x ]) in
         (before @ after, out)
@@ -1135,8 +1138,7 @@ let lower admitted ~entry =
         | Return x ->
             let code, x = term x in
             let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
-            code @ shape_check !result_type x @ copy
-            @ List.map (fun arena -> Eval (call "l_arena_clear" [ arena ])) !arena_stack
+            code @ shape_check !result_type x @ copy @ !scope_cleanups
             @ [ Eval (call "l_leave" [ ctx ]); Return result ]
         | Assert x ->
             let code, x = term x in
@@ -1151,12 +1153,12 @@ let lower admitted ~entry =
         | Region (region, body) ->
             let name = "region" ^ string_of_int region.uid in
             let local = Address (id name) in
-            let outer = !arena and stack = !arena_stack in
+            let outer = !arena and stack = !scope_cleanups in
             arena := local;
-            arena_stack := local :: stack;
+            scope_cleanups := Eval (call "l_arena_clear" [ local ]) :: stack;
             let body = statements body in
             arena := outer;
-            arena_stack := stack;
+            scope_cleanups := stack;
             [
               Scope
                 ((Declare ("LArena", name, None) :: Eval (call "l_arena_open" [ local ]) :: body)
@@ -1167,12 +1169,12 @@ let lower admitted ~entry =
             let name = "bufferArena" ^ string_of_int buffer.uid in
             let local = Address (id name) in
             Hashtbl.replace binding_arenas buffer.uid local;
-            let outer = !arena and stack = !arena_stack in
+            let outer = !arena and stack = !scope_cleanups in
             arena := local;
-            arena_stack := local :: stack;
+            scope_cleanups := Eval (call "l_arena_clear" [ local ]) :: stack;
             let body = statements body in
             arena := outer;
-            arena_stack := stack;
+            scope_cleanups := stack;
             before
             @ [
                 Scope
@@ -1187,9 +1189,25 @@ let lower admitted ~entry =
               ]
         | Borrow (parent, cut, left, right, body) ->
             let code, cut = term cut in
-            let allocation, buffer =
-              value (call "l_snapshot" [ ctx; home parent; id (binding_name parent) ])
+            let parent_value = id (binding_name parent) in
+            let boundary = Field (cut, "number") in
+            let allocation, buffer, cleanup =
+              match parent.typ with
+              | Array _ ->
+                  let check = Eval (call "l_check_split" [ parent_value; boundary ]) in
+                  let code, buffer = value (call "l_snapshot" [ ctx; home parent; parent_value ]) in
+                  (check :: code, buffer, [ Assign (parent_value, buffer) ])
+              | Buffer _ ->
+                  let code, buffer = value (call "l_buffer_borrow" [ parent_value; boundary ]) in
+                  (code, buffer, [ Eval (call "l_buffer_restore" [ parent_value ]) ])
+              | Slice _ ->
+                  ([ Eval (call "l_check_split" [ parent_value; boundary ]) ], parent_value, [])
+              | _ -> assert false
             in
+            let stack = !scope_cleanups in
+            scope_cleanups := cleanup @ stack;
+            let body = statements body in
+            scope_cleanups := stack;
             code @ allocation
             @ [
                 Declare
@@ -1201,8 +1219,16 @@ let lower admitted ~entry =
                     binding_name right,
                     Some (call "l_view" [ buffer; Field (cut, "number"); length buffer ]) );
               ]
-            @ statements body
-            @ [ Assign (id (binding_name parent), buffer) ])
+            @ body @ cleanup
+        | BufferView (parent, view, body) ->
+            let parent_value = id (binding_name parent) in
+            let cleanup = Eval (call "l_buffer_restore" [ parent_value ]) in
+            let stack = !scope_cleanups in
+            scope_cleanups := cleanup :: stack;
+            let body = statements body in
+            scope_cleanups := stack;
+            [ Declare ("LValue", binding_name view, Some (call "l_buffer_view" [ parent_value ])) ]
+            @ body @ [ cleanup ])
       body
   in
   let lowered =

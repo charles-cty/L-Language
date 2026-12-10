@@ -101,13 +101,20 @@ let rec block resolve bound = function
             ( While (expr c, List.map expr invs, Option.map expr dec, block resolve bound body),
               bound )
         | Branch (c, a, b) -> (Branch (expr c, block resolve bound a, block resolve bound b), bound)
-        | Borrow (parent, cut, left, right, body) ->
+        | Borrow (checked, parent, cut, left, right, body) ->
             ( Borrow
-                ( Option.value (List.assoc_opt parent bound) ~default:parent,
+                ( checked,
+                  Option.value (List.assoc_opt parent bound) ~default:parent,
                   expr cut,
                   left,
                   right,
                   block resolve ((left, left) :: (right, right) :: bound) body ),
+              bound )
+        | BufferView (parent, view, body) ->
+            ( BufferView
+                ( Option.value (List.assoc_opt parent bound) ~default:parent,
+                  view,
+                  block resolve ((view, view) :: bound) body ),
               bound )
         | Region (name, body) -> (Region (name, block resolve bound body), bound)
         | Buffer (name, scalar, capacity, body) ->

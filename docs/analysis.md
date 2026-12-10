@@ -112,7 +112,11 @@ Both `read` and `tryRead` contribute reads of that capability. Both `write` and
 `tryWrite` contribute writes, including operations whose result reports an I/O
 error. Recovering an error does not remove the external effect summary.
 
-Sibling split permissions are disjoint over the same parent. Each child still
+Sibling split permissions are disjoint over the same parent. Nested view paths
+also preserve disjointness across their shared split. Paths carry split IDs, so
+separate borrow generations do not acquire a false separation fact. Buffer
+views and their descendants retain the buffer's root allocation identity.
+Each child still
 overlaps the parent. Resource environments contain finite module-level IDs;
 they do not enumerate runtime elements, sizes, or activation records.
 

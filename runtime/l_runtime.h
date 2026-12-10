@@ -348,6 +348,7 @@ static LValue *l_buffer_state(LValue buffer) {
   if (buffer.tag!=L_BUFFER || buffer.length!=1) l_fail("invalid buffer permission");
   LValue *state=&buffer.items[0];
   if (state->tag!=L_VECTOR || state->rank>state->length) l_fail("invalid buffer state");
+  if (state->number) l_fail("BorrowConflict: buffer permission is suspended");
   return state;
 }
 static LValue l_buffer_append(LValue buffer, LValue values) {
@@ -373,6 +374,22 @@ static LValue l_buffer_length(LValue buffer) {
 static LValue l_buffer_capacity(LValue buffer) {
   return l_number(L_NAT,(int64_t)l_buffer_state(buffer)->length);
 }
+static void l_check_split(LValue value, int64_t cut) {
+  if(cut<0 || (uint64_t)cut>value.length) l_fail("BoundsError");
+}
+static LValue l_buffer_borrow(LValue buffer, int64_t cut) {
+  LValue *state=l_buffer_state(buffer);
+  if(cut<0 || (uint64_t)cut>state->rank) l_fail("BoundsError");
+  LValue view={.tag=L_VECTOR,.length=state->rank,.items=state->rank ? state->items : NULL};
+  state->number=1;
+  return view;
+}
+static LValue l_buffer_view(LValue buffer) { return l_buffer_borrow(buffer,0); }
+static void l_buffer_restore(LValue buffer) {
+  if(buffer.tag!=L_BUFFER || buffer.length!=1 || !buffer.items[0].number)
+    l_fail("invalid buffer borrow restoration");
+  buffer.items[0].number=0;
+}
 static LValue l_buffer_values(LContext *ctx, LArena *dst, LValue buffer) {
   LValue *state=l_buffer_state(buffer);
   LValue result=l_array(ctx,dst,state->rank,true);
@@ -385,6 +402,15 @@ static LValue l_view(LValue value, size_t lo, size_t hi) {
 }
 static LValue l_fill(LValue view, LValue value) {
   for (size_t i=0;i<view.length;i++) view.items[i]=value;
+  return l_unit();
+}
+static LValue l_view_at(LValue view, LValue index) {
+  if(index.number<0 || (uint64_t)index.number>=view.length) l_fail("BoundsError");
+  return view.items[(size_t)index.number];
+}
+static LValue l_view_write(LValue view, LValue index, LValue value) {
+  if(index.number<0 || (uint64_t)index.number>=view.length) l_fail("BoundsError");
+  view.items[(size_t)index.number]=value;
   return l_unit();
 }
 static bool l_equal(LValue a, LValue b) {

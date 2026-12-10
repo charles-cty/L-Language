@@ -39,6 +39,9 @@ payloads, strings, and array shape metadata. Shape checks remain in force. A
 failed copy leaves the old binding value unpublished and triggers cleanup.
 
 A split borrow allocates its replacement vector in the parent binding's arena.
+Splits of an existing view and [buffer views](buffer-views.md) share initialized
+storage and allocate no replacement vector. Ordered scope cleanup restores
+their permissions before releasing the corresponding arenas.
 The child permissions retain their lexical borrow scope. Returning them can
 therefore restore the parent inside a shorter nested region without retaining
 a pointer into released storage. Source permissions still cannot be copied,

@@ -79,8 +79,8 @@ let rec expression t =
   | Binary (op, a, b) -> Op (op, [ expression a; expression b ])
   | Unary (op, x) -> Op (op, [ expression x ])
   | Primitive
-      ( ( "fill" | "values" | "tryAppend" | "bufferReserve" | "bufferValues" | "bufferLength"
-        | "bufferCapacity" ),
+      ( ( "fill" | "values" | "viewAt" | "viewWrite" | "tryAppend" | "bufferReserve"
+        | "bufferValues" | "bufferLength" | "bufferCapacity" ),
         _ ) ->
       Unknown t.id
   | Primitive ("independent", _) -> B true
@@ -404,6 +404,10 @@ let smt context goal =
             let name = "len_" ^ variable id in
             add name (Scalar Syntax.Nat);
             name)
+    | Op ("viewLength", [ V (id, Slice _) ]) ->
+        let name = "viewlen_" ^ variable id in
+        add name (Scalar Syntax.Nat);
+        name
     | Op ("size", [ value ]) -> (
         match expression_type value with
         | Some (Array (_, [ Symbol (uid, _) ]))
@@ -883,8 +887,8 @@ let rec domain_goals env context t =
     | Primitive (("max" | "min" | "eq" | "boolAnd" | "boolOr"), [ a; b ]) ->
         domains a @ domains b @ shape_domains a b
     | Primitive
-        ( ( "size" | "all" | "any" | "sort" | "grade" | "sorted" | "toInteger" | "transpose"
-          | "permuteAxes" ),
+        ( ( "size" | "viewLength" | "all" | "any" | "sort" | "grade" | "sorted" | "toInteger"
+          | "transpose" | "permuteAxes" ),
           xs ) ->
         List.concat_map domains xs
     | Rank _ | Primitive _ | Call _ | Perform _ | Handle _ | Quantify _ ->
@@ -943,7 +947,7 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
       (fun s ->
         match s.operation with
         | Set (b, _) -> [ b ]
-        | Borrow (b, _, _, _, body) -> b :: assigned body
+        | Borrow (b, _, _, _, body) | BufferView (b, _, body) -> b :: assigned body
         | Branch (_, a, b) -> assigned a @ assigned b
         | Loop (_, _, _, b) | Region (_, b) | BufferScope (_, _, b) -> assigned b
         | _ -> [])
@@ -995,6 +999,9 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
             walk env (c :: context) (a @ rest) finish;
             walk env (Op ("not", [ c ]) :: context) (b @ rest) finish
         | Region (_, body) | BufferScope (_, _, body) -> walk env context (body @ rest) finish
+        | BufferView (parent, _, body) ->
+            walk env initial_context body (fun after _ ->
+                walk (havoc after [ parent ]) initial_context rest finish)
         | Loop (condition, invariants, decrease, body) ->
             List.iter (fun inv -> emit_term env context inv) invariants;
             let env = havoc env (assigned body) in
@@ -1224,7 +1231,7 @@ let run p =
         | Loop (c, _, _, body) -> finite_term path c && finite_block path body
         | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) ->
             finite_term path cut && finite_block path body
-        | Region (_, body) -> finite_block path body)
+        | Region (_, body) | BufferView (_, _, body) -> finite_block path body)
       body
   in
   let checked = Hashtbl.create 16 and visiting = Hashtbl.create 16 in
@@ -1287,7 +1294,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-12");
+      ("rules_version", `String "l-rules-13");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

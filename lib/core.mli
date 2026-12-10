@@ -9,7 +9,7 @@ type typ =
   | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
   | Function of typ list * typ
-  | Slice of Syntax.scalar * int * bool
+  | Slice of Syntax.scalar * int * (int * bool) list
   | Capability of string * typ
   | Result of typ * typ
   | Bottom
@@ -56,6 +56,7 @@ and operation = private
   | Branch of term * statement list * statement list
   | Eval of term
   | Borrow of binding * term * binding * binding * statement list
+  | BufferView of binding * binding * statement list
   | Region of binding * statement list
   | BufferScope of binding * term * statement list
   | Unpack of binding * binding * term

@@ -54,6 +54,11 @@ value semantics and remain valid after later appends, reserve, or buffer exit.
 Assigning a snapshot to an outer mutable binding uses region value promotion.
 Only initialized elements enter that copy.
 
+[Buffer views](buffer-views.md) lend the initialized prefix through
+`borrow bufferView(b) as view do ... end`. The buffer is suspended until the
+view returns. Views can be split again with checked relative bounds. Reads,
+writes, fills, and snapshots remain confined to the borrowed intervals.
+
 The buffer scope has a private native arena. Normal completion, function return,
 and terminal failure discharge that arena's cleanup. The interpreter tracks
 capacity and initialized length in a private descriptor and retires its
@@ -66,7 +71,7 @@ existing uncharged metadata policy.
 The relational projection records buffer ownership, region ancestry, reads,
 and writes. Buffer observations are state-dependent in proof translation.
 They cannot supply ordinary pure array identities. General contracts that
-describe buffer state, borrowed buffer views, linear element construction,
+describe buffer state, general borrowed view parameters, linear element construction,
 recoverable reserve failure, and ownership transfer remain further work.
 
 ## Validation

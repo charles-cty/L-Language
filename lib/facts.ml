@@ -55,6 +55,27 @@ let project program =
     add "ResourceBase" [ id; base ];
     add "ResourceRegion" [ id; region ]
   in
+  let view_bindings = ref [] in
+  let record_view (b : binding) =
+    let rec separate xs ys =
+      match (xs, ys) with
+      | (fork, x) :: xs, (other, y) :: ys when fork = other -> x <> y || separate xs ys
+      | _ -> false
+    in
+    (match b.typ with
+    | Slice (_, root, path) ->
+        List.iter
+          (fun (other : binding) ->
+            match other.typ with
+            | Slice (_, other_root, other_path) when root = other_root && separate path other_path
+              ->
+                add "Disjoint" [ b.uid; other.uid ];
+                add "Disjoint" [ other.uid; b.uid ]
+            | _ -> ())
+          !view_bindings
+    | _ -> assert false);
+    view_bindings := b :: !view_bindings
+  in
   resource 2 (-1) (-1) (-1);
   let point scope id kind span =
     add "Node" [ id; kind ];
@@ -149,7 +170,8 @@ let project program =
       (fun ids statement ->
         match statement.operation with
         | Set (b, _) -> IntSet.add b.uid ids
-        | Borrow (b, _, _, _, body) -> IntSet.add b.uid (IntSet.union ids (assigned body))
+        | Borrow (b, _, _, _, body) | BufferView (b, _, body) ->
+            IntSet.add b.uid (IntSet.union ids (assigned body))
         | Branch (_, a, b) -> IntSet.union ids (IntSet.union (assigned a) (assigned b))
         | Loop (_, _, _, body) | Region (_, body) | BufferScope (_, _, body) ->
             IntSet.union ids (assigned body)
@@ -348,8 +370,10 @@ let project program =
             List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
         | Index (_, index), [ x; i ] when match index.typ with Array _ -> true | _ -> false ->
             add "Gather" [ term.id; x; i ]
-        | Primitive ("fill", _), view :: _ -> add "WriteValue" [ scope.owner; view ]
-        | Primitive ("values", _), [ view ] -> add "ReadValue" [ scope.owner; view ]
+        | Primitive (("fill" | "viewWrite"), _), view :: _ -> add "WriteValue" [ scope.owner; view ]
+        | Primitive ("viewAt", _), view :: _ -> add "ReadValue" [ scope.owner; view ]
+        | Primitive (("values" | "viewLength"), _), [ view ] ->
+            add "ReadValue" [ scope.owner; view ]
         | Primitive (("tryAppend" | "bufferReserve"), _), buffer :: _ ->
             add "WriteValue" [ scope.owner; buffer ]
         | Primitive (("bufferValues" | "bufferLength" | "bufferCapacity"), _), [ buffer ] ->
@@ -497,6 +521,34 @@ let project program =
                       Option.value (IntMap.find_opt uid after.values) ~default:before)
                     state.values;
               }
+          | BufferView (parent, view, body) ->
+              let region = fresh "region" (parent.name ^ ".view") statement.span in
+              add "RegionParent" [ region; scope.region ];
+              binding view;
+              record_view view;
+              resource 0 parent.uid region view.uid;
+              Hashtbl.replace resource_owners view.uid scope.owner;
+              add "Def" [ view.uid; id ];
+              add "ResourceValue" [ view.uid; view.uid ];
+              let inner =
+                {
+                  values = IntMap.add view.uid view.uid state.values;
+                  resources = IntMap.add view.uid view.uid state.resources;
+                }
+              in
+              let after = block { scope with region } inner body in
+              let state =
+                {
+                  state with
+                  values =
+                    IntMap.mapi
+                      (fun uid before ->
+                        Option.value (IntMap.find_opt uid after.values) ~default:before)
+                      state.values;
+                }
+              in
+              version scope state statement.span parent
+                (fresh "value" "buffer view result" statement.span)
           | Borrow (parent, cut, left, right, body) ->
               ignore (visit scope state cut);
               read scope parent.uid;
@@ -505,7 +557,9 @@ let project program =
               List.iter
                 (fun b ->
                   binding b;
-                  resource 0 parent.uid region b.uid;
+                  record_view b;
+                  let root = match parent.typ with Slice (_, root, _) -> root | _ -> parent.uid in
+                  resource 0 root region b.uid;
                   Hashtbl.replace resource_owners b.uid scope.owner;
                   add "Def" [ b.uid; id ];
                   add "ResourceValue" [ b.uid; b.uid ])

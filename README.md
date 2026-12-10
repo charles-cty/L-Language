@@ -77,7 +77,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | Arrays | General value elements, scalar lifting, fixed-rank cell/frame lifting with explicit cell ranks, tabulate, value update/scatter, eager select, map, folds/scanl, right-fold sum/sums, stable selection, grade, gather, sorting, slices, concat, reshape, shape/rankOf, transpose, and static axis permutations |
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
-| SCI and regions | Explicit lexical regions, promotion of values assigned outward, nested cleanup, scoped buffers with append/reserve/snapshot, scoped split borrows, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
+| SCI and regions | Explicit lexical regions, promotion of values assigned outward, ordered cleanup, scoped buffers with append/reserve/snapshot, initialized-prefix views, nested split borrows and checked split/index bounds, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
 | Effects subset | Explicit Reader/Fail instance parameters and finite rows, fresh runtime identities, fixed tail-once/abortive clauses, cross-call forwarding and cleanup, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
 | Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, generic sums, Result, immutable closures and dynamic calls, bounded recursion, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
@@ -111,6 +111,11 @@ array rules. No allocation-changing optimization is enabled.
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See
 [effect_instances.l](examples/effect_instances.l).
+
+[Buffer views](docs/buffer-views.md) lend exclusive access to initialized
+elements and permit nested split borrows. The parent stays suspended until its
+child permissions return. [buffer_views.l](examples/buffer_views.l) shows fills
+and relative writes over disjoint descendants.
 
 See [array operations](docs/array-operations.md) for tabulation order, coordinate
 types, value-update checks, and eager selection. Native tabulation accepts pure

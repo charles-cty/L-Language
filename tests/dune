@@ -19,7 +19,8 @@
   scatter
   generic_records
   generic_functions
-  effect_instances)
+  effect_instances
+  buffer_views)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

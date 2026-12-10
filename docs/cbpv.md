@@ -73,6 +73,12 @@ backends pass these bindings separately from value arguments. Handler
 installation binds fresh runtime evidence, and requests select that evidence.
 See [effect instances](effect-instances.md) for cross-call failure cleanup.
 
+Structured buffer-view and nested-borrow scopes retain their checked bindings.
+Normalization visits their bodies and split bounds. View element reads and
+writes execute as guarded instructions; length observations retain the stable
+view descriptor. The native backend orders permission restoration and arena
+release through one scope-cleanup list. See [buffer views](buffer-views.md).
+
 Source IDs, types, and spans remain attached to computations. Administrative
 temporaries use a separate negative ID range. Several administrative steps can
 have the same source origin. Proof and analysis records continue to refer to

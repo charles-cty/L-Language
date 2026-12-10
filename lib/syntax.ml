@@ -45,7 +45,8 @@ and stmt_node =
   | Assert of expr
   | While of expr * expr list * expr option * stmt list
   | Branch of expr * stmt list * stmt list
-  | Borrow of string * expr * string * string * stmt list
+  | Borrow of bool * string * expr * string * string * stmt list
+  | BufferView of string * string * stmt list
   | Region of string * stmt list
   | Buffer of string * scalar * expr * stmt list
   | Unpack of string * string * expr
@@ -668,22 +669,35 @@ and statement p =
         Branch (c, yes, no)
     | "borrow" ->
         ignore (take p);
-        expect p "splitMut";
-        expect p "(";
-        let parent = identifier p in
-        expect p ",";
-        let cut = expression p 0 in
-        expect p ")";
-        expect p "as";
-        expect p "(";
-        let left = identifier p in
-        expect p ",";
-        let right = identifier p in
-        expect p ")";
-        expect p "do";
-        let body = statements p [ "end" ] in
-        expect p "end";
-        Borrow (parent, cut, left, right, body)
+        let operation = (take p).text in
+        if operation = "bufferView" then (
+          expect p "(";
+          let parent = identifier p in
+          expect p ")";
+          expect p "as";
+          let view = identifier p in
+          expect p "do";
+          let body = statements p [ "end" ] in
+          expect p "end";
+          BufferView (parent, view, body))
+        else (
+          if operation <> "splitMut" && operation <> "splitMutChecked" then
+            error at "borrow requires bufferView, splitMut, or splitMutChecked";
+          expect p "(";
+          let parent = identifier p in
+          expect p ",";
+          let cut = expression p 0 in
+          expect p ")";
+          expect p "as";
+          expect p "(";
+          let left = identifier p in
+          expect p ",";
+          let right = identifier p in
+          expect p ")";
+          expect p "do";
+          let body = statements p [ "end" ] in
+          expect p "end";
+          Borrow (operation = "splitMutChecked", parent, cut, left, right, body))
     | "region" ->
         ignore (take p);
         let name = identifier p in

@@ -19,7 +19,13 @@ type value =
 
 and environment = value ref IntMap.t
 and slice = { storage : value array; lo : int; hi : int; resource : int; mutable active : bool }
-and buffer = { mutable data : value array; mutable used : int; mutable active : bool }
+
+and buffer = {
+  mutable data : value array;
+  mutable used : int;
+  mutable active : bool;
+  mutable borrowed : bool;
+}
 
 type limits = { steps : int; elements : int }
 
@@ -69,7 +75,11 @@ let unwind state target =
 let number at = function Num (_, n) -> n | _ -> fail at "expected numeric value"
 let boolean at = function Bool b -> b | _ -> fail at "expected Bool"
 let vector at = function Vector xs -> xs | _ -> fail at "expected vector"
-let buffer at = function Buffer b when b.active -> b | _ -> fail at "expired buffer permission"
+
+let buffer at = function
+  | Buffer b when b.active && not b.borrowed -> b
+  | Buffer b when b.active -> fail at "BorrowConflict: buffer permission is suspended"
+  | _ -> fail at "expired buffer permission"
 
 let path_value at = function
   | Text path when not (String.contains path '\000') -> path
@@ -832,9 +842,21 @@ and primitive state env at typ name args k =
         view.storage.(i) <- value
       done;
       k Unit
+  | ("viewAt" | "viewWrite"), Slice view :: index :: rest ->
+      if not view.active then fail at "expired borrowed permission";
+      let n = number at index in
+      if Z.sign n < 0 || Z.geq n (Z.of_int (view.hi - view.lo)) then fail at "BoundsError";
+      let index = view.lo + Z.to_int n in
+      if name = "viewAt" then k view.storage.(index)
+      else (
+        view.storage.(index) <- List.hd rest;
+        k Unit)
   | "values", [ Slice view ] ->
       if not view.active then fail at "expired borrowed permission";
       array_result (Array.sub view.storage view.lo (view.hi - view.lo))
+  | "viewLength", [ Slice view ] ->
+      if not view.active then fail at "expired borrowed permission";
+      k (Num (Syntax.Nat, Z.of_int (view.hi - view.lo)))
   | "independent", [ Slice a; Slice b ] ->
       k (Bool (a.active && b.active && a.resource = b.resource && (a.hi <= b.lo || b.hi <= a.lo)))
   | "apply", f :: args -> apply state at f args k
@@ -1029,7 +1051,9 @@ and block state env old stmts k finish =
               eval state env old capacity (fun capacity ->
                   let capacity = count statement.span (number statement.span capacity) in
                   allocate state statement.span capacity;
-                  let owned = { data = Array.make capacity Unit; used = 0; active = true } in
+                  let owned =
+                    { data = Array.make capacity Unit; used = 0; active = true; borrowed = false }
+                  in
                   let release () = owned.active <- false in
                   let outer = state.cleanups in
                   state.cleanups <- release :: outer;
@@ -1040,25 +1064,79 @@ and block state env old stmts k finish =
                     (fun () ->
                       unwind state outer;
                       next env))
+          | BufferView (parent, view, body) ->
+              let owned = buffer statement.span (lookup env statement.span parent) in
+              let borrowed =
+                {
+                  storage = owned.data;
+                  lo = 0;
+                  hi = owned.used;
+                  resource = parent.uid;
+                  active = true;
+                }
+              in
+              let restore () =
+                borrowed.active <- false;
+                owned.borrowed <- false
+              in
+              let outer = state.cleanups in
+              state.cleanups <- restore :: outer;
+              owned.borrowed <- true;
+              block state (bind env view (Slice borrowed)) old body
+                (fun value ->
+                  unwind state outer;
+                  k value)
+                (fun () ->
+                  unwind state outer;
+                  next env)
           | Borrow (parent, cut, left, right, body) ->
               eval state env old cut (fun cut ->
-                  let xs = vector statement.span (lookup env statement.span parent) in
-                  let n = count statement.span (number statement.span cut) in
-                  if n > Array.length xs then fail statement.span "BoundsError";
-                  allocate state statement.span (Array.length xs);
-                  let storage = Array.copy xs in
-                  let a = { storage; lo = 0; hi = n; resource = parent.uid; active = true } in
-                  let b =
-                    { storage; lo = n; hi = Array.length xs; resource = parent.uid; active = true }
+                  let boundary = number statement.span cut in
+                  let check length =
+                    if Z.sign boundary < 0 || Z.gt boundary (Z.of_int length) then
+                      fail statement.span "BoundsError"
                   in
+                  let storage, lo, hi, resource, publish, suspend =
+                    match lookup env statement.span parent with
+                    | Slice view when view.active ->
+                        ( view.storage,
+                          view.lo,
+                          view.hi,
+                          view.resource,
+                          (fun () -> view.active <- true),
+                          fun () -> view.active <- false )
+                    | Buffer owned when owned.active && not owned.borrowed ->
+                        ( owned.data,
+                          0,
+                          owned.used,
+                          parent.uid,
+                          (fun () -> owned.borrowed <- false),
+                          fun () -> owned.borrowed <- true )
+                    | Vector xs ->
+                        check (Array.length xs);
+                        allocate state statement.span (Array.length xs);
+                        let storage = Array.copy xs in
+                        ( storage,
+                          0,
+                          Array.length xs,
+                          parent.uid,
+                          (fun () -> IntMap.find parent.uid env := Vector storage),
+                          fun () -> () )
+                    | _ -> fail statement.span "expired borrowed permission"
+                  in
+                  check (hi - lo);
+                  let n = Z.to_int boundary in
+                  let a = { storage; lo; hi = lo + n; resource; active = true } in
+                  let b = { storage; lo = lo + n; hi; resource; active = true } in
                   let child_env = bind (bind env left (Slice a)) right (Slice b) in
                   let restore () =
                     a.active <- false;
                     b.active <- false;
-                    IntMap.find parent.uid env := Vector storage
+                    publish ()
                   in
                   let outer = state.cleanups in
                   state.cleanups <- restore :: outer;
+                  suspend ();
                   block state child_env old body
                     (fun value ->
                       unwind state outer;
