@@ -108,6 +108,7 @@ let lower admitted ~entry =
       | Function (ps, result) ->
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
+      | Ranked (_, callback) -> check (depth + 1) callback
       | Capability (("Reader" | "Fail"), payload) -> check (depth + 1) payload
       | Bottom | TypeParameter _ -> ()
       | Scalar Syntax.Integer | Array (Scalar Syntax.Integer, _) ->
@@ -669,6 +670,7 @@ let lower admitted ~entry =
       (before @ after, out)
     in
     match (name, args) with
+    | ("rankValue" | "rankCallback"), [ callback ] -> operand callback
     | "rank", ({ Cbpv.typ = Function (parameter_types, cell_result); _ } as callback) :: arguments
       ->
         let callback_code, callable =

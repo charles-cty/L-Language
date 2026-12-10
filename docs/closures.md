@@ -100,7 +100,7 @@ The verifier checks indirect termination separately. A plain pure arrow type
 does not establish that its body terminates. `total` functions that invoke an
 unknown callback remain unproved until a behavioral termination contract is
 available. Literal callbacks can be checked through their bodies. Creating a
-closure does not execute that body. Proof reports use `l-rules-20` so earlier
+closure does not execute that body. Proof reports use `l-rules-21` so earlier
 termination evidence cannot replay under these rules.
 
 ## Validation
@@ -116,5 +116,6 @@ copy depth, and allocation failure.
 The frontend, capture projection, closure conversion, dispatcher, shape checks,
 deep copies, arena cleanup, compiler frame bound, and platform stack reserve
 remain trusted implementation components. Higher-order behavioral contracts,
-resource-capturing closures, escaping continuations, and stored rank-polymorphic
-derived functions still need their own rules and implementation.
+resource-capturing closures and escaping continuations still need their own
+rules and implementation. [Stored rank-derived values](rank.md) use the same
+immutable closure representation, promotion, and cleanup rules.

@@ -265,6 +265,7 @@ let rec validate at dims typ value =
     when n = m && List.map fst fields = List.map fst vs ->
       List.iter2 (fun (_, t) (_, v) -> validate at dims t v) fields vs
   | Function _, Closure _ -> ()
+  | Ranked _, Closure _ -> ()
   | Result (a, b), ResultValue (ok, value) -> validate at dims (if ok then a else b) value
   | Scalar Syntax.String, Text _ -> ()
   | _ -> fail at ("value does not inhabit " ^ Core.type_name typ)
@@ -584,6 +585,7 @@ and execute state env (c : Cbpv.computation) instruction k =
       apply state at fn arguments (fun v ->
           validate_local env at result v;
           k v)
+  | Primitive (("rankValue" | "rankCallback"), [ callback ]) -> k (value callback)
   | Primitive (name, args) -> primitive state env at c.typ name (values args) k
   | Call (name, instances, types, args) ->
       let args = values args in

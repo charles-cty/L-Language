@@ -76,6 +76,7 @@ let rec compatible a b =
            vs us
   | Core.Function (ps, r), Core.Function (qs, s) ->
       List.length ps = List.length qs && List.for_all2 compatible ps qs && compatible r s
+  | Core.Ranked (rs, t), Core.Ranked (ss, u) -> rs = ss && compatible t u
   | Core.Slice (s, _, _), Core.Slice (t, _, _) -> s = t
   | _ -> false
 
@@ -396,6 +397,7 @@ let captures ?(types = []) parameters body =
     | Core.Function (ps, r) ->
         List.iter (typ bound) ps;
         typ bound r
+    | Core.Ranked (_, t) -> typ bound t
     | Core.Capability (_, payload) -> typ bound payload
     | _ -> ()
   in

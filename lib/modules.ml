@@ -70,6 +70,8 @@ and typ resolve bound = function
   | Product ts -> Product (List.map (typ resolve bound) ts)
   | Result (a, b) -> Result (typ resolve bound a, typ resolve bound b)
   | Function (ps, r) -> Function (List.map (typ resolve bound) ps, typ resolve bound r)
+  | Ranked (callback, ranks) ->
+      Ranked (typ resolve bound callback, List.map (expression resolve bound) ranks)
   | Named (name, ds) ->
       let name = resolve.lookup_name Diagnostic.nowhere name in
       Named
@@ -266,6 +268,8 @@ and type_key = function
   | Product ts -> `List (`String "product" :: List.map type_key ts)
   | Result (a, b) -> `List [ `String "result"; type_key a; type_key b ]
   | Function (ps, r) -> `List [ `String "function"; `List (List.map type_key ps); type_key r ]
+  | Ranked (callback, ranks) ->
+      `List [ `String "ranked"; type_key callback; `List (List.map expression_key ranks) ]
 
 let interface resolve (signature : function_decl) (definition : function_decl) =
   if

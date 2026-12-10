@@ -11,6 +11,7 @@
   buffers
   array_operations
   rank
+  ranked_values
   closures
   modules
   records

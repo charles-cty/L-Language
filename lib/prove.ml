@@ -24,6 +24,8 @@ let rec expression_type = function
   | V (_, typ) -> Some typ
   | N _ -> Some (Scalar Syntax.Integer)
   | B _ -> Some (Scalar Syntax.Bool)
+  | Op ("rankCallback", [ value ]) -> (
+      match expression_type value with Some (Ranked (_, callback)) -> Some callback | _ -> None)
   | Op ("projection", [ value; N index ]) when Z.fits_int index && Z.sign index >= 0 ->
       let fields =
         match expression_type value with
@@ -261,6 +263,7 @@ let rec normalize = function
       | "bufferValues", [ Op ("buffer-state", [ _; contents ]) ] -> contents
       | "bufferLength", [ Op ("buffer-state", [ _; contents ]) ] ->
           normalize (Op ("size", [ contents ]))
+      | ("rankValue" | "rankCallback"), [ callback ] -> callback
       | "viewLength", [ Op ("view-value", [ contents ]) ] -> normalize (Op ("size", [ contents ]))
       | "viewLength", [ Op ("view-state", [ _; _; length ]) ] -> length
       | "values", [ Op ("view-value", [ contents ]) ] -> contents
@@ -1295,6 +1298,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                     ] ))
               (predicate_domains env context))
     | Primitive ("values", [ view ]) -> domains view
+    | Primitive (("rankValue" | "rankCallback"), [ callback ]) -> domains callback
     | Primitive ("viewAt", [ view; index ]) ->
         domains view @ domains index
         @ [
@@ -1420,30 +1424,39 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           ]
     | Primitive ("compress", [ mask; x ]) -> domains mask @ domains x @ shape_domains mask x
     | Primitive (("rankOf" | "shape"), [ x ]) -> domains x
-    | Rank ([ rank ], { node = Lambda ([ b ], { node = Variable v; _ }); _ }, [ x ])
-      when b.uid = v.uid ->
-        let dimension = function
-          | Known n -> N n
-          | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
-          | Dynamic id -> Unknown id
-        in
-        let cell_domains =
-          match (b.typ, x.typ) with
-          | Scalar _, _ -> []
-          | _, Array (element, _) when rank = 0 ->
-              if needs_shape_check b.typ element then [ Op ("defined", [ value ]) ] else []
-          | Array (_, cell), Array (_, ds) when List.length cell <= List.length ds ->
-              let actual = List.filteri (fun i _ -> i >= List.length ds - List.length cell) ds in
-              List.filter_map
-                (fun (wanted, actual) ->
-                  match wanted with
-                  | Dynamic _ -> None
-                  | _ when wanted = actual -> None
-                  | _ -> Some (Op ("==", [ dimension wanted; dimension actual ])))
-                (List.combine cell actual)
-          | _ -> [ Op ("rankCellShape", [ value ]) ]
-        in
-        domains x @ cell_domains
+    | Rank ([ rank ], callback, [ x ]) -> (
+        match normalize (substitute env (expression callback)) with
+        | Op ("lambda", [ V (id, parameter); V (other, _) ])
+          when id = other
+               &&
+               match callback.typ with
+               | Function ([ declared ], result) -> declared = parameter && result = parameter
+               | _ -> false ->
+            let dimension = function
+              | Known n -> N n
+              | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
+              | Dynamic id -> Unknown id
+            in
+            let cell_domains =
+              match (parameter, x.typ) with
+              | Scalar _, _ -> []
+              | _, Array (element, _) when rank = 0 ->
+                  if needs_shape_check parameter element then [ Op ("defined", [ value ]) ] else []
+              | Array (_, cell), Array (_, ds) when List.length cell <= List.length ds ->
+                  let actual =
+                    List.filteri (fun i _ -> i >= List.length ds - List.length cell) ds
+                  in
+                  List.filter_map
+                    (fun (wanted, actual) ->
+                      match wanted with
+                      | Dynamic _ -> None
+                      | _ when wanted = actual -> None
+                      | _ -> Some (Op ("==", [ dimension wanted; dimension actual ])))
+                    (List.combine cell actual)
+              | _ -> [ Op ("rankCellShape", [ value ]) ]
+            in
+            domains callback @ domains x @ cell_domains
+        | _ -> [ Op ("defined", [ value ]) ])
     | Primitive ("update", [ x; i; v ]) -> (
         domains x @ domains i @ domains v
         @ (if needs_shape_check (Option.get (Core.array_element x.typ)) v.typ then
@@ -2899,7 +2912,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-20");
+      ("rules_version", `String "l-rules-21");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

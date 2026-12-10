@@ -112,7 +112,7 @@ statements can use public module declarations; their proofs can use private
 helpers. Qualified theorem names are resolved separately from executable
 function names. Proof commands have no runtime allocation or external effect.
 
-Reports use `l-rules-20`. They retain instantiated claims, premise contexts,
+Reports use `l-rules-21`. They retain instantiated claims, premise contexts,
 `theorem:name` dependencies, and transitive trusted dependencies. Source,
 module, or rule changes invalidate replay. Replay reruns the trusted verifier;
 reports retain `certificate_checked: false`. Parsing, elaboration,

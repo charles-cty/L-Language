@@ -8,7 +8,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Plan area | Implemented and tested |
 |---|---|
 | Stage 0 | Source parser, module/import resolution and checked generic function interfaces, generic records with explicit type/dimension arguments, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
-| Stage 1 | General fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
+| Stage 1 | Stored rank-derived values with per-call frames and generic interfaces, general fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/filter/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, nested split borrow and named borrowed parameters, call interference checks, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail handlers with explicit instance parameters and cross-call failure cleanup |
 | Stage 4 | C11 statement AST and runtime, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, records and generic sums, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, and native/interpreter differential cases |
@@ -56,8 +56,11 @@ The wider plan is not complete. These items need further implementation:
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
   [Value arrays](value-arrays.md) now admit products, records, sums, closures,
   and nested arrays with recursive shape checks and destination-arena copies.
-- Complete stored rank-polymorphic derived functions and generic rank interfaces.
-  [Cell/frame lifting](rank.md) now supports multiple arguments, equal or empty
+- Extend rank interfaces with quantified rank binders and dynamic cell ranks.
+  [Stored derived values](rank.md) now use `Ranked[callback_type,ranks]`, support
+  per-call frame ranks, generic type/dimension interfaces, aggregate storage,
+  and returned immutable captures in both backends.
+  Cell/frame lifting supports multiple arguments, equal or empty
   frames, value/array results, named pure callbacks, and empty-frame shape
   inference. The dedicated `rank(sum,1)` implementation has been removed.
   [Tabulation and value updates](array-operations.md) now execute with checked
@@ -206,6 +209,11 @@ allocation boundaries, and independent structured index/update/filter models.
 Scatter tests check target and collection axes independently, per-axis bounds,
 duplicate/bounds order, rank-zero and empty shapes, structured replacements,
 allocation limits, proof domains, and independent coordinate models.
+Stored-rank tests check per-call frame ranks, fixed/dynamic cell extents,
+generic interfaces and renamed module signatures, aggregate storage, closure
+capture promotion, one-time construction, SCI rejection, native Integer
+rejection, empty-frame guards, static claim domains, replay, relational closure
+targets, sanitized native execution, and independent rectangular models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

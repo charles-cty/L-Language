@@ -33,6 +33,7 @@ and typ =
   | Result of typ * typ
   | Bytes
   | Function of typ list * typ
+  | Ranked of typ * expr list
   | Named of string * type_argument list
   | Borrowed of string * scalar
 
@@ -546,6 +547,11 @@ and parse_type p =
       in
       expect p "]";
       Borrowed (family, scalar))
+    else if accept p "Ranked" then (
+      expect p "[";
+      let callback = parse_type p in
+      expect p ",";
+      Ranked (callback, separated p "]" (fun p -> expression p 0)))
     else if accept p "Array" then (
       expect p "[";
       let element = parse_type p in

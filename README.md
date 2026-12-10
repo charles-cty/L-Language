@@ -86,8 +86,10 @@ runtime header and Souffle rules when invoking the tool from another directory.
 Multidimensional and rank-zero arrays execute in both backends, including empty
 dimensions. Native return values carry owned copies of their shape metadata.
 The [rank operator](docs/rank.md) supports unary and multiple cell ranks,
-equal frames, empty-frame replication, and uniform value/array results. Native
-recursion uses a checked call-depth limit; the interpreter uses its trampoline.
+equal frames, empty-frame replication, and uniform value/array results.
+`Ranked[callback_type,ranks]` values can be saved, passed, returned, and applied
+with different frame ranks. Native recursion uses a checked call-depth limit;
+the interpreter uses its trampoline.
 The current native runtime targets Linux/POSIX. Native builds enforce an 8 KiB
 compiler frame limit, a 128-frame generated-call limit, and a startup stack-limit
 check. The 2 MiB stack envelope includes a platform/runtime reserve. Deep value
@@ -99,7 +101,7 @@ The implementation is a staged subset of the
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
 contracts, polymorphic effect rows, user-defined handlers, resource pools,
 network capabilities, and resource-capturing closures
-remain open. Stored rank-polymorphic derived functions, arbitrary broadcasts, independent proof
+remain open. Quantified rank binders, dynamic cell ranks, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source
 constructs are rejected; unresolved proof goals stay unproved.
 

@@ -63,9 +63,55 @@ Rank does not change the direction of a callback's reduction. In particular,
 The interpreter uses the normalized callback body and its immutable captures.
 It executes through the trampoline. The native backend accepts literal
 callbacks, wrappers for named functions/standard operations, and pure closure
-values through the [closure ABI](closures.md). Separately stored rank-polymorphic
-derived functions still need further implementation. The current source form
-applies the derived operation immediately, with fixed argument ranks at each call.
+values through the [closure ABI](closures.md). A derived value can also be saved,
+passed, returned, captured, or stored in a value aggregate. Its cell interface is
+fixed; each call supplies its own frame rank and extents.
+
+## Stored derived values
+
+`Ranked[callback_type,ranks]` specifies a derived value. It has one constant
+nonnegative cell rank per callback parameter. Multiple interface ranks use
+commas; construction uses a rank product:
+
+```text
+let subtract:Ranked[(I64,I64) -> I64,0,0]=rank(sub,(0,0))
+let scalar=subtract(20,3)
+let vector=subtract(20,[2,7,11])
+let matrix=subtract(reshape([2,2],[9,13,17,23]),2)
+let lengths:Ranked[Bytes -> Nat,1]=rank(size,1)
+```
+
+The same `subtract` value accepts scalar, vector, matrix, and higher-rank
+frames. `Bytes` supplies a vector cell with a dynamic extent, so `lengths`
+accepts different row widths on separate calls. Positive cell ranks need an
+array parameter with exactly that many axes. Rank zero retains the parameter's
+value type, including nested-array elements.
+
+Typed lambdas and monomorphic named functions supply enough information to
+infer the interface. Stored standard bindings and generic named functions need
+an expected `Ranked` type. Immediate `rank(f,r)(args)` can instead infer the
+callback interface from its arguments. Local declarations still shadow standard
+names. `Ranked` is a reserved built-in type name.
+
+Generic functions can accept and return `Ranked[A -> A,0]` values. Dimension
+parameters can occur in cell interfaces when ordinary array parameters supply
+their runtime witnesses. Modules check these interfaces with the same renamed
+type/dimension binders as other generic interfaces. See
+[ranked_values.l](../examples/ranked_values.l) for a returned closure and a
+generic frame-shaped caller.
+
+Construction evaluates the callback expression once and retains that immutable
+closure. Calls evaluate the derived value and arguments from left to right,
+then perform the ordinary cell/frame checks. The two backends reuse the closure
+representation and existing rank execution. Region exit promotes captured
+values through the ordinary closure copy rules. Construction adds no array
+allocation beyond the callback expression's own allocations.
+
+Frame ranks are polymorphic at each use. Cell ranks remain source constants.
+Dynamic cell-rank arguments, quantified rank binders, and input-dependent result
+lengths require further type and execution rules. An array-valued result needs
+constant axes or stable Nat witnesses in the call's scope; a hidden dimension
+inside a returned closure cannot supply that interface witness.
 
 The dedicated row-sum Core/runtime path has been removed. `rank(sum,1)` uses
 the same cell extraction, callback application, shape checks, and result
@@ -98,8 +144,13 @@ The trusted verifier supports rank identity value laws. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-20`.
+be equated with the original array. Reports use rule version `l-rules-21`.
 General rank induction and callback behavioral contracts remain open.
+Saved identity callbacks use the same value law when substitution establishes
+their body and exact cell interface. Static claims retain cell-shape domains;
+open higher-order callbacks retain unresolved domain and totality obligations.
+Executable function postconditions describe successful returns under the
+existing partial-correctness rules; runtime guards still check failing paths.
 
 [rank.ml](../tests/rank.ml) compares interpreter and sanitized native outcomes
 with explicit expected values and failures. Independent matrix/vector models
@@ -109,3 +160,11 @@ callback scratch reclamation across 128 large temporary allocations. Shape,
 permission, domain, and old-rule replay checks remain in the broader suite.
 These checks leave the frontend, shape elaboration, callback implementation,
 copying, and cleanup lowering in the trusted implementation base.
+
+[ranked_values.ml](../tests/ranked_values.ml) adds stored interfaces, different
+frame ranks, generic callers and modules, aggregate storage, capture lifetimes,
+construction allocation counts, empty-frame guards, SCI rejection, and native
+ASan/UBSan comparisons. Independent rectangular subtraction and reversal
+models cover zero and nonzero extents with asymmetric operands.
+A native case also runs 128 dynamic callbacks with large temporary arrays
+under a 64 MiB address-space limit to check per-cell scratch reclamation.

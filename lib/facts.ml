@@ -122,6 +122,7 @@ let project program =
         List.fold_left
           (fun ids t -> IntSet.union ids (type_variables bound t))
           (type_variables bound r) ps
+    | Ranked (_, t) -> type_variables bound t
     | _ -> IntSet.empty
   in
   let rec free_variables bound term =
@@ -271,7 +272,9 @@ let project program =
             (fun state (ordinal, b) ->
               binding b;
               add "Parameter" [ term.id; ordinal; b.uid ];
-              (match b.typ with Function _ -> add "OpenFunctionValue" [ b.uid ] | _ -> ());
+              (match b.typ with
+              | Function _ | Ranked _ -> add "OpenFunctionValue" [ b.uid ]
+              | _ -> ());
               add "Def" [ b.uid; term.id ];
               { state with values = IntMap.add b.uid b.uid state.values })
             state
@@ -337,6 +340,8 @@ let project program =
     | _ ->
         let values = List.map visit_child (children term) in
         (match (term.node, values) with
+        | Primitive (("rankValue" | "rankCallback"), _), [ callback ] ->
+            add "ValueFlow" [ term.id; callback ]
         | Primitive ("grade", _), [ x ] -> add "Grade" [ term.id; x ]
         | Primitive ("sort", _), [ x ] -> add "Sort" [ term.id; x ]
         | Primitive ("compress", _), [ mask; x ] -> add "Filter" [ term.id; x; mask ]
@@ -615,7 +620,9 @@ let project program =
           (fun state (ordinal, b) ->
             binding b;
             add "Parameter" [ scope.owner; ordinal; b.uid ];
-            (match b.typ with Function _ -> add "OpenFunctionValue" [ b.uid ] | _ -> ());
+            (match b.typ with
+            | Function _ | Ranked _ -> add "OpenFunctionValue" [ b.uid ]
+            | _ -> ());
             add "Def" [ b.uid; scope.owner ];
             match b.typ with
             | Slice _ | Buffer _ ->

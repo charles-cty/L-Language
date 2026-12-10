@@ -9,6 +9,7 @@ type typ =
   | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
   | Function of typ list * typ
+  | Ranked of int list * typ
   | Slice of Syntax.scalar * int * (int * bool) list
   | Capability of string * typ
   | Result of typ * typ
