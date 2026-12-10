@@ -331,11 +331,18 @@ let check (syntax : Syntax.program) =
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let proof_obligations = ref [] in
   let specification = ref false in
+  let public_specification = ref false in
   let specification_binders = ref [] in
-  let in_specification action =
+  let in_specification ?(public = false) action =
     let previous = !specification in
+    let previous_public = !public_specification in
     specification := true;
-    Fun.protect ~finally:(fun () -> specification := previous) action
+    public_specification := public;
+    Fun.protect
+      ~finally:(fun () ->
+        specification := previous;
+        public_specification := previous_public)
+      action
   in
   let guard at reason = if not !specification then guards := { at; reason } :: !guards in
   let bind ?(mutable_ = false) name typ : binding = { uid = fresh (); name; typ; mutable_ } in
@@ -860,6 +867,23 @@ let check (syntax : Syntax.program) =
           ts us
     | _ -> true
   in
+  let representation_access caller name =
+    let caller =
+      if String.starts_with ~prefix:"$theorem$" caller then
+        String.sub caller 9 (String.length caller - 9)
+      else caller
+    in
+    match List.find_opt (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records with
+    | Some declaration when declaration.opaque_ -> (
+        (not !public_specification)
+        &&
+        match
+          (List.assoc_opt caller syntax.module_origins, List.assoc_opt name syntax.module_origins)
+        with
+        | Some caller, Some owner -> caller = owner
+        | _ -> false)
+    | _ -> true
+  in
   let rec infer env context caller ?expected (e : Syntax.expr) =
     let expected = Option.map resolve_type expected in
     let make = term e.span in
@@ -879,6 +903,9 @@ let check (syntax : Syntax.program) =
         in
         variant env context caller e expected name (Some payload)
     | Syntax.RecordLiteral (name, members) ->
+        require e.span
+          (representation_access caller name)
+          "opaque record construction requires its defining module";
         unique e.span (List.map fst members);
         let record_type =
           match expected with
@@ -931,7 +958,11 @@ let check (syntax : Syntax.program) =
         let x = recurse x in
         let fields =
           match x.typ with
-          | Record (_, _, _, fields) -> fields
+          | Record (record, _, _, fields) ->
+              require e.span
+                (representation_access caller record)
+                "opaque record fields require its defining module";
+              fields
           | _ -> error e.span "named field access needs a record"
         in
         let index =
@@ -1062,7 +1093,9 @@ let check (syntax : Syntax.program) =
               | Scalar _ -> true
               | Array (t, _) -> comparable t
               | Product ts -> List.for_all comparable ts
-              | Record (_, _, _, fields) -> List.for_all (fun (_, t) -> comparable t) fields
+              | Record (name, _, _, fields) ->
+                  representation_access caller name
+                  && List.for_all (fun (_, t) -> comparable t) fields
               | Sum (_, _, variants) ->
                   List.for_all (fun (_, t) -> List.for_all comparable (Option.to_list t)) variants
               | Result (a, b) -> comparable a && comparable b
@@ -2170,6 +2203,20 @@ let check (syntax : Syntax.program) =
         in
         let b = infer_arg ~expected:(Scalar scalar) (List.nth args 1) in
         let out = lifted e.span a.typ b.typ in
+        let rec equality_visible = function
+          | Record (name, _, _, fields) ->
+              representation_access caller name
+              && List.for_all (fun (_, t) -> equality_visible t) fields
+          | Array (t, _) -> equality_visible t
+          | Product ts -> List.for_all equality_visible ts
+          | Result (a, b) -> equality_visible a && equality_visible b
+          | Sum (_, _, vs) ->
+              List.for_all (fun (_, t) -> Option.fold ~none:true ~some:equality_visible t) vs
+          | _ -> true
+        in
+        require e.span
+          (name <> "eq" || equality_visible out)
+          "opaque record equality requires its defining module";
         require e.span
           (numeric_type out || name = "eq")
           "numeric primitive requires numeric operands";
@@ -2434,7 +2481,8 @@ let check (syntax : Syntax.program) =
       let source, dims, parameters, _, _ = find_function t.span ("$theorem$" ^ t.theorem_name) in
       let env = List.map (fun b -> (b.name, b)) (parameters @ dims) in
       let formula =
-        in_specification (fun () -> infer env [] source.Syntax.name ~expected:bool t.proposition)
+        in_specification ~public:t.public_ (fun () ->
+            infer env [] source.Syntax.name ~expected:bool t.proposition)
       in
       compatible t.span bool formula.typ;
       Hashtbl.add proof_templates t.theorem_name (parameters, dims, formula))
@@ -2445,7 +2493,7 @@ let check (syntax : Syntax.program) =
         let instances = Hashtbl.find effect_environments source.Syntax.name in
         let env = List.map (fun b -> (b.name, b)) (instances @ params @ dims) in
         let requires =
-          in_specification (fun () ->
+          in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
               List.map
                 (fun e ->
                   let t = infer env [] source.Syntax.name ~expected:bool e in
@@ -2455,7 +2503,7 @@ let check (syntax : Syntax.program) =
         in
         let post_env = List.map (fun b -> (b.name, b)) (result :: Option.to_list witness) @ env in
         let ensures =
-          in_specification (fun () ->
+          in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
               List.map
                 (fun e ->
                   let t = infer post_env requires source.name ~expected:bool e in
@@ -2481,7 +2529,7 @@ let check (syntax : Syntax.program) =
                 "fails requires a matching Fail instance parameter";
               let failure = bind name payload in
               let condition =
-                in_specification (fun () ->
+                in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
                     infer ((name, failure) :: env) requires source.name ~expected:bool condition)
               in
               compatible condition.span bool condition.typ;

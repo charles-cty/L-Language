@@ -22,7 +22,7 @@ let theorem_declaration (theorem : Syntax.theorem) =
     body = [ { Syntax.statement = Syntax.Return theorem.proposition; span = theorem.span } ];
   }
 
-let theorem_environment ?(records = []) ?(sums = []) ?(theorems = [])
+let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
     ?(result_type = Syntax.Scalar Syntax.Bool) functions (theorem : Syntax.theorem) proposition =
   let declarations = List.map theorem_declaration theorems in
   let rec unused_name suffix =
@@ -44,24 +44,40 @@ let theorem_environment ?(records = []) ?(sums = []) ?(theorems = [])
       body = [ { Syntax.statement = Syntax.Return proposition; span = theorem.span } ];
     }
   in
-  let checked =
-    Core.check (Syntax.program ~records ~sums (functions @ declarations @ [ formula ]) theorems)
+  let program = Syntax.program ~records ~sums (functions @ declarations @ [ formula ]) theorems in
+  let program =
+    match context with
+    | None -> program
+    | Some (context : Syntax.program) ->
+        let origin =
+          Option.fold ~none:[]
+            ~some:(fun owner -> [ (formula.name, owner) ])
+            (List.assoc_opt theorem.theorem_name context.module_origins)
+        in
+        {
+          program with
+          module_origins = origin @ context.module_origins;
+          module_exports = context.module_exports;
+        }
   in
+  let checked = Core.check program in
   let fn = List.find (fun fn -> fn.Core.source.name = formula.name) (Core.functions checked) in
   let term =
     match fn.body with [ { operation = Core.Return term; _ } ] -> term | _ -> assert false
   in
   (checked, term)
 
-let theorem_formula ?records ?sums ?theorems functions theorem proposition =
-  snd (theorem_environment ?records ?sums ?theorems functions theorem proposition)
+let theorem_formula ?context ?records ?sums ?theorems functions theorem proposition =
+  snd (theorem_environment ?context ?records ?sums ?theorems functions theorem proposition)
 
-let theorem_application ?records ?sums ~theorems functions theorem target arguments =
+let theorem_application ?context ?records ?sums ~theorems functions theorem target arguments =
   let application =
     Syntax.expr theorem.Syntax.span
       (Syntax.Call (Syntax.expr theorem.span (Syntax.Name (theorem_function_name target)), arguments))
   in
-  let checked, term = theorem_environment ?records ?sums ~theorems functions theorem application in
+  let checked, term =
+    theorem_environment ?context ?records ?sums ~theorems functions theorem application
+  in
   let fn =
     List.find
       (fun fn -> fn.Core.source.name = theorem_function_name target)
@@ -86,8 +102,8 @@ let check (syntax : Syntax.program) =
   List.iter
     (fun (theorem : Syntax.theorem) ->
       let typed =
-        theorem_formula ~records:syntax.records ~sums:syntax.sums ~theorems:syntax.theorems
-          syntax.functions theorem
+        theorem_formula ~context:syntax ~records:syntax.records ~sums:syntax.sums
+          ~theorems:syntax.theorems syntax.functions theorem
       in
       let formula expression =
         let term = typed expression in
@@ -104,7 +120,7 @@ let check (syntax : Syntax.program) =
           Option.iter
             (fun arguments ->
               ignore
-                (theorem_application ~records:syntax.records ~sums:syntax.sums
+                (theorem_application ~context:syntax ~records:syntax.records ~sums:syntax.sums
                    ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments))
             r.arguments
       in

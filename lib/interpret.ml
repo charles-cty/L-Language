@@ -8,6 +8,7 @@ type value =
   | Vector of value array
   | Tuple of value list
   | Record of string * (string * value) list
+  | OpaqueRecord of string * (string * value) list
   | VariantValue of string * string * value option
   | Matrix of int list * value array
   | ResultValue of bool * value
@@ -134,7 +135,7 @@ let rec equal a b =
   | Matrix (s, xs), Matrix (t, ys) ->
       s = t && Array.length xs = Array.length ys && Array.for_all2 equal xs ys
   | Tuple xs, Tuple ys -> List.length xs = List.length ys && List.for_all2 equal xs ys
-  | Record (n, xs), Record (m, ys) ->
+  | (Record (n, xs) | OpaqueRecord (n, xs)), (Record (m, ys) | OpaqueRecord (m, ys)) ->
       n = m
       && List.map fst xs = List.map fst ys
       && List.for_all2 (fun (_, x) (_, y) -> equal x y) xs ys
@@ -143,6 +144,7 @@ let rec equal a b =
   | _ -> false
 
 let rec display = function
+  | OpaqueRecord (name, _) -> name ^ "{...}"
   | Instance _ -> "<effect instance>"
   | VariantValue (_, name, payload) -> (
       match payload with None -> name | Some v -> name ^ "(" ^ display v ^ ")")
@@ -261,7 +263,7 @@ let rec validate at dims typ value =
         ds shape;
       Array.iter (validate at dims s) xs
   | Product ts, Tuple vs when List.length ts = List.length vs -> List.iter2 (validate at dims) ts vs
-  | Core.Record (n, _, _, fields), Record (m, vs)
+  | Core.Record (n, _, _, fields), (Record (m, vs) | OpaqueRecord (m, vs))
     when n = m && List.map fst fields = List.map fst vs ->
       List.iter2 (fun (_, t) (_, v) -> validate at dims t v) fields vs
   | Function _, Closure _ -> ()
@@ -461,7 +463,12 @@ and execute state env (c : Cbpv.computation) instruction k =
       let fields = List.map (fun (n, v) -> (n, value v)) fields in
       let declared = match c.typ with Core.Record (_, _, _, types) -> types | _ -> assert false in
       let fields = List.map (fun (n, _) -> (n, List.assoc n fields)) declared in
-      let record = Record (name, fields) in
+      let opaque =
+        List.exists
+          (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_)
+          (Core.syntax state.program).records
+      in
+      let record = if opaque then OpaqueRecord (name, fields) else Record (name, fields) in
       validate_local env at c.typ record;
       allocate state at (List.length fields);
       k record
@@ -472,7 +479,8 @@ and execute state env (c : Cbpv.computation) instruction k =
   | Projection (v, index) -> (
       match value v with
       | Tuple xs when index < List.length xs -> k (List.nth xs index)
-      | Record (_, fields) when index < List.length fields -> k (snd (List.nth fields index))
+      | (Record (_, fields) | OpaqueRecord (_, fields)) when index < List.length fields ->
+          k (snd (List.nth fields index))
       | _ -> fail at "invalid product projection")
   | Perform (instance, operation, args) ->
       let args = values args in
@@ -1231,7 +1239,7 @@ and invoke ?(instances = []) state at name args k =
                 | _ -> ())
               ds shape
         | Product ts, Tuple vs -> List.iter2 discover ts vs
-        | Core.Record (_, _, _, fields), Record (_, values) ->
+        | Core.Record (_, _, _, fields), (Record (_, values) | OpaqueRecord (_, values)) ->
             List.iter2 (fun (_, t) (_, v) -> discover t v) fields values
         | Result (a, b), ResultValue (ok, v) -> discover (if ok then a else b) v
         | Sum (_, _, variants), VariantValue (_, name, payload) -> (

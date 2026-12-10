@@ -420,6 +420,10 @@ let load_source ~file source =
         let at = { nowhere with file } in
         if unit.module_name = None && unit.signatures <> [] then
           error at "function signatures require a module declaration";
+        if
+          unit.module_name = None
+          && List.exists (fun (r : record_decl) -> r.opaque_) unit.implementation.records
+        then error at "opaque records require a defining module";
         unique at "import alias" (List.map (fun (i : import) -> i.alias) unit.imports);
         unique at "function"
           (List.map (fun (f : function_decl) -> f.name) unit.implementation.functions);
@@ -630,6 +634,7 @@ let load_source ~file source =
           let theorems =
             List.map
               (fun (t : theorem) ->
+                origins := (qualify loaded t.theorem_name, loaded.file) :: !origins;
                 let env =
                   List.map (fun name -> (name, name)) t.dimensions
                   @ List.map (fun (n, _) -> (n, n)) t.parameters
@@ -684,7 +689,7 @@ let load_source ~file source =
           List.map
             (fun (r : record_decl) ->
               origins := (qualify loaded r.record_name, loaded.file) :: !origins;
-              let enclosing = resolve loaded r.public_ in
+              let enclosing = resolve loaded (r.public_ && not r.opaque_) in
               let resolve =
                 {
                   enclosing with

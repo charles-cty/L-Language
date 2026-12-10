@@ -55,6 +55,10 @@ The wider plan is not complete. These items need further implementation:
   [Behavioral module refinement](module-refinement.md) now checks weaker
   implementation preconditions, stronger normal/failure clauses, totality,
   effect-row subsets, and public contract isolation through ordinary Core calls.
+  [Opaque record exports](opaque-records.md) now hide representation operations
+  and public specification fields, permit private nested types, preserve generic
+  dimension witnesses, and mask runtime result printing. General abstract type
+  aliases, invariants, and opaque sums remain open.
   [Generic sums](sums.md) now support nominal type applications, constructors,
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
   [Value arrays](value-arrays.md) now admit products, records, sums, closures,
@@ -263,6 +267,11 @@ implementation checks, generic/existential witnesses, borrowed entry snapshots
 and exit states, failure payloads, effect subsets, recursive self-calls, private
 proofs, closure lifetimes, replay, CLI admission, export/analysis identities,
 native sanitizers, and independent arithmetic boundary models.
+Opaque-record tests cover constructor/field/equality rejection, aggregate
+wrapping, public specification restrictions, private and imported theorem scope,
+generic witnesses, private nested types, region/closure lifetime, masked output,
+CLI adapters and policies, replay, native sanitizers, and independent
+construction/observation models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

@@ -2395,12 +2395,12 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
 let theorem_goals p ~established (theorem : Syntax.theorem) =
   let syntax = Core.syntax p in
   let typed =
-    Elaborate.theorem_formula ~records:syntax.records ~sums:syntax.sums ~theorems:syntax.theorems
-      syntax.functions theorem
+    Elaborate.theorem_formula ~context:syntax ~records:syntax.records ~sums:syntax.sums
+      ~theorems:syntax.theorems syntax.functions theorem
   in
   let proposition = typed theorem.proposition in
   let environment, _ =
-    Elaborate.theorem_environment ~records:syntax.records ~sums:syntax.sums
+    Elaborate.theorem_environment ~context:syntax ~records:syntax.records ~sums:syntax.sums
       ~theorems:syntax.theorems syntax.functions theorem theorem.proposition
   in
   let owner =
@@ -2443,7 +2443,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
       match r.arguments with
       | Some arguments ->
           let fn, arguments, formula =
-            Elaborate.theorem_application ~records:syntax.records ~sums:syntax.sums
+            Elaborate.theorem_application ~context:syntax ~records:syntax.records ~sums:syntax.sums
               ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments
           in
           Some (fn.parameters, fn.dimensions, arguments, formula)
@@ -2586,8 +2586,8 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
             match normalize !pending with
             | Op ("exists", [ V (id, typ); range; body ]) ->
                 let _, term =
-                  Elaborate.theorem_environment ~records:syntax.records ~sums:syntax.sums
-                    ~theorems:syntax.theorems
+                  Elaborate.theorem_environment ~context:syntax ~records:syntax.records
+                    ~sums:syntax.sums ~theorems:syntax.theorems
                     ~result_type:(Core.source_type source.span typ)
                     syntax.functions theorem source
                 in
@@ -2717,7 +2717,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
   let exported =
     if List.for_all (fun evidence -> evidence.status = "proved") goals then
       let checked, formula =
-        Elaborate.theorem_environment ~records:syntax.records ~sums:syntax.sums
+        Elaborate.theorem_environment ~context:syntax ~records:syntax.records ~sums:syntax.sums
           ~theorems:syntax.theorems syntax.functions theorem theorem.proposition
       in
       let owner =
@@ -3703,7 +3703,13 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-27");
+      ("rules_version", `String "l-rules-28");
+      ( "opaque_records",
+        `List
+          (List.filter_map
+             (fun (r : Syntax.record_decl) ->
+               if r.opaque_ then Some (`String r.record_name) else None)
+             (Core.syntax p).records) );
       ( "module_refinements",
         `List
           (List.map

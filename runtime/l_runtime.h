@@ -236,11 +236,11 @@ static LValue l_capture(LValue closure, size_t index) {
 static LValue l_product(LContext *ctx, LArena *arena, size_t count) {
   LValue result=l_array(ctx,arena,count,true);result.tag=L_PRODUCT;return result;
 }
-static LValue l_record(LContext *ctx, LArena *arena, const char *name, const char *fields, size_t count) {
+static LValue l_record(LContext *ctx, LArena *arena, const char *name, const char *fields, size_t count, bool opaque) {
   LValue result=l_array(ctx,arena,count,true);
   result.tag=L_RECORD;
   result.record_name=name;
-  result.field_names=fields;
+  result.field_names=opaque ? NULL : fields;
   return result;
 }
 static LValue l_result(LContext *ctx, LArena *arena, bool ok, LValue payload) {
@@ -822,6 +822,7 @@ static void l_print(LValue v) {
     putchar(')');break;
   case L_RECORD: {
     fputs(v.record_name,stdout);
+    if (!v.field_names) { fputs("{...}",stdout); break; }
     putchar('{');
     const char *field=v.field_names;
     for (size_t i=0;i<v.length;i++) {

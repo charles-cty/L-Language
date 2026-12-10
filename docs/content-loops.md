@@ -88,7 +88,7 @@ and higher-order mutation protocols require further work.
 
 ## Evidence and tests
 
-Reports use `l-rules-27`. Array-equality consequences report
+Reports use `l-rules-28`. Array-equality consequences report
 `trusted array equality rules`; prefix extension also reports its scalar
 solver dependencies. Replay rejects older rule records and reruns the trusted
 verifier. The frontend, equality substitution, pointwise consequences, loop

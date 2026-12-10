@@ -633,7 +633,21 @@ let lower admitted ~entry =
         let fields = List.combine (List.map fst fields) vs in
         let names = String.concat "," (List.map fst declared) in
         let allocation, out =
-          value (call "l_record" [ ctx; !arena; Text name; Text names; int (List.length declared) ])
+          let opaque =
+            List.exists
+              (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_)
+              (Core.syntax p).records
+          in
+          value
+            (call "l_record"
+               [
+                 ctx;
+                 !arena;
+                 Text name;
+                 Text names;
+                 int (List.length declared);
+                 id (if opaque then "true" else "false");
+               ])
         in
         ( before
           @ List.concat_map (fun (n, t) -> shape_check t (List.assoc n fields)) declared

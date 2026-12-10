@@ -20,6 +20,7 @@
   closures
   modules
   module_refinement
+  opaque_records
   records
   sums
   value_arrays

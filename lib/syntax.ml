@@ -102,6 +102,7 @@ type record_decl = {
   record_dimensions : string list;
   fields : (string * typ) list;
   public_ : bool;
+  opaque_ : bool;
   at : span;
 }
 
@@ -341,6 +342,7 @@ let identifier p =
         "import";
         "signature";
         "record";
+        "opaque";
         "export";
         "type";
       ]
@@ -930,7 +932,7 @@ let theorem p public_ =
   expect p "end";
   { theorem_name; dimensions; parameters; proposition; proof; public_; span }
 
-let record_decl p public_ =
+let record_decl ?(opaque_ = false) p public_ =
   let at = (current p).at in
   expect p "record";
   let record_name = identifier p in
@@ -957,7 +959,7 @@ let record_decl p public_ =
   let record_dimensions = List.filter_map (fun (n, d) -> if d then Some n else None) binders in
   expect p "do";
   let fields = separated p "end" parameter in
-  { record_name; record_types; record_dimensions; fields; public_; at }
+  { record_name; record_types; record_dimensions; fields; public_; opaque_; at }
 
 let sum_decl p public_ =
   let at = (current p).at in
@@ -1006,7 +1008,8 @@ let parse_unit ~file source =
         ignore (take p);
         if peek p = "theorem" then declarations fs (theorem p true :: ts)
         else (
-          if peek p = "record" then records := record_decl p true :: !records
+          if accept p "opaque" then records := record_decl ~opaque_:true p true :: !records
+          else if peek p = "record" then records := record_decl p true :: !records
           else sums := sum_decl p true :: !sums;
           declarations fs ts)
     | "type" ->

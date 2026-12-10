@@ -207,6 +207,9 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[Opaque record exports](docs/opaque-records.md) keep constructors, fields,
+and representation equality behind public module functions.
+
 [Module refinement](docs/module-refinement.md) checks distinct public and
 implementation contracts, including normal and exceptional borrowed states.
 
