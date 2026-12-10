@@ -499,6 +499,36 @@ close and can itself fail. The executable
 [recoverable copy](../examples/recoverable_copy.l) handles read and write
 outcomes separately and returns the byte count on success.
 
+## 11. Scoped temporary storage and a growing buffer
+
+This function handles a capacity boundary without publishing a partial append.
+
+```text
+fn buffered() returns (r:I64[3]) do
+    buffer output:I64 capacity 2 do
+        assert tryAppend(output,[3,7])
+        assert not tryAppend(output,[11])
+        region work do
+            bufferReserve(output,4)
+            assert tryAppend(output,[11])
+        end
+        return bufferValues(output)
+    end
+end
+```
+
+The first append fills the capacity. The second append returns false and keeps
+`[3,7]`. Reserve copies that initialized prefix before it commits capacity 4.
+The final snapshot is `[3,7,11]`. Reserve uses the buffer's owning region, so its
+storage survives the end of `work`. The snapshot has value semantics and
+survives the buffer's exit. Spare capacity is never available for source reads.
+Initial allocation, reserve, and snapshots can report resource exhaustion.
+
+Explicit `region name do ... end` also scopes ordinary temporary arrays.
+Assignment into an outer mutable value promotes the complete value before the
+local region exits. The executable [region example](../examples/regions.l)
+returns `[0,6,7]` after an outer assignment and a split borrow.
+
 ## Checks for an implementation
 
 These examples are candidates for source-level integration tests as the
@@ -516,6 +546,8 @@ implementation grows. Check both accepted programs and rejected variants.
 | Reader | Resume exactly once; reject a clause that duplicates the captured continuation. |
 | Failure | Return an error for empty input without evaluating `x[0]`; check unwinding with a resource-owning continuation in a separate test. |
 | File I/O | Preserve binary bytes; recover missing-file and close errors; close handles before result-allocation failure; repeat failures under a file-descriptor limit. |
+| Buffer | Check empty, full, and over-capacity appends; preserve the old contents after rejection; publish only the initialized prefix; keep snapshots valid after growth and exit. |
+| Region | Preserve promoted outer values and borrowed updates; reclaim repeated temporary allocations; release nested regions on early return and failure. |
 | Shared evidence | Use the split and frame facts for the sum contract; reject attempts to use an unproved contract or a stale view to authorize access. |
 
 Executable counterparts for a supported subset now live in

@@ -213,6 +213,10 @@ let () =
               | Region (region, body) ->
                   Printf.printf "%sregion %s#%d\n" prefix region.name region.uid;
                   block (depth + 2) body
+              | BufferScope (buffer, capacity, body) ->
+                  Printf.printf "%sbuffer %s#%d capacity %s\n" prefix buffer.name buffer.uid
+                    (term_string capacity);
+                  block (depth + 2) body
               | Eval x -> Printf.printf "%s%s\n" prefix (term_string x))
             body
         in

@@ -95,6 +95,12 @@ permissions. Immutable owned captures use `CaptureValue`; that fact creates
 neither a raw reference nor a region-escape error. Capture-lifetime rules must
 be extended when the source supports more captures.
 
+Explicit region blocks emit their source region ID and lexical parent. Scoped
+buffers add owned storage in a fresh region. Append and reserve contribute
+`WriteValue`; snapshots and length/capacity observations contribute `ReadValue`.
+Writes to outer mutable bindings in either scope reach subsequent state versions
+and loop joins. Buffer state is separate from an ordinary immutable vector.
+
 `Conflict` compares the modeled function-relative storage summaries. Its
 absence cannot prove computation independence. Unknown effects, outward
 requests, actual resource identity, failure/termination behavior, and Core

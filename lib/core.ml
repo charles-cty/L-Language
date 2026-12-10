@@ -11,6 +11,7 @@ type typ =
   | Capability of string * typ
   | Result of typ * typ
   | Bottom
+  | Buffer of Syntax.scalar
 
 type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
 
@@ -50,6 +51,7 @@ and operation =
   | Eval of term
   | Borrow of binding * term * binding * binding * statement list
   | Region of binding * statement list
+  | BufferScope of binding * term * statement list
   | Unpack of binding * binding * term
 
 type function_decl = {
@@ -135,6 +137,7 @@ let rec type_name = function
   | Capability (kind, ty) -> kind ^ "[" ^ type_name ty ^ "]"
   | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
   | Bottom -> "Never"
+  | Buffer s -> "Buffer[" ^ scalar_name s ^ "]"
 
 let numeric = function Syntax.Nat | I64 | Integer -> true | _ -> false
 let element = function Scalar s | Array (s, _) -> Some s | _ -> None
@@ -146,7 +149,11 @@ let same_type a b = a = b
 
 let rec term_has_effects term =
   match term.node with
-  | Perform _ | Handle _ | Call _ | Primitive ("fill", _) -> true
+  | Perform _ | Handle _ | Call _
+  | Primitive
+      ( ("fill" | "tryAppend" | "bufferReserve" | "bufferValues" | "bufferLength" | "bufferCapacity"),
+        _ ) ->
+      true
   | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) ->
       term_has_effects x
   | Binary (_, a, b) | Index (a, b) -> term_has_effects a || term_has_effects b
@@ -175,7 +182,7 @@ let check (syntax : Syntax.program) =
   let term span typ node = { id = fresh (); typ; node; span } in
   let require at condition message = if not condition then error at "%s" message in
   let rec contains_permission = function
-    | Slice _ | Capability _ -> true
+    | Slice _ | Capability _ | Buffer _ -> true
     | Product ts -> List.exists contains_permission ts
     | Result (a, b) -> contains_permission a || contains_permission b
     | _ -> false
@@ -344,6 +351,9 @@ let check (syntax : Syntax.program) =
     | Syntax.Tuple [] -> make unit (Tuple [])
     | Syntax.Tuple xs ->
         let xs = List.map (recurse ?expected:None) xs in
+        require e.span
+          (not (List.exists (fun x -> contains_permission x.typ) xs))
+          "resource permissions cannot be stored in a product";
         make (Product (List.map (fun x -> x.typ) xs)) (Tuple xs)
     | Syntax.Unary ("-", ({ node = Syntax.Number n; _ } as x)) ->
         let negative = { x with Syntax.node = Syntax.Number (Z.neg n) } in
@@ -541,11 +551,12 @@ let check (syntax : Syntax.program) =
         if
           List.exists
             (fun (_, (b : binding)) ->
-              match b.typ with Slice _ | Capability _ -> true | _ -> false)
+              match b.typ with Slice _ | Capability _ | Buffer _ -> true | _ -> false)
             env
         then
           error e.span
-            "closures inside a borrow or handler are unsupported; capabilities cannot escape";
+            "closures inside a resource scope or handler are unsupported; capabilities cannot \
+             escape";
         let params = List.map (fun (name, ty) -> bind name (translate_type env e.span ty)) params in
         let body = infer (List.map (fun b -> (b.name, b)) params @ env) context caller body in
         let rec captures_mutable t =
@@ -781,6 +792,42 @@ let check (syntax : Syntax.program) =
             make
               (Array (Syntax.Nat, [ Known (Z.of_int (List.length ds)) ]))
               (Primitive (name, [ x ])))
+    | "tryAppend" | "bufferReserve" | "bufferValues" | "bufferLength" | "bufferCapacity" ->
+        require e.span (not !specification) "buffer operations need an execution state";
+        arity (if name = "tryAppend" || name = "bufferReserve" then 2 else 1);
+        let buffer = infer_arg (List.hd args) in
+        let scalar =
+          match (buffer.typ, buffer.node) with
+          | Buffer s, Variable _ -> s
+          | _ -> error e.span "buffer operation requires its scoped resource binding"
+        in
+        let arguments =
+          match name with
+          | "tryAppend" ->
+              let values =
+                infer_arg ~expected:(Array (scalar, [ Dynamic (fresh ()) ])) (List.nth args 1)
+              in
+              (match values.typ with
+              | Array (s, [ _ ]) when s = scalar -> ()
+              | _ -> error e.span "tryAppend requires a vector with the buffer element type");
+              [ buffer; values ]
+          | "bufferReserve" ->
+              let capacity = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 1) in
+              compatible capacity.span (Scalar Syntax.Nat) capacity.typ;
+              guard e.span "buffer reserve allocation and initialized-prefix copy";
+              [ buffer; capacity ]
+          | _ -> [ buffer ]
+        in
+        let result =
+          match name with
+          | "tryAppend" -> bool
+          | "bufferReserve" -> unit
+          | "bufferValues" ->
+              guard e.span "buffer snapshot allocation";
+              Array (scalar, [ Dynamic (fresh ()) ])
+          | _ -> Scalar Syntax.Nat
+        in
+        make result (Primitive (name, arguments))
     | "fill" ->
         arity 2;
         let view = infer_arg (List.hd args) in
@@ -1172,6 +1219,18 @@ let check (syntax : Syntax.program) =
                     let region = bind name (Capability ("Region", unit)) in
                     let body, _ = block env context body in
                     (Region (region, body), env, requires)
+                | Syntax.Buffer (name, scalar, capacity, body) ->
+                    require s.span
+                      (numeric scalar || scalar = Syntax.Bool)
+                      "buffers support numeric and Bool elements";
+                    let capacity =
+                      infer env context source.name ~expected:(Scalar Syntax.Nat) capacity
+                    in
+                    compatible capacity.span (Scalar Syntax.Nat) capacity.typ;
+                    let buffer = bind name (Buffer scalar) in
+                    guard s.span "buffer capacity and private storage allocation";
+                    let body, _ = block ((name, buffer) :: env) context body in
+                    (BufferScope (buffer, capacity, body), env, requires)
               in
               let rest, env'' = block env' context' rest in
               ({ operation; span = s.span } :: rest, env'')
@@ -1181,7 +1240,11 @@ let check (syntax : Syntax.program) =
           | [] -> false
           | { operation = Return _; _ } :: _ -> true
           | { operation = Branch (_, a, b); _ } :: rest -> (returns a && returns b) || returns rest
-          | { operation = Region (_, body) | Borrow (_, _, _, _, body); _ } :: rest ->
+          | {
+              operation = Region (_, body) | Borrow (_, _, _, _, body) | BufferScope (_, _, body);
+              _;
+            }
+            :: rest ->
               returns body || returns rest
           | _ :: rest -> returns rest
         in

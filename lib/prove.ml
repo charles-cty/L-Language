@@ -28,7 +28,11 @@ let rec expression t =
   | Variable b -> V (b.uid, b.typ)
   | Binary (op, a, b) -> Op (op, [ expression a; expression b ])
   | Unary (op, x) -> Op (op, [ expression x ])
-  | Primitive (("fill" | "values"), _) -> Unknown t.id
+  | Primitive
+      ( ( "fill" | "values" | "tryAppend" | "bufferReserve" | "bufferValues" | "bufferLength"
+        | "bufferCapacity" ),
+        _ ) ->
+      Unknown t.id
   | Primitive ("independent", _) -> B true
   | Primitive (name, args) -> Op (name, List.map expression args)
   | Index (x, i) -> Op ("gather", [ expression x; expression i ])
@@ -561,9 +565,10 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
     List.concat_map
       (fun s ->
         match s.operation with
-        | Set (b, _) | Borrow (b, _, _, _, _) -> [ b ]
+        | Set (b, _) -> [ b ]
+        | Borrow (b, _, _, _, body) -> b :: assigned body
         | Branch (_, a, b) -> assigned a @ assigned b
-        | Loop (_, _, _, b) | Region (_, b) -> assigned b
+        | Loop (_, _, _, b) | Region (_, b) | BufferScope (_, _, b) -> assigned b
         | _ -> [])
       body
   in
@@ -612,7 +617,7 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
             let c = substitute env (expression c) in
             walk env (c :: context) (a @ rest) finish;
             walk env (Op ("not", [ c ]) :: context) (b @ rest) finish
-        | Region (_, body) -> walk env context (body @ rest) finish
+        | Region (_, body) | BufferScope (_, _, body) -> walk env context (body @ rest) finish
         | Loop (condition, invariants, decrease, body) ->
             List.iter (fun inv -> emit_term env context inv) invariants;
             let env = havoc env (assigned body) in
@@ -697,8 +702,8 @@ let prove_function ?(termination = false) ?(contracts = []) p fn =
                 let env = IntMap.add parent.uid (normalize !current) env in
                 walk env initial_context rest finish
             | None ->
-                walk env context body (fun _ _ ->
-                    let env = havoc env [ parent ] in
+                walk env context body (fun after _ ->
+                    let env = havoc after [ parent ] in
                     walk env initial_context rest finish))
         | Eval _ -> walk env context rest finish)
   in

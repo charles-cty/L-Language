@@ -43,6 +43,7 @@ and stmt_node =
   | Branch of expr * stmt list * stmt list
   | Borrow of string * expr * string * string * stmt list
   | Region of string * stmt list
+  | Buffer of string * scalar * expr * stmt list
   | Unpack of string * string * expr
   | Eval of expr
 
@@ -233,6 +234,7 @@ let identifier p =
         "with";
         "borrow";
         "region";
+        "buffer";
         "as";
         "unpack";
         "and";
@@ -533,6 +535,21 @@ and statement p =
         let body = statements p [ "end" ] in
         expect p "end";
         Region (name, body)
+    | "buffer" ->
+        ignore (take p);
+        let name = identifier p in
+        expect p ":";
+        let element =
+          match parse_type p with
+          | Scalar scalar -> scalar
+          | _ -> error at "buffer elements must have a scalar type"
+        in
+        expect p "capacity";
+        let capacity = expression p 0 in
+        expect p "do";
+        let body = statements p [ "end" ] in
+        expect p "end";
+        Buffer (name, element, capacity, body)
     | _ when p.position + 1 < Array.length p.tokens && p.tokens.(p.position + 1).text = ":=" ->
         let name = identifier p in
         expect p ":=";

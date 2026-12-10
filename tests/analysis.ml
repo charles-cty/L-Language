@@ -249,6 +249,22 @@ let () =
            (fun value -> not (List.mem [ value ] (derived "Sorted")))
            (returns projection owner))
         "loop summaries missed writes inside a region");
+  analyze
+    "fn main() returns (r:Nat) do buffer output:I64 capacity 2 do let \
+     success=tryAppend(output,[1]) region work do bufferReserve(output,4) end return \
+     bufferLength(output) end end" (fun projection derived ->
+      let owner = symbol projection "function" "main" in
+      let buffer = symbol projection "binding" "output" in
+      let region = symbol projection "region" "output.buffer" in
+      ensure
+        (List.mem [ buffer; region ] (tuples "ResourceRegion" projection.facts))
+        "buffer lost its owning region";
+      ensure
+        (List.mem [ owner; buffer ] (derived "MayWrite"))
+        "buffer mutation lost its resource summary";
+      ensure
+        (List.mem [ owner; buffer ] (derived "MayRead"))
+        "buffer observation lost its resource summary");
   let program = checked "fn main() returns (r:I64) do return 7 end" in
   ensure
     (Facts.project program = Facts.project program)

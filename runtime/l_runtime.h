@@ -11,7 +11,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 
-typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX } LTag;
+typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER } LTag;
 typedef struct LValue LValue;
 struct LValue { LTag tag; int64_t number; size_t length; LValue *items; size_t rank; LValue *shape; };
 typedef struct LAllocation LAllocation;
@@ -111,6 +111,7 @@ static LValue l_array(LContext *ctx, LArena *arena, size_t n, bool charge) {
   return result;
 }
 static LValue l_copy(LContext *ctx, LArena *dst, LValue value) {
+  if (value.tag==L_BUFFER) l_fail("buffer permission cannot be copied");
   if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag != L_RESULT && value.tag!=L_STRING && value.tag!=L_MATRIX) return value;
   LValue result = l_array(ctx, dst, value.length, false);
   result.tag=value.tag; result.number=value.number;
@@ -224,6 +225,48 @@ static LValue l_try_write_file(LContext *ctx, LArena *arena, LValue path, LValue
 static LValue l_snapshot(LContext *ctx, LArena *dst, LValue value) {
   LValue result=l_array(ctx,dst,value.length,true);
   for (size_t i=0;i<value.length;i++) result.items[i]=value.items[i];
+  return result;
+}
+// A private descriptor stores capacity in length and initialized length in rank.
+static LValue l_buffer_new(LContext *ctx, LArena *owner, LValue capacity) {
+  LValue result=l_array(ctx,owner,1,false);
+  result.tag=L_BUFFER;
+  result.items[0]=l_array(ctx,owner,(size_t)capacity.number,true);
+  return result;
+}
+static LValue *l_buffer_state(LValue buffer) {
+  if (buffer.tag!=L_BUFFER || buffer.length!=1) l_fail("invalid buffer permission");
+  LValue *state=&buffer.items[0];
+  if (state->tag!=L_VECTOR || state->rank>state->length) l_fail("invalid buffer state");
+  return state;
+}
+static LValue l_buffer_append(LValue buffer, LValue values) {
+  LValue *state=l_buffer_state(buffer);
+  if (values.length>state->length-state->rank) return l_bool(false);
+  for (size_t i=0;i<values.length;i++) state->items[state->rank+i]=values.items[i];
+  state->rank+=values.length;
+  return l_bool(true);
+}
+static LValue l_buffer_reserve(LContext *ctx, LArena *owner, LValue buffer, LValue capacity) {
+  LValue *state=l_buffer_state(buffer);
+  if ((uint64_t)capacity.number>state->length) {
+    LValue replacement=l_array(ctx,owner,(size_t)capacity.number,true);
+    for (size_t i=0;i<state->rank;i++) replacement.items[i]=state->items[i];
+    replacement.rank=state->rank;
+    *state=replacement;
+  }
+  return l_unit();
+}
+static LValue l_buffer_length(LValue buffer) {
+  return l_number(L_NAT,(int64_t)l_buffer_state(buffer)->rank);
+}
+static LValue l_buffer_capacity(LValue buffer) {
+  return l_number(L_NAT,(int64_t)l_buffer_state(buffer)->length);
+}
+static LValue l_buffer_values(LContext *ctx, LArena *dst, LValue buffer) {
+  LValue *state=l_buffer_state(buffer);
+  LValue result=l_array(ctx,dst,state->rank,true);
+  for (size_t i=0;i<state->rank;i++) result.items[i]=state->items[i];
   return result;
 }
 static LValue l_view(LValue value, size_t lo, size_t hi) {
@@ -474,6 +517,7 @@ static LValue l_order(LContext *ctx, LArena *arena, LValue xs, bool grade) {
 }
 static void l_print(LValue v) {
   switch(v.tag) {
+  case L_BUFFER: l_fail("buffer permission cannot be published"); break;
   case L_UNIT: fputs("()",stdout); break;
   case L_BOOL: fputs(v.number ? "true" : "false",stdout); break;
   case L_I64: case L_NAT: printf("%lld",(long long)v.number); break;

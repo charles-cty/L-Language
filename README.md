@@ -77,7 +77,7 @@ runtime header and Souffle rules when invoking the tool from another directory.
 | Arrays | Scalar lifting, map, left/right folds, `scanl`, right-fold `sum` and `sums`, stable selection, grade, gather, sorting, slices, concat, reshape, shape, transpose, static axis permutations, and `rank(sum,1)` |
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
-| SCI and regions | Explicit lexical regions, promotion of values assigned outward, nested cleanup, scoped split borrows, parent suspension, disjoint child permissions, fill, immutable snapshots, and conservative escape/capture rejection |
+| SCI and regions | Explicit lexical regions, promotion of values assigned outward, nested cleanup, scoped buffers with append/reserve/snapshot, scoped split borrows, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
 | Effects subset | Fresh inline Reader and Fail instances, fixed tail-once/abortive handler clauses, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
 | Native backend | Explicit C statement AST, left-to-right temporaries, checked I64/Nat/Bool arrays of fixed rank, shape metadata and coordinate bounds, strings, products, Result, array loops, scoped borrows, fixed handlers, caller result arenas, and failure cleanup |
@@ -96,7 +96,7 @@ The implementation is a staged subset of the
 [implementation plan](docs/language-implementation.md). Both execution backends
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
 contracts, general effect rows and instance
-parameters, user-defined handlers, dynamic buffers and pools, generic records and
+parameters, user-defined handlers, buffer state contracts and pools, generic records and
 sum types, network capabilities, and a general native closure ABI
 remain open. Higher-rank polymorphism, arbitrary broadcasts, independent proof
 certificates, and semantic mechanization also remain open. Unsupported source

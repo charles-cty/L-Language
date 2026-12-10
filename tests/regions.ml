@@ -144,6 +144,19 @@ let () =
   ensure
     (not (Prove.success (Prove.run wrong)))
     "region exit must not restore a stale symbolic value";
+  let borrowed_write expected =
+    Elaborate.parse_and_check ~file:"borrow-write.l"
+      (Printf.sprintf
+         "fn main() returns (r:Integer) ensures r==%d do var value:Integer=3 var a=[1] region work \
+          do borrow splitMut(a,1) as (left,right) do value:=7 end end return value end"
+         expected)
+  in
+  ensure
+    (Prove.success (Prove.run (borrowed_write 7)))
+    "borrow restoration lost a write to another outer binding";
+  ensure
+    (not (Prove.success (Prove.run (borrowed_write 3))))
+    "borrow restoration allowed proof from stale outer state";
   let reclamation =
     Elaborate.parse_and_check ~file:"region-reclamation.l"
       "fn main() returns (r:Nat) do var i:Nat=0 var count:Nat=0 while i<128 do region iteration do \

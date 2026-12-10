@@ -10,6 +10,7 @@ type typ =
   | Capability of string * typ
   | Result of typ * typ
   | Bottom
+  | Buffer of Syntax.scalar
 
 type binding = private { uid : int; name : string; typ : typ; mutable_ : bool }
 
@@ -49,6 +50,7 @@ and operation = private
   | Eval of term
   | Borrow of binding * term * binding * binding * statement list
   | Region of binding * statement list
+  | BufferScope of binding * term * statement list
   | Unpack of binding * binding * term
 
 type function_decl = private {

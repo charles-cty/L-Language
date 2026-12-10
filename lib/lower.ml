@@ -129,6 +129,7 @@ let lower admitted ~entry =
               | _ -> ())
             dimensions
       | Scalar _ | Slice _ -> ()
+      | Buffer s -> check (depth + 1) (Scalar s)
       | _ -> Diagnostic.error at "unsupported native type %s" (Core.type_name ty)
     in
     check 0 ty
@@ -370,6 +371,14 @@ let lower admitted ~entry =
       (before @ after, out)
     in
     match (name, args) with
+    | "tryAppend", _ -> unary "l_buffer_append" args
+    | "bufferLength", _ -> unary "l_buffer_length" args
+    | "bufferCapacity", _ -> unary "l_buffer_capacity" args
+    | "bufferValues", _ -> allocated "l_buffer_values" args
+    | "bufferReserve", { Cbpv.form = Variable b; _ } :: _ ->
+        let before, values = operands args in
+        let after, result = value (call "l_buffer_reserve" (ctx :: home b :: values)) in
+        (before @ after, result)
     | "transpose", _ -> allocated "l_transpose" args
     | "permuteAxes", _ -> allocated "l_permute_axes" args
     | "sums", [ x ] ->
@@ -641,6 +650,29 @@ let lower admitted ~entry =
                 ((Declare ("LArena", name, None) :: Eval (call "l_arena_open" [ local ]) :: body)
                 @ [ Eval (call "l_arena_clear" [ local ]) ]);
             ]
+        | BufferScope (buffer, capacity, body) ->
+            let before, capacity = term capacity in
+            let name = "bufferArena" ^ string_of_int buffer.uid in
+            let local = Address (id name) in
+            Hashtbl.replace binding_arenas buffer.uid local;
+            let outer = !arena and stack = !arena_stack in
+            arena := local;
+            arena_stack := local :: stack;
+            let body = statements body in
+            arena := outer;
+            arena_stack := stack;
+            before
+            @ [
+                Scope
+                  (Declare ("LArena", name, None)
+                   :: Eval (call "l_arena_open" [ local ])
+                   :: Declare
+                        ( "LValue",
+                          binding_name buffer,
+                          Some (call "l_buffer_new" [ ctx; local; capacity ]) )
+                   :: body
+                  @ [ Eval (call "l_arena_clear" [ local ]) ]);
+              ]
         | Borrow (parent, cut, left, right, body) ->
             let code, cut = term cut in
             let allocation, buffer =

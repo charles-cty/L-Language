@@ -1,5 +1,14 @@
 (tests
- (names integration property cli analysis native_arrays cbpv io regions)
+ (names
+  integration
+  property
+  cli
+  analysis
+  native_arrays
+  cbpv
+  io
+  regions
+  buffers)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

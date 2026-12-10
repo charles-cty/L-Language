@@ -12,9 +12,11 @@ type value =
   | Text of string
   | Closure of binding list * Cbpv.computation * environment
   | Slice of slice
+  | Buffer of buffer
 
 and environment = value ref IntMap.t
 and slice = { storage : value array; lo : int; hi : int; resource : int; mutable active : bool }
+and buffer = { mutable data : value array; mutable used : int; mutable active : bool }
 
 type limits = { steps : int; elements : int }
 
@@ -51,6 +53,7 @@ type state = {
 let number at = function Num (_, n) -> n | _ -> fail at "expected numeric value"
 let boolean at = function Bool b -> b | _ -> fail at "expected Bool"
 let vector at = function Vector xs -> xs | _ -> fail at "expected vector"
+let buffer at = function Buffer b when b.active -> b | _ -> fail at "expired buffer permission"
 
 let path_value at = function
   | Text path when not (String.contains path '\000') -> path
@@ -105,6 +108,7 @@ let rec display = function
   | ResultValue (ok, value) -> (if ok then "Ok(" else "Err(") ^ display value ^ ")"
   | Closure _ -> "<function>"
   | Slice _ -> "<borrowed slice>"
+  | Buffer _ -> "<scoped buffer>"
 
 let scalar_binary at op a b =
   match (a, b) with
@@ -455,6 +459,28 @@ and primitive state at typ name args k =
     !acc
   in
   match (name, args) with
+  | "tryAppend", [ owned; Vector values ] ->
+      let b = buffer at owned in
+      if Array.length values > Array.length b.data - b.used then k (Bool false)
+      else (
+        Array.blit values 0 b.data b.used (Array.length values);
+        b.used <- b.used + Array.length values;
+        k (Bool true))
+  | "bufferReserve", [ owned; amount ] ->
+      let b = buffer at owned in
+      let capacity = count at (number at amount) in
+      if capacity > Array.length b.data then (
+        allocate state at capacity;
+        let data = Array.make capacity Unit in
+        Array.blit b.data 0 data 0 b.used;
+        b.data <- data);
+      k Unit
+  | "bufferLength", [ owned ] -> k (Num (Syntax.Nat, Z.of_int (buffer at owned).used))
+  | "bufferCapacity", [ owned ] ->
+      k (Num (Syntax.Nat, Z.of_int (Array.length (buffer at owned).data)))
+  | "bufferValues", [ owned ] ->
+      let b = buffer at owned in
+      array_result (Array.sub b.data 0 b.used)
   | "transpose", [ value ] ->
       let shape, _ = array_parts at value in
       let order = List.rev (List.init (List.length shape) Fun.id) in
@@ -683,6 +709,19 @@ and block state env old stmts k finish =
               in
               loop ()
           | Region (_, body) -> block state env old body k (fun () -> next env)
+          | BufferScope (b, capacity, body) ->
+              eval state env old capacity (fun capacity ->
+                  let capacity = count statement.span (number statement.span capacity) in
+                  allocate state statement.span capacity;
+                  let owned = { data = Array.make capacity Unit; used = 0; active = true } in
+                  let release () = owned.active <- false in
+                  block state (bind env b (Buffer owned)) old body
+                    (fun value ->
+                      release ();
+                      k value)
+                    (fun () ->
+                      release ();
+                      next env))
           | Borrow (parent, cut, left, right, body) ->
               eval state env old cut (fun cut ->
                   let xs = vector statement.span (lookup env statement.span parent) in
