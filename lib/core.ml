@@ -1302,16 +1302,26 @@ let check (syntax : Syntax.program) =
     | "scatter" ->
         arity 3;
         let x = infer_arg ?expected (List.nth args 0) in
-        let scalar = vector x in
+        let scalar, dimensions =
+          match x.typ with Array (t, ds) -> (t, ds) | _ -> error x.span "scatter needs an array"
+        in
+        let coordinate =
+          match dimensions with
+          | [] -> unit
+          | [ _ ] -> Scalar Syntax.Nat
+          | ds -> Product (List.map (fun _ -> Scalar Syntax.Nat) ds)
+        in
         let indices =
-          infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 1)
+          infer_arg ~expected:(Array (coordinate, [ Dynamic (fresh ()) ])) (List.nth args 1)
         in
-        require indices.span (vector indices = Scalar Syntax.Nat) "scatter needs Nat vector indices";
-        let values =
-          infer_arg ~expected:(Array (scalar, dimensions_of indices.typ)) (List.nth args 2)
+        let index_element, index_shape =
+          match indices.typ with
+          | Array (t, ds) -> (t, ds)
+          | _ -> error indices.span "scatter indices must be an array of coordinates"
         in
-        compatible values.span scalar (vector values);
-        compatible values.span (Array (scalar, dimensions_of indices.typ)) values.typ;
+        compatible indices.span coordinate index_element;
+        let values = infer_arg ~expected:(Array (scalar, index_shape)) (List.nth args 2) in
+        compatible values.span (Array (scalar, index_shape)) values.typ;
         guard e.span "scatter shape, bounds, unique indices, and value allocation";
         make x.typ (Primitive (name, [ x; indices; values ]))
     | "select" ->

@@ -52,11 +52,12 @@ shape. Vector indices are scalar. Higher-rank indices are coordinate products;
 the index of a rank-zero array is unit. The constructor checks every coordinate
 before it allocates and copies the result. Input values remain unchanged.
 
-`scatter(x,indices,values)` currently updates a vector. Its index vector contains
-Nat values and has the same length as the replacement vector. It first checks
-those lengths, then all bounds, then index uniqueness. Duplicate indices give
+`scatter(x,indices,values)` updates an array of any fixed rank. Its index array
+contains Unit, Nat, or coordinate-product values according to the input rank.
+It has the same shape as the replacement array. Scatter first checks replacement
+element shapes and collection shapes, then all bounds, then index uniqueness. Duplicate indices give
 `DomainError: duplicate scatter index`. It allocates the result only after
-these checks. An empty index vector returns an equal copied value. Source
+these checks. An empty index array returns an equal copied value. Source
 argument evaluation still occurs from left to right before these domain checks.
 
 ```text
@@ -67,9 +68,9 @@ let scattered=scatter(replaced,[2,0],[13,2])
 
 Here `original` is `[3,7,11]`, `replaced` is `[3,5,11]`, and `scattered` is
 `[2,5,13]`. This operation does not issue a mutable view or split permission.
-The native uniqueness check uses a budgeted quadratic comparison loop. General
-coordinate-product scatter remains open. Arrays of coordinate products now
-execute through the general value-array representation.
+The native uniqueness check uses a budgeted quadratic comparison loop. See
+[coordinate scatter](scatter.md) for multidimensional collections, shape
+checks, failure order, and proof rules.
 
 ## Eager selection
 
@@ -93,8 +94,9 @@ because a length law simplifies its result. Identity tabulation over a vector
 shape has the same mathematical value as `iota`.
 
 These are trusted proof rules. They do not remove runtime checks or establish
-general tabulation induction and scatter laws. Proof reports use rule version
-`l-rules-8`; reports from earlier versions fail replay. The relation projection
+general tabulation and scatter induction. Known scatter collections support
+selected-element and frame rules with coordinate-domain obligations. Proof reports use rule version
+`l-rules-9`; reports from earlier versions fail replay. The relation projection
 records tabulation's callback and coordinate argument. Updated arrays receive
 no inherited ordering fact merely because their input was sorted.
 

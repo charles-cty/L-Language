@@ -544,18 +544,22 @@ static LValue l_update(LContext *ctx, LArena *arena, LValue values, LValue index
   return result;
 }
 static LValue l_scatter(LContext *ctx, LArena *arena, LValue values, LValue indices, LValue replacements) {
-  if (indices.length!=replacements.length) l_fail("ShapeMismatch");
+  if (!l_same_shape(indices,replacements)) l_fail("ShapeMismatch");
   for (size_t i=0;i<indices.length;i++) {
     l_tick(ctx);
-    if (indices.items[i].number<0 || (uint64_t)indices.items[i].number>=values.length) l_fail("BoundsError");
+    (void)l_update_offset(values,indices.items[i]);
   }
   for (size_t i=0;i<indices.length;i++) for (size_t j=0;j<i;j++) {
     l_tick(ctx);
-    if (indices.items[i].number==indices.items[j].number) l_fail("DomainError: duplicate scatter index");
+    if (l_update_offset(values,indices.items[i])==l_update_offset(values,indices.items[j]))
+      l_fail("DomainError: duplicate scatter index");
   }
   LValue result=l_array(ctx,arena,values.length,true);
   for (size_t i=0;i<values.length;i++) result.items[i]=values.items[i];
-  for (size_t i=0;i<indices.length;i++) result.items[(size_t)indices.items[i].number]=replacements.items[i];
+  result.tag=values.tag;
+  result.rank=values.rank;
+  result.shape=values.shape;
+  for (size_t i=0;i<indices.length;i++) result.items[l_update_offset(values,indices.items[i])]=replacements.items[i];
   return result;
 }
 static LValue l_select(LContext *ctx, LArena *arena, LValue mask, LValue yes, LValue no) {

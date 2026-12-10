@@ -109,10 +109,48 @@ let rec substitute env = function
   | Op (name, args) -> Op (name, List.map (substitute env) args)
   | x -> x
 
+let rec explicit_elements = function
+  | Op ("vector", xs) -> Some xs
+  | Op ("reshape", [ _; xs ]) -> explicit_elements xs
+  | _ -> None
+
+let coordinate_components rank = function
+  | x when rank = 1 -> Some [ x ]
+  | Op ("tuple", xs) when List.length xs = rank -> Some xs
+  | _ -> None
+
+let coordinate_rank = function Op ("tuple", xs) -> List.length xs | _ -> 1
+
+let coordinate_separation rank a b =
+  match (coordinate_components rank a, coordinate_components rank b) with
+  | Some xs, Some ys ->
+      Some
+        (List.fold_right2
+           (fun x y rest -> Op ("or", [ Op ("!=", [ x; y ]); rest ]))
+           xs ys (B false))
+  | _ -> None
+
 let rec normalize = function
   | Op (name, args) -> (
       let args = List.map normalize args in
       match (name, args) with
+      | "gather", [ Op ("scatter", [ original; indices; replacements ]); coordinate ] -> (
+          match (explicit_elements indices, explicit_elements replacements) with
+          | Some positions, Some values when List.length positions = List.length values -> (
+              match List.find_index (( = ) coordinate) positions with
+              | Some i -> List.nth values i
+              | None ->
+                  let rank = coordinate_rank coordinate in
+                  if
+                    List.for_all
+                      (fun p ->
+                        match coordinate_separation rank p coordinate with
+                        | Some condition -> normalize condition = B true
+                        | _ -> false)
+                      positions
+                  then normalize (Op ("gather", [ original; coordinate ]))
+                  else Op (name, args))
+          | _ -> Op (name, args))
       | "match-sum", Op ("variant", _ :: Op (constructor, []) :: payload) :: arms -> (
           match
             List.find_opt
@@ -236,15 +274,19 @@ let rec normalize = function
       | "<", [ N a; N b ] -> B (Z.lt a b)
       | "<=", [ N a; N b ] -> B (Z.leq a b)
       | "==", [ N a; N b ] -> B (Z.equal a b)
+      | "!=", [ N a; N b ] -> B (not (Z.equal a b))
       | "all", [ Op ("vector", xs) ] when List.for_all (function B _ -> true | _ -> false) xs ->
           B (List.for_all (( = ) (B true)) xs)
       | "old", [ x ] -> Op ("old", [ x ])
       | "==", [ a; b ] when a = b -> B true
+      | "!=", [ a; b ] when a = b -> B false
       | ("<=" | ">="), [ a; b ] when a = b -> B true
       | ("<" | ">"), [ a; b ] when a = b -> B false
       | "not", [ B b ] -> B (not b)
       | "and", [ B true; b ] | "and", [ b; B true ] -> b
       | "and", [ B false; _ ] | "and", [ _; B false ] -> B false
+      | "or", [ B false; b ] | "or", [ b; B false ] -> b
+      | "or", [ B true; _ ] | "or", [ _; B true ] -> B true
       | "+", [ N a; N b ] -> N (Z.add a b)
       | "-", [ N a; N b ] -> N (Z.sub a b)
       | "*", [ N a; N b ] -> N (Z.mul a b)
@@ -433,9 +475,29 @@ let rec establish context goal =
           when Option.is_some (establish context a) && Option.is_some (establish context b) ->
             Some "conjunction"
         | Op ("implies", [ a; b ]) -> establish (a :: context) b
+        | Op ("or", [ a; b ])
+          when Option.is_some (establish context a) || Option.is_some (establish context b) ->
+            Some "disjunction"
         | Op ("==", [ Op ("gather", [ Op ("update", [ x; i; _ ]); j ]); Op ("gather", [ y; k ]) ])
           when x = y && j = k && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
             Some "single-element update frame"
+        | Op
+            ( "==",
+              [
+                Op ("gather", [ Op ("scatter", [ x; indices; _ ]); coordinate ]);
+                Op ("gather", [ y; same ]);
+              ] )
+          when x = y && coordinate = same -> (
+            match explicit_elements indices with
+            | Some positions
+              when List.for_all
+                     (fun p ->
+                       match coordinate_separation (coordinate_rank coordinate) p coordinate with
+                       | Some condition -> Option.is_some (establish context condition)
+                       | _ -> false)
+                     positions ->
+                Some "scatter coordinate frame"
+            | _ -> None)
         | Op
             ( "==",
               [
@@ -563,8 +625,8 @@ let make_evidence subject goal assumptions proposition solved =
       match solved with
       | Some "trusted cvc5/QF_LIA" -> [ "VC encoder"; "cvc5" ]
       | Some
-          ( "single-element update frame" | "exact integer positive-prefix extension"
-          | "complete prefix" ) ->
+          ( "single-element update frame" | "scatter coordinate frame" | "disjunction"
+          | "exact integer positive-prefix extension" | "complete prefix" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -666,7 +728,7 @@ let rec domain_goals env context t =
         domains x @ domains i
         @
         match i.typ with
-        | Scalar _ ->
+        | Scalar _ when i.typ <> Core.unit ->
             [
               Op (">=", [ substitute env (expression i); N Z.zero ]);
               Op
@@ -674,6 +736,24 @@ let rec domain_goals env context t =
                   [ substitute env (expression i); Op ("size", [ substitute env (expression x) ]) ]
                 );
             ]
+        | Product _ | Scalar Syntax.Unit -> (
+            let ds = Core.dimensions_of x.typ in
+            match
+              coordinate_components (List.length ds) (normalize (substitute env (expression i)))
+            with
+            | Some coordinates ->
+                List.concat
+                  (List.map2
+                     (fun coordinate d ->
+                       let extent =
+                         match d with
+                         | Known n -> N n
+                         | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
+                         | Dynamic id -> Unknown id
+                       in
+                       [ Op (">=", [ coordinate; N Z.zero ]); Op ("<", [ coordinate; extent ]) ])
+                     coordinates ds)
+            | None -> [ Op ("defined", [ value ]) ])
         | _ -> [ Op ("defined", [ value ]) ])
     | Primitive (("sum" | "product" | "sums"), xs) ->
         List.concat_map domains xs
@@ -730,6 +810,69 @@ let rec domain_goals env context t =
                 );
             ]
         | _ -> [ Op ("defined", [ value ]) ])
+    | Primitive ("scatter", [ x; indices; replacements ]) ->
+        let operands = domains x @ domains indices @ domains replacements in
+        let rank = List.length (Core.dimensions_of x.typ) in
+        let shape =
+          List.mapi
+            (fun axis d ->
+              match d with
+              | Known n -> N n
+              | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
+              | Dynamic _ ->
+                  Op
+                    ( "gather",
+                      [ Op ("shape", [ substitute env (expression x) ]); N (Z.of_int axis) ] ))
+            (Core.dimensions_of x.typ)
+        in
+        let shape_goal =
+          if Core.dimensions_of indices.typ = Core.dimensions_of replacements.typ then []
+          else
+            [
+              Op
+                ( "sameShape",
+                  [ substitute env (expression indices); substitute env (expression replacements) ]
+                );
+            ]
+        in
+        let element_goal =
+          if
+            needs_shape_check
+              (Option.get (Core.array_element x.typ))
+              (Option.get (Core.array_element replacements.typ))
+          then [ Op ("defined", [ value ]) ]
+          else []
+        in
+        let coordinate_goals =
+          match explicit_elements (normalize (substitute env (expression indices))) with
+          | None -> [ Op ("scatterCoordinates", [ value ]) ]
+          | Some coordinates ->
+              let bounds =
+                List.concat_map
+                  (fun coordinate ->
+                    match coordinate_components rank coordinate with
+                    | Some xs ->
+                        List.concat
+                          (List.map2
+                             (fun x extent ->
+                               [ Op (">=", [ x; N Z.zero ]); Op ("<", [ x; extent ]) ])
+                             xs shape)
+                    | None -> [ Op ("scatterCoordinate", [ coordinate ]) ])
+                  coordinates
+              in
+              let rec distinct = function
+                | [] -> []
+                | a :: rest ->
+                    List.map
+                      (fun b ->
+                        Option.value (coordinate_separation rank a b)
+                          ~default:(Op ("scatterDistinct", [ a; b ])))
+                      rest
+                    @ distinct rest
+              in
+              bounds @ distinct coordinates
+        in
+        operands @ shape_goal @ element_goal @ coordinate_goals
     | Primitive ("select", [ mask; yes; no ]) ->
         domains mask @ domains yes @ domains no @ shape_domains yes no @ shape_domains mask yes
         @ shape_domains mask no
@@ -1144,7 +1287,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-8");
+      ("rules_version", `String "l-rules-9");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

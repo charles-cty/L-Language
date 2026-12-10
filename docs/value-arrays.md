@@ -97,8 +97,8 @@ the outer slots plus allocations from each element expression.
 
 SCI rejects permissions stored in arrays. Split borrows and scoped buffers
 currently accept scalar-element arrays; general resource containers still need
-their ownership rules. Recursive ADTs remain open. General coordinate-product
-scatter is also still open, although arrays of coordinate products now exist.
+their ownership rules. Recursive ADTs remain open. [Coordinate scatter](scatter.md)
+now accepts Unit, Nat, and product-coordinate collections of arbitrary fixed rank.
 
 ## Proofs and tests
 
@@ -109,7 +109,7 @@ element's length; the vector-gather length rule requires an array index. Rank
 identity rules retain explicit cell ranks, so lifting an array-valued element
 cannot silently equate nested and flattened arrays.
 
-Reports use `l-rules-8`. Replay reruns the trusted verifier and checks the source
+Reports use `l-rules-9`. Replay reruns the trusted verifier and checks the source
 artifact and rule version. General ADT-array induction remains open. Lean/Rocq
 semantic mechanization remains deferred.
 

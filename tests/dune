@@ -15,7 +15,8 @@
   modules
   records
   sums
-  value_arrays)
+  value_arrays
+  scatter)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

@@ -644,25 +644,23 @@ and primitive state env at typ name args k =
       let output = Array.copy elements in
       output.(offset) <- value;
       k (array_value shape output)
-  | "scatter", [ Vector xs; Vector indices; Vector values ] ->
+  | "scatter", [ original; coordinates; replacements ] ->
+      let shape, xs = array_parts at original in
+      let index_shape, indices = array_parts at coordinates in
+      let value_shape, values = array_parts at replacements in
       Array.iter (validate_local env at (Option.get (Core.array_element typ))) values;
-      if Array.length indices <> Array.length values then fail at "ShapeMismatch";
+      if index_shape <> value_shape then fail at "ShapeMismatch";
       let seen = Hashtbl.create (Array.length indices) in
+      let offsets = Array.map (index_offset at shape) indices in
       Array.iter
-        (fun index ->
-          let n = number at index in
-          if Z.sign n < 0 || Z.geq n (Z.of_int (Array.length xs)) then fail at "BoundsError")
-        indices;
-      Array.iter
-        (fun index ->
-          let n = Z.to_int (number at index) in
+        (fun n ->
           if Hashtbl.mem seen n then fail at "DomainError: duplicate scatter index";
           Hashtbl.add seen n ())
-        indices;
+        offsets;
       allocate state at (Array.length xs);
       let output = Array.copy xs in
-      Array.iteri (fun i index -> output.(Z.to_int (number at index)) <- values.(i)) indices;
-      k (Vector output)
+      Array.iteri (fun i offset -> output.(offset) <- values.(i)) offsets;
+      k (array_value shape output)
   | "select", [ mask; yes; no ] -> (
       let shape =
         List.fold_left

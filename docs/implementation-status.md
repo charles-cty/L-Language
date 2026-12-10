@@ -54,8 +54,9 @@ The wider plan is not complete. These items need further implementation:
   frames, value/array results, named pure callbacks, and empty-frame shape
   inference. The dedicated `rank(sum,1)` implementation has been removed.
   [Tabulation and value updates](array-operations.md) now execute with checked
-  dimensions and initialized construction. Arrays of coordinate products now
-  execute. General coordinate scatter and the wider derived array library remain open.
+  dimensions and initialized construction. [Coordinate scatter](scatter.md)
+  now supports fixed-rank targets and collections, complete shape/bounds checks,
+  duplicate rejection, and known-collection proof rules. The wider derived array library remains open.
 - Extend the [relational projection](analysis.md) as new resource and effect
   constructs are implemented. Current summaries cover the accepted source subset
   and preserve unknown calls. They do not authorize optimization or replace SCI.
@@ -122,6 +123,9 @@ module visibility, CLI adapters, specification domains, and proof replay.
 General array tests check nested element shapes, rank-zero element/cell
 boundaries, snapshots, region and closure lifetimes, source interfaces,
 allocation boundaries, and independent structured index/update/filter models.
+Scatter tests check target and collection axes independently, per-axis bounds,
+duplicate/bounds order, rank-zero and empty shapes, structured replacements,
+allocation limits, proof domains, and independent coordinate models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

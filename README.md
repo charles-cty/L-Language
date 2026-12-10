@@ -110,7 +110,8 @@ array rules. No allocation-changing optimization is enabled.
 
 See [array operations](docs/array-operations.md) for tabulation order, coordinate
 types, value-update checks, and eager selection. Native tabulation accepts pure
-function values. Scatter currently accepts vector indices.
+function values. [Coordinate scatter](docs/scatter.md) accepts fixed-rank arrays
+of Unit, Nat, or product coordinates and preserves the target shape.
 
 [Source modules](docs/modules.md) use relative imports, explicit aliases, and
 checked function signatures. Cross-module proofs use established export
