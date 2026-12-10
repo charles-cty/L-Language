@@ -108,9 +108,10 @@ use the same exhaustiveness checks and allow either arm order.
 Proof expressions preserve nominal tags and payloads. Known constructors
 reduce through matching and equality rules. Payload evaluation and shape
 obligations remain visible in specifications, including when an arm discards
-the payload. General symbolic sum case analysis remains unproved when the
-current rules cannot establish it. Function postconditions describe successful
-execution. Reports use rule version `l-rules-22` and replay through the trusted
+the payload. [Symbolic match proofs](match-proofs.md) now split every constructor
+case, retain active payload domains, and carry branch-local state and failure
+exits. Function postconditions describe successful
+execution. Reports use rule version `l-rules-23` and replay through the trusted
 verifier. Semantic mechanization remains deferred.
 
 The normalized Core has sum construction instructions and sum elimination

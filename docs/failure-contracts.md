@@ -79,9 +79,10 @@ cleanup, borrow restoration, and failure forwarding. Failure contracts add
 proof metadata and preserve those runtime paths. Native expression statements
 explicitly discard their result, including a handler result.
 
-Effectful matches and effectful quantifiers outside the inspected symbolic
-paths retain an unproved protocol obligation when failure contracts or active
-handlers depend on them. General user-defined handlers, protocol summaries,
+[Result and sum matches](match-proofs.md) now carry each branch's failure state
+through the inspected symbolic paths. Effectful quantifiers retain an unproved
+protocol obligation when failure contracts or active handlers depend on them.
+General user-defined handlers, protocol summaries,
 higher-order exceptional contracts, terminal error contracts, and independent
 certificates require further implementation.
 
@@ -101,7 +102,7 @@ their mandatory checks. No failure clause is inserted as a runtime assertion.
 
 Reports list declared failure interfaces and identify exit goals with
 `fails binder:`. A declared interface can have no exit goals when no matching
-request escapes. Rule version `l-rules-22`
+request escapes. Rule version `l-rules-23`
 invalidates earlier replay records. Replay reruns the trusted verifier and
 retains `certificate_checked: false`. The frontend, symbolic state, contract
 substitution, proof rules, solver, backends, and cleanup remain trusted.

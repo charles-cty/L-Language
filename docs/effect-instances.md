@@ -109,7 +109,7 @@ an arbitrary Reader request. [Failure contracts](failure-contracts.md) now
 describe explicit escaping `Fail[E]` requests and their borrowed exit states.
 The symbolic evaluator inspects fixed templates and keeps unknown Reader
 responses for summarized calls. General handler protocols remain open.
-Reports use `l-rules-22` and retain the trusted verifier boundary.
+Reports use `l-rules-23` and retain the trusted verifier boundary.
 Lean/Rocq mechanization remains deferred.
 
 Run [effect_instances.l](../examples/effect_instances.l):

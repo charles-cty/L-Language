@@ -13,6 +13,7 @@
   rank
   ranked_values
   failure_contracts
+  match_proofs
   closures
   modules
   records

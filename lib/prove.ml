@@ -19,6 +19,32 @@ type evidence = {
 }
 
 type report = { goals : evidence list }
+type match_arm = { tag : string; binder : (int * typ) option; arm_body : expression }
+
+let match_expression = function
+  | Op ("match-sum", Op (nominal, []) :: subject :: arms) -> Some (Some nominal, subject, arms)
+  | Op ("match-result", subject :: arms) -> Some (None, subject, arms)
+  | _ -> None
+
+let match_arms arms =
+  List.map
+    (function
+      | Op ("sum-arm", [ Op (tag, []); body ]) -> { tag; binder = None; arm_body = body }
+      | Op ("sum-arm", [ Op (tag, []); V (id, typ); body ]) ->
+          { tag; binder = Some (id, typ); arm_body = body }
+      | _ -> invalid_arg "invalid proof match arm")
+    arms
+
+let constructor_expression nominal tag payload =
+  match nominal with
+  | Some name -> Op ("variant", Op (name, []) :: Op (tag, []) :: payload)
+  | None -> Op (tag, payload)
+
+let constructor_payload nominal = function
+  | Op ("variant", Op (name, []) :: Op (tag, []) :: payload) when nominal = Some name ->
+      Some (tag, payload)
+  | Op ((("Ok" | "Err") as tag), [ payload ]) when nominal = None -> Some (tag, [ payload ])
+  | _ -> None
 
 let rec expression_type = function
   | V (_, typ) -> Some typ
@@ -187,9 +213,11 @@ let rec expression_with override t =
             ( "variant",
               [ Op (nominal, []); Op (name, []) ] @ List.map expression (Option.to_list payload) )
       | MatchSum (x, arms) ->
+          let nominal = match x.typ with Sum (n, _, _) -> n | _ -> assert false in
           Op
             ( "match-sum",
-              expression x
+              Op (nominal, [])
+              :: expression x
               :: List.map
                    (fun (n, b, t) ->
                      Op
@@ -225,7 +253,14 @@ let rec expression_with override t =
       | Perform _ | Handle _ -> Unknown t.id
       | Constructor (ok, x) -> Op ((if ok then "Ok" else "Err"), [ expression x ])
       | Projection (x, index) -> Op ("projection", [ expression x; N (Z.of_int index) ])
-      | MatchResult _ -> Unknown t.id)
+      | MatchResult (x, a, yes, b, no) ->
+          Op
+            ( "match-result",
+              [
+                expression x;
+                Op ("sum-arm", [ Op ("Ok", []); V (a.uid, a.typ); expression yes ]);
+                Op ("sum-arm", [ Op ("Err", []); V (b.uid, b.typ); expression no ]);
+              ] ))
 
 let expression = expression_with (fun _ -> None)
 
@@ -344,18 +379,25 @@ let rec normalize = function
                   then normalize (Op ("gather", [ original; coordinate ]))
                   else Op (name, args))
           | _ -> Op (name, args))
-      | "match-sum", Op ("variant", _ :: Op (constructor, []) :: payload) :: arms -> (
-          match
-            List.find_opt
-              (function Op ("sum-arm", Op (n, []) :: _) -> n = constructor | _ -> false)
-              arms
-          with
-          | Some (Op ("sum-arm", [ _; body ])) when payload = [] -> body
-          | Some (Op ("sum-arm", [ _; V (uid, _); body ])) -> (
-              match payload with
-              | [ v ] -> normalize (substitute (IntMap.singleton uid v) body)
-              | _ -> Op (name, args))
-          | _ -> Op (name, args))
+      | (("match-sum" | "match-result") as kind), arguments
+        when Option.is_some (match_expression (Op (kind, arguments))) -> (
+          let nominal, subject, arms = Option.get (match_expression (Op (kind, arguments))) in
+          match constructor_payload nominal subject with
+          | None -> Op (kind, arguments)
+          | Some (constructor, payload) -> (
+              match
+                List.find_opt
+                  (function Op ("sum-arm", Op (n, []) :: _) -> n = constructor | _ -> false)
+                  arms
+              with
+              | Some (Op ("sum-arm", [ _; body ])) when payload = [] -> body
+              | Some (Op ("sum-arm", [ _; V (uid, _); body ])) -> (
+                  match payload with
+                  | [ v ] -> normalize (substitute (IntMap.singleton uid v) body)
+                  | _ -> Op (name, args))
+              | _ -> Op (name, args)))
+      | "==", [ Op ((("Ok" | "Err") as left), [ a ]); Op ((("Ok" | "Err") as right), [ b ]) ] ->
+          if left = right then normalize (Op ("==", [ a; b ])) else B false
       | "==", [ Op ("variant", a); Op ("variant", b) ] -> (
           match (a, b) with
           | [ na; ca ], [ nb; cb ] -> B (na = nb && ca = cb)
@@ -578,6 +620,53 @@ let rec normalize = function
           | _ -> Op (name, args))
       | _ -> Op (name, args))
   | x -> x
+
+let rec rewrite_value before after value =
+  if value = before then after
+  else
+    match value with
+    | Op (name, args) -> Op (name, List.map (rewrite_value before after) args)
+    | value -> value
+
+let rec first_match value =
+  match match_expression value with
+  | Some _ -> Some value
+  | None -> (
+      match value with
+      | Op (("forall" | "exists" | "lambda" | "sum-arm"), _) -> None
+      | Op (_, args) -> List.find_map first_match args
+      | _ -> None)
+
+let match_cases context goal selected =
+  let nominal, subject, arms = Option.get (match_expression selected) in
+  List.map
+    (fun arm ->
+      let payload =
+        match arm.binder with None -> [] | Some (_, typ) -> [ fresh_symbol context goal typ ]
+      in
+      let replacement = constructor_expression nominal arm.tag payload in
+      let body =
+        match (arm.binder, payload) with
+        | Some (id, _), [ value ] -> substitute (IntMap.singleton id value) arm.arm_body
+        | _ -> arm.arm_body
+      in
+      let rewrite value =
+        normalize (rewrite_value subject replacement (rewrite_value selected body value))
+      in
+      (rewrite goal, List.map rewrite context))
+    (match_arms arms)
+
+let known_constructor context nominal subject =
+  match constructor_payload nominal subject with
+  | Some _ as known -> known
+  | None ->
+      let rec find = function
+        | Op ("and", [ a; b ]) -> ( match find a with Some _ as known -> known | None -> find b)
+        | Op ("==", [ a; b ]) when a = subject -> constructor_payload nominal b
+        | Op ("==", [ a; b ]) when b = subject -> constructor_payload nominal a
+        | _ -> None
+      in
+      List.find_map (fun condition -> find (normalize condition)) context
 
 let rec logical_expression ?(reduce = true) ~entry env value =
   let recurse = logical_expression ~reduce ~entry env in
@@ -903,191 +992,208 @@ let rec establish context goal =
     match rule context goal with
     | Some rule -> Some rule
     | None -> (
-        match normalize goal with
-        | Op ((("forall" | "exists") as quantifier), [ V (id, typ); domain; body ]) ->
-            let prove value assumptions =
-              let predicate = substitute (IntMap.singleton id value) body in
-              Option.is_some (establish (assumptions @ context) predicate)
-            in
-            let solved =
-              match normalize domain with
-              | Op ("vector", values) ->
-                  (if quantifier = "forall" then List.for_all else List.exists)
-                    (fun value -> prove value [])
-                    values
-              | Op ("iota", [ N length ]) when Z.equal length Z.zero -> quantifier = "forall"
-              | Op ("iota", [ length ]) when quantifier = "forall" ->
-                  let index = fresh_symbol context goal typ in
-                  prove index [ range_condition index length ]
-              | Op ("iota", [ length ]) ->
-                  List.exists
-                    (fun index ->
-                      Option.is_some (establish context (range_condition index length))
-                      && prove index [])
-                    (List.filter (fun value -> value <> V (id, typ)) (scalar_candidates body))
-              | domain
-                when array_shape domain
-                     |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
-                  let length = Op ("size", [ domain ]) in
-                  if quantifier = "forall" then
-                    let index = fresh_symbol context goal (Scalar Syntax.Nat) in
-                    prove
-                      (normalize (Op ("gather", [ domain; index ])))
-                      [ range_condition index length ]
-                  else
-                    List.exists
-                      (fun index ->
-                        Option.is_some (establish context (range_condition index length))
-                        && prove (normalize (Op ("gather", [ domain; index ]))) [])
-                      (scalar_candidates goal)
-              | _ -> false
-            in
-            if solved then Some ("bounded " ^ quantifier) else None
-        | Op ("not", [ Op ((("forall" | "exists") as quantifier), [ binder; domain; body ]) ]) ->
-            establish context
-              (Op
-                 ( (if quantifier = "forall" then "exists" else "forall"),
-                   [ binder; domain; Op ("not", [ body ]) ] ))
-        | Op ((("all" | "any") as quantifier), [ array ]) -> (
-            match (array_shape array, scalar_element array) with
-            | Some _, Some Syntax.Bool ->
-                establish context
-                  (quantify_cells
-                     (if quantifier = "all" then "forall" else "exists")
-                     array
-                     (fun index -> Op ("gather", [ array; index ])))
-            | _ -> None)
-        | Op ("and", [ a; b ])
-          when Option.is_some (establish context a) && Option.is_some (establish context b) ->
-            Some "conjunction"
-        | Op ("implies", [ a; b ]) -> establish (a :: context) b
-        | Op ("or", [ a; b ])
-          when Option.is_some (establish context a) || Option.is_some (establish context b) ->
-            Some "disjunction"
-        | Op ("sameShape", [ a; b ]) -> (
-            match (array_shape a, array_shape b) with
-            | Some left, Some right
-              when List.length left = List.length right
-                   && List.for_all2
-                        (fun x y -> Option.is_some (establish context (Op ("==", [ x; y ]))))
-                        left right ->
-                Some "array shape equality"
-            | _ -> None)
-        | Op
-            ( "==",
-              [
-                Op ("if", [ Op ("==", [ i; j ]); _; Op ("gather", [ x; k ]) ]);
-                Op ("gather", [ y; l ]);
-              ] )
-          when x = y && k = l && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
-            Some "single-element update frame"
-        | Op ("==", [ Op ("writeRange", [ contents; length; B true; _ ]); original ])
-          when contents = original
-               && Option.is_some (establish context (Op ("==", [ length; N Z.zero ]))) ->
-            Some "empty prefix frame"
-        | Op
-            ( "==",
-              [
-                Op
-                  ( "segment",
-                    [ Op ("segmentReplace", [ contents; start; length; _ ]); offset; extent ] );
-                original;
-              ] )
-          when original = normalize (Op ("segment", [ contents; offset; extent ]))
-               && Option.is_some
-                    (establish context
-                       (Op
-                          ( "or",
-                            [
-                              Op ("<=", [ Op ("+", [ start; length ]); offset ]);
-                              Op ("<=", [ Op ("+", [ offset; extent ]); start ]);
-                            ] ))) ->
-            Some "borrowed interval frame"
-        | Op ("==", [ Op ("gather", [ Op ("update", [ x; i; _ ]); j ]); Op ("gather", [ y; k ]) ])
-          when x = y && j = k && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
-            Some "single-element update frame"
-        | Op
-            ( "==",
-              [
-                Op ("gather", [ Op ("scatter", [ x; indices; _ ]); coordinate ]);
-                Op ("gather", [ y; same ]);
-              ] )
-          when x = y && coordinate = same -> (
-            match explicit_elements indices with
-            | Some positions
-              when List.for_all
-                     (fun p ->
-                       match coordinate_separation (coordinate_rank coordinate) p coordinate with
-                       | Some condition -> Option.is_some (establish context condition)
-                       | _ -> false)
-                     positions ->
-                Some "scatter coordinate frame"
-            | _ -> None)
-        | Op
-            ( "==",
-              [
-                Op ("+", [ s; Op ("max", [ N z; Op ("gather", [ x; i ]) ]) ]);
-                Op ("sum", [ Op ("max", [ N zero; Op ("take", [ Op ("+", [ j; N one ]); y ]) ]) ]);
-              ] )
-          when x = y && i = j && Z.equal z Z.zero && Z.equal zero Z.zero && Z.equal one Z.one
-               && match x with V (_, Array (Scalar Syntax.Integer, _)) -> true | _ -> false ->
-            let prefix =
-              Op ("==", [ s; Op ("sum", [ Op ("max", [ N Z.zero; Op ("take", [ i; x ]) ]) ]) ])
-            in
+        match List.find_map first_match (List.map normalize (goal :: context)) with
+        | Some selected ->
             if
-              List.mem prefix context
-              && Option.is_some (smt context (Op ("<", [ i; Op ("size", [ x ]) ])))
-            then Some "exact integer positive-prefix extension"
+              List.for_all
+                (fun (goal, context) ->
+                  List.exists (fun condition -> normalize condition = B false) context
+                  || Option.is_some (establish context goal))
+                (match_cases (List.map normalize context) (normalize goal) selected)
+            then Some "exhaustive match cases"
             else None
-        | Op ("==", [ s; Op ("sum", [ Op ("max", [ N zero; x ]) ]) ]) when Z.equal zero Z.zero -> (
-            let candidate =
-              List.find_map
-                (function
-                  | Op ("==", [ t; Op ("sum", [ Op ("max", [ N z; Op ("take", [ i; y ]) ]) ]) ])
-                    when s = t && x = y && Z.equal z Z.zero ->
-                      Some i
-                  | _ -> None)
-                context
-            in
-            match candidate with
-            | Some i when Option.is_some (smt context (Op ("==", [ i; Op ("size", [ x ]) ]))) ->
-                Some "complete prefix"
-            | _ -> smt context goal)
-        | Op ("==", [ a; b ])
-          when Option.is_some (array_shape a)
-               && Option.is_some (array_shape b)
-               && Option.is_some (scalar_element a)
-               && Option.is_some (scalar_element b) ->
-            let left = Option.get (array_shape a) and right = Option.get (array_shape b) in
-            if
-              List.length left <> List.length right
-              || not
-                   (List.for_all2
-                      (fun x y -> Option.is_some (establish context (Op ("==", [ x; y ]))))
-                      left right)
-            then None
-            else
-              let coordinates, assumptions =
-                List.fold_left
-                  (fun (indices, assumptions) length ->
-                    let index =
-                      fresh_symbol (indices @ assumptions @ context) goal (Scalar Syntax.Nat)
-                    in
-                    (indices @ [ index ], range_condition index length :: assumptions))
-                  ([], []) left
-              in
-              let index =
-                match coordinates with
-                | [ index ] -> index
-                | coordinates -> Op ("tuple", coordinates)
-              in
-              if
-                Option.is_some
-                  (establish (assumptions @ context)
-                     (Op ("==", [ Op ("gather", [ a; index ]); Op ("gather", [ b; index ]) ])))
-              then Some "array extensionality"
-              else None
-        | _ -> smt context goal)
+        | None -> (
+            match normalize goal with
+            | Op ((("forall" | "exists") as quantifier), [ V (id, typ); domain; body ]) ->
+                let prove value assumptions =
+                  let predicate = substitute (IntMap.singleton id value) body in
+                  Option.is_some (establish (assumptions @ context) predicate)
+                in
+                let solved =
+                  match normalize domain with
+                  | Op ("vector", values) ->
+                      (if quantifier = "forall" then List.for_all else List.exists)
+                        (fun value -> prove value [])
+                        values
+                  | Op ("iota", [ N length ]) when Z.equal length Z.zero -> quantifier = "forall"
+                  | Op ("iota", [ length ]) when quantifier = "forall" ->
+                      let index = fresh_symbol context goal typ in
+                      prove index [ range_condition index length ]
+                  | Op ("iota", [ length ]) ->
+                      List.exists
+                        (fun index ->
+                          Option.is_some (establish context (range_condition index length))
+                          && prove index [])
+                        (List.filter (fun value -> value <> V (id, typ)) (scalar_candidates body))
+                  | domain
+                    when array_shape domain
+                         |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
+                      let length = Op ("size", [ domain ]) in
+                      if quantifier = "forall" then
+                        let index = fresh_symbol context goal (Scalar Syntax.Nat) in
+                        prove
+                          (normalize (Op ("gather", [ domain; index ])))
+                          [ range_condition index length ]
+                      else
+                        List.exists
+                          (fun index ->
+                            Option.is_some (establish context (range_condition index length))
+                            && prove (normalize (Op ("gather", [ domain; index ]))) [])
+                          (scalar_candidates goal)
+                  | _ -> false
+                in
+                if solved then Some ("bounded " ^ quantifier) else None
+            | Op ("not", [ Op ((("forall" | "exists") as quantifier), [ binder; domain; body ]) ])
+              ->
+                establish context
+                  (Op
+                     ( (if quantifier = "forall" then "exists" else "forall"),
+                       [ binder; domain; Op ("not", [ body ]) ] ))
+            | Op ((("all" | "any") as quantifier), [ array ]) -> (
+                match (array_shape array, scalar_element array) with
+                | Some _, Some Syntax.Bool ->
+                    establish context
+                      (quantify_cells
+                         (if quantifier = "all" then "forall" else "exists")
+                         array
+                         (fun index -> Op ("gather", [ array; index ])))
+                | _ -> None)
+            | Op ("and", [ a; b ])
+              when Option.is_some (establish context a) && Option.is_some (establish context b) ->
+                Some "conjunction"
+            | Op ("implies", [ a; b ]) -> establish (a :: context) b
+            | Op ("or", [ a; b ])
+              when Option.is_some (establish context a) || Option.is_some (establish context b) ->
+                Some "disjunction"
+            | Op ("sameShape", [ a; b ]) -> (
+                match (array_shape a, array_shape b) with
+                | Some left, Some right
+                  when List.length left = List.length right
+                       && List.for_all2
+                            (fun x y -> Option.is_some (establish context (Op ("==", [ x; y ]))))
+                            left right ->
+                    Some "array shape equality"
+                | _ -> None)
+            | Op
+                ( "==",
+                  [
+                    Op ("if", [ Op ("==", [ i; j ]); _; Op ("gather", [ x; k ]) ]);
+                    Op ("gather", [ y; l ]);
+                  ] )
+              when x = y && k = l && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
+                Some "single-element update frame"
+            | Op ("==", [ Op ("writeRange", [ contents; length; B true; _ ]); original ])
+              when contents = original
+                   && Option.is_some (establish context (Op ("==", [ length; N Z.zero ]))) ->
+                Some "empty prefix frame"
+            | Op
+                ( "==",
+                  [
+                    Op
+                      ( "segment",
+                        [ Op ("segmentReplace", [ contents; start; length; _ ]); offset; extent ] );
+                    original;
+                  ] )
+              when original = normalize (Op ("segment", [ contents; offset; extent ]))
+                   && Option.is_some
+                        (establish context
+                           (Op
+                              ( "or",
+                                [
+                                  Op ("<=", [ Op ("+", [ start; length ]); offset ]);
+                                  Op ("<=", [ Op ("+", [ offset; extent ]); start ]);
+                                ] ))) ->
+                Some "borrowed interval frame"
+            | Op
+                ("==", [ Op ("gather", [ Op ("update", [ x; i; _ ]); j ]); Op ("gather", [ y; k ]) ])
+              when x = y && j = k && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
+                Some "single-element update frame"
+            | Op
+                ( "==",
+                  [
+                    Op ("gather", [ Op ("scatter", [ x; indices; _ ]); coordinate ]);
+                    Op ("gather", [ y; same ]);
+                  ] )
+              when x = y && coordinate = same -> (
+                match explicit_elements indices with
+                | Some positions
+                  when List.for_all
+                         (fun p ->
+                           match
+                             coordinate_separation (coordinate_rank coordinate) p coordinate
+                           with
+                           | Some condition -> Option.is_some (establish context condition)
+                           | _ -> false)
+                         positions ->
+                    Some "scatter coordinate frame"
+                | _ -> None)
+            | Op
+                ( "==",
+                  [
+                    Op ("+", [ s; Op ("max", [ N z; Op ("gather", [ x; i ]) ]) ]);
+                    Op
+                      ("sum", [ Op ("max", [ N zero; Op ("take", [ Op ("+", [ j; N one ]); y ]) ]) ]);
+                  ] )
+              when x = y && i = j && Z.equal z Z.zero && Z.equal zero Z.zero && Z.equal one Z.one
+                   && match x with V (_, Array (Scalar Syntax.Integer, _)) -> true | _ -> false ->
+                let prefix =
+                  Op ("==", [ s; Op ("sum", [ Op ("max", [ N Z.zero; Op ("take", [ i; x ]) ]) ]) ])
+                in
+                if
+                  List.mem prefix context
+                  && Option.is_some (smt context (Op ("<", [ i; Op ("size", [ x ]) ])))
+                then Some "exact integer positive-prefix extension"
+                else None
+            | Op ("==", [ s; Op ("sum", [ Op ("max", [ N zero; x ]) ]) ]) when Z.equal zero Z.zero
+              -> (
+                let candidate =
+                  List.find_map
+                    (function
+                      | Op ("==", [ t; Op ("sum", [ Op ("max", [ N z; Op ("take", [ i; y ]) ]) ]) ])
+                        when s = t && x = y && Z.equal z Z.zero ->
+                          Some i
+                      | _ -> None)
+                    context
+                in
+                match candidate with
+                | Some i when Option.is_some (smt context (Op ("==", [ i; Op ("size", [ x ]) ]))) ->
+                    Some "complete prefix"
+                | _ -> smt context goal)
+            | Op ("==", [ a; b ])
+              when Option.is_some (array_shape a)
+                   && Option.is_some (array_shape b)
+                   && Option.is_some (scalar_element a)
+                   && Option.is_some (scalar_element b) ->
+                let left = Option.get (array_shape a) and right = Option.get (array_shape b) in
+                if
+                  List.length left <> List.length right
+                  || not
+                       (List.for_all2
+                          (fun x y -> Option.is_some (establish context (Op ("==", [ x; y ]))))
+                          left right)
+                then None
+                else
+                  let coordinates, assumptions =
+                    List.fold_left
+                      (fun (indices, assumptions) length ->
+                        let index =
+                          fresh_symbol (indices @ assumptions @ context) goal (Scalar Syntax.Nat)
+                        in
+                        (indices @ [ index ], range_condition index length :: assumptions))
+                      ([], []) left
+                  in
+                  let index =
+                    match coordinates with
+                    | [ index ] -> index
+                    | coordinates -> Op ("tuple", coordinates)
+                  in
+                  if
+                    Option.is_some
+                      (establish (assumptions @ context)
+                         (Op ("==", [ Op ("gather", [ a; index ]); Op ("gather", [ b; index ]) ])))
+                  then Some "array extensionality"
+                  else None
+            | _ -> smt context goal))
 
 let find_function p name = List.find (fun f -> f.source.name = name) (Core.functions p)
 
@@ -1195,7 +1301,7 @@ let make_evidence subject goal assumptions proposition solved =
           ( "single-element update frame" | "scatter coordinate frame" | "borrowed interval frame"
           | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
           | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists"
-          | "natural induction" | "induction hypothesis" ) ->
+          | "natural induction" | "induction hypothesis" | "exhaustive match cases" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -1319,17 +1425,47 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         | Some expected, Some actual when needs_shape_check expected actual.typ ->
             [ Op ("defined", [ value ]) ]
         | _ -> [])
-    | MatchSum (x, arms) -> (
+    | MatchSum _ | MatchResult _ -> (
+        let x, nominal, arms =
+          match t.node with
+          | MatchSum (x, arms) ->
+              let name = match x.typ with Sum (n, _, _) -> n | _ -> assert false in
+              (x, Some name, arms)
+          | MatchResult (x, a, yes, b, no) -> (x, None, [ ("Ok", Some a, yes); ("Err", Some b, no) ])
+          | _ -> assert false
+        in
+        let subject = normalize (substitute env (expression x)) in
         domains x
         @
-        match normalize (substitute env (expression x)) with
-        | Op ("variant", _ :: Op (name, []) :: payload) ->
-            let _, binder, body = List.find (fun (n, _, _) -> n = name) arms in
+        match known_constructor context nominal subject with
+        | Some (tag, payload) ->
+            let _, binder, body = List.find (fun (n, _, _) -> n = tag) arms in
             let env =
               match (binder, payload) with Some b, [ v ] -> IntMap.add b.uid v env | _ -> env
             in
             domain_goals ~translate ~entry_translate env context body
-        | _ -> [ Op ("defined", [ value ]) ])
+        | None ->
+            List.concat_map
+              (fun (tag, _, body) ->
+                List.map
+                  (fun domain ->
+                    let arm_expressions =
+                      List.map
+                        (fun (name, binder, _) ->
+                          Op
+                            ( "sum-arm",
+                              Op (name, [])
+                              :: List.map
+                                   (fun (b : binding) -> V (b.uid, b.typ))
+                                   (Option.to_list binder)
+                              @ [ (if name = tag then domain else B true) ] ))
+                        arms
+                    in
+                    match nominal with
+                    | Some name -> Op ("match-sum", Op (name, []) :: subject :: arm_expressions)
+                    | None -> Op ("match-result", subject :: arm_expressions))
+                  (domain_goals ~translate ~entry_translate env context body))
+              arms)
     | Vector xs ->
         List.concat_map domains xs
         @
@@ -1345,8 +1481,14 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         if List.exists (fun (n, x) -> needs_shape_check (List.assoc n declared) x.typ) fields then
           [ Op ("defined", [ value ]) ]
         else []
-    | Constructor (_, x) | Projection (x, _) -> domains x
-    | MatchResult _ -> [ Op ("defined", [ value ]) ]
+    | Constructor (ok, x) ->
+        domains x
+        @
+        let expected =
+          match t.typ with Result (a, b) -> if ok then a else b | _ -> assert false
+        in
+        if needs_shape_check expected x.typ then [ Op ("defined", [ value ]) ] else []
+    | Projection (x, _) -> domains x
     | Unary ("-", x) -> domains x @ arithmetic ()
     | Unary (_, x) -> domains x
     | Old x -> domain_goals ~translate:entry_translate ~entry_translate env context x
@@ -1588,12 +1730,41 @@ let alpha_normalize value =
         | None -> value)
     | Op ((("forall" | "exists") as name), [ V (id, _); domain; body ]) ->
         Op (name, [ rewrite bound domain; rewrite ((id, List.length bound) :: bound) body ])
+    | Op ("sum-arm", [ tag; V (id, _); body ]) ->
+        Op
+          ( "sum-arm",
+            [
+              tag;
+              Op ("bound", [ N (Z.of_int (List.length bound)) ]);
+              rewrite ((id, List.length bound) :: bound) body;
+            ] )
+    | Op ("match-sum", nominal :: subject :: arms) ->
+        Op
+          ( "match-sum",
+            rewrite bound nominal :: rewrite bound subject
+            :: List.sort compare (List.map (rewrite bound) arms) )
+    | Op ("match-result", subject :: arms) ->
+        Op
+          ( "match-result",
+            rewrite bound subject :: List.sort compare (List.map (rewrite bound) arms) )
     | Op (name, args) -> Op (name, List.map (rewrite bound) args)
     | value -> value
   in
   rewrite [] (normalize value)
 
 let same_formula a b = alpha_normalize a = alpha_normalize b
+
+let rec canonical_match_order = function
+  | Op ("match-sum", nominal :: subject :: arms) ->
+      Op ("match-sum", nominal :: canonical_match_order subject :: ordered_arms arms)
+  | Op ("match-result", subject :: arms) ->
+      Op ("match-result", canonical_match_order subject :: ordered_arms arms)
+  | Op (name, args) -> Op (name, List.map canonical_match_order args)
+  | value -> value
+
+and ordered_arms arms =
+  let tag = function Op ("sum-arm", tag :: _) -> tag | _ -> assert false in
+  List.sort (fun a b -> compare (tag a) (tag b)) (List.map canonical_match_order arms)
 
 let freshen_proof_binders context goal formula =
   let next =
@@ -1617,6 +1788,10 @@ let freshen_proof_binders context goal formula =
           | _ -> assert false
         in
         Op ("lambda", bind env arguments)
+    | Op ("sum-arm", [ tag; V (id, typ); body ]) ->
+        let binder = V (!next, typ) in
+        decr next;
+        Op ("sum-arm", [ tag; binder; rewrite (IntMap.add id binder env) body ])
     | Op (name, args) -> Op (name, List.map (rewrite env) args)
     | value -> value
   in
@@ -1729,6 +1904,10 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
               when name = other && typ = actual_typ ->
                 Option.bind (matching bound env domain actual_domain) (fun env ->
                     matching ((id, uid) :: bound) env body actual_body)
+            | ( Op ("sum-arm", [ tag; V (id, typ); body ]),
+                Op ("sum-arm", [ other; V (uid, actual_typ); actual_body ]) )
+              when tag = other && typ = actual_typ ->
+                matching ((id, uid) :: bound) env body actual_body
             | Op (name, args), Op (other, values)
               when name = other && List.length args = List.length values ->
                 List.fold_left2
@@ -1739,7 +1918,10 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
           in
           let rec attempts formula =
             let here =
-              Option.bind (matching [] IntMap.empty formula goal) (fun env ->
+              Option.bind
+                (matching [] IntMap.empty (canonical_match_order formula)
+                   (canonical_match_order goal))
+                (fun env ->
                   let values =
                     List.map (fun (b : binding) -> IntMap.find_opt b.uid env) lemma.parameters
                   in
@@ -2322,6 +2504,26 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         | _ -> ())
       fn.failures
   in
+  let rec unreachable (term : term) =
+    let children =
+      match term.node with
+      | Call (_, arguments) ->
+          on_call term true;
+          arguments
+      | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) | Lambda (_, x) -> [ x ]
+      | Binary (_, a, b) | Index (a, b) -> [ a; b ]
+      | Vector xs | Tuple xs | Primitive (_, xs) | Perform (_, _, xs) -> xs
+      | Rank (_, f, args) -> f :: args
+      | RecordLiteral (_, fields) -> List.map snd fields
+      | Variant (_, payload) -> Option.to_list payload
+      | Conditional (c, a, b) | MatchResult (c, _, a, _, b) | Handle (_, c, _, a, _, b) ->
+          [ c; a; b ]
+      | Quantify (_, _, d, p) -> [ d; p ]
+      | MatchSum (x, arms) -> x :: List.map (fun (_, _, body) -> body) arms
+      | Number _ | Boolean _ | StringLiteral _ | Variable _ -> []
+    in
+    List.iter unreachable children
+  in
   let call ~request env context (t : term) name arguments values finish =
     let callee = find_function p name in
     (* Resource observations occur after all operands have completed. *)
@@ -2337,12 +2539,9 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
         callee.parameters
     in
-    if has_resources then (
-      let valid =
-        List.for_all (fun goal -> Option.is_some (establish context goal)) preconditions
-      in
-      on_call t valid;
-      List.iter (emit ("call precondition: " ^ name) context) preconditions);
+    let valid = List.for_all (fun goal -> Option.is_some (establish context goal)) preconditions in
+    on_call t valid;
+    List.iter (emit ("call precondition: " ^ name) context) preconditions;
     let first_post_id = !fresh in
     let abortive_effect name =
       List.exists
@@ -2616,7 +2815,51 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         evaluate ~verify ~handlers:((instance.uid, handler) :: handlers) env context body
           (fun env context value ->
             evaluate ~verify ~handlers (IntMap.add result.uid value env) context returned done_)
-    | (MatchSum _ | MatchResult _ | Quantify _) when Core.term_has_effects t ->
+    | MatchSum _ | MatchResult _ ->
+        let subject, nominal, arms =
+          match t.node with
+          | MatchSum (x, arms) ->
+              let name = match x.typ with Sum (n, _, _) -> n | _ -> assert false in
+              (x, Some name, arms)
+          | MatchResult (x, a, yes, b, no) -> (x, None, [ ("Ok", Some a, yes); ("Err", Some b, no) ])
+          | _ -> assert false
+        in
+        recurse env context subject (fun env context value ->
+            let enter (tag, binder, body) payload =
+              let representation = constructor_expression nominal tag payload in
+              let env =
+                IntMap.map
+                  (fun observed -> normalize (rewrite_value value representation observed))
+                  env
+              in
+              let env =
+                match value with V (id, _) -> IntMap.add id representation env | _ -> env
+              in
+              let env =
+                match (binder, payload) with
+                | Some b, [ v ] -> IntMap.add b.uid v env
+                | None, [] -> env
+                | _ -> assert false
+              in
+              let context =
+                Op ("==", [ value; representation ])
+                :: List.map
+                     (fun condition -> normalize (rewrite_value value representation condition))
+                     context
+              in
+              recurse env context body done_
+            in
+            match known_constructor context nominal value with
+            | Some (tag, payload) ->
+                List.iter (fun (name, _, body) -> if name <> tag then unreachable body) arms;
+                enter (List.find (fun (n, _, _) -> n = tag) arms) payload
+            | None ->
+                List.iter
+                  (fun ((_, binder, _) as arm) ->
+                    enter arm
+                      (List.map (fun (b : binding) -> fresh_value b.typ) (Option.to_list binder)))
+                  arms)
+    | Quantify _ when Core.term_has_effects t ->
         if fn.failures <> [] || handlers <> [] then
           emit "failure paths through this expression require a protocol" context (B false);
         done_ (forget_buffers env) context (Unknown t.id)
@@ -2967,16 +3210,8 @@ let run p =
   report
 
 let admit p =
-  let resource_calls =
-    List.exists
-      (fun (call : Core.call_obligation) ->
-        List.exists
-          (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
-          (find_function p call.callee).parameters)
-      (Core.calls p)
-  in
   let calls, proofs =
-    if resource_calls || Core.proofs p <> [] then
+    if Core.proofs p <> [] || Core.calls p <> [] then
       let _, calls, proofs = run_with_calls p in
       (calls, proofs)
     else ([], [])
@@ -2986,14 +3221,17 @@ let admit p =
       let results = List.filter (fun (at, _) -> at = proof.at) proofs in
       results <> [] && List.for_all snd results)
     ~value_call:(fun call ->
-      let callee, env = call_substitution p call in
-      let context = List.map expression call.context in
-      let translate term = contract_expression ~reduce:false ~entry:env env (expression term) in
-      List.for_all
-        (fun goal -> Option.is_some (establish context goal))
-        (List.concat_map
-           (fun term -> domain_goals ~translate IntMap.empty context term @ [ translate term ])
-           callee.requires))
+      match List.filter (fun (at, _) -> at = call.Core.at) calls with
+      | _ :: _ as outcomes -> List.for_all snd outcomes
+      | [] ->
+          let callee, env = call_substitution p call in
+          let context = List.map expression call.context in
+          let translate term = contract_expression ~reduce:false ~entry:env env (expression term) in
+          List.for_all
+            (fun goal -> Option.is_some (establish context goal))
+            (List.concat_map
+               (fun term -> domain_goals ~translate IntMap.empty context term @ [ translate term ])
+               callee.requires))
     ~resource_call:(fun call ->
       let outcomes = List.filter (fun (at, _) -> at = call.at) calls in
       if outcomes = [] then
@@ -3017,7 +3255,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-22");
+      ("rules_version", `String "l-rules-23");
       ( "source_fingerprint",
         `String
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))

@@ -207,6 +207,10 @@ and close implementations are trusted runtime dependencies. See
 
 ## Examples and tests
 
+[Match proofs](docs/match-proofs.md) split Result and nominal sum cases,
+preserve branch-local resource state, and check active payload domains and
+call preconditions. The same paths support normal and Fail contracts.
+
 [Failure contracts](docs/failure-contracts.md) use `fails e:E ensures P` for
 escaping `Fail[E]` requests. The verifier separates normal and abortive exits,
 tracks borrowed state at failure, and applies established call contracts in

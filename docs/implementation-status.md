@@ -114,10 +114,13 @@ The wider plan is not complete. These items need further implementation:
   check escaping `Fail[E]` exits, payload domains, callee entry snapshots,
   borrowed exit states, and fixed handler routing. General exceptional
   protocols and higher-order state contracts remain open.
+  [Exhaustive match proofs](match-proofs.md) now cover Result and symbolic sum
+  cases, branch-local state and call admission, guarded payload domains,
+  alpha-renamed binders, and nested normal/failure continuations.
 - Add the general effect/cleanup protocol machinery. Current Reader and Fail
   handlers are fixed, scoped templates with explicit instance forwarding.
   Their inspected symbolic paths now support direct requests and established
-  normal/failure call summaries. Uninspected effectful matches and quantifiers
+  normal/failure call summaries. Uninspected effectful quantifiers
   keep explicit protocol obligations when failure verification depends on them.
   Source continuations cannot escape or
   be duplicated. Current file operations acquire and close their handles inside
@@ -224,6 +227,10 @@ Failure-contract tests check normal/abortive path separation, payload and
 entry-state domains, omitted/unproved clauses, direct/summarized Reader
 requests, fixed handler routing, exceptional borrowed states and slice frames,
 module renaming, replay, CLI policy, and native result discards.
+Match-proof tests cover known/symbolic constructors, nested Result and sum
+payloads, branch assumptions, buffer/slice updates, dead-arm and branch-local
+call admission, guarded domains, erased claims, opaque module interfaces,
+CLI policy, replay, native sanitizers, and independent nested tag models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the
