@@ -132,6 +132,10 @@ sums are nonnegative scalar values. Residual Integer sums are signed scalar
 values. No positivity is assumed for an Integer sum. cvc5 receives these
 scalar terms and finite equations, with no recursive quantified axiom.
 
+[Structured folds](structured-folds.md) can use the same induction rule to
+prove a record's count and exact total together. Each field uses the prefix
+hypothesis; callback domains and recursive shapes remain separate obligations.
+
 I64 sums keep their complete intermediate-overflow obligations. Vector
 induction does not remove arithmetic or shape guards, reorder a reduction,
 or authorize an undefined array observation. General recursive datatypes,
@@ -140,7 +144,7 @@ induction need further rules.
 
 ## Evidence and validation
 
-Reports use `l-rules-53`. They record empty/append completion, the generalized
+Reports use `l-rules-54`. They record empty/append completion, the generalized
 predicate, its local premises, and `trusted vector induction` dependencies.
 Imported theorem applications retain this dependency. Replay reruns the
 trusted verifier and rejects changed sources or earlier rule versions.

@@ -67,6 +67,11 @@ An unsupported aggregate shape obligation remains unproved. An empty fold
 executes no callback, but its seed and input still evaluate. Conditional
 callback bodies retain their short-circuit domain rules.
 
+[Structured fold rules](structured-folds.md) discharge recursive shape checks
+per executed step, including dynamic inputs constrained by bounded premises.
+The result type follows the initial value; callback parameter shapes apply
+when the callback executes. Native inline scans check each result before storage.
+
 For I64, `foldr(add,0,[9223372036854775807,1,-1])` is defined, while the
 corresponding `foldl` overflows at its second step. Both have the same
 mathematical final sum. This distinction remains part of the proof and
@@ -80,7 +85,7 @@ searches remain unproved; no source trigger or fuel is required.
 
 ## Evidence and validation
 
-Reports use `l-rules-53` and identify `trusted ordered fold and scan rules`.
+Reports use `l-rules-54` and identify `trusted ordered fold and scan rules`.
 Imported theorem applications retain their dependencies. Replay checks source
 and rule versions and reruns the trusted verifier. Reports retain
 `certificate_checked: false`. Callback substitution, recurrence, VC generation,

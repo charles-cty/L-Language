@@ -162,6 +162,10 @@ The wider plan is not complete. These items need further implementation:
   evaluation, left-prefix/right-suffix recurrence, typed residual folds,
   scan observations, ordered callback domains, intermediate I64 overflow,
   alpha-renamed callbacks, and explicit fold-prefix loop invariants.
+  [Structured fold proofs](structured-folds.md) now check recursive accumulator,
+  input, and result shapes at each executed step. Record summary laws use
+  vector induction and imported theorem dependencies. Native inline scans
+  check every result before publication; empty inputs retain seed/input domains.
   [Finite extrema](extrema.md) now support nonempty numeric bounds, attained
   values, universal bound equivalences, and exact Integer translations. The
   prefix balance example proves the necessary and sufficient opening condition
@@ -496,6 +500,12 @@ Structured rank tests check result fields and payloads, nested-array cells,
 structured scalar replication, multiple frames, input/result shapes, eager and
 later-cell failures, rank zero, empty frames/cells, replay, and CLI admission.
 Independent rectangular models and sanitized native cases check the same values.
+
+Structured fold tests compare complete three-element width combinations with
+an independent shape model, and exhaustive short width sequences with separate
+left/right/scan execution models. They check recursive shapes, record summary
+induction, empty inputs, eager and intermediate failures, CLI admission,
+imported laws, replay, and sanitized native result checks.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

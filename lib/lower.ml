@@ -1109,6 +1109,7 @@ let lower admitted ~entry =
             ],
           out )
     | ("foldl" | "foldr" | "scanl"), [ { Cbpv.form = Thunk (params, body); _ }; seed; xs ] ->
+        let seed_type = seed.Cbpv.typ in
         let before, values = operands [ seed; xs ] in
         let seed = List.hd values and xs = List.nth values 1 in
         let decl, acc = value seed in
@@ -1135,8 +1136,7 @@ let lower admitted ~entry =
               For
                 ( i,
                   length xs,
-                  checks @ bindings @ code
-                  @ (if name = "scanl" then [] else shape_check t.typ result)
+                  checks @ bindings @ code @ shape_check seed_type result
                   @ [ Assign (acc, result) ]
                   @
                   if name = "scanl" then [ Assign (item out (Binary ("+", id i, int 1)), acc) ]

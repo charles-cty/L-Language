@@ -48,6 +48,17 @@ let constructor_payload nominal = function
   | Op ((("Ok" | "Err") as tag), [ payload ]) when nominal = None -> Some (tag, [ payload ])
   | _ -> None
 
+let rec shape_independent_type = function
+  | Array _ -> false
+  | Product fields -> List.for_all shape_independent_type fields
+  | Record (_, _, _, fields) -> List.for_all (fun (_, typ) -> shape_independent_type typ) fields
+  | Result (yes, no) -> shape_independent_type yes && shape_independent_type no
+  | Sum (_, _, variants) ->
+      List.for_all
+        (fun (_, payload) -> Option.fold ~none:true ~some:shape_independent_type payload)
+        variants
+  | _ -> true
+
 let rec expression_type = function
   | Closure (source, _) -> Some source.typ
   | Op ("apply", callback :: _) -> (
@@ -56,9 +67,13 @@ let rec expression_type = function
   | N _ -> Some (Scalar Syntax.Integer)
   | B _ -> Some (Scalar Syntax.Bool)
   | Op ("ancestorAt", _) -> Some (Scalar Syntax.Nat)
-  | Op ("foldl", [ Op ("lambda", [ V (_, accumulator); _; _ ]); _; _ ])
-  | Op ("foldr", [ Op ("lambda", [ _; V (_, accumulator); _ ]); _; _ ]) ->
-      Some accumulator
+  | Op ("foldl", [ Op ("lambda", [ V (_, accumulator); _; _ ]); seed; _ ])
+  | Op ("foldr", [ Op ("lambda", [ _; V (_, accumulator); _ ]); seed; _ ]) -> (
+      (* Each result has the seed's type. Callback parameters can have narrower shapes. *)
+      match expression_type seed with
+      | Some typ when not (shape_independent_type accumulator) -> Some typ
+      | _ when shape_independent_type accumulator -> Some accumulator
+      | _ -> None)
   | Op ("rankCallback", [ value ]) -> (
       match expression_type value with Some (Ranked (_, callback)) -> Some callback | _ -> None)
   | Op ("bufferValues", [ V (id, Buffer scalar) ]) when scalar <> Syntax.Unit ->
@@ -1028,6 +1043,12 @@ let rec normalize = function
                   | [ length ] -> normalize count = normalize length
                   | _ -> false) ->
           array
+      | (("foldl" | "foldr" | "scanl") as operation), [ _; seed; array ]
+        when array_shape array
+             |> Option.fold ~none:false ~some:(function
+                  | [ length ] -> normalize length = N Z.zero
+                  | _ -> false) ->
+          if operation = "scanl" then Op ("vector", [ seed ]) else seed
       | ( (("foldl" | "foldr" | "scanl") as operation),
           [
             (Op ("lambda", [ V (left, _); V (right, _); body ]) as callback);
@@ -3518,22 +3539,20 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         let initial = substitute env (expression seed) in
         let array_value = substitute env (expression array) in
         let accumulator, item = if operation = "foldr" then (right, left) else (left, right) in
-        let shape_checks =
-          if
-            needs_shape_check accumulator.typ seed.typ
-            || needs_shape_check accumulator.typ body.typ
-            || needs_shape_check item.typ (Option.get (Core.array_element array.typ))
-          then [ Op ("defined", [ value ]) ]
-          else []
-        in
         let step accumulator_value element context =
           let left_value, right_value =
             if operation = "foldr" then (element, accumulator_value)
             else (accumulator_value, element)
           in
           let body_env = IntMap.add left.uid left_value (IntMap.add right.uid right_value env) in
-          ( domain_goals ~translate ~entry_translate body_env context body,
-            substitute body_env (expression body) )
+          let result = substitute body_env (expression body) in
+          ( value_shape_goals env accumulator.typ seed.typ (normalize accumulator_value)
+            @ value_shape_goals env item.typ
+                (Option.get (Core.array_element array.typ))
+                (normalize element)
+            @ domain_goals ~translate ~entry_translate body_env context body
+            @ value_shape_goals body_env seed.typ body.typ (normalize result),
+            result )
         in
         let checks =
           match explicit_elements (normalize array_value) with
@@ -3568,7 +3587,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               in
               List.map (fun goal -> Op ("forall", [ index; Op ("iota", [ length ]); goal ])) goals
         in
-        domains callback @ domains seed @ domains array @ shape_checks @ checks
+        domains callback @ domains seed @ domains array @ checks
     | Primitive ("map", [ { node = Lambda ([ binder ], body); _ }; array ]) ->
         let index = fresh_symbol context value (Scalar Syntax.Nat) in
         let length = Op ("size", [ substitute env (expression array) ]) in
@@ -5475,7 +5494,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-53"
+let rules_version = "l-rules-54"
 
 let json p report =
   ignore (admit p);

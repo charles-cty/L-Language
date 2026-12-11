@@ -71,7 +71,7 @@ aggregate array equations through shape and recursive element checks.
 
 ## Evidence and validation
 
-Reports use `l-rules-53` and retain `trusted fixed-rank tabulation rules` and
+Reports use `l-rules-54` and retain `trusted fixed-rank tabulation rules` and
 the applicable constructor, proof, and solver dependencies. Module calls retain
 their established public contracts. Replay reruns the trusted verifier and
 rejects earlier rule versions; `certificate_checked` remains false.

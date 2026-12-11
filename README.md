@@ -153,6 +153,10 @@ and checks SCI permissions and runtime boundaries.
 scan prefixes, and every callback domain. Explicit loops can use fold-prefix
 invariants; I64 proofs retain intermediate overflow obligations.
 
+[Structured folds](docs/structured-folds.md) check recursive shapes at each
+executed callback and support record summary proofs by vector induction.
+Native scans check every returned accumulator before publication.
+
 [Sorted-vector proofs](docs/ordering.md) connect `sorted(input)` to the explicit
 bounded pairwise order, preserve order through stable selection, and retain
 the index and source-state premises.

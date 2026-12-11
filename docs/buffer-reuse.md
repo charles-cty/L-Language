@@ -76,7 +76,7 @@ analysis boundary and do not remove the runtime check.
 
 ## Validation and evidence
 
-Reports use `l-rules-53` and the existing trusted buffer-state dependency.
+Reports use `l-rules-54` and the existing trusted buffer-state dependency.
 Replay checks source and rule versions and reruns the trusted verifier.
 Reports retain `certificate_checked: false`. The frontend, symbolic state,
 runtime descriptor, code generation, allocation, and cleanup remain trusted.
