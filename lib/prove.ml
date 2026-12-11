@@ -460,6 +460,25 @@ let coordinate_fields count index =
   if count = 1 then [ index ]
   else List.init count (fun axis -> Op ("projection", [ index; N (Z.of_int axis) ]))
 
+let rec rank_value_type = function
+  | Scalar (Syntax.Bool | Nat | I64 | Integer | Unit | String) -> true
+  | Array (element, _) -> rank_value_type element
+  | Product fields -> List.for_all rank_value_type fields
+  | Record (_, _, _, fields) -> List.for_all (fun (_, typ) -> rank_value_type typ) fields
+  | Sum (_, _, variants) ->
+      List.for_all (fun (_, typ) -> Option.fold ~none:true ~some:rank_value_type typ) variants
+  | Result (yes, no) -> rank_value_type yes && rank_value_type no
+  | _ -> false
+
+let rec rank_value = function
+  | value when Option.fold ~none:false ~some:rank_value_type (expression_type value) -> true
+  | Op (name, _)
+    when name = "tuple" || name = "variant" || name = "Ok" || name = "Err"
+         || String.starts_with ~prefix:"record:" name ->
+      true
+  | Op ("if", [ _; yes; no ]) -> rank_value yes && rank_value no
+  | value -> Option.is_some (scalar_element value) || Option.is_some (array_shape value)
+
 let unary_rank_cell ~context ~goal rank array =
   match array_shape array with
   | Some dimensions when rank >= 0 && rank <= List.length dimensions ->
@@ -490,7 +509,7 @@ let unary_rank_cell ~context ~goal rank array =
               ] )
       in
       Some (frame, cell, frame_index, contents)
-  | None when rank = 0 && Option.is_some (scalar_element array) ->
+  | None when rank = 0 && rank_value array ->
       Some ([], [], fresh_symbol context goal Core.unit, array)
   | _ -> None
 
@@ -952,11 +971,7 @@ let rec normalize = function
              && List.length callback = List.length arrays + 1 ->
           let body = List.hd (List.rev callback)
           and parameters = List.rev (List.tl (List.rev callback)) in
-          if
-            match scalar_element body with
-            | Some (Syntax.Bool | Nat | I64 | Integer) -> true
-            | _ -> false
-          then
+          if rank_value body then
             match
               rank_cells ~context:[]
                 ~goal:(Op (name, args))
@@ -3280,12 +3295,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         | _ -> [ Op ("defined", [ value ]) ])
     | Rank (ranks, callback, arguments) -> (
         match callback.node with
-        | Lambda (binders, body)
-          when match body.typ with
-               | Scalar (Syntax.Bool | Nat | I64 | Integer)
-               | Array (Scalar (Syntax.Bool | Nat | I64 | Integer), _) ->
-                   true
-               | _ -> false -> (
+        | Lambda (binders, body) when rank_value_type body.typ -> (
             let arrays =
               List.map (fun argument -> substitute env (expression argument)) arguments
             in
@@ -3340,7 +3350,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                                    | Dynamic _ -> None
                                    | _ -> Some (Op ("==", [ dimension expected; actual ])))
                                  (List.combine expected cell)
-                           | Scalar _ when cell = [] -> []
+                           | _ when cell = [] -> []
                            | _ -> [ Op ("rankCellShape", [ value ]) ]
                          in
                          frame_goals @ cell_goals)
@@ -3361,6 +3371,18 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                       | _ -> [ Op ("rankResultShape", [ value ]) ])
                   | _ -> []
                 in
+                let element_domains =
+                  List.concat
+                    (List.map2
+                       (fun ((binder : binding), actual) (rank, contents) ->
+                         if rank <> 0 then []
+                         else
+                           let actual_type =
+                             match actual.typ with Array (element, _) -> element | typ -> typ
+                           in
+                           value_shape_goals body_env binder.typ actual_type contents)
+                       (List.combine binders arguments) (List.combine ranks contents))
+                in
                 domains callback @ List.concat_map domains arguments @ shape_domains
                 @ List.map
                     (fun goal ->
@@ -3368,7 +3390,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                         (fun index extent body ->
                           Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
                         indices frame goal)
-                    (result_domains
+                    (element_domains @ result_domains
                     @ domain_goals ~translate ~entry_translate body_env (assumptions @ context) body
                     ))
         | _ -> [ Op ("defined", [ value ]) ])
@@ -5453,7 +5475,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-52"
+let rules_version = "l-rules-53"
 
 let json p report =
   ignore (admit p);

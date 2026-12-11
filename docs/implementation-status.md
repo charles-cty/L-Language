@@ -94,7 +94,11 @@ The wider plan is not complete. These items need further implementation:
   per-row sum specification; I64 intermediates and cell shapes remain checked.
   Array results append their axes to the frame, with per-frame result-shape
   obligations. Empty result cells retain callback evaluation and failure domains.
-  General aggregate element proofs remain conservative.
+  [Structured rank proofs](structured-rank.md) now cover record/product and
+  Result/sum results, structured scalar replication, nested-array input cells,
+  and arrays of structured result values. Each executed cell retains its
+  source domains and recursive shapes. Unknown callbacks and unresolved
+  aggregate representations remain conservative.
   [Axis permutation rules](axis-permutations.md) now preserve output axes,
   normalize composition and inverses, and prove explicit coordinate equations.
   Transpose uses the reverse axis order; source domains and runtime allocations
@@ -487,6 +491,11 @@ Value-array equality tests check fields, map reconstruction/composition,
 active payloads, nested shapes, matrix/rank-zero observations, zero-field records,
 wrong fields and shapes, source domains, imported laws, replay, and CLI admission.
 Independent affine models and sanitized native execution check the value behavior.
+
+Structured rank tests check result fields and payloads, nested-array cells,
+structured scalar replication, multiple frames, input/result shapes, eager and
+later-cell failures, rank zero, empty frames/cells, replay, and CLI admission.
+Independent rectangular models and sanitized native cases check the same values.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

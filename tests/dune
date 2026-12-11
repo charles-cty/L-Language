@@ -62,7 +62,8 @@
   allocation_faults
   callback_contracts
   structured_tabulation
-  value_array_proofs)
+  value_array_proofs
+  structured_rank)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

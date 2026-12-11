@@ -1614,13 +1614,15 @@ let check (syntax : Syntax.program) =
           "rank application needs one cell rank per argument";
         let known_callback =
           match callback.node with
-          | Syntax.Lambda _ -> Some (recurse callback)
           | Syntax.Name name when List.mem_assoc name env -> Some (recurse callback)
           | _ -> None
         in
         let hinted_parameters =
           match (known_callback, callback.node) with
           | Some { typ = Function (ps, _); _ }, _ -> Some ps
+          | None, Syntax.Lambda (parameters, _) ->
+              Some
+                (List.map (fun (_, typ) -> translate_local caller env callback.span typ) parameters)
           | None, Syntax.Name name ->
               Option.bind
                 (List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces)
@@ -1666,9 +1668,27 @@ let check (syntax : Syntax.program) =
             ranks arguments
         in
         let parameter_types = List.map fst cells_and_frames in
+        let result_context =
+          let frame =
+            List.find_opt (fun (_, frame) -> frame <> []) cells_and_frames
+            |> Option.map snd |> Option.value ~default:[]
+          in
+          match expected with
+          | Some typ when frame = [] -> Some typ
+          | Some (Array (element, dimensions)) when List.length dimensions >= List.length frame ->
+              let cell = List.filteri (fun axis _ -> axis >= List.length frame) dimensions in
+              if cell = [] then
+                match element with
+                | Record _ | Product _ | Result _ | Sum _ -> Some element
+                | _ -> None
+              else Some (Array (element, cell))
+          | _ -> None
+        in
         let callback =
           match known_callback with
-          | None -> function_argument env context caller e.span callback parameter_types
+          | None ->
+              function_argument ?result:result_context env context caller e.span callback
+                parameter_types
           | Some f -> (
               match f.typ with
               | Function (ps, _) when List.length ps = List.length parameter_types ->

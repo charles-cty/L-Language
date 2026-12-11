@@ -184,6 +184,10 @@ and recursive element shapes.
 [Value-array equality proofs](docs/value-array-proofs.md) extend shape-first
 array extensionality to records, products, Result/sum values, and nested arrays.
 
+[Structured rank proofs](docs/structured-rank.md) check record/product and
+Result/sum results, structured input cells, replicated values, and array-valued
+fields while retaining cell/frame and source-domain obligations.
+
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening
 condition for every prefix, including the initial state.

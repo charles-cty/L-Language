@@ -37,6 +37,10 @@ The execution Core retains explicit cell ranks. This distinguishes a nested
 array element at cell rank zero from a positive-rank cell. See
 [value arrays](value-arrays.md) for structured elements and nested-array examples.
 
+[Structured result proofs](structured-rank.md) now connect literal record,
+product, Result/sum, and structured-array callbacks with their cell/frame
+equations and complete source domains.
+
 The callback must have a uniform result shape available before execution.
 Array result dimensions can be constants or immutable outer Nat bindings.
 Input-dependent result lengths need an existential or segmented representation
@@ -197,7 +201,7 @@ Rank identity value laws remain supported. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-52`.
+be equated with the original array. Reports use rule version `l-rules-53`.
 General aggregate element proofs, rank induction, and higher-order
 behavioral contracts remain open. Unsupported
 callbacks retain explicit obligations. Reports include
