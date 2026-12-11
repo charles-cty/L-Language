@@ -96,6 +96,34 @@ and typ resolve bound = function
             ds )
   | (Scalar _ | Bytes | Borrowed _) as t -> t
 
+let rec proof_block resolve bound commands =
+  let expr = expression resolve bound in
+  let reference (r : proof_reference) =
+    {
+      r with
+      lemma = resolve.lookup_proof r.at r.lemma;
+      arguments = Option.map (List.map expr) r.arguments;
+    }
+  in
+  let proof = proof_block resolve bound in
+  List.map
+    (function
+      | Assume claim -> Assume (expr claim)
+      | Have (claim, r) -> Have (expr claim, reference r)
+      | Subproof (claim, body) -> Subproof (expr claim, proof body)
+      | Show (claim, r) -> Show (expr claim, reference r)
+      | Witness value -> Witness (expr value)
+      | Cases (c, yes, no) -> Cases (expr c, proof yes, proof no)
+      | Induct (n, zero, successor, at) -> Induct (n, proof zero, proof successor, at)
+      | Calc (first, steps) ->
+          Calc
+            ( expr first,
+              List.map
+                (fun (step : proof_step) ->
+                  { step with term = expr step.term; reference = reference step.reference })
+                steps ))
+    commands
+
 let rec block resolve bound = function
   | [] -> []
   | (s : stmt) :: rest ->
@@ -118,6 +146,8 @@ let rec block resolve bound = function
                     arguments = Option.map (List.map expr) r.arguments;
                   } ),
               bound )
+        | HaveBlock (claim, commands) ->
+            (HaveBlock (expr claim, proof_block resolve bound commands), bound)
         | Eval x -> (Eval (expr x), bound)
         | While (c, invs, dec, body) ->
             ( While (expr c, List.map expr invs, Option.map expr dec, block resolve bound body),
@@ -673,40 +703,13 @@ let load_source ~file source =
                 let statement_resolve =
                   { resolve with lookup_name = resolve_name loaded t.public_ }
                 in
-                let reference r =
-                  let r = resolve_reference loaded r in
-                  { r with arguments = Option.map (List.map (expression resolve env)) r.arguments }
-                in
-                let rec proof commands =
-                  List.map
-                    (function
-                      | Assume claim -> Assume (expression resolve env claim)
-                      | Have (claim, r) -> Have (expression resolve env claim, reference r)
-                      | Show (claim, r) -> Show (expression resolve env claim, reference r)
-                      | Witness value -> Witness (expression resolve env value)
-                      | Cases (c, yes, no) -> Cases (expression resolve env c, proof yes, proof no)
-                      | Induct (n, zero, successor, at) ->
-                          Induct (n, proof zero, proof successor, at)
-                      | Calc (first, steps) ->
-                          Calc
-                            ( expression resolve env first,
-                              List.map
-                                (fun (step : proof_step) ->
-                                  {
-                                    step with
-                                    term = expression resolve env step.term;
-                                    reference = reference step.reference;
-                                  })
-                                steps ))
-                    commands
-                in
                 {
                   t with
                   theorem_name = qualify loaded t.theorem_name;
                   parameters =
                     List.map (fun (n, ty) -> (n, typ statement_resolve env ty)) t.parameters;
                   proposition = expression statement_resolve env t.proposition;
-                  proof = proof t.proof;
+                  proof = proof_block resolve env t.proof;
                 })
               loaded.unit.implementation.theorems
           in

@@ -42,7 +42,8 @@
   pointwise
   structured_proofs
   inductive_proofs
-  function_proofs)
+  function_proofs
+  function_blocks)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

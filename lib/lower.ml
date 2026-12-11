@@ -1218,7 +1218,7 @@ let lower admitted ~entry =
         | Assert x ->
             let code, x = term x in
             code @ [ If (Not (truth x), [ fail "AssertionFailed" ], []) ]
-        | Have _ -> []
+        | Have _ | HaveBlock _ -> []
         | Eval x ->
             let code, result = term x in
             code @ [ Eval (Void result) ]

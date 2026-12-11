@@ -1057,7 +1057,7 @@ and permute_array state at value order k =
 
 and block state env old stmts k finish =
   let rec executable = function
-    | { operation = Have _; _ } :: rest -> executable rest
+    | { operation = Have _ | HaveBlock _; _ } :: rest -> executable rest
     | statements -> statements
   in
   let stmts = executable stmts in
@@ -1091,7 +1091,7 @@ and block state env old stmts k finish =
               eval state env old x (fun v ->
                   if not (boolean statement.span v) then fail statement.span "AssertionFailed";
                   next env)
-          | Have _ -> next env
+          | Have _ | HaveBlock _ -> next env
           | Eval x -> eval state env old x (fun _ -> next env)
           | Branch (c, a, b) ->
               eval state env old c (fun c ->

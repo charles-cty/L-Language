@@ -16,6 +16,51 @@ end
 Here `prefixBound` is a user theorem established by Nat induction. See the
 complete [function_proofs.l](../examples/function_proofs.l) example.
 
+## Structured local proofs
+
+`have P proof ... end` establishes `P` with a scoped proof. Functions and
+theorem proofs share the same proof commands: `assume`, `have`, `show`,
+`calc`, `case`, `witness`, and `induct`. A proof can contain another
+`have Q proof ... end` block.
+
+```text
+fn bound(n:Nat) returns (result:Nat)
+    ensures result>=2*n
+do
+    have sum(iota(n))+3>=2*n proof
+        induct n do
+            case zero do
+                show sum(iota(n))+3>=2*n by arithmetic
+            end
+            case successor do
+                show sum(iota(n))+3>=2*n by induction
+            end
+        end
+    end
+    return sum(iota(n))+3
+end
+```
+
+Each block starts with its own goal and the facts at its source location.
+Every command must pass its domain and proof checks. The block must close
+its goal. On success, only its claim and evidence dependencies enter the
+enclosing context. Its assumptions, intermediate facts, witnesses, and
+branch facts stay in their scope. A failed command rejects the complete
+block even if another command closes the goal.
+
+Induction accepts an independent Nat function parameter. All bindings in
+scope, including local values, must have types independent of that
+parameter. A source name that shadows a parameter cannot serve as the
+induction parameter. Local value expressions are translated at block entry
+before branch substitutions. Fresh induction and witness symbols exclude
+the symbolic state used by resources and local values.
+
+Witnesses use the pending existential element type, including Bool and
+Integer literals. Case branches check their own witnesses and domains.
+Proof blocks observe the current state; `old(...)` observes function entry.
+Both observations retain their domain checks. See
+[function_blocks.l](../examples/function_blocks.l).
+
 ## Static statement and admission
 
 The claim is a scalar Bool specification. Buffer and slice observations and
@@ -75,7 +120,7 @@ requires `export theorem`. The theorem must pass its proof obligations before
 the function can use it. Updating a library proof invalidates replay and can
 reject a caller's previously established `have`.
 
-Reports use `l-rules-34`. They include each erased claim in static admission
+Reports use `l-rules-35`. They include each erased claim in static admission
 obligations, its source function, instantiated proposition, and transitive
 theorem/rule/solver dependencies. Replay reruns the trusted verifier; reports
 retain `certificate_checked: false`. Frontend checking, symbolic state,
@@ -96,6 +141,12 @@ all CLI admission modes, replay, and native execution with ASan/UBSan.
 Step/allocation-budget comparisons check erasure in both backends. An
 independent arithmetic model checks interpreted function results.
 
-Nested structured proof blocks, `show`, local induction, and local existential
-witness commands inside executable function bodies require further rules.
-Those commands remain available in theorem declarations.
+[function_blocks.ml](../tests/function_blocks.ml) checks nested proof scopes,
+local induction and guarded array-prefix bounds, typed existential witnesses,
+resource entry/current domains, imported nested proofs, all CLI admission
+modes, replay, and native execution with ASan/UBSan. Budget comparisons check
+that blocks allocate no logical arrays and consume no execution steps.
+Independent host loops check prefix sums and membership boundaries.
+
+General dependent type-family and array-structure induction require further
+rules. Lean/Rocq semantics remain deferred.

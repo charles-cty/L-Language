@@ -136,6 +136,9 @@ let check (syntax : Syntax.program) =
         List.iter
           (function
             | Syntax.Assume claim -> formula claim
+            | Syntax.Subproof (claim, body) ->
+                formula claim;
+                proof body
             | Syntax.Witness value ->
                 formula (Syntax.expr value.span (Syntax.Binary ("==", value, value)))
             | Syntax.Cases (condition, yes, no) ->

@@ -221,6 +221,8 @@ let () =
               | Assert x -> Printf.printf "%sassert %s\n" prefix (term_string x)
               | Have (x, reference, _) ->
                   Printf.printf "%shave %s by %s\n" prefix (Core.term_string x) reference.lemma
+              | HaveBlock (x, _) ->
+                  Printf.printf "%shave %s proof ... end\n" prefix (Core.term_string x)
               | Loop (c, _, _, body) ->
                   Printf.printf "%swhile %s\n" prefix (term_string c);
                   block (depth + 2) body

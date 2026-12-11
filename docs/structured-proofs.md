@@ -36,6 +36,13 @@ successful command adds the proposition to later proof contexts. A failed
 `have false` does not make subsequent claims true. `show P by rule` also checks
 that `P` matches the pending goal. A successful command closes that goal.
 
+`have P proof ... end` checks a nested proof with its own pending goal.
+Its assumptions and intermediate facts stay inside the block. Only a
+successfully proved `P` enters the enclosing context. Every nested command
+must pass, including commands in a block whose goal has already closed.
+The same syntax is available in
+[function bodies](function-proofs.md#structured-local-proofs).
+
 The existing `calc` grammar remains available:
 
 ```text
@@ -112,7 +119,7 @@ statements can use public module declarations; their proofs can use private
 helpers. Qualified theorem names are resolved separately from executable
 function names. Proof commands have no runtime allocation or external effect.
 
-Reports use `l-rules-34`. They retain instantiated claims, premise contexts,
+Reports use `l-rules-35`. They retain instantiated claims, premise contexts,
 `theorem:name` dependencies, and transitive trusted dependencies. Source,
 module, or rule changes invalidate replay. Replay reruns the trusted verifier;
 reports retain `certificate_checked: false`. Parsing, elaboration,

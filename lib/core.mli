@@ -54,6 +54,7 @@ and operation = private
   | Return of term
   | Assert of term
   | Have of term * Syntax.proof_reference * (binding list * binding list * term list * term) option
+  | HaveBlock of term * proof_block
   | Loop of term * term list * term option * statement list
   | Branch of term * statement list * statement list
   | Eval of term
@@ -62,6 +63,13 @@ and operation = private
   | Region of binding * statement list
   | BufferScope of binding * term * statement list
   | Unpack of binding * binding * term
+
+and proof_block = private {
+  commands : Syntax.proof_command list;
+  formulas : (Syntax.expr * term) list;
+  applications : (Syntax.proof_reference * (binding list * binding list * term list * term)) list;
+  bindings : binding list;
+}
 
 type function_decl = private {
   source : Syntax.function_decl;

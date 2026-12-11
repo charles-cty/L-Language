@@ -110,8 +110,10 @@ The wider plan is not complete. These items need further implementation:
   Integer array-prefix bounds. Dependent type-family induction remains open.
   [Function-body claims](function-proofs.md) now use erased `have` statements,
   established imported/user theorems, current-state facts, and mandatory static
-  admission in every execution mode. General dependent/array induction and
-  nested function-body proof blocks remain open.
+  admission in every execution mode. Nested `have P proof ... end` blocks now
+  share theorem proof rules, scoped assumptions, cases, typed witnesses,
+  and independent Nat induction. Local dependent binding types block
+  induction. General dependent/array induction remains open.
 - Generalize resource ownership, region/interval parameters, and transfer rules.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
@@ -316,6 +318,11 @@ inputs, structured binary fields, exact error positions, encoding boundaries,
 pre-write publication order, file/descriptor errors, resource exhaustion,
 and ASan/UBSan. Native-slot tests compare independent branch/loop/jump models,
 addressed locals, and stack use; all native suites execute after allocation.
+Function-block tests cover nested assumption and branch scopes, typed witness
+membership, guarded local induction, local dependent-type rejection, resource
+entry/current domains, module proof dependencies, CLI admission, replay, and
+proof erasure under execution/allocation budgets. Separate host models check
+prefix sums and membership boundaries. Native checks use ASan/UBSan.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

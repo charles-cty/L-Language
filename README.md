@@ -128,9 +128,11 @@ theorems with `export theorem`; unresolved and cyclic claims remain unproved.
 branches, Boolean cases, and explicit existential witnesses. Each branch
 retains its local assumptions and expression-domain obligations.
 
-[Function proof claims](docs/function-proofs.md) use `have P by lemma(args)` to
-establish facts at a source location. They are erased from execution and must
-pass static admission in both normal and development modes.
+[Function proof claims](docs/function-proofs.md) use `have P by lemma(args)` or
+`have P proof ... end` to establish facts at a source location. Nested blocks
+support scoped assumptions, cases, witnesses, and independent Nat induction.
+They are erased from execution and must pass static admission in both normal
+and development modes.
 
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,

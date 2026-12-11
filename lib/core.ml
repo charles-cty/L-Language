@@ -83,6 +83,7 @@ and operation =
   | Return of term
   | Assert of term
   | Have of term * Syntax.proof_reference * (binding list * binding list * term list * term) option
+  | HaveBlock of term * proof_block
   | Loop of term * term list * term option * statement list
   | Branch of term * statement list * statement list
   | Eval of term
@@ -91,6 +92,13 @@ and operation =
   | Region of binding * statement list
   | BufferScope of binding * term * statement list
   | Unpack of binding * binding * term
+
+and proof_block = {
+  commands : Syntax.proof_command list;
+  formulas : (Syntax.expr * term) list;
+  applications : (Syntax.proof_reference * (binding list * binding list * term list * term)) list;
+  bindings : binding list;
+}
 
 type function_decl = {
   source : Syntax.function_decl;
@@ -2832,6 +2840,131 @@ let check (syntax : Syntax.program) =
                     proof_obligations :=
                       { at = s.span; caller = source.name; claim } :: !proof_obligations;
                     (Have (claim, reference, application), env, claim :: context)
+                | Syntax.HaveBlock (claim, commands) ->
+                    let formulas = ref [] and applications = ref [] in
+                    let typed ?expected context expression =
+                      let value = infer env context source.name ?expected expression in
+                      Option.iter (fun typ -> compatible expression.span typ value.typ) expected;
+                      formulas := (expression, value) :: !formulas;
+                      value
+                    in
+                    let formula context expression = typed ~expected:bool context expression in
+                    let reference context (r : Syntax.proof_reference) =
+                      let user = Hashtbl.mem proof_templates r.lemma in
+                      require r.at
+                        (user
+                        || List.mem r.lemma
+                             [
+                               "arithmetic";
+                               "reflexivity";
+                               "maskSum";
+                               "pointwiseMax";
+                               "gradeSort";
+                               "induction";
+                             ])
+                        "unknown proof rule or theorem";
+                      match r.arguments with
+                      | Some arguments when user -> (
+                          let application =
+                            infer env context source.name ~expected:bool
+                              (Syntax.expr r.at
+                                 (Syntax.Call
+                                    ( Syntax.expr r.at (Syntax.Name ("$theorem$" ^ r.lemma)),
+                                      arguments )))
+                          in
+                          let ps, ds, formula = Hashtbl.find proof_templates r.lemma in
+                          match application.node with
+                          | Call (_, args) ->
+                              applications := (r, (ps, ds, args, formula)) :: !applications
+                          | _ -> assert false)
+                      | Some _ -> error r.at "builtin proof rules take no arguments"
+                      | None -> ()
+                    in
+                    let rec check context pending commands =
+                      List.fold_left
+                        (fun (context, pending) command ->
+                          match command with
+                          | Syntax.Assume claim ->
+                              let claim = formula context claim in
+                              let pending =
+                                match pending.node with
+                                | Binary ("implies", _, body) -> body
+                                | _ -> pending
+                              in
+                              (claim :: context, pending)
+                          | Syntax.Have (claim, r) ->
+                              let claim = formula context claim in
+                              reference context r;
+                              (claim :: context, pending)
+                          | Syntax.Subproof (claim, body) ->
+                              let claim = formula context claim in
+                              ignore (check context claim body);
+                              (claim :: context, pending)
+                          | Syntax.Show (claim, r) ->
+                              ignore (formula context claim);
+                              reference context r;
+                              (context, pending)
+                          | Syntax.Cases (condition, yes, no) ->
+                              let condition = formula context condition in
+                              ignore (check (condition :: context) pending yes);
+                              let negative = term condition.span bool (Unary ("not", condition)) in
+                              ignore (check (negative :: context) pending no);
+                              (context, pending)
+                          | Syntax.Witness value ->
+                              let binder, body =
+                                match pending.node with
+                                | Quantify ("exists", binder, _, body) -> (binder, body)
+                                | _ -> error value.span "witness needs an existential goal"
+                              in
+                              ignore (typed ~expected:binder.typ context value);
+                              (context, body)
+                          | Syntax.Induct (name, zero, successor, at) ->
+                              let parameter = lookup at env name in
+                              require at
+                                (parameter.typ = Scalar Syntax.Nat
+                                && List.exists (fun (b : binding) -> b.uid = parameter.uid) params)
+                                "induction needs a Nat value parameter";
+                              ignore (check context pending zero);
+                              ignore (check context pending successor);
+                              (context, pending)
+                          | Syntax.Calc (first, steps) ->
+                              let previous = ref first in
+                              List.iter
+                                (fun (step : Syntax.proof_step) ->
+                                  ignore
+                                    (formula context
+                                       (Syntax.expr step.span
+                                          (Syntax.Binary (step.relation, !previous, step.term))));
+                                  reference context step.reference;
+                                  previous := step.term)
+                                steps;
+                              (match steps with
+                              | first_step :: _ ->
+                                  ignore
+                                    (formula context
+                                       (Syntax.expr s.span
+                                          (Syntax.Binary (first_step.relation, first, !previous))))
+                              | [] -> ());
+                              (context, pending))
+                        (context, pending) commands
+                    in
+                    let claim =
+                      in_specification (fun () ->
+                          let claim = formula context claim in
+                          ignore (check context claim commands);
+                          claim)
+                    in
+                    proof_obligations :=
+                      { at = s.span; caller = source.name; claim } :: !proof_obligations;
+                    let proof =
+                      {
+                        commands;
+                        formulas = !formulas;
+                        applications = !applications;
+                        bindings = List.map snd env;
+                      }
+                    in
+                    (HaveBlock (claim, proof), env, claim :: context)
                 | Syntax.Eval x ->
                     let x = infer env context source.name x in
                     (Eval x, env, if term_has_effects x then requires else context)
@@ -3121,6 +3254,23 @@ let check (syntax : Syntax.program) =
                     (fun (ps, ds, args, formula) ->
                       (List.map binding ps, List.map binding ds, List.map term args, term formula))
                     application )
+          | HaveBlock (x, proof) ->
+              HaveBlock
+                ( term x,
+                  {
+                    proof with
+                    formulas = List.map (fun (source, value) -> (source, term value)) proof.formulas;
+                    applications =
+                      List.map
+                        (fun (reference, (ps, ds, args, formula)) ->
+                          ( reference,
+                            ( List.map binding ps,
+                              List.map binding ds,
+                              List.map term args,
+                              term formula ) ))
+                        proof.applications;
+                    bindings = List.map binding proof.bindings;
+                  } )
           | Eval x -> Eval (term x)
           | Unpack (a, b, x) -> Unpack (binding a, binding b, term x)
           | Branch (c, a, b) -> Branch (term c, block a, block b)
