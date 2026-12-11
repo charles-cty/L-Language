@@ -153,6 +153,10 @@ and checks SCI permissions and runtime boundaries.
 scan prefixes, and every callback domain. Explicit loops can use fold-prefix
 invariants; I64 proofs retain intermediate overflow obligations.
 
+[Sorted-vector proofs](docs/ordering.md) connect `sorted(input)` to the explicit
+bounded pairwise order, preserve order through stable selection, and retain
+the index and source-state premises.
+
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening
 condition for every prefix, including the initial state.

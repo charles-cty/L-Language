@@ -50,7 +50,8 @@
   buffer_reuse
   ordered_folds
   extrema
-  entry_audit)
+  entry_audit
+  ordering)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

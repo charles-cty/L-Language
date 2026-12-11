@@ -126,6 +126,7 @@ let rec array_shape = function
       | _ -> None)
   | Op ("map", [ _; array ]) -> array_shape array
   | Op ("sums", [ array ]) -> array_shape array
+  | Op (("grade" | "sort"), [ array ]) -> array_shape array
   | Op ("scanl", [ _; _; array ]) ->
       Option.map (function [ n ] -> [ Op ("+", [ n; N Z.one ]) ] | ds -> ds) (array_shape array)
   | Op ("gather", [ array; indices ])
@@ -150,6 +151,8 @@ let rec scalar_element = function
       if List.exists (fun value -> Option.is_some (array_shape value)) values then None
       else List.find_map scalar_element values
   | Op ("iota", _) -> Some Syntax.Nat
+  | Op ("grade", _) -> Some Syntax.Nat
+  | Op ("sort", [ array ]) -> scalar_element array
   | Op (("eq" | ">" | ">=" | "<" | "<=" | "boolAnd" | "boolOr" | "boolNot"), _) -> Some Syntax.Bool
   | Op ("toInteger", _) -> Some Syntax.Integer
   | Op ("map", [ Op ("lambda", [ _; body ]); _ ]) ->
@@ -1171,7 +1174,10 @@ let scalar_query context goal =
     | Op ("gather", _) as value -> (
         match expression_type value with
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
-        | _ -> raise Unsupported)
+        | _ -> (
+            match (array_shape value, scalar_element value) with
+            | None, Some ((Syntax.Bool | Nat | I64 | Integer) as scalar) -> atom value scalar
+            | _ -> raise Unsupported))
     | Op ("sum", [ Op ("iota", [ _ ]) ]) as value -> atom value Syntax.Nat
     | Op ("size", [ Op ("compress", _) ]) as value -> atom value Syntax.Nat
     | Op ("ancestorAt", _) as value -> atom value Syntax.Nat
@@ -1465,6 +1471,42 @@ let extrema_context context goal =
               :: context
         | _ -> context)
     context extrema
+
+let ordering_formula context goal array =
+  let left = fresh_symbol context goal (Scalar Syntax.Nat) in
+  let right = fresh_symbol (left :: context) goal (Scalar Syntax.Nat) in
+  let length = Op ("size", [ array ]) in
+  let comparison = Op ("<=", [ Op ("gather", [ array; left ]); Op ("gather", [ array; right ]) ]) in
+  let body = Op ("implies", [ Op ("<", [ left; right ]); comparison ]) in
+  Op
+    ( "forall",
+      [ left; Op ("iota", [ length ]); Op ("forall", [ right; Op ("iota", [ length ]); body ]) ] )
+
+let ordering_context context goal =
+  let facts = List.concat_map conjunction_facts context in
+  let rec ordered array =
+    sorted array
+    || List.mem (Op ("sorted", [ array ])) facts
+    || match array with Op ("compress", [ _; source ]) -> ordered source | _ -> false
+  in
+  let rec collect = function
+    | Op (("forall" | "exists" | "lambda" | "sum-arm" | "ordering-evidence"), _) -> []
+    | value ->
+        let children = match value with Op (_, args) -> List.concat_map collect args | _ -> [] in
+        if
+          match (array_shape value, scalar_element value) with
+          | Some [ _ ], Some (Syntax.Nat | I64 | Integer) -> ordered value
+          | _ -> false
+        then value :: children
+        else children
+  in
+  List.fold_left
+    (fun context array ->
+      let marker = Op ("ordering-evidence", [ array ]) in
+      if List.mem marker context then context
+      else marker :: ordering_formula context goal array :: context)
+    context
+    (List.sort_uniq compare (List.concat_map collect (goal :: context)))
 
 (* A parent vector denotes a total function on its finite index set. A graph
    premise records a power of that function, rather than only idempotence. *)
@@ -1782,6 +1824,7 @@ let rec establish context goal =
     let context, goal = array_context context goal in
     let context, goal = fold_boundary_context context goal in
     let context = extrema_context context goal in
+    let context = ordering_context context goal in
     let context = selection_context context goal in
     let context = quantified_context context goal in
     match rule context goal with
@@ -1803,6 +1846,15 @@ let rec establish context goal =
             else None
         | None -> (
             match normalize goal with
+            | Op ("sorted", [ array ])
+              when match (array_shape array, scalar_element array) with
+                   | Some [ _ ], Some (Syntax.Nat | I64 | Integer) -> true
+                   | _ -> false -> (
+                match array with
+                | Op ("compress", [ _; source ])
+                  when Option.is_some (establish context (Op ("sorted", [ source ]))) ->
+                    Some "sorted stable subsequence"
+                | _ -> establish context (ordering_formula context goal array))
             | Op ((("forall" | "exists") as quantifier), [ V (id, typ); domain; body ]) ->
                 let prove value assumptions =
                   let predicate = substitute (IntMap.singleton id value) body in
@@ -2113,6 +2165,7 @@ let make_evidence subject goal assumptions proposition solved =
     else []
   in
   let assumptions = extrema_assumptions in
+  let assumptions = ordering_context assumptions proposition in
   let rec fold = function
     | Op (("foldl" | "foldr" | "scanl"), _) -> true
     | Op (_, args) -> List.exists fold args
@@ -2168,6 +2221,25 @@ let make_evidence subject goal assumptions proposition solved =
     | Op (_, args) -> List.exists selection args
     | _ -> false
   in
+  let ordering_dependencies =
+    let rec ordering = function
+      | Op (("sorted" | "grade" | "ordering-evidence"), _) -> true
+      | Op (_, args) -> List.exists ordering args
+      | _ -> false
+    in
+    if Option.is_some solved then
+      let enriched = ordering_context assumptions proposition in
+      if enriched <> assumptions || List.exists ordering (proposition :: assumptions) then
+        [
+          "trusted finite ordering rules";
+          "proof rules";
+          "primitive contracts";
+          "VC encoder";
+          "cvc5";
+        ]
+      else []
+    else []
+  in
   {
     subject;
     goal;
@@ -2176,7 +2248,8 @@ let make_evidence subject goal assumptions proposition solved =
     status = (if Option.is_some solved then "proved" else "unproved");
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
-      (extrema_dependencies @ fold_dependencies @ existential_dependencies @ equality_dependencies
+      (ordering_dependencies @ extrema_dependencies @ fold_dependencies @ existential_dependencies
+     @ equality_dependencies
       @ (if solved = Some "array induction" then [ "trusted vector induction" ] else [])
       @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
            [ "trusted stable selection rules" ]
@@ -4488,7 +4561,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-41"
+let rules_version = "l-rules-42"
 
 let json p report =
   ignore (admit p);

@@ -129,6 +129,9 @@ The wider plan is not complete. These items need further implementation:
   values, universal bound equivalences, and exact Integer translations. The
   prefix balance example proves the necessary and sufficient opening condition
   and checks a total update loop with nonnegative intermediate balances.
+  [Sorted-vector rules](ordering.md) now connect numeric `sorted` predicates
+  to bounded pairwise order in both directions, preserve stable selection,
+  and verify the explicit returned-order clause of the sorting example.
   [Entry feasibility audits](entry-audit.md) detect contradictory scalar
   preconditions and required expression domains. Models of unsupported
   array/resource abstractions remain undetermined.
@@ -382,6 +385,11 @@ CLI admission, replay, and native sanitizers.
 Entry-audit tests compare scalar/Boolean conditions with an
 independent finite model and cover source domains, abstractions, missing
 solvers, body-admission isolation, and CLI output.
+
+Ordering tests compare numeric predicates and explicit bounded formulas with
+an independent pair model, and every short mask with independent sorting and
+selection. They check direction and duplicate boundaries, indexed domains,
+stale state, module dependencies, replay, CLI admission, and native sanitizers.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the
