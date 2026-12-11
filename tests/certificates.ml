@@ -114,6 +114,7 @@ let conditional_models () =
                   let selected = if condition then left else right in
                   let opposite = if condition then right else left in
                   let result = selected >= bound in
+                  let below = selected <= bound in
                   let script =
                     Printf.sprintf
                       "(set-logic QF_LIA)\n\
@@ -129,9 +130,11 @@ let conditional_models () =
                        (= (ite p x y) %d)\n\
                        (= (ite (not p) x y) %d)\n\
                        (= (>= (ite p x y) bound) %b)\n\
+                       (= (<= (ite p x y) bound) %b)\n\
+                       (>= (ite (>= x y) x y) y)\n\
                        (= (ite p (= (ite p x y) x) (= (ite p x y) y)) true))))\n\
                        (check-sat)"
-                      condition left right bound selected opposite result
+                      condition left right bound selected opposite result below
                   in
                   ensure (Smt.check script = Smt.Unsat) "conditional matches independent model";
                   (if left <> right then
@@ -297,6 +300,11 @@ let () =
         "../examples/positive_sorted.l";
         "../examples/ordering.l";
         "../examples/extrema.l";
+        "../examples/allocation_safety.l";
+        "../examples/content_loops.l";
+        "../examples/forest.l";
+        "../examples/inductive_proofs.l";
+        "../examples/synchronized_induction.l";
       ];
     List.iter
       (fun source ->

@@ -267,6 +267,10 @@ The wider plan is not complete. These items need further implementation:
   Conditional normalization now supports prefix-balance, pointwise-array,
   and pure-callback proof queries in addition to linear arithmetic. The SMT
   rewrite interface has its own explicit version and exact rule-file checks.
+  The checked SMT subset now also covers the allocation-failure example,
+  content loops, forest roots, and natural/synchronized vector induction.
+  These checks retain trusted L array and induction rules; the independently
+  checked artifacts cover their residual arithmetic queries.
 - Run the research comparisons in plan §10.2 against equal specifications and
   error models. The [stable-selection comparison](../benchmarks/README.md)
   now measures loop and array implementations with identical contracts, proof

@@ -77,10 +77,13 @@ The schemas in [certificate.ml](../lib/certificate.ml) are:
 | Equality over `ite` | Compare the selected branch with the same value |
 | Boolean `ite` with a true then branch | The result equals the disjunction of the condition and the else branch |
 | Integer `>=` normalization | Subtracting the same integer preserves order |
+| Implication with a false conclusion | The implication equals the negation of its premise |
+| Integer `<=` comparison over `ite` | Compare the selected integer branch with the bound |
+| Integer `max` lower bound | Selecting the greater argument gives a value at least as large as the second argument |
 
 The schemas use cvc5 rule names and their statements follow cvc5's rewrite
 database. They are finite, built into the compiler, and compared exactly during
-replay. The manifest names rewrite version `l-smt-rewrites-2`; this version is
+replay. The manifest names rewrite version `l-smt-rewrites-3`; this version is
 separate from the L source proof rules. Additional solver rewrites remain
 unsupported until explicitly added and reviewed. The compiler never loads the
 full solver rewrite database as a trusted file and never asks Carcara to permit
@@ -89,9 +92,11 @@ unknown rules.
 Tests use real cvc5 and Carcara for linear implications, 25 independently
 enumerated integer boundary cases, 54 conditional models, adjacent
 countermodels, source proofs, proof/problem binding, tool failures, timeouts,
-and mutation rejection. Twelve representative source programs exercise checked
+and mutation rejection. Seventeen representative source programs exercise checked
 queries, including prefix balance, extrema, ordering, array updates through
-borrows, failure contracts, and callback contracts/tabulation/folds/rank. Two
+borrows, failure contracts, callback contracts/tabulation/folds/rank, physical
+allocation failure examples, forest roots, content loops, and Nat/vector
+induction. Two
 additional array-law-only programs retain zero-query unchecked status.
 
 If Carcara is absent, the default suite prints an explicit skip for external

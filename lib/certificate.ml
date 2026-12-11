@@ -1,6 +1,6 @@
 (* These rewrite schemas are part of the trusted certificate interface.
    Carcara checks their instances, not the validity of the schemas themselves. *)
-let rewrite_rules_version = "l-smt-rewrites-2"
+let rewrite_rules_version = "l-smt-rewrites-3"
 
 let rewrites =
   {|(declare-rare-rule bool-double-not-elim ((p Bool))
@@ -44,6 +44,13 @@ let rewrites =
 (declare-rare-rule eq-ite-lift ((@T Type) (p Bool) (x @T) (y @T) (value @T))
   :args (p x y value)
   :conclusion (= (= (ite p x y) value) (ite p (= x value) (= y value))))
+(declare-rare-rule bool-impl-false1 ((p Bool))
+  :args (p) :conclusion (= (=> p false) (not p)))
+(declare-rare-rule arith-leq-ite-lift ((p Bool) (x Int) (y Int) (bound Int))
+  :args (p x y bound)
+  :conclusion (= (<= (ite p x y) bound) (ite p (<= x bound) (<= y bound))))
+(declare-rare-rule arith-max-geq2 ((x Int) (y Int))
+  :args (x y) :conclusion (= (>= (ite (>= x y) x y) y) true))
 |}
 
 let read path =
