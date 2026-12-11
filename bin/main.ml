@@ -47,6 +47,10 @@ let () =
     if Option.is_some !certificates && command <> "prove" && command <> "replay" then
       failwith "--certificates requires prove or replay";
     Option.iter (fun _ -> Smt.begin_capture ()) !certificates;
+    if command = "replay" then
+      Option.iter
+        (fun directory -> Smt.use_certificates (Certificate.load ~directory))
+        !certificates;
     if !steps < 1 || !elements < 0 then
       failwith "budgets must be nonnegative; steps must be positive";
     let syntax = Modules.load ~file in
@@ -218,7 +222,7 @@ let () =
             let report = Lazy.force report in
             if not (Prove.success report) then failwith "source proof remains unresolved";
             let recorded = Prove.json p report in
-            let count = Certificate.replay ~directory recorded (Smt.captured_unsat ()) in
+            let count = Certificate.validate ~directory recorded (Smt.captured_unsat ()) in
             Printf.printf "%d distinct unsat SMT certificates rechecked; L rules remain trusted\n"
               count)
     | "run" -> (

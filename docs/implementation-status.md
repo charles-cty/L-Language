@@ -261,8 +261,8 @@ The wider plan is not complete. These items need further implementation:
 - Extend [SMT certificates](smt-certificates.md) beyond the current checked
   Alethe subset and fixed trusted rewrite schemas. Captured unsat queries now
   have exact problem/proof artifacts and Carcara checks, including replay
-  against regenerated queries. Whole-source proof trees, independently checked
-  array rules, and solver-free replay remain open. Ordinary proof records
+  against regenerated queries without starting cvc5. Whole-source proof trees
+  and independently checked array rules remain open. Ordinary proof records
   explicitly report `certificate_checked: false`.
 - Run the research comparisons in plan §10.2 against equal specifications and
   error models. The [stable-selection comparison](../benchmarks/README.md)

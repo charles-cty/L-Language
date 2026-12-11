@@ -38,12 +38,15 @@ queries pass. A bundle with zero queries keeps `certificate_checked: false`.
 A failed export leaves its diagnostic artifacts and unchecked manifest. Use a
 new directory for a later attempt.
 
-Replay checks the source fingerprint, imported source digests, rule version,
-ordinary proof report, and regenerated query set. It compares each stored
-problem with the regenerated query, checks the fixed rewrite file, and calls
-Carcara again. A modified source, query, rewrite file, or invalid proof fails.
-Replay still runs the trusted L verifier and cvc5. Offline replay without that
-verifier and a solver is a remaining requirement.
+Replay first checks the manifest structure, fixed rewrite schemas, and every
+proof with Carcara. It then runs the L frontend and verifier with a restricted
+SMT interface: only an exact query from the checked bundle returns `unsat`.
+Every other query returns `unknown`. This path never starts cvc5. Replay checks
+the source fingerprint, imported source digests, rule version, ordinary proof
+report, and complete regenerated set of successful queries. A modified source,
+query, rewrite file, or invalid proof fails. Extra unused certificates also fail
+the final set comparison. Replay requires Carcara and the trusted L verifier;
+cvc5 is required only to generate new bundles and for ordinary proof runs.
 
 ## Trusted boundary
 
@@ -80,3 +83,5 @@ proof/problem binding, tool failures, timeouts, and mutation rejection. If Carca
 absent, the default suite prints an explicit skip for external certificate
 tests. When `L_CARCARA` is set, absence is an error. Set it when running
 `dune runtest` to require the complete integration path.
+CLI replay tests set `L_CVC5` to a missing executable to check that certificate
+replay has no solver dependency.

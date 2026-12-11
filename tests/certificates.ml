@@ -60,6 +60,14 @@ let checker_available () =
 
 let cli arguments = Certificate.execute ~timeout:60. "../bin/main.exe" arguments
 
+let without_solver action =
+  let previous = Sys.getenv_opt "L_CVC5" in
+  Fun.protect
+    ~finally:(fun () -> Unix.putenv "L_CVC5" (Option.value previous ~default:"cvc5"))
+    (fun () ->
+      Unix.putenv "L_CVC5" "/absent-cvc5-for-offline-test";
+      action ())
+
 (* Derive the adjacent-bound facts directly over integers, independently of
    cvc5's normalization and the production rewrite schemas. *)
 let adjacent_bounds () =
@@ -123,6 +131,22 @@ let () =
     with_directory (fun directory ->
         ensure (Certificate.export ~directory report [ linear ] = 1) "real linear Alethe proof";
         replay directory [ linear ];
+        let scripts = Certificate.load ~directory in
+        Smt.begin_capture ();
+        Smt.use_certificates scripts;
+        Fun.protect
+          ~finally:(fun () ->
+            Smt.use_solver ();
+            Smt.end_capture ())
+          (fun () ->
+            without_solver (fun () ->
+                ensure (Smt.check linear = Smt.Unsat) "checked query must replay without cvc5";
+                ensure
+                  (match Smt.check boundary with Smt.Unknown _ -> true | _ -> false)
+                  "an uncovered offline query must remain unknown");
+            ensure
+              (Smt.captured_unsat () = [ linear ])
+              "offline capture must retain checked queries");
         let problem = Filename.concat directory "query-0001.smt2"
         and proof = Filename.concat directory "query-0001.alethe"
         and rules = Filename.concat directory "rewrites.rare"
@@ -174,7 +198,9 @@ let () =
         with_directory (fun directory ->
             let status, output, errors = cli [ "prove"; source; "--certificates"; directory ] in
             ensure (status = Unix.WEXITED 0) ("CLI export: " ^ errors ^ output);
-            let status, _, errors = cli [ "replay"; source; "--certificates"; directory ] in
+            let status, _, errors =
+              without_solver (fun () -> cli [ "replay"; source; "--certificates"; directory ])
+            in
             ensure (status = Unix.WEXITED 0) ("CLI certificate replay: " ^ errors);
             let open Yojson.Basic.Util in
             let manifest = Yojson.Basic.from_file (Filename.concat directory "manifest.json") in

@@ -431,7 +431,9 @@ prove(goal):
 The prototype now supports optional [Alethe certificate bundles](smt-certificates.md)
 for captured residual SMT queries. Carcara checks each proof against its exact
 problem. Fixed RARE rewrite schemas, VC generation, and L proof rules remain
-trusted. Whole-source certificates and solver-free replay remain open.
+trusted. Certificate replay checks the stored proofs first and supplies only exact
+checked queries to the verifier. This path requires Carcara and does not start
+cvc5. Whole-source proof trees remain open.
 
 ## 7. 参考解释器、C 后端与栈优先运行时
 

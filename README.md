@@ -66,6 +66,7 @@ Optional [SMT certificate bundles](docs/smt-certificates.md) use cvc5 Alethe
 proofs and Carcara. `prove FILE --certificates DIRECTORY` exports and checks
 the captured unsat queries. `replay FILE --certificates DIRECTORY` regenerates
 those queries and rechecks their proofs. `L_CARCARA` selects the checker.
+Certificate replay uses the checked queries and does not start cvc5.
 The bundle status applies to its SMT queries; L rules and source translation
 remain trusted, and the ordinary report keeps `certificate_checked: false`.
 

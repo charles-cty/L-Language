@@ -165,7 +165,7 @@ let export ~directory report scripts =
   save true;
   List.length scripts
 
-let replay ~directory report scripts =
+let validate ~directory report scripts =
   let path name = Filename.concat directory name in
   if Yojson.Basic.from_file (path "manifest.json") <> manifest report scripts true then
     failwith "certificate manifest does not match this source, rules, report, or query set";
@@ -173,7 +173,23 @@ let replay ~directory report scripts =
   List.iteri
     (fun index script ->
       if read (path (query_name index ".smt2")) <> script then
-        failwith "certificate problem differs from the regenerated SMT query";
-      check ~directory index)
+        failwith "certificate problem differs from the regenerated SMT query")
     scripts;
   List.length scripts
+
+let replay ~directory report scripts =
+  let count = validate ~directory report scripts in
+  List.iteri (fun index _ -> check ~directory index) scripts;
+  count
+
+let load ~directory =
+  let path name = Filename.concat directory name in
+  let recorded = Yojson.Basic.from_file (path "manifest.json") in
+  let report, count =
+    let open Yojson.Basic.Util in
+    try (recorded |> member "report", recorded |> member "queries" |> to_list |> List.length)
+    with Type_error _ -> failwith "invalid SMT certificate manifest"
+  in
+  let scripts = List.init count (fun index -> read (path (query_name index ".smt2"))) in
+  ignore (replay ~directory report scripts);
+  scripts
