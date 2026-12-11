@@ -44,8 +44,10 @@ the selected coordinate. Numeric and Boolean scalar results retain callback
 domains at every position, even when a specification observes one element.
 Rank zero checks the body once with Unit. Any zero axis gives no callback
 obligations. Higher ranks use one fresh bounded Nat per axis and a coordinate
-product. Aggregate result shapes retain unsupported obligations unless an
-existing specialized rule applies.
+product. [Structured tabulation](structured-tabulation.md) extends complete
+callback-domain checks to products, records, Result/sum values, and nested
+arrays, with recursive constructor shape obligations. Unresolved aggregate
+representations retain unsupported obligations.
 
 These trusted rules support the
 [forest traversal comparison](../benchmarks/forest-roots/README.md) and
@@ -111,7 +113,7 @@ shape has the same mathematical value as `iota`.
 These are trusted proof rules. They do not remove runtime checks or establish
 general tabulation and scatter induction. Known scatter collections support
 selected-element and frame rules with coordinate-domain obligations. Proof reports use rule version
-`l-rules-50`; reports from earlier versions fail replay. The relation projection
+`l-rules-51`; reports from earlier versions fail replay. The relation projection
 records tabulation's callback and coordinate argument. Updated arrays receive
 no inherited ordering fact merely because their input was sorted.
 

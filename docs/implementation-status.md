@@ -103,8 +103,11 @@ The wider plan is not complete. These items need further implementation:
   [Tabulation and value updates](array-operations.md) now execute with checked
   dimensions and initialized construction. Literal scalar tabulation callbacks
   now support fixed-rank element equations and complete bounded callback-domain
-  proofs, including rank zero and every zero-axis placement. Aggregate callback
-  shape proofs remain conservative. [Coordinate scatter](scatter.md)
+  proofs, including rank zero and every zero-axis placement.
+  [Structured tabulation](structured-tabulation.md) now verifies products,
+  records, Result/sum payloads, and nested arrays with complete callback domains
+  and recursive field/payload shape obligations. Unresolved aggregate
+  representations retain unproved obligations. [Coordinate scatter](scatter.md)
   now supports fixed-rank targets and collections, complete shape/bounds checks,
   duplicate rejection, and known-collection proof rules. The wider derived array library remains open.
 - Extend the [relational projection](analysis.md) as new resource and effect
@@ -470,6 +473,11 @@ captures and aggregate storage, returned/public contracts, application congruenc
 short-circuit scope, stale bindings, and hidden shapes. Independent arithmetic
 models, old-state counterclaims after truncation, replay, all CLI admission
 modes, and sanitized native calls cover the accepted fragment.
+
+Structured tabulation tests check coordinate and field observations, active
+payloads, recursive shapes, unobserved eager failures, later-cell failures,
+rank zero, empty frames, replay, CLI admission, and sanitized native cleanup.
+An independent nested-loop model checks rectangular record grids.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

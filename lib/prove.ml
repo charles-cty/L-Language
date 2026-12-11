@@ -2773,6 +2773,72 @@ let closure_environment pattern actual =
   in
   matching IntMap.empty pattern actual
 
+let rec value_shape_goals env expected actual value =
+  if not (needs_shape_check expected actual) then []
+  else
+    let pending () = [ Op ("value-shape", [ value ]) ] in
+    let project index = normalize (Op ("projection", [ value; N (Z.of_int index) ])) in
+    match (expected, actual) with
+    | Array (wanted, dimensions), Array (element, axes) -> (
+        match array_shape value with
+        | Some shape when List.length shape = List.length dimensions ->
+            let extents =
+              List.filter_map
+                (fun (dimension, extent) ->
+                  match dimension with
+                  | Dynamic _ -> None
+                  | Known n -> Some (Op ("==", [ N n; extent ]))
+                  | Symbol (uid, _) ->
+                      Some (Op ("==", [ substitute env (V (uid, Scalar Syntax.Nat)); extent ])))
+                (List.combine dimensions shape)
+            in
+            if needs_shape_check wanted element then
+              let reserved = IntMap.bindings env |> List.map snd in
+              let indices =
+                List.fold_left
+                  (fun indices _ ->
+                    indices @ [ fresh_symbol (indices @ reserved) value (Scalar Syntax.Nat) ])
+                  [] shape
+              in
+              let contents = normalize (Op ("gather", [ value; coordinate_value indices ])) in
+              let domains = value_shape_goals env wanted element contents in
+              extents
+              @ List.map
+                  (fun domain ->
+                    List.fold_right2
+                      (fun index extent body ->
+                        Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
+                      indices shape domain)
+                  domains
+            else extents
+        | _ -> if List.length axes <> List.length dimensions then [ B false ] else pending ())
+    | Product wanted, Product fields ->
+        List.concat
+          (List.mapi
+             (fun index typ -> value_shape_goals env typ (List.nth fields index) (project index))
+             wanted)
+    | Record (_, _, _, wanted), Record (_, _, _, fields) ->
+        List.concat
+          (List.mapi
+             (fun index (_, typ) ->
+               value_shape_goals env typ (snd (List.nth fields index)) (project index))
+             wanted)
+    | Result (yes, no), Result (actual_yes, actual_no) -> (
+        match normalize value with
+        | Op ("Ok", [ payload ]) -> value_shape_goals env yes actual_yes payload
+        | Op ("Err", [ payload ]) -> value_shape_goals env no actual_no payload
+        | _ -> pending ())
+    | Sum (_, _, wanted), Sum (_, _, variants) -> (
+        match normalize value with
+        | Op ("variant", [ _; Op (tag, []); payload ]) ->
+            value_shape_goals env
+              (Option.get (List.assoc tag wanted))
+              (Option.get (List.assoc tag variants))
+              payload
+        | Op ("variant", [ _; _ ]) -> []
+        | _ -> pending ())
+    | _ -> pending ()
+
 let rec domain_goals ?(translate = expression) ?entry_translate env context t =
   let expression = translate in
   let entry_translate = Option.value entry_translate ~default:translate in
@@ -2939,7 +3005,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         @
         match (List.assoc name variants, payload) with
         | Some expected, Some actual when needs_shape_check expected actual.typ ->
-            [ Op ("defined", [ value ]) ]
+            value_shape_goals env expected actual.typ (substitute env (expression actual))
         | _ -> [])
     | MatchSum _ | MatchResult _ -> (
         let x, nominal, arms =
@@ -2986,24 +3052,25 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         List.concat_map domains xs
         @
         let element = Option.get (Core.array_element t.typ) in
-        if List.exists (fun x -> needs_shape_check element x.typ) xs then
-          [ Op ("defined", [ value ]) ]
-        else []
+        List.concat_map
+          (fun x -> value_shape_goals env element x.typ (substitute env (expression x)))
+          xs
     | Tuple xs -> List.concat_map domains xs
     | RecordLiteral (_, fields) ->
         List.concat_map (fun (_, x) -> domains x) fields
         @
         let declared = match t.typ with Record (_, _, _, ts) -> ts | _ -> assert false in
-        if List.exists (fun (n, x) -> needs_shape_check (List.assoc n declared) x.typ) fields then
-          [ Op ("defined", [ value ]) ]
-        else []
+        List.concat_map
+          (fun (name, x) ->
+            value_shape_goals env (List.assoc name declared) x.typ (substitute env (expression x)))
+          fields
     | Constructor (ok, x) ->
         domains x
         @
         let expected =
           match t.typ with Result (a, b) -> if ok then a else b | _ -> assert false
         in
-        if needs_shape_check expected x.typ then [ Op ("defined", [ value ]) ] else []
+        value_shape_goals env expected x.typ (substitute env (expression x))
     | Projection (x, _) -> domains x
     | Unary ("-", x) -> domains x @ arithmetic ()
     | Unary (_, x) -> domains x
@@ -3332,7 +3399,11 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
     | Primitive
         ( "tabulate",
           [ ({ node = Vector lengths; _ } as shape); { node = Lambda ([ binder ], body); _ } ] )
-      when match body.typ with Scalar (Syntax.Bool | Nat | I64 | Integer) -> true | _ -> false ->
+      when match body.typ with
+           | Scalar (Syntax.Bool | Nat | I64 | Integer)
+           | Array _ | Product _ | Record _ | Result _ | Sum _ ->
+               true
+           | _ -> false ->
         let extents = List.map (fun length -> substitute env (expression length)) lengths in
         let indices =
           List.fold_left
@@ -3351,7 +3422,11 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               List.fold_right2
                 (fun index extent body -> Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
                 indices extents goal)
-            (domain_goals ~translate ~entry_translate body_env (assumptions @ context) body)
+            (domain_goals ~translate ~entry_translate body_env (assumptions @ context) body
+            @ value_shape_goals body_env
+                (Option.get (Core.array_element t.typ))
+                body.typ
+                (substitute body_env (expression body)))
     | Primitive ("iota", [ n ]) -> domains n
     | Primitive
         ( (("foldl" | "foldr" | "scanl") as operation),
@@ -5310,7 +5385,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-50"
+let rules_version = "l-rules-51"
 
 let json p report =
   ignore (admit p);

@@ -60,7 +60,8 @@
   axis_proofs
   reshape_proofs
   allocation_faults
-  callback_contracts)
+  callback_contracts
+  structured_tabulation)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

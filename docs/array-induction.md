@@ -140,7 +140,7 @@ induction need further rules.
 
 ## Evidence and validation
 
-Reports use `l-rules-50`. They record empty/append completion, the generalized
+Reports use `l-rules-51`. They record empty/append completion, the generalized
 predicate, its local premises, and `trusted vector induction` dependencies.
 Imported theorem applications retain this dependency. Replay reruns the
 trusted verifier and rejects changed sources or earlier rule versions.

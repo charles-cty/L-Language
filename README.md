@@ -177,6 +177,10 @@ including error construction after a failed file close.
 premises with callback applications, concrete lambdas, returned closures, and
 module interfaces while retaining original source domains.
 
+[Structured tabulation proofs](docs/structured-tabulation.md) check record and
+product fields, Result/sum payloads, nested arrays, complete callback domains,
+and recursive element shapes.
+
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening
 condition for every prefix, including the initial state.
