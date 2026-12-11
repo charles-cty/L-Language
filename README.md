@@ -169,6 +169,10 @@ composition, inverses, and transpose order while retaining source domains.
 [Reshape proofs](docs/reshape-proofs.md) map coordinates to row-major vector
 positions and check element counts, per-axis bounds, and eager input domains.
 
+[Physical allocation fault tests](docs/allocation-failures.md) fail every
+allocation on selected native execution paths and check memory and file cleanup,
+including error construction after a failed file close.
+
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening
 condition for every prefix, including the initial state.

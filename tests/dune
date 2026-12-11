@@ -58,7 +58,8 @@
   multi_rank_proofs
   array_rank_proofs
   axis_proofs
-  reshape_proofs)
+  reshape_proofs
+  allocation_faults)
  (libraries l_language unix)
  (deps
   ../bin/main.exe
@@ -68,4 +69,6 @@
   (glob_files ../benchmarks/stable-selection/*.l)
   (glob_files ../benchmarks/forest-roots/*.l)
   ../analysis/analysis.dl
+  allocation_tracker.c
+  allocation_tracker_probe.c
   ../runtime/l_runtime.h))

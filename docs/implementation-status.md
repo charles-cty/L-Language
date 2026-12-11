@@ -194,6 +194,11 @@ The wider plan is not complete. These items need further implementation:
   check escaping `Fail[E]` exits, payload domains, callee entry snapshots,
   borrowed exit states, and fixed handler routing. General exceptional
   protocols and higher-order state contracts remain open.
+  [Physical allocation fault tests](allocation-failures.md) now inject every
+  allocation failure on selected native construction, region promotion,
+  closure, buffer, borrow, handler, and file paths. They check exact cleanup,
+  reject allocation during terminal cleanup, and cover error construction
+  after a failed file close. General owned-resource protocols remain open.
   [Exhaustive match proofs](match-proofs.md) now cover Result and symbolic sum
   cases, branch-local state and call admission, guarded payload domains,
   alpha-renamed binders, and nested normal/failure continuations.
@@ -448,6 +453,11 @@ order and compare both proof and execution results. They cover shape mismatch,
 wrong strides, per-axis bounds, rank zero, each zero-axis position, eager input
 failures, equivalent linear indices, nested-call shape inference, exact
 allocation budgets, module dependencies, replay, CLI admission, and native sanitizers.
+
+Physical allocation tests enumerate all observed metadata and backing-storage
+allocation ordinals on selected source paths. They use independent ownership
+tracking, deliberate invalid controls, open-file failures, close-error paths,
+and the first ordinal beyond each path. ASan/UBSan execute every native case.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the
