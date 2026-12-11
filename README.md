@@ -145,6 +145,10 @@ bounds in theorem proofs and local proof blocks. `induct (left,right)`
 generalizes vectors of proved-equal lengths together and can derive sum
 ordering from a pointwise relation.
 
+[Buffer reuse](docs/buffer-reuse.md) uses `bufferTruncate(b,n)` to keep an
+initialized prefix and reuse its remaining capacity. It preserves snapshots
+and checks SCI permissions and runtime boundaries.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See

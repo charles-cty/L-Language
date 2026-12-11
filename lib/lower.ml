@@ -923,6 +923,7 @@ let lower admitted ~entry =
             ],
           result )
     | "tryAppend", _ -> unary "l_buffer_append" args
+    | "bufferTruncate", _ -> unary "l_buffer_truncate" args
     | "bufferLength", _ -> unary "l_buffer_length" args
     | "bufferCapacity", _ -> unary "l_buffer_capacity" args
     | "bufferValues", _ -> allocated "l_buffer_values" args

@@ -27,6 +27,7 @@ This block returns `[3,7,11]`. The full function is in
 | `buffer b:A capacity n do ... end` | Allocate private capacity n with initialized length zero; release its arena on exit. |
 | `tryAppend(b,x)` | Evaluate x, check remaining capacity, copy its elements, then increase initialized length. Return true on success. Return false without changing contents or length if capacity is insufficient. |
 | `bufferReserve(b,n)` | Keep existing storage if n is at most capacity. Otherwise allocate n slots in the buffer's own arena, copy the initialized prefix, then replace its descriptor. |
+| `bufferTruncate(b,n)` | Check `n<=bufferLength(b)`, then retain the first n initialized elements. Keep capacity and storage. Return Unit. |
 | `bufferValues(b)` | Allocate an ordinary immutable vector containing exactly the initialized prefix. |
 | `bufferLength(b)` | Return the initialized length. |
 | `bufferCapacity(b)` | Return the current capacity. |
@@ -44,6 +45,14 @@ Old storage remains in that arena until scope exit. Repeated growth in a long
 scope therefore needs a separate space analysis. Reserve from a nested region
 uses the buffer's owning arena, so the replacement remains live after the
 nested region exits.
+
+Truncation changes only the published length. A request above that length
+fails with `BoundsError` before changing the descriptor. A request equal to
+the length is valid. `bufferTruncate(b,0)` makes the capacity available for
+another sequence. Later appends overwrite each newly initialized slot before
+publishing it. Old tail bytes stay private and are not available through a
+snapshot or a new view. The operation has constant work and allocates no
+storage. See [buffer reuse](buffer-reuse.md).
 
 ## Permissions and publication
 

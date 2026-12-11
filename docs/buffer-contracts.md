@@ -21,6 +21,10 @@ An initial buffer has empty contents and the evaluated capacity. Successful
 append produces the concatenation of the old contents and its input. Rejected
 append preserves both capacity and contents. Reserve preserves contents and
 sets capacity to the greater of its old capacity and the requested amount.
+Truncation checks the requested length against the current initialized length,
+keeps capacity, and changes contents to `take(length,contents)`. Its failure
+edge terminates before that state change. Prior argument effects retain their
+ordinary evaluation order. See [buffer reuse](buffer-reuse.md).
 Each rule describes normal completion. Allocation failure retains its checked
 runtime failure path.
 
@@ -38,11 +42,11 @@ and after the append.
 specifications where their resource binding is in scope. Specification
 observations denote logical state. `bufferValues` in executable code still
 allocates its immutable snapshot and charges the existing element budget.
-`tryAppend` and `bufferReserve` remain forbidden in specifications. An
+`tryAppend`, `bufferReserve`, and `bufferTruncate` remain forbidden in specifications. An
 executable assertion can call them and receives ordinary proof obligations.
 
 Snapshots retain their contents expression at the observation point. Later
-appends, reserve, fills, and element writes cannot rewrite that earlier value.
+appends, reserve, truncation, fills, and element writes cannot rewrite that earlier value.
 View state records the root buffer, relative interval, and length. Nested
 splits retain that root and update the corresponding interval of initialized
 contents. Constant intervals and writes can be reduced to explicit vectors;
@@ -96,7 +100,7 @@ conservatively. General handler protocols and array induction remain open.
 ## Evidence and runtime checks
 
 Proof records include `trusted buffer state rules` in the dependency list for
-goals under these rules. Reports use `l-rules-38`; replay rejects earlier rule
+goals under these rules. Reports use `l-rules-39`; replay rejects earlier rule
 versions and reruns the trusted verifier. State transitions, expression
 sequencing, domain translation, primitive implementations, and the selected
 SMT backend remain trusted components. Lean/Rocq mechanization is deferred.

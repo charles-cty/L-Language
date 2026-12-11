@@ -340,8 +340,8 @@ let rec term_has_effects term =
   match term.node with
   | Perform _ | Handle _ | Call _
   | Primitive
-      ( ( "fill" | "viewAt" | "viewWrite" | "tryAppend" | "bufferReserve" | "bufferValues"
-        | "bufferLength" | "bufferCapacity" ),
+      ( ( "fill" | "viewAt" | "viewWrite" | "tryAppend" | "bufferReserve" | "bufferTruncate"
+        | "bufferValues" | "bufferLength" | "bufferCapacity" ),
         _ ) ->
       true
   | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) ->
@@ -2193,12 +2193,13 @@ let check (syntax : Syntax.program) =
             make
               (Array (Scalar Syntax.Nat, [ Known (Z.of_int (List.length ds)) ]))
               (Primitive (name, [ x ])))
-    | "tryAppend" | "bufferReserve" | "bufferValues" | "bufferLength" | "bufferCapacity" ->
+    | "tryAppend" | "bufferReserve" | "bufferTruncate" | "bufferValues" | "bufferLength"
+    | "bufferCapacity" ->
         require e.span
           ((not !specification)
           || List.mem name [ "bufferLength"; "bufferCapacity"; "bufferValues" ])
           "buffer mutation cannot occur in a specification";
-        arity (if name = "tryAppend" || name = "bufferReserve" then 2 else 1);
+        arity (if List.mem name [ "tryAppend"; "bufferReserve"; "bufferTruncate" ] then 2 else 1);
         let buffer = infer_arg (List.hd args) in
         let scalar =
           match (buffer.typ, buffer.node) with
@@ -2222,12 +2223,17 @@ let check (syntax : Syntax.program) =
               compatible capacity.span (Scalar Syntax.Nat) capacity.typ;
               guard e.span "buffer reserve allocation and initialized-prefix copy";
               [ buffer; capacity ]
+          | "bufferTruncate" ->
+              let length = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 1) in
+              compatible length.span (Scalar Syntax.Nat) length.typ;
+              guard e.span "buffer truncate initialized-prefix boundary";
+              [ buffer; length ]
           | _ -> [ buffer ]
         in
         let result =
           match name with
           | "tryAppend" -> bool
-          | "bufferReserve" -> unit
+          | "bufferReserve" | "bufferTruncate" -> unit
           | "bufferValues" ->
               guard e.span "buffer snapshot allocation";
               Array (Scalar scalar, [ Dynamic (fresh ()) ])

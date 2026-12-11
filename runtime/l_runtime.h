@@ -402,6 +402,12 @@ static LValue l_buffer_reserve(LContext *ctx, LArena *owner, LValue buffer, LVal
 static LValue l_buffer_length(LValue buffer) {
   return l_number(L_NAT,(int64_t)l_buffer_state(buffer)->rank);
 }
+static LValue l_buffer_truncate(LValue buffer, LValue length) {
+  LValue *state=l_buffer_state(buffer);
+  if(length.number<0 || (uint64_t)length.number>state->rank) l_fail("BoundsError");
+  state->rank=(size_t)length.number;
+  return l_unit();
+}
 static LValue l_buffer_capacity(LValue buffer) {
   return l_number(L_NAT,(int64_t)l_buffer_state(buffer)->length);
 }

@@ -846,6 +846,13 @@ and primitive state env at typ name args k =
         Array.blit b.data 0 data 0 b.used;
         b.data <- data);
       k Unit
+  | "bufferTruncate", [ owned; amount ] ->
+      let b = buffer at owned in
+      let length = number at amount in
+      if Z.sign length < 0 || Z.gt length (Z.of_int b.used) then fail at "BoundsError";
+      let length = Z.to_int length in
+      b.used <- length;
+      k Unit
   | "bufferLength", [ owned ] -> k (Num (Syntax.Nat, Z.of_int (buffer at owned).used))
   | "bufferCapacity", [ owned ] ->
       k (Num (Syntax.Nat, Z.of_int (Array.length (buffer at owned).data)))

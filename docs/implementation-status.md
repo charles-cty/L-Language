@@ -132,6 +132,9 @@ The wider plan is not complete. These items need further implementation:
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
   now support checked append, reserve, and initialized-prefix snapshots. Reusable
+  initialized prefixes now support checked truncation with retained capacity
+  through [buffer reuse](buffer-reuse.md), including borrowed contracts, SCI
+  suspension, stable snapshots, and writes in relational summaries. General
   buffer pools, ownership transfer
   of arbitrary linear values, and their partial-construction protocols remain
   open. Current aggregate elements have value semantics and no user destructor.
@@ -349,6 +352,11 @@ Synchronized-induction tests add shared/distinct/dynamic length equality,
 separate fresh values, mixed element types, three subjects, guarded and
 missing synchronization, nested scopes, invalid invariant admission, imports,
 replay, native execution, and independent gap-bound/paired-vector models.
+Buffer-reuse tests check truncation and publication boundaries, stable snapshots,
+SCI suspension, argument/failure order, normal/failure contracts, loop measures,
+allocation budgets, and native sanitizers. Separate host models compare retained
+prefixes across structured operations. A 64 MiB native run checks capacity reuse
+with temporary-region cleanup; Souffle checks caller-resource write summaries.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

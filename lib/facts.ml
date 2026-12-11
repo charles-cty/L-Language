@@ -386,7 +386,7 @@ let project program =
         | Primitive ("viewAt", _), view :: _ -> add "ReadValue" [ scope.owner; view ]
         | Primitive (("values" | "viewLength"), _), [ view ] ->
             add "ReadValue" [ scope.owner; view ]
-        | Primitive (("tryAppend" | "bufferReserve"), _), buffer :: _ ->
+        | Primitive (("tryAppend" | "bufferReserve" | "bufferTruncate"), _), buffer :: _ ->
             add "WriteValue" [ scope.owner; buffer ]
         | Primitive (("bufferValues" | "bufferLength" | "bufferCapacity"), _), [ buffer ] ->
             add "ReadValue" [ scope.owner; buffer ]

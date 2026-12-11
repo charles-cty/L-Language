@@ -250,7 +250,8 @@ let rec expression_with override t =
       | Variable b -> V (b.uid, b.typ)
       | Binary (op, a, b) -> Op (op, [ expression a; expression b ])
       | Unary (op, x) -> Op (op, [ expression x ])
-      | Primitive (("fill" | "viewWrite" | "tryAppend" | "bufferReserve"), _) -> Unknown t.id
+      | Primitive (("fill" | "viewWrite" | "tryAppend" | "bufferReserve" | "bufferTruncate"), _) ->
+          Unknown t.id
       | Primitive ("independent", _) -> B true
       | Primitive (name, args) -> Op (name, List.map expression args)
       | Index (x, i) -> Op ("gather", [ expression x; expression i ])
@@ -3585,6 +3586,29 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                   context
                   (Op ("tuple", [])))
               (fun env context -> done_ env context (Op ("tuple", []))))
+    | Primitive ("bufferTruncate", [ { node = Variable buffer; _ }; length ]) ->
+        recurse env context length (fun env context length ->
+            let state =
+              Option.value (IntMap.find_opt buffer.uid env) ~default:(V (buffer.uid, buffer.typ))
+            in
+            let capacity, contents =
+              match normalize state with
+              | Op ("buffer-state", [ capacity; contents ]) -> (capacity, contents)
+              | state -> (Op ("bufferCapacity", [ state ]), Op ("bufferValues", [ state ]))
+            in
+            let valid =
+              Op
+                ( "and",
+                  [
+                    Op (">=", [ length; N Z.zero ]); Op ("<=", [ length; Op ("size", [ contents ]) ]);
+                  ] )
+            in
+            if verify then emit "buffer truncate boundary" context valid;
+            choose env context valid
+              (fun env context ->
+                let state = Op ("buffer-state", [ capacity; Op ("take", [ length; contents ]) ]) in
+                done_ (IntMap.add buffer.uid state env) context (Op ("tuple", [])))
+              (fun _ _ -> ()))
     | Primitive
         ( (("values" | "viewLength" | "viewAt" | "viewWrite" | "fill") as operation),
           { node = Variable view; _ } :: arguments )
@@ -4147,7 +4171,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-38");
+      ("rules_version", `String "l-rules-39");
       ( "effect_interfaces",
         `List
           (List.map
