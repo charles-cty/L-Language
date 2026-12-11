@@ -157,6 +157,10 @@ invariants; I64 proofs retain intermediate overflow obligations.
 values. The balance example proves the necessary and sufficient opening
 condition for every prefix, including the initial state.
 
+[Entry feasibility audits](docs/entry-audit.md) detect contradictory scalar
+preconditions and report `undetermined` for unsupported constraints. Run
+`lc audit file.l` to inspect entries independently of body proof admission.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See

@@ -49,7 +49,8 @@
   synchronized_induction
   buffer_reuse
   ordered_folds
-  extrema)
+  extrema
+  entry_audit)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

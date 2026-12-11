@@ -12,7 +12,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, nested split borrow and named borrowed parameters, call interference checks, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail and custom multi-operation handlers with explicit instances and cross-call cleanup |
 | Stage 4 | C11 statement AST and runtime, live value slots, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, records and generic sums, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, CSV parsing/file normalization, and native/interpreter differential cases |
-| Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, and replay by the trusted verifier |
+| Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, replay by the trusted verifier, and entry feasibility audits |
 
 Execution admission is required by the interpreter and native build paths.
 Development mode can defer functional proof goals and retains safety guards.
@@ -129,6 +129,9 @@ The wider plan is not complete. These items need further implementation:
   values, universal bound equivalences, and exact Integer translations. The
   prefix balance example proves the necessary and sufficient opening condition
   and checks a total update loop with nonnegative intermediate balances.
+  [Entry feasibility audits](entry-audit.md) detect contradictory scalar
+  preconditions and required expression domains. Models of unsupported
+  array/resource abstractions remain undetermined.
   [Function-body claims](function-proofs.md) now use erased `have` statements,
   established imported/user theorems, current-state facts, and mandatory static
   admission in every execution mode. Nested `have P proof ... end` blocks now
@@ -375,6 +378,10 @@ sorting model and prefix balances with a separate update-and-search model.
 They check nonempty premises, attained values, translation and quantified
 scope, stale resource states, source arithmetic domains, imported theorems,
 CLI admission, replay, and native sanitizers.
+
+Entry-audit tests compare scalar/Boolean conditions with an
+independent finite model and cover source domains, abstractions, missing
+solvers, body-admission isolation, and CLI output.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

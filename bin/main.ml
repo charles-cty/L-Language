@@ -6,7 +6,7 @@ let write path text =
 
 let usage () =
   print_endline
-    "Usage: lc (check|prove|replay|run|build|dump-core|dump-facts|analyze) FILE [options]";
+    "Usage: lc (check|prove|audit|replay|run|build|dump-core|dump-facts|analyze) FILE [options]";
   print_endline "Options: --entry NAME --arg EXPR --steps N --elements N --json FILE";
   print_endline "         -o PATH --development --sanitize --runtime HEADER --rules FILE";
   exit 64
@@ -162,6 +162,17 @@ let () =
         { syntax with functions = syntax.functions @ [ adapter ] }
     in
     let p = Elaborate.check syntax in
+    if command = "audit" then (
+      let entries = Audit.run p in
+      List.iter
+        (fun (entry : Audit.entry) ->
+          Printf.printf "%s:%d: %s: %s: %s\n" entry.span.file entry.span.line entry.subject
+            (Audit.status_name entry.status) entry.reason)
+        entries;
+      Option.iter
+        (fun path -> write path (Yojson.Basic.pretty_to_string (Audit.json p entries) ^ "\n"))
+        !json;
+      exit (if Audit.success entries then 0 else 1));
     let admitted = Prove.admit p in
     let limits = { Interpret.steps = !steps; elements = !elements } in
     let report = lazy (Prove.run p) in

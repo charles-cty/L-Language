@@ -1122,7 +1122,9 @@ let rule context goal =
 
 exception Unsupported
 
-let smt context goal =
+type scalar_query = { answer : Smt.result; omitted_assumptions : int; abstract_values : int }
+
+let scalar_query context goal =
   let declarations = Hashtbl.create 16 in
   let atoms = ref [] in
   let variable id = if id < 0 then "v_m" ^ string_of_int (-id) else "v_" ^ string_of_int id in
@@ -1252,6 +1254,7 @@ let smt context goal =
   in
   try
     let goal = encode (normalize goal) in
+    let original_count = List.length context in
     let context =
       List.filter_map (fun x -> try Some (encode (normalize x)) with Unsupported -> None) context
     in
@@ -1279,8 +1282,18 @@ let smt context goal =
         @ List.map (fun c -> "(assert " ^ c ^ ")") context
         @ [ "(assert (not " ^ goal ^ "))"; "(check-sat)" ])
     in
-    match Smt.check script with Smt.Unsat -> Some "trusted cvc5/QF_LIA" | _ -> None
+    Some
+      {
+        answer = Smt.check script;
+        omitted_assumptions = original_count - List.length context;
+        abstract_values = List.length !atoms;
+      }
   with Unsupported -> None
+
+let smt context goal =
+  match scalar_query context goal with
+  | Some { answer = Smt.Unsat; _ } -> Some "trusted cvc5/QF_LIA"
+  | _ -> None
 
 let rec contains_unknown = function
   | Unknown _ -> true
@@ -4475,6 +4488,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
+let rules_version = "l-rules-41"
 
 let json p report =
   ignore (admit p);
@@ -4483,7 +4497,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-41");
+      ("rules_version", `String rules_version);
       ( "effect_interfaces",
         `List
           (List.map

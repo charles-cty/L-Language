@@ -78,6 +78,7 @@ conservative lowering / validate obligations ─► C11 + small region runtime
 ```text
 lc check file.l               # Check types, shapes, permissions, and effects
 lc prove file.l               # Check contracts and report proof status
+lc audit file.l               # Audit entry constraints for contradiction
 lc run file.l                 # Interpret with runtime safety checks
 lc build file.l -o program    # Emit C and invoke the system compiler
 lc dump-core file.l           # Inspect checked Core
@@ -92,6 +93,12 @@ selected functional verification policy. An explicit development configuration
 may defer functional goals, but cannot defer safety admission, trust an unproved
 contract, or remove required guards. Diagnostics expose mathematical obligations
 and their dependencies without requiring users to tune the solver.
+
+`audit` checks entry feasibility independently of body proof admission. It
+reports `inconsistent` when a scalar relaxation of the entry constraints and
+source domains has no model. A model after omitting unsupported constraints
+remains `undetermined`. See [entry audits](entry-audit.md) for the supported
+exact fragment, CLI policy, and evidence boundary.
 
 ### 2.1 One admission rule for all execution paths
 
