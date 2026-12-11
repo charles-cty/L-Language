@@ -164,6 +164,9 @@ result equals the corresponding exact Integer row sum.
 Array results retain their cell axes and per-frame result-shape obligations;
 empty result cells still execute their callbacks.
 
+[Axis permutation proofs](docs/axis-permutations.md) check output coordinates,
+composition, inverses, and transpose order while retaining source domains.
+
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening
 condition for every prefix, including the initial state.

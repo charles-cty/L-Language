@@ -85,6 +85,10 @@ The wider plan is not complete. These items need further implementation:
   Array results append their axes to the frame, with per-frame result-shape
   obligations. Empty result cells retain callback evaluation and failure domains.
   General aggregate element proofs remain conservative.
+  [Axis permutation rules](axis-permutations.md) now preserve output axes,
+  normalize composition and inverses, and prove explicit coordinate equations.
+  Transpose uses the reverse axis order; source domains and runtime allocations
+  remain checked.
   [Tabulation and value updates](array-operations.md) now execute with checked
   dimensions and initialized construction. Literal scalar tabulation callbacks
   now support fixed-rank element equations and complete bounded callback-domain
@@ -428,6 +432,11 @@ Array-result rank tests compare row offsets, paired vector cells, and matrix
 cells with independent coordinate models. They check output-cell shapes,
 empty result cells, rank-zero results, intermediate/eager failures, module
 dependencies, CLI admission, replay, and native sanitizers.
+
+Axis-permutation tests compare all three-axis orders with an independent
+source-coordinate movement model, separately derive inverses, and check zero
+axes, rank zero, invalid orders, coordinate/overflow domains, imported theorem
+dependencies, replay, CLI admission, and native sanitizers.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

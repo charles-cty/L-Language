@@ -83,6 +83,12 @@ let product dimensions =
   | [] -> N Z.one
   | first :: rest -> List.fold_left (fun size dimension -> Op ("*", [ size; dimension ])) first rest
 
+let axis_permutation rank = function
+  | Op ("vector", values) when List.for_all (function N n -> Z.fits_int n | _ -> false) values ->
+      let axes = List.map (function N n -> Z.to_int n | _ -> assert false) values in
+      if List.sort compare axes = List.init rank Fun.id then Some axes else None
+  | _ -> None
+
 let rec array_shape = function
   | Op ("gather", _) as array
     when match expression_type array with Some (Array _) -> true | _ -> false -> (
@@ -126,6 +132,9 @@ let rec array_shape = function
   | Op ("reshape", [ Op ("vector", dimensions); _ ]) -> Some dimensions
   | Op ("tabulate", [ Op ("vector", dimensions); _ ]) -> Some dimensions
   | Op ("transpose", [ array ]) -> Option.map List.rev (array_shape array)
+  | Op ("permuteAxes", [ order; array ]) ->
+      Option.bind (array_shape array) (fun shape ->
+          Option.map (List.map (List.nth shape)) (axis_permutation (List.length shape) order))
   | Op
       ( ("update" | "scatter" | "segmentFill" | "segmentWrite" | "segmentReplace" | "writeRange"),
         array :: _ ) ->
@@ -169,6 +178,7 @@ let rec scalar_element = function
   | Op ("grade", _) -> Some Syntax.Nat
   | Op ("ancestorAt", _) -> Some Syntax.Nat
   | Op ("sort", [ array ]) -> scalar_element array
+  | Op ("permuteAxes", [ _; array ]) -> scalar_element array
   | Op (("eq" | ">" | ">=" | "<" | "<=" | "boolAnd" | "boolOr" | "boolNot"), _) -> Some Syntax.Bool
   | Op ("toInteger", _) -> Some Syntax.Integer
   | Op ("map", [ Op ("lambda", [ _; body ]); _ ]) ->
@@ -319,25 +329,35 @@ let rec has_rank = function
   | Op (_, args) -> List.exists has_rank args
   | _ -> false
 
+let rec has_axis_permutation = function
+  | Op (("permuteAxes" | "transpose"), _) -> true
+  | Op (_, args) -> List.exists has_axis_permutation args
+  | _ -> false
+
 let rec rank_callback = function
   | Op (("rankValue" | "rankCallback"), [ callback ]) -> rank_callback callback
   | callback -> callback
 
-let rec block_has_rank body =
+let rec block_has_expression predicate body =
   List.exists
     (fun statement ->
-      let term value = has_rank (expression value) in
+      let term value = predicate (expression value) in
       match statement.operation with
       | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) | Have (x, _, _)
         ->
           term x
       | HaveBlock (x, proof) -> term x || List.exists (fun (_, value) -> term value) proof.formulas
-      | Branch (c, a, b) -> term c || block_has_rank a || block_has_rank b
+      | Branch (c, a, b) ->
+          term c || block_has_expression predicate a || block_has_expression predicate b
       | Loop (c, invariants, measure, body) ->
-          List.exists term ((c :: invariants) @ Option.to_list measure) || block_has_rank body
-      | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) -> term cut || block_has_rank body
-      | Region (_, body) | BufferView (_, _, body) -> block_has_rank body)
+          List.exists term ((c :: invariants) @ Option.to_list measure)
+          || block_has_expression predicate body
+      | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) ->
+          term cut || block_has_expression predicate body
+      | Region (_, body) | BufferView (_, _, body) -> block_has_expression predicate body)
     body
+
+let block_has_rank = block_has_expression has_rank
 
 let rec substitute env = function
   | V (id, _) as x -> Option.value (IntMap.find_opt id env) ~default:x
@@ -643,6 +663,38 @@ let rec normalize = function
           List.nth fields (Z.to_int index)
       | "sort", [ x ] -> normalize (Op ("gather", [ x; Op ("grade", [ x ]) ]))
       | "transpose", [ Op ("transpose", [ x ]) ] -> x
+      | "transpose", [ array ] when Option.is_some (array_shape array) ->
+          let rank = List.length (Option.get (array_shape array)) in
+          normalize
+            (Op
+               ( "permuteAxes",
+                 [
+                   Op ("vector", List.init rank (fun axis -> N (Z.of_int (rank - 1 - axis)))); array;
+                 ] ))
+      | "permuteAxes", [ order; array ] -> (
+          match
+            Option.bind (array_shape array) (fun shape ->
+                axis_permutation (List.length shape) order)
+          with
+          | None -> Op (name, args)
+          | Some axes when axes = List.init (List.length axes) Fun.id -> array
+          | Some axes -> (
+              match array with
+              | Op ("permuteAxes", [ inner; source ]) -> (
+                  match axis_permutation (List.length axes) inner with
+                  | Some previous ->
+                      normalize
+                        (Op
+                           ( "permuteAxes",
+                             [
+                               Op
+                                 ( "vector",
+                                   List.map (fun axis -> N (Z.of_int (List.nth previous axis))) axes
+                                 );
+                               source;
+                             ] ))
+                  | None -> Op (name, args))
+              | _ -> Op (name, args)))
       | "sum", [ Op ("compress", [ Op (">", [ x; N z ]); y ]) ] when x = y && Z.equal z Z.zero ->
           normalize (Op ("sum", [ Op ("max", [ N Z.zero; x ]) ]))
       | ( "sum",
@@ -733,6 +785,21 @@ let rec normalize = function
           normalize (substitute (IntMap.singleton id index) body)
       | "gather", [ Op ("transpose", [ contents ]); Op ("tuple", coordinates) ] ->
           normalize (Op ("gather", [ contents; Op ("tuple", List.rev coordinates) ]))
+      | "gather", [ Op ("permuteAxes", [ order; contents ]); index ] -> (
+          match array_shape contents with
+          | Some shape -> (
+              match
+                ( axis_permutation (List.length shape) order,
+                  coordinate_components (List.length shape) index )
+              with
+              | Some axes, Some coordinates ->
+                  let original =
+                    List.init (List.length axes) (fun source_axis ->
+                        List.combine axes coordinates |> List.assoc source_axis)
+                  in
+                  normalize (Op ("gather", [ contents; coordinate_value original ]))
+              | _ -> Op (name, args))
+          | _ -> Op (name, args))
       | "gather", [ Op ("transpose", [ contents ]); index ]
         when array_shape contents |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
           normalize (Op ("gather", [ contents; index ]))
@@ -2483,6 +2550,7 @@ let make_evidence subject goal assumptions proposition solved =
             | Op ("selection-rules", []) -> Some "trusted stable selection rules"
             | Op ("proof-dependency", [ Op (name, []) ]) -> Some name
             | Op ("rank-lifting-rules", []) -> Some "trusted rank cell rules"
+            | Op ("axis-permutation-rules", []) -> Some "trusted finite axis permutation rules"
             | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
             | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
             | _ -> None)
@@ -3804,7 +3872,10 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
     List.map
       (fun (b : binding) -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ]))
       owner.dimensions
-    @ if has_rank (expression proposition) then [ Op ("rank-lifting-rules", []) ] else []
+    @ (if has_rank (expression proposition) then [ Op ("rank-lifting-rules", []) ] else [])
+    @
+    if has_axis_permutation (expression proposition) then [ Op ("axis-permutation-rules", []) ]
+    else []
   in
   let translate term = expression term in
   let witness (source : Syntax.expr) typ =
@@ -3932,6 +4003,13 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     List.map (fun t -> logical initial_env (expression t)) fn.requires
     @ (if block_has_rank fn.body || List.exists (fun term -> has_rank (expression term)) fn.ensures
        then [ Op ("rank-lifting-rules", []) ]
+       else [])
+    @ (if
+         block_has_expression has_axis_permutation fn.body
+         || List.exists
+              (fun term -> has_axis_permutation (expression term))
+              (fn.requires @ fn.ensures)
+       then [ Op ("axis-permutation-rules", []) ]
        else [])
     @ (if IntMap.is_empty initial_env then [] else [ Op ("buffer-state-rules", []) ])
     @ List.filter_map
@@ -4913,7 +4991,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-47"
+let rules_version = "l-rules-48"
 
 let json p report =
   ignore (admit p);
