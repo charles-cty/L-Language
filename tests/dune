@@ -47,7 +47,8 @@
   existential_proofs
   array_induction
   synchronized_induction
-  buffer_reuse)
+  buffer_reuse
+  ordered_folds)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

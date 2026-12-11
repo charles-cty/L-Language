@@ -149,6 +149,10 @@ ordering from a pointwise relation.
 initialized prefix and reuse its remaining capacity. It preserves snapshots
 and checks SCI permissions and runtime boundaries.
 
+[Ordered fold proofs](docs/ordered-folds.md) retain left/right direction,
+scan prefixes, and every callback domain. Explicit loops can use fold-prefix
+invariants; I64 proofs retain intermediate overflow obligations.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See

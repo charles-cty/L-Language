@@ -51,6 +51,9 @@ let rec expression_type = function
   | N _ -> Some (Scalar Syntax.Integer)
   | B _ -> Some (Scalar Syntax.Bool)
   | Op ("ancestorAt", _) -> Some (Scalar Syntax.Nat)
+  | Op ("foldl", [ Op ("lambda", [ V (_, accumulator); _; _ ]); _; _ ])
+  | Op ("foldr", [ Op ("lambda", [ _; V (_, accumulator); _ ]); _; _ ]) ->
+      Some accumulator
   | Op ("rankCallback", [ value ]) -> (
       match expression_type value with Some (Ranked (_, callback)) -> Some callback | _ -> None)
   | Op ("bufferValues", [ V (id, Buffer scalar) ]) when scalar <> Syntax.Unit ->
@@ -122,6 +125,9 @@ let rec array_shape = function
       | Some [ n ], Some [ m ] -> Some [ Op ("+", [ n; m ]) ]
       | _ -> None)
   | Op ("map", [ _; array ]) -> array_shape array
+  | Op ("sums", [ array ]) -> array_shape array
+  | Op ("scanl", [ _; _; array ]) ->
+      Option.map (function [ n ] -> [ Op ("+", [ n; N Z.one ]) ] | ds -> ds) (array_shape array)
   | Op ("gather", [ array; indices ])
     when array_shape array |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
       array_shape indices
@@ -150,6 +156,8 @@ let rec scalar_element = function
       if array_shape body = None then scalar_element body else None
   | Op ("reshape", [ _; array ]) | Op (("take" | "drop"), [ _; array ]) -> scalar_element array
   | Op ("compress", [ _; array ]) -> scalar_element array
+  | Op ("sums", [ array ]) -> scalar_element array
+  | Op ("scanl", [ Op ("lambda", [ V (_, Scalar scalar); _; _ ]); _; _ ]) -> Some scalar
   | Op ("if", [ _; yes; _ ]) -> scalar_element yes
   | Op ("gather", [ array; _ ]) -> (
       match expression_type array with
@@ -309,10 +317,41 @@ let coordinate_separation rank a b =
            xs ys (B false))
   | _ -> None
 
+let fold_unroll_limit operation callback =
+  match callback with
+  | Op ("lambda", [ V (left, _); V (right, _); body ]) ->
+      let accumulator = if operation = "foldr" then right else left in
+      let rec measure = function
+        | V (id, _) -> (1, if id = accumulator then 1 else 0)
+        | Op (_, args) ->
+            List.fold_left
+              (fun (size, uses) arg ->
+                let child_size, child_uses = measure arg in
+                (min 2049 (size + child_size), min 2049 (uses + child_uses)))
+              (1, 0) args
+        | _ -> (1, 0)
+      in
+      let body_size, uses = measure body in
+      let rec limit steps size =
+        if steps = 64 then steps
+        else
+          let next = body_size + (uses * size) in
+          if next > 2048 then steps else limit (steps + 1) next
+      in
+      limit 0 1
+  | _ -> 0
+
 let rec normalize = function
   | Op (name, args) -> (
       let args = List.map normalize args in
       match (name, args) with
+      | "if", [ B condition; yes; no ] -> if condition then yes else no
+      | ("add" | "sub" | "mul"), [ a; b ] ->
+          normalize
+            (Op ((if name = "add" then "+" else if name = "sub" then "-" else "*"), [ a; b ]))
+      | "toInteger", [ N n ] -> N n
+      | "toInteger", [ B b ] -> N (if b then Z.one else Z.zero)
+      | "/", [ N a; N b ] when not (Z.equal b Z.zero) -> N (Z.div a b)
       | "bufferCapacity", [ Op ("buffer-state", [ capacity; _ ]) ] -> capacity
       | "bufferValues", [ Op ("buffer-state", [ _; contents ]) ] -> contents
       | "bufferLength", [ Op ("buffer-state", [ _; contents ]) ] ->
@@ -368,6 +407,9 @@ let rec normalize = function
       | "size", [ Op ("concat", [ xs; ys ]) ] ->
           normalize (Op ("+", [ Op ("size", [ xs ]); Op ("size", [ ys ]) ]))
       | "size", [ Op ("iota", [ n ]) ] -> n
+      | "size", [ Op ("sums", [ array ]) ] -> normalize (Op ("size", [ array ]))
+      | "size", [ Op ("scanl", [ _; _; array ]) ] ->
+          normalize (Op ("+", [ Op ("size", [ array ]); N Z.one ]))
       | "size", [ Op ("take", [ n; _ ]) ] -> n
       | "size", [ Op ("drop", [ n; xs ]) ] -> normalize (Op ("-", [ Op ("size", [ xs ]); n ]))
       | "size", [ Op ("segment", [ _; _; length ]) ] -> length
@@ -595,6 +637,75 @@ let rec normalize = function
       | "take", [ N n; x ] when Z.equal n Z.zero ->
           ignore x;
           Op ("vector", [])
+      | "take", [ count; Op ("take", [ limit; array ]) ] when count = limit ->
+          Op ("take", [ count; array ])
+      | "take", [ count; array ]
+        when array_shape array
+             |> Option.fold ~none:false ~some:(function
+                  | [ length ] -> normalize count = normalize length
+                  | _ -> false) ->
+          array
+      | ( (("foldl" | "foldr" | "scanl") as operation),
+          [
+            (Op ("lambda", [ V (left, _); V (right, _); body ]) as callback);
+            seed;
+            Op ("vector", values);
+          ] )
+        when List.length values <= fold_unroll_limit operation callback ->
+          let apply a b = normalize (substitute (IntMap.of_list [ (left, a); (right, b) ]) body) in
+          if operation = "foldr" then List.fold_right apply values seed
+          else
+            let result, reversed =
+              List.fold_left
+                (fun (acc, values) item ->
+                  let acc = apply acc item in
+                  (acc, acc :: values))
+                (seed, [ seed ]) values
+            in
+            if operation = "scanl" then Op ("vector", List.rev reversed) else result
+      | "foldl", [ Op ("lambda", [ V (id, _); _; V (other, _) ]); seed; _ ]
+      | "foldr", [ Op ("lambda", [ _; V (id, _); V (other, _) ]); seed; _ ]
+        when id = other ->
+          seed
+      | ( "foldl",
+          [
+            (Op ("lambda", [ V (left, _); V (right, _); body ]) as callback);
+            seed;
+            Op ("concat", [ prefix; Op ("vector", [ last ]) ]);
+          ] ) ->
+          normalize
+            (substitute
+               (IntMap.of_list [ (left, Op ("foldl", [ callback; seed; prefix ])); (right, last) ])
+               body)
+      | ( "foldr",
+          [
+            (Op ("lambda", [ V (left, _); V (right, _); body ]) as callback);
+            seed;
+            Op ("concat", [ Op ("vector", [ first ]); suffix ]);
+          ] ) ->
+          normalize
+            (substitute
+               (IntMap.of_list [ (left, first); (right, Op ("foldr", [ callback; seed; suffix ])) ])
+               body)
+      | ( "foldl",
+          [
+            (Op ("lambda", [ V (left, _); V (right, _); body ]) as callback);
+            seed;
+            Op ("take", [ Op ("+", [ index; N one ]); array ]);
+          ] )
+        when Z.equal one Z.one ->
+          normalize
+            (substitute
+               (IntMap.of_list
+                  [
+                    (left, Op ("foldl", [ callback; seed; Op ("take", [ index; array ]) ]));
+                    (right, Op ("gather", [ array; index ]));
+                  ])
+               body)
+      | "gather", [ Op ("scanl", [ callback; seed; array ]); index ] ->
+          normalize (Op ("foldl", [ callback; seed; Op ("take", [ index; array ]) ]))
+      | "gather", [ Op ("sums", [ array ]); index ] ->
+          normalize (Op ("sum", [ Op ("take", [ Op ("+", [ index; N Z.one ]); array ]) ]))
       | "take", [ cut; Op ("concat", [ prefix; _ ]) ]
         when array_shape prefix
              |> Option.fold ~none:false ~some:(function
@@ -676,6 +787,45 @@ let rec normalize = function
           | _ -> Op (name, args))
       | _ -> Op (name, args))
   | x -> x
+
+let alpha_normalize value =
+  let rec rewrite bound = function
+    | V (id, _) as value -> (
+        match List.assoc_opt id bound with
+        | Some depth -> Op ("bound", [ N (Z.of_int depth) ])
+        | None -> value)
+    | Op ((("forall" | "exists") as name), [ V (id, _); domain; body ]) ->
+        Op (name, [ rewrite bound domain; rewrite ((id, List.length bound) :: bound) body ])
+    | Op ("lambda", arguments) ->
+        let rec parameters bound = function
+          | [ body ] -> [ rewrite bound body ]
+          | V (id, typ) :: rest ->
+              Op ("parameter:" ^ Core.type_name typ, [])
+              :: parameters ((id, List.length bound) :: bound) rest
+          | _ -> assert false
+        in
+        Op ("lambda", parameters bound arguments)
+    | Op ("sum-arm", [ tag; V (id, _); body ]) ->
+        Op
+          ( "sum-arm",
+            [
+              tag;
+              Op ("bound", [ N (Z.of_int (List.length bound)) ]);
+              rewrite ((id, List.length bound) :: bound) body;
+            ] )
+    | Op ("match-sum", nominal :: subject :: arms) ->
+        Op
+          ( "match-sum",
+            rewrite bound nominal :: rewrite bound subject
+            :: List.sort compare (List.map (rewrite bound) arms) )
+    | Op ("match-result", subject :: arms) ->
+        Op
+          ( "match-result",
+            rewrite bound subject :: List.sort compare (List.map (rewrite bound) arms) )
+    | Op (name, args) -> Op (name, List.map (rewrite bound) args)
+    | value -> value
+  in
+  rewrite [] (normalize value)
 
 let rec rewrite_value before after value =
   if value = before then after
@@ -961,6 +1111,7 @@ let smt context goal =
   let variable id = if id < 0 then "v_m" ^ string_of_int (-id) else "v_" ^ string_of_int id in
   let add name ty = Hashtbl.replace declarations name ty in
   let atom value scalar =
+    let value = alpha_normalize value in
     match List.assoc_opt value !atoms with
     | Some name -> name
     | None ->
@@ -1011,6 +1162,10 @@ let smt context goal =
     | Op ("sum", [ array ]) as value -> (
         match scalar_element array with
         | Some ((Syntax.Nat | Integer) as scalar) -> atom value scalar
+        | _ -> raise Unsupported)
+    | Op (("foldl" | "foldr"), _) as value -> (
+        match expression_type value with
+        | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> raise Unsupported)
     | Op ("axis", [ V (_, Array (_, dimensions)); N axis ]) as value
       when Z.sign axis >= 0 && Z.lt axis (Z.of_int (List.length dimensions)) ->
@@ -1507,6 +1662,36 @@ let selection_prefix_rule context goal =
   | Op ("==", [ a; b ]) when prove a b || prove b a -> Some "stable selection prefix"
   | _ -> None
 
+let fold_boundary_context context goal =
+  let rec has_fold = function
+    | Op (("foldl" | "foldr" | "scanl"), _) -> true
+    | Op (_, args) -> List.exists has_fold args
+    | _ -> false
+  in
+  let decisions = Hashtbl.create 8 in
+  let equal cut array =
+    let condition = Op ("==", [ cut; Op ("size", [ array ]) ]) in
+    match Hashtbl.find_opt decisions condition with
+    | Some valid -> valid
+    | None ->
+        let valid = Option.is_some (smt context condition) in
+        Hashtbl.add decisions condition valid;
+        valid
+  in
+  let rec rewrite = function
+    | Op (("forall" | "exists" | "lambda" | "sum-arm"), _) as value -> value
+    | Op (name, args) -> (
+        let args = List.map rewrite args in
+        match (name, args) with
+        | ("take" | "drop"), [ cut; array ]
+          when Option.is_some (array_shape array) && equal cut array ->
+            if name = "take" then array else Op ("vector", [])
+        | _ -> normalize (Op (name, args)))
+    | value -> value
+  in
+  if List.exists has_fold (goal :: context) then (List.map rewrite context, rewrite goal)
+  else (context, goal)
+
 let rec establish context goal =
   if match goal with Op (("forall" | "exists"), [ _; Op ("vector", []); _ ]) -> true | _ -> false
   then match goal with Op ("forall", _) -> Some "empty bounded forall" | _ -> None
@@ -1514,6 +1699,7 @@ let rec establish context goal =
   else
     let context = List.filter (fun fact -> not (contains_unknown fact)) context in
     let context, goal = array_context context goal in
+    let context, goal = fold_boundary_context context goal in
     let context = selection_context context goal in
     let context = quantified_context context goal in
     match rule context goal with
@@ -1829,6 +2015,16 @@ let inline_calls p ~caller subject =
   expand [] subject
 
 let make_evidence subject goal assumptions proposition solved =
+  let rec fold = function
+    | Op (("foldl" | "foldr" | "scanl"), _) -> true
+    | Op (_, args) -> List.exists fold args
+    | _ -> false
+  in
+  let fold_dependencies =
+    if Option.is_some solved && List.exists fold (proposition :: assumptions) then
+      [ "trusted ordered fold and scan rules" ]
+    else []
+  in
   let rec existential = function
     | Op (("exists" | "any"), _) | Op ("not", [ Op ("forall", _) ]) -> true
     | Op (_, arguments) -> List.exists existential arguments
@@ -1882,7 +2078,7 @@ let make_evidence subject goal assumptions proposition solved =
     status = (if Option.is_some solved then "proved" else "unproved");
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
-      (existential_dependencies @ equality_dependencies
+      (fold_dependencies @ existential_dependencies @ equality_dependencies
       @ (if solved = Some "array induction" then [ "trusted vector induction" ] else [])
       @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
            [ "trusted stable selection rules" ]
@@ -2314,6 +2510,64 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
       when b.uid = v.uid ->
         domains shape
     | Primitive ("iota", [ n ]) -> domains n
+    | Primitive
+        ( (("foldl" | "foldr" | "scanl") as operation),
+          [ ({ node = Lambda ([ left; right ], body); _ } as callback); seed; array ] ) ->
+        let callback_value = substitute env (expression callback) in
+        let initial = substitute env (expression seed) in
+        let array_value = substitute env (expression array) in
+        let accumulator, item = if operation = "foldr" then (right, left) else (left, right) in
+        let shape_checks =
+          if
+            needs_shape_check accumulator.typ seed.typ
+            || needs_shape_check accumulator.typ body.typ
+            || needs_shape_check item.typ (Option.get (Core.array_element array.typ))
+          then [ Op ("defined", [ value ]) ]
+          else []
+        in
+        let step accumulator_value element context =
+          let left_value, right_value =
+            if operation = "foldr" then (element, accumulator_value)
+            else (accumulator_value, element)
+          in
+          let body_env = IntMap.add left.uid left_value (IntMap.add right.uid right_value env) in
+          ( domain_goals ~translate ~entry_translate body_env context body,
+            substitute body_env (expression body) )
+        in
+        let checks =
+          match explicit_elements (normalize array_value) with
+          | Some values when List.length values <= fold_unroll_limit operation callback_value ->
+              let order = if operation = "foldr" then List.rev values else values in
+              let _, checks =
+                List.fold_left
+                  (fun (acc, checks) element ->
+                    let goals, acc = step acc element context in
+                    (acc, List.rev_append goals checks))
+                  (initial, []) order
+              in
+              List.rev checks
+          | Some _ | None ->
+              let index = fresh_symbol context value (Scalar Syntax.Nat) in
+              let length = Op ("size", [ array_value ]) in
+              let acc =
+                if operation = "foldr" then
+                  Op
+                    ( "foldr",
+                      [
+                        callback_value;
+                        initial;
+                        Op ("drop", [ Op ("+", [ index; N Z.one ]); array_value ]);
+                      ] )
+                else Op ("foldl", [ callback_value; initial; Op ("take", [ index; array_value ]) ])
+              in
+              let goals, _ =
+                step acc
+                  (Op ("gather", [ array_value; index ]))
+                  (range_condition index length :: context)
+              in
+              List.map (fun goal -> Op ("forall", [ index; Op ("iota", [ length ]); goal ])) goals
+        in
+        domains callback @ domains seed @ domains array @ shape_checks @ checks
     | Primitive ("map", [ { node = Lambda ([ binder ], body); _ }; array ]) ->
         let index = fresh_symbol context value (Scalar Syntax.Nat) in
         let length = Op ("size", [ substitute env (expression array) ]) in
@@ -2336,6 +2590,8 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         else []
     | Primitive (("max" | "min" | "eq" | "boolAnd" | "boolOr"), [ a; b ]) ->
         domains a @ domains b @ shape_domains a b
+    | Primitive (("add" | "sub" | "mul"), [ a; b ]) ->
+        domains a @ domains b @ shape_domains a b @ arithmetic ()
     | Primitive
         ( ( "size" | "viewLength" | "bufferLength" | "bufferCapacity" | "bufferValues" | "all"
           | "any" | "sort" | "grade" | "sorted" | "toInteger" | "transpose" | "permuteAxes" ),
@@ -2350,36 +2606,6 @@ type established_theorem = {
   dimensions : binding list;
   dependencies : string list;
 }
-
-let alpha_normalize value =
-  let rec rewrite bound = function
-    | V (id, _) as value -> (
-        match List.assoc_opt id bound with
-        | Some depth -> Op ("bound", [ N (Z.of_int depth) ])
-        | None -> value)
-    | Op ((("forall" | "exists") as name), [ V (id, _); domain; body ]) ->
-        Op (name, [ rewrite bound domain; rewrite ((id, List.length bound) :: bound) body ])
-    | Op ("sum-arm", [ tag; V (id, _); body ]) ->
-        Op
-          ( "sum-arm",
-            [
-              tag;
-              Op ("bound", [ N (Z.of_int (List.length bound)) ]);
-              rewrite ((id, List.length bound) :: bound) body;
-            ] )
-    | Op ("match-sum", nominal :: subject :: arms) ->
-        Op
-          ( "match-sum",
-            rewrite bound nominal :: rewrite bound subject
-            :: List.sort compare (List.map (rewrite bound) arms) )
-    | Op ("match-result", subject :: arms) ->
-        Op
-          ( "match-result",
-            rewrite bound subject :: List.sort compare (List.map (rewrite bound) arms) )
-    | Op (name, args) -> Op (name, List.map (rewrite bound) args)
-    | value -> value
-  in
-  rewrite [] (normalize value)
 
 let same_formula a b = alpha_normalize a = alpha_normalize b
 
@@ -4171,7 +4397,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-39");
+      ("rules_version", `String "l-rules-40");
       ( "effect_interfaces",
         `List
           (List.map

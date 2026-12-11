@@ -121,6 +121,10 @@ The wider plan is not complete. These items need further implementation:
   dimensions together. Separate prefixes/last values, mixed element types,
   dynamic lengths, and pointwise-to-sum ordering proofs use the same rule.
   Nested dependent families and multidimensional structural induction remain open.
+  [Ordered fold and scan rules](ordered-folds.md) now support finite literal
+  evaluation, left-prefix/right-suffix recurrence, typed residual folds,
+  scan observations, ordered callback domains, intermediate I64 overflow,
+  alpha-renamed callbacks, and explicit fold-prefix loop invariants.
   [Function-body claims](function-proofs.md) now use erased `have` statements,
   established imported/user theorems, current-state facts, and mandatory static
   admission in every execution mode. Nested `have P proof ... end` blocks now
@@ -357,6 +361,10 @@ SCI suspension, argument/failure order, normal/failure contracts, loop measures,
 allocation budgets, and native sanitizers. Separate host models compare retained
 prefixes across structured operations. A 64 MiB native run checks capacity reuse
 with temporary-region cleanup; Souffle checks caller-resource write summaries.
+Ordered-fold tests compare a separate checked-integer step model with source
+proofs and interpreter outcomes. They cover fold direction, scan observations,
+prefix-loop invariants, callback domains/captures, intermediate overflow,
+module dependencies, CLI admission, replay, and native sanitizers.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

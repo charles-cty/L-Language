@@ -203,7 +203,7 @@ share those failure clauses. Call summaries consider every operation in a
 declared instance row. General operation trace protocols and higher-order
 handler contracts remain open.
 
-Reports use `l-rules-39` and list `effect_interfaces` with family names,
+Reports use `l-rules-40` and list `effect_interfaces` with family names,
 ordered `type_parameters`, operations, and resumption protocols. Replay checks
 source and rule versions and reruns the trusted verifier. Certificate checking and Lean/Rocq
 mechanization remain deferred.
