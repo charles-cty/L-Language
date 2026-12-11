@@ -65,7 +65,8 @@
   value_array_proofs
   structured_rank
   structured_folds
-  callback_folds)
+  callback_folds
+  callback_tabulation)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

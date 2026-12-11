@@ -51,6 +51,9 @@ The wider plan is not complete. These items need further implementation:
   [Callback folds](callback-folds.md) now use finite behavior premises for
   left/right folds and scans, retain stored closure source domains and recursive
   argument/result shapes, and export established fold domains across contracts.
+  [Callback tabulation](callback-tabulation.md) now accepts stored and parameter
+  callbacks with complete bounded coordinate contracts, recursive results,
+  guarded field consequences, and targeted finite premise instances.
   [Named records](records.md) now support field access, dimension witnesses,
   value promotion, concrete exports, and field contracts.
   [Generic records](generic-records.md) now support type and dimension arguments,
@@ -516,6 +519,10 @@ captured signed callbacks and complete left/right/scan results. Cases cover
 missing premises, argument order, partial domains, stale closures, stored values,
 recursive shapes, eager failures, module contracts, CLI admission, replay, and
 native sanitizers.
+
+Callback tabulation tests add independent rectangular execution and affine proof
+models, dependent coordinate guards, component order, recursive results, partial
+domains, stale closures, CLI admission, replay, and native sanitizer cases.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

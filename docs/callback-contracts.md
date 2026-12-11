@@ -54,6 +54,10 @@ each finite left/right fold or scan step. Stored closures retain their source
 domains. Fold requirements and established normal/failure conditions retain
 their application domains across contract boundaries.
 
+[Callback tabulation](callback-tabulation.md) applies the same domain rule to
+every coordinate of a fixed-rank result. Nested bounded behavior premises,
+product coordinates, and recursive result shapes remain explicit obligations.
+
 ## Contract and state boundaries
 
 A valid entry contract includes its expression domains. For callback observations,
@@ -84,7 +88,7 @@ existing conservative domain requirements.
 
 ## Evidence and validation
 
-Reports use `l-rules-55` and declare `trusted pure callback rules`. Imported
+Reports use `l-rules-56` and declare `trusted pure callback rules`. Imported
 callback factories retain their established contract dependencies. Replay checks
 the source and rule version and reruns the trusted verifier;
 `certificate_checked` remains false.

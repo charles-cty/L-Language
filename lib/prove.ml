@@ -119,7 +119,12 @@ let axis_permutation rank = function
   | _ -> None
 
 let rec array_shape = function
-  | Op ("gather", _) as array
+  | Op ("gather", [ Op ("vector", first :: rest); index ])
+    when array_shape index = None
+         && Option.is_some (array_shape first)
+         && List.for_all (fun value -> array_shape value = array_shape first) rest ->
+      array_shape first
+  | Op (("gather" | "apply"), _) as array
     when match expression_type array with Some (Array _) -> true | _ -> false -> (
       match expression_type array with
       | Some (Array (_, dimensions)) ->
@@ -216,6 +221,10 @@ let rec scalar_element = function
       if array_shape body = None then scalar_element body else None
   | Op ("tabulate", [ _; Op ("lambda", [ _; body ]) ]) ->
       if array_shape body = None then scalar_element body else None
+  | Op ("tabulate", [ _; callback ]) -> (
+      match expression_type callback with
+      | Some (Function ([ _ ], Scalar scalar)) -> Some scalar
+      | _ -> None)
   | Op ("reshape", [ _; array ]) | Op (("take" | "drop"), [ _; array ]) -> scalar_element array
   | Op ("compress", [ _; array ]) -> scalar_element array
   | Op ("sums", [ array ]) -> scalar_element array
@@ -375,12 +384,12 @@ let rec has_reshape = function
   | _ -> false
 
 let rec has_callback = function
-  | Closure _ | Op (("apply" | "foldl" | "foldr" | "scanl"), _) -> true
+  | Closure _ | Op (("apply" | "foldl" | "foldr" | "scanl" | "tabulate"), _) -> true
   | Op (_, arguments) -> List.exists has_callback arguments
   | _ -> false
 
 let rec has_application = function
-  | Op (("apply" | "foldl" | "foldr" | "scanl"), _) -> true
+  | Op (("apply" | "foldl" | "foldr" | "scanl" | "tabulate"), _) -> true
   | Op (_, arguments) -> List.exists has_application arguments
   | _ -> false
 
@@ -791,6 +800,23 @@ let rec normalize = function
              && Z.sign index >= 0
              && Z.lt index (Z.of_int (List.length fields)) ->
           List.nth fields (Z.to_int index)
+      | "projection", [ Op ("gather", [ Op ("vector", values); index ]); field ] ->
+          normalize
+            (Op
+               ( "gather",
+                 [
+                   Op ("vector", List.map (fun value -> Op ("projection", [ value; field ])) values);
+                   index;
+                 ] ))
+      | "gather", [ Op ("gather", [ Op ("vector", values); outer ]); inner ]
+        when array_shape outer = None ->
+          normalize
+            (Op
+               ( "gather",
+                 [
+                   Op ("vector", List.map (fun value -> Op ("gather", [ value; inner ])) values);
+                   outer;
+                 ] ))
       | "sort", [ x ] -> normalize (Op ("gather", [ x; Op ("grade", [ x ]) ]))
       | "transpose", [ Op ("transpose", [ x ]) ] -> x
       | "transpose", [ array ] when Option.is_some (array_shape array) ->
@@ -915,6 +941,12 @@ let rec normalize = function
         when array_shape index = None
              && Option.is_some (coordinate_components (List.length dimensions) index) ->
           normalize (substitute (IntMap.singleton id index) body)
+      | "gather", [ Op ("tabulate", [ Op ("vector", dimensions); callback ]); index ]
+        when array_shape index = None
+             && Option.is_some (coordinate_components (List.length dimensions) index)
+             &&
+             match expression_type callback with Some (Function ([ _ ], _)) -> true | _ -> false ->
+          normalize (Op ("apply", [ callback; index ]))
       | "gather", [ Op ("transpose", [ contents ]); Op ("tuple", coordinates) ] ->
           normalize (Op ("gather", [ contents; Op ("tuple", List.rev coordinates) ]))
       | "gather", [ Op ("reshape", [ Op ("vector", dimensions); contents ]); index ]
@@ -1465,8 +1497,13 @@ let array_context context goal =
       [] equalities
   in
   let goal =
-    List.fold_left (fun goal (before, after) -> rewrite_value before after goal) goal observations
-    |> normalize
+    match goal with
+    | Op ("defined", _) -> normalize goal
+    | _ ->
+        List.fold_left
+          (fun goal (before, after) -> rewrite_value before after goal)
+          goal observations
+        |> normalize
   in
   let evidence =
     if shapes <> [] || cells <> [] || goal <> original then [ Op ("array-equality-rules", []) ]
@@ -1839,6 +1876,71 @@ let existential_context context goal =
   !facts
 
 let instantiate_universals context goal =
+  let rec observations = function
+    | Op ("apply", _ :: _) as value -> value :: children value
+    | value -> children value
+  and children = function
+    | Op (("forall" | "exists" | "lambda" | "sum-arm"), _) | Closure _ -> []
+    | Op (_, args) -> List.concat_map observations args
+    | _ -> []
+  in
+  let targets = observations (normalize goal) |> List.sort_uniq compare in
+  let targeted = ref [] in
+  let targeted_sources = ref [] in
+  let rec visit_target binders guards = function
+    | Op ("and", [ a; b ]) ->
+        visit_target binders guards a;
+        visit_target binders guards b
+    | Op ("implies", [ condition; body ]) -> visit_target binders (condition :: guards) body
+    | Op ("forall", [ (V (_, _) as binder); Op ("iota", [ length ]); body ]) ->
+        visit_target (binder :: binders) (range_condition binder length :: guards) body
+    | fact when binders <> [] && List.length !targeted < 256 ->
+        let rec matching env pattern actual =
+          if List.mem pattern binders then
+            let id = match pattern with V (id, _) -> id | _ -> assert false in
+            match IntMap.find_opt id env with
+            | None -> Some (IntMap.add id actual env)
+            | Some previous when previous = actual -> Some env
+            | _ -> None
+          else
+            match (pattern, actual) with
+            | Op (name, args), Op (other, values)
+              when name = other && List.length args = List.length values ->
+                List.fold_left2
+                  (fun env pattern actual ->
+                    Option.bind env (fun env -> matching env pattern actual))
+                  (Some env) args values
+            | a, b when a = b -> Some env
+            | _ -> None
+        in
+        List.iter
+          (fun pattern ->
+            List.iter
+              (fun target ->
+                match matching IntMap.empty pattern target with
+                | Some env
+                  when List.for_all (function V (id, _) -> IntMap.mem id env | _ -> false) binders
+                  ->
+                    let conclusion = substitute env fact in
+                    let guards = List.map (substitute env) guards in
+                    let guard = List.fold_right (fun a b -> Op ("and", [ a; b ])) guards (B true) in
+                    let consequence =
+                      if Option.is_some (rule context guard) || Option.is_some (smt context guard)
+                      then conclusion
+                      else Op ("implies", [ guard; conclusion ])
+                    in
+                    targeted := normalize consequence :: !targeted
+                | _ -> ())
+              targets)
+          (observations fact)
+    | _ -> ()
+  in
+  List.iter
+    (fun fact ->
+      let before = List.length !targeted in
+      visit_target [] [] (normalize fact);
+      if List.length !targeted > before then targeted_sources := fact :: !targeted_sources)
+    context;
   let candidates = witness_candidates context goal in
   let remaining = ref 256 in
   let rec visit guards = function
@@ -1878,7 +1980,12 @@ let instantiate_universals context goal =
                 [ List.fold_right (fun a b -> Op ("and", [ a; b ])) guards (B true); fact ] );
           ]
   in
-  List.sort_uniq compare (context @ List.map normalize (List.concat_map (visit []) context))
+  List.sort_uniq compare
+    (!targeted @ context
+    @ List.map normalize
+        (List.concat_map
+           (fun fact -> if List.mem fact !targeted_sources then [] else visit [] fact)
+           context))
 
 let quantified_context context goal =
   let context = existential_context context goal in
@@ -2288,6 +2395,38 @@ let callback_context context goal =
       (fun value (before, after) -> rewrite_value before after value)
       value substitutions
   in
+  let equalities = Hashtbl.create 32 in
+  let rec has_application = function
+    | Op ("apply", _) -> true
+    | Op (_, args) -> List.exists has_application args
+    | _ -> false
+  in
+  let arithmetic_context = List.filter (fun fact -> not (has_application fact)) context in
+  let rec equal substitutions left right =
+    let left = normalize left and right = normalize right in
+    if left = right then true
+    else
+      match (left, right) with
+      | N _, N _ | B _, B _ -> false
+      | Op ("tuple", xs), Op ("tuple", ys) when List.length xs = List.length ys ->
+          List.for_all2 (equal substitutions) xs ys
+      | _ -> (
+          let key = (left, right, substitutions) in
+          match Hashtbl.find_opt equalities key with
+          | Some answer -> answer
+          | None ->
+              let answer =
+                Option.is_some
+                  (smt
+                     (List.map (replace substitutions) arithmetic_context)
+                     (Op ("==", [ left; right ])))
+                || Option.is_some
+                     (smt (List.map (replace substitutions) context) (Op ("==", [ left; right ])))
+              in
+              Hashtbl.add equalities key answer;
+              answer)
+  in
+  let context_applications = List.concat_map applications context |> List.sort_uniq compare in
   let substitutions, _ =
     List.fold_left
       (fun (substitutions, seen) observed ->
@@ -2299,23 +2438,16 @@ let callback_context context goal =
                 (function
                   | Op ("apply", other :: actuals)
                     when callback = other && List.length arguments = List.length actuals ->
-                      List.for_all2
-                        (fun left right ->
-                          normalize left = normalize right
-                          || Option.is_some
-                               (smt
-                                  (List.map (replace substitutions) context)
-                                  (Op ("==", [ left; right ]))))
-                        arguments actuals
+                      List.for_all2 (equal substitutions) arguments actuals
                   | _ -> false)
                 seen
           | _ -> None
         in
         match same with
         | Some original when value <> original -> ((value, original) :: substitutions, seen)
-        | _ -> (substitutions, value :: seen))
-      ([], [])
-      (List.concat_map applications (goal :: context) |> List.sort_uniq compare)
+        | _ -> (substitutions, seen))
+      ([], context_applications)
+      (applications (normalize goal))
   in
   (List.map (replace substitutions) context, replace substitutions goal)
 
@@ -2338,24 +2470,25 @@ let structural_field_count left right =
   | None, None -> None
 
 let structural_context context =
-  let fields =
-    List.concat_map
-      (function
-        | Op ("==", [ left; right ]) -> (
-            match structural_field_count left right with
-            | Some count ->
-                List.init count (fun index ->
-                    normalize
-                      (Op
-                         ( "==",
-                           [
-                             Op ("projection", [ left; N (Z.of_int index) ]);
-                             Op ("projection", [ right; N (Z.of_int index) ]);
-                           ] )))
-            | None -> [])
-        | _ -> [])
-      (List.concat_map conjunction_facts context)
+  let rec fields = function
+    | Op ("implies", [ guard; fact ]) ->
+        List.map (fun consequence -> Op ("implies", [ guard; consequence ])) (fields fact)
+    | Op ("and", [ left; right ]) -> fields left @ fields right
+    | Op ("==", [ left; right ]) -> (
+        match structural_field_count left right with
+        | Some count ->
+            List.init count (fun index ->
+                normalize
+                  (Op
+                     ( "==",
+                       [
+                         Op ("projection", [ left; N (Z.of_int index) ]);
+                         Op ("projection", [ right; N (Z.of_int index) ]);
+                       ] )))
+        | None -> [])
+    | _ -> []
   in
+  let fields = List.concat_map fields context in
   if fields = [] then context
   else List.sort_uniq compare ((Op ("value-structure-rules", []) :: fields) @ context)
 
@@ -2363,6 +2496,32 @@ let rec establish context goal =
   if match goal with Op (("forall" | "exists"), [ _; Op ("vector", []); _ ]) -> true | _ -> false
   then match goal with Op ("forall", _) -> Some "empty bounded forall" | _ -> None
   else if contains_unknown goal then None
+  else if List.exists has_application (goal :: context) && Option.is_some (rule context goal) then
+    rule context goal
+  else if
+    List.exists has_application (goal :: context)
+    &&
+    match normalize goal with Op ("forall", [ V _; Op ("iota", [ _ ]); _ ]) -> true | _ -> false
+  then
+    let binder, length, body =
+      match normalize goal with
+      | Op ("forall", [ V (id, typ); Op ("iota", [ length ]); body ]) -> ((id, typ), length, body)
+      | _ -> assert false
+    in
+    let id, typ = binder in
+    let index = fresh_symbol context goal typ in
+    if
+      Option.is_some
+        (establish
+           (range_condition index length :: context)
+           (substitute (IntMap.singleton id index) body))
+    then Some "bounded forall"
+    else None
+  else if
+    (not (has_application goal))
+    && List.exists has_application context
+    && Option.is_some (smt context goal)
+  then smt context goal
   else
     let context = List.filter (fun fact -> not (contains_unknown fact)) context in
     let context, goal = array_context context goal in
@@ -2371,9 +2530,23 @@ let rec establish context goal =
     let context = ordering_context context goal in
     let context = selection_context context goal in
     let context = quantified_context context goal in
+    let context, goal = array_context context goal in
     let context = structural_context context in
-    let context, goal = callback_context context goal in
-    match rule context goal with
+    let immediate =
+      match rule context goal with
+      | Some _ as solved -> solved
+      | None when List.exists has_application (goal :: context) -> smt context goal
+      | None -> None
+    in
+    let context, goal =
+      if Option.is_some immediate then (context, goal)
+      else
+        match normalize goal with
+        | Op (("forall" | "exists" | "and" | "or" | "implies" | "iff" | "defined"), _) ->
+            (context, goal)
+        | _ -> callback_context context goal
+    in
+    match match immediate with Some _ -> immediate | None -> rule context goal with
     | Some rule -> Some rule
     | None when Option.is_some (selection_prefix_rule context goal) ->
         Some "stable selection prefix"
@@ -2393,14 +2566,22 @@ let rec establish context goal =
         | None -> (
             match normalize goal with
             | Op ("defined", [ Op ("apply", _) ]) ->
-                let rec guarded guards = function
-                  | Op ("implies", [ premise; conclusion ]) ->
-                      guarded (premise :: guards) conclusion
-                  | conclusion ->
-                      conclusion = normalize goal
-                      && List.for_all (fun guard -> Option.is_some (establish context guard)) guards
+                let admitted context goal =
+                  let rec guarded guards = function
+                    | Op ("implies", [ premise; conclusion ]) ->
+                        guarded (premise :: guards) conclusion
+                    | conclusion ->
+                        normalize conclusion = normalize goal
+                        && List.for_all
+                             (fun guard -> Option.is_some (establish context guard))
+                             guards
+                  in
+                  List.exists (guarded []) context
                 in
-                if List.exists (guarded []) context then Some "guarded callback domain" else None
+                if admitted context goal then Some "guarded callback domain"
+                else
+                  let context, goal = callback_context context goal in
+                  if admitted context goal then Some "guarded callback domain" else None
             | Op ("sorted", [ array ])
               when match (array_shape array, scalar_element array) with
                    | Some [ _ ], Some (Syntax.Nat | I64 | Integer) -> true
@@ -3506,17 +3687,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
     | Primitive ("select", [ mask; yes; no ]) ->
         domains mask @ domains yes @ domains no @ shape_domains yes no @ shape_domains mask yes
         @ shape_domains mask no
-    | Primitive ("tabulate", [ shape; { node = Lambda ([ b ], { node = Variable v; _ }); _ } ])
-      when b.uid = v.uid ->
-        domains shape
-    | Primitive
-        ( "tabulate",
-          [ ({ node = Vector lengths; _ } as shape); { node = Lambda ([ binder ], body); _ } ] )
-      when match body.typ with
-           | Scalar (Syntax.Bool | Nat | I64 | Integer)
-           | Array _ | Product _ | Record _ | Result _ | Sum _ ->
-               true
-           | _ -> false ->
+    | Primitive ("tabulate", [ ({ node = Vector lengths; _ } as shape); callback ]) ->
         let extents = List.map (fun length -> substitute env (expression length)) lengths in
         let indices =
           List.fold_left
@@ -3528,18 +3699,16 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           match indices with [ index ] -> index | indices -> Op ("tuple", indices)
         in
         let assumptions = List.map2 range_condition indices extents in
-        let body_env = IntMap.add binder.uid coordinate env in
-        domains shape
+        domains shape @ domains callback
         @ List.map
             (fun goal ->
               List.fold_right2
                 (fun index extent body -> Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
                 indices extents goal)
-            (domain_goals ~translate ~entry_translate body_env (assumptions @ context) body
-            @ value_shape_goals body_env
-                (Option.get (Core.array_element t.typ))
-                body.typ
-                (substitute body_env (expression body)))
+            (callback_domain_goals ~entry_translate env (assumptions @ context)
+               (substitute env (expression callback))
+               [ (coordinate_type (List.length extents), coordinate) ]
+               (Option.get (Core.array_element t.typ)))
     | Primitive ("iota", [ n ]) -> domains n
     | Primitive ((("foldl" | "foldr" | "scanl") as operation), [ callback; seed; array ]) ->
         let callback_value = substitute env (expression callback) in
@@ -5530,7 +5699,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-55"
+let rules_version = "l-rules-56"
 
 let json p report =
   ignore (admit p);

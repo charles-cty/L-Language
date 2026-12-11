@@ -161,6 +161,10 @@ Native scans check every returned accumulator before publication.
 left/right folds and scans. Stored closures retain original source domains,
 and imported contracts retain their established application obligations.
 
+[Callback tabulation](docs/callback-tabulation.md) uses complete bounded
+coordinate contracts for stored and parameter callbacks, including structured
+and nested-array results.
+
 [Sorted-vector proofs](docs/ordering.md) connect `sorted(input)` to the explicit
 bounded pairwise order, preserve order through stable selection, and retain
 the index and source-state premises.

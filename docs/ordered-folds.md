@@ -86,7 +86,7 @@ searches remain unproved; no source trigger or fuel is required.
 
 ## Evidence and validation
 
-Reports use `l-rules-55` and identify `trusted ordered fold and scan rules`.
+Reports use `l-rules-56` and identify `trusted ordered fold and scan rules`.
 Imported theorem applications retain their dependencies. Replay checks source
 and rule versions and reruns the trusted verifier. Reports retain
 `certificate_checked: false`. Callback substitution, recurrence, VC generation,

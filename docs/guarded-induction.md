@@ -86,7 +86,7 @@ proofs. Established imported results can support function-body erased claims.
 An unproved or cyclic exported theorem supplies no evidence. The backend
 continues to erase theorem bodies; runtime guards remain enabled.
 
-Reports use `l-rules-55`. They retain guarded hypotheses, specialized premises,
+Reports use `l-rules-56`. They retain guarded hypotheses, specialized premises,
 case completion, contradictions, and trusted rule/solver dependencies. Replay
 rejects earlier records and reruns the trusted verifier. Certificate checking
 and Lean/Rocq mechanization remain deferred. The frontend, generalization,
