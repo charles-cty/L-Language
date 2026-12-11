@@ -3903,6 +3903,12 @@ type established_theorem = {
 
 let same_formula a b = alpha_normalize a = alpha_normalize b
 
+let rec map_expression_types typ = function
+  | V (id, t) -> V (id, typ t)
+  | Closure (source, body) -> Closure (source, map_expression_types typ body)
+  | Op (name, args) -> Op (name, List.map (map_expression_types typ) args)
+  | value -> value
+
 let rec canonical_match_order = function
   | Closure (source, body) -> Closure (source, canonical_match_order body)
   | Op ("match-sum", nominal :: subject :: arms) ->
@@ -3964,8 +3970,10 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
           | Op ("implies", [ premise; result ]) -> apply (premises @ [ premise ]) result
           | _ -> None
       in
-      let finish env =
-        let formula = contract_expression ~entry:env env lemma.formula in
+      let finish types env =
+        let formula =
+          contract_expression ~entry:env env (map_expression_types types lemma.formula)
+        in
         Option.map (fun (_, premises) -> (formula, premises, lemma.dependencies)) (apply [] formula)
       in
       match r.arguments with
@@ -3985,7 +3993,10 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
                 | None -> env)
               env dimensions
           in
-          let instantiated = contract_expression ~entry:env env (expression formula) in
+          let instantiated =
+            contract_expression ~entry:env env
+              (freshen_proof_binders context goal (expression formula))
+          in
           let rec shape_domains expected actual value =
             match (expected, actual) with
             | Array (_, dimensions), Array (_, other)
@@ -4038,6 +4049,41 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
           else None
       | None ->
           let ids = List.map (fun (b : binding) -> b.uid) (lemma.parameters @ lemma.dimensions) in
+          let types = ref [] in
+          let type_variables = ref [] in
+          List.iter
+            (fun (b : binding) ->
+              ignore
+                (Core.map_type_parameters
+                   (fun uid name ->
+                     type_variables := uid :: !type_variables;
+                     TypeParameter (uid, name))
+                   b.typ))
+            lemma.parameters;
+          let type_variables = List.sort_uniq compare !type_variables in
+          let rec matching_type expected actual =
+            match (expected, actual) with
+            | TypeParameter (uid, _), actual when List.mem uid type_variables -> (
+                match List.assoc_opt uid !types with
+                | Some before -> before = actual
+                | None ->
+                    types := (uid, actual) :: !types;
+                    true)
+            | Array (t, ds), Array (u, es) when List.length ds = List.length es -> matching_type t u
+            | Product ts, Product us when List.length ts = List.length us ->
+                List.for_all2 matching_type ts us
+            | Record (n, args, _, _), Record (m, other, _, _)
+              when n = m && List.length args = List.length other ->
+                List.for_all2 matching_type args other
+            | Sum (n, args, _), Sum (m, other, _) when n = m && List.length args = List.length other
+              ->
+                List.for_all2 matching_type args other
+            | Function (ps, r), Function (qs, s) when List.length ps = List.length qs ->
+                List.for_all2 matching_type ps qs && matching_type r s
+            | Result (a, b), Result (x, y) -> matching_type a x && matching_type b y
+            | Ranked (rs, t), Ranked (ss, u) when rs = ss -> matching_type t u
+            | a, b -> a = b
+          in
           let rec matching bound env pattern actual =
             match (pattern, actual) with
             | V (id, _), V (other, _) when List.mem_assoc id bound ->
@@ -4052,12 +4098,12 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
             | B a, B b when a = b -> Some env
             | ( Op ((("forall" | "exists") as name), [ V (id, typ); domain; body ]),
                 Op (other, [ V (uid, actual_typ); actual_domain; actual_body ]) )
-              when name = other && typ = actual_typ ->
+              when name = other && matching_type typ actual_typ ->
                 Option.bind (matching bound env domain actual_domain) (fun env ->
                     matching ((id, uid) :: bound) env body actual_body)
             | ( Op ("sum-arm", [ tag; V (id, typ); body ]),
                 Op ("sum-arm", [ other; V (uid, actual_typ); actual_body ]) )
-              when tag = other && typ = actual_typ ->
+              when tag = other && matching_type typ actual_typ ->
                 matching ((id, uid) :: bound) env body actual_body
             | Op (name, args), Op (other, values)
               when name = other && List.length args = List.length values ->
@@ -4068,6 +4114,7 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
             | _ -> None
           in
           let rec attempts formula =
+            types := [];
             let here =
               Option.bind
                 (matching [] IntMap.empty (canonical_match_order formula)
@@ -4079,6 +4126,19 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
                   if List.exists Option.is_none values then None
                   else
                     let values = List.map Option.get values in
+                    let typecheck =
+                      List.for_all2
+                        (fun (b : binding) value ->
+                          match expression_type value with
+                          | Some typ -> matching_type b.typ typ
+                          | None -> type_variables = [])
+                        lemma.parameters values
+                    in
+                    let instantiate =
+                      Core.map_type_parameters (fun uid name ->
+                          Option.value (List.assoc_opt uid !types)
+                            ~default:(TypeParameter (uid, name)))
+                    in
                     let env =
                       List.fold_left
                         (fun env (b : binding) ->
@@ -4095,10 +4155,12 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
                           Z.geq n (Z.of_string "-9223372036854775808")
                           && Z.leq n (Z.of_string "9223372036854775807")
                       | Scalar Syntax.Bool, B _, _ -> true
-                      | (Scalar _ as expected), _, Some actual when actual = expected -> true
+                      | expected, _, Some actual when actual = expected -> true
                       | expected, _, Some actual
                         when match actual with
-                             | Array _ | Product _ | Record _ | Sum _ | Result _ -> true
+                             | Array _ | Product _ | Record _ | Sum _ | Result _ | Function _
+                             | Ranked _ ->
+                                 true
                              | _ -> false ->
                           let expected =
                             Core.map_dimensions
@@ -4120,11 +4182,14 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
                       | _ -> false
                     in
                     if
-                      List.for_all2
-                        (fun (b : binding) actual -> valid_type b.typ actual)
-                        lemma.parameters values
+                      (type_variables = [] || typecheck)
+                      && List.length type_variables = List.length lemma.declaration.type_parameters
+                      && List.for_all (fun uid -> List.mem_assoc uid !types) type_variables
+                      && List.for_all2
+                           (fun (b : binding) actual -> valid_type (instantiate b.typ) actual)
+                           lemma.parameters values
                       && List.for_all (fun (b : binding) -> IntMap.mem b.uid env) lemma.dimensions
-                    then finish env
+                    then finish instantiate env
                     else None)
             in
             match here with
@@ -4605,11 +4670,8 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
   let application (r : Syntax.proof_reference) =
     Option.map
       (fun arguments ->
-        let fn, arguments, formula =
-          Elaborate.theorem_application ~context:syntax ~records:syntax.records ~sums:syntax.sums
-            ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments
-        in
-        (fn.parameters, fn.dimensions, arguments, formula))
+        Elaborate.theorem_application ~context:syntax ~records:syntax.records ~sums:syntax.sums
+          ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments)
       r.arguments
   in
   let goals =
@@ -5761,7 +5823,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-57"
+let rules_version = "l-rules-58"
 
 let json p report =
   ignore (admit p);
@@ -5771,6 +5833,17 @@ let json p report =
     [
       ("schema_version", `Int 1);
       ("rules_version", `String rules_version);
+      ( "theorem_interfaces",
+        `List
+          (List.map
+             (fun (t : Syntax.theorem) ->
+               `Assoc
+                 [
+                   ("name", `String t.theorem_name);
+                   ("type_parameters", `List (List.map (fun n -> `String n) t.type_parameters));
+                   ("dimensions", `List (List.map (fun n -> `String n) t.dimensions));
+                 ])
+             (Core.syntax p).theorems) );
       ( "effect_interfaces",
         `List
           (List.map

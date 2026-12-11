@@ -97,6 +97,7 @@ type function_decl = {
 
 type theorem = {
   theorem_name : string;
+  type_parameters : string list;
   dimensions : string list;
   parameters : (string * typ) list;
   proposition : expr;
@@ -967,7 +968,8 @@ let theorem p public_ =
   let span = (current p).at in
   expect p "theorem";
   let theorem_name = identifier p in
-  let dimensions = dimensions p in
+  let type_parameters, dimensions, instances = generic_parameters p in
+  if instances <> [] then error span "theorem parameters cannot be effect instances";
   expect p "(";
   let parameters = separated p ")" parameter in
   expect p ":";
@@ -975,7 +977,7 @@ let theorem p public_ =
   expect p "proof";
   let proof = proof_commands p [ "end" ] [] in
   expect p "end";
-  { theorem_name; dimensions; parameters; proposition; proof; public_; span }
+  { theorem_name; type_parameters; dimensions; parameters; proposition; proof; public_; span }
 
 let record_decl ?(opaque_ = false) p public_ =
   let at = (current p).at in

@@ -86,6 +86,10 @@ checker validates inferred scalar types and dimension identities. If a
 parameter cannot be determined or matching is insufficient, supply explicit
 arguments. Matching does not invent new assumptions or launch a search.
 
+[Generic theorem interfaces](generic-theorems.md) also check inferred rigid
+type substitutions. Explicit applications retain those substitutions in
+parameters, quantifiers, callbacks, and the instantiated proposition.
+
 A referenced theorem can establish its full proposition or the conclusion of
 an implication after all antecedents are established in the current context.
 `by arithmetic`, `by reflexivity`, and the existing array-rule names still
@@ -119,7 +123,7 @@ statements can use public module declarations; their proofs can use private
 helpers. Qualified theorem names are resolved separately from executable
 function names. Proof commands have no runtime allocation or external effect.
 
-Reports use `l-rules-57`. They retain instantiated claims, premise contexts,
+Reports use `l-rules-58`. They retain instantiated claims, premise contexts,
 `theorem:name` dependencies, and transitive trusted dependencies. Source,
 module, or rule changes invalidate replay. Replay reruns the trusted verifier;
 reports retain `certificate_checked: false`. Parsing, elaboration,

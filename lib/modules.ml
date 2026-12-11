@@ -697,12 +697,27 @@ let load_source ~file source =
               (fun (t : theorem) ->
                 origins := (qualify loaded t.theorem_name, loaded.file) :: !origins;
                 let env =
-                  List.map (fun name -> (name, name)) t.dimensions
+                  List.map (fun name -> (name, name)) t.type_parameters
+                  @ List.map (fun name -> (name, name)) t.dimensions
                   @ List.map (fun (n, _) -> (n, n)) t.parameters
                 in
-                let resolve = resolve loaded false in
+                let outer = resolve loaded false in
+                let resolve =
+                  {
+                    outer with
+                    lookup_name =
+                      (fun at name ->
+                        if List.mem name t.type_parameters then name else outer.lookup_name at name);
+                  }
+                in
                 let statement_resolve =
-                  { resolve with lookup_name = resolve_name loaded t.public_ }
+                  {
+                    resolve with
+                    lookup_name =
+                      (fun at name ->
+                        if List.mem name t.type_parameters then name
+                        else resolve_name loaded t.public_ at name);
+                  }
                 in
                 {
                   t with

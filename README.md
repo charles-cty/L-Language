@@ -133,6 +133,10 @@ domain and intermediate overflow obligations.
 established user theorems with explicit or inferred arguments. Modules export
 theorems with `export theorem`; unresolved and cyclic claims remain unproved.
 
+[Generic theorems](docs/generic-theorems.md) add type binders to those interfaces.
+Explicit and inferred applications retain types and dimensions across modules
+and function-body claims. The example runs in both backends and returns `(3,2,0)`.
+
 [Inductive proofs](docs/inductive-proofs.md) add checked Nat base/successor
 branches, Boolean cases, and explicit existential witnesses. Each branch
 retains its local assumptions and expression-domain obligations.

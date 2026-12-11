@@ -92,7 +92,7 @@ existing conservative domain requirements.
 
 ## Evidence and validation
 
-Reports use `l-rules-57` and declare `trusted pure callback rules`. Imported
+Reports use `l-rules-58` and declare `trusted pure callback rules`. Imported
 callback factories retain their established contract dependencies. Replay checks
 the source and rule version and reruns the trusted verifier;
 `certificate_checked` remains false.

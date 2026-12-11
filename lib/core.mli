@@ -117,7 +117,9 @@ val guards : t -> guard list
 val calls : t -> call_obligation list
 val call_types : t -> term -> typ list
 val call_instances : t -> term -> binding list
+val proof_application : t -> term -> binding list * binding list * term list * term
 val map_dimensions : (dim -> dim) -> typ -> typ
+val map_type_parameters : (int -> string -> typ) -> typ -> typ
 val obligations : t -> safety_obligation list
 val checked : admitted -> t
 

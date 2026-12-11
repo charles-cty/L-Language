@@ -113,7 +113,7 @@ cannot silently equate nested and flattened arrays.
 and recursively proves comparable record, product, Result/sum, and nested array
 elements equal. Record-map laws and field observations use these finite rules.
 
-Reports use `l-rules-57`. Replay reruns the trusted verifier and checks the source
+Reports use `l-rules-58`. Replay reruns the trusted verifier and checks the source
 artifact and rule version. General ADT-array induction remains open. Lean/Rocq
 semantic mechanization remains deferred.
 

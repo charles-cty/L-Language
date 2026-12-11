@@ -108,6 +108,11 @@ supported. Reader/Fail instance parameters also support header renaming; see
 abstract data with public observations. General abstract type aliases, module
 invariants, and separate `.li` interface files remain further work.
 
+[Generic theorems](generic-theorems.md) bind type parameters before dimensions,
+for example `export theorem length[A,n:Nat](xs:Array[A,n]):size(xs)==n`.
+Clients instantiate them through ordinary exported `by Alias::name(args)`
+references or checked finite inference.
+
 Signatures can also declare [borrowed slice and buffer parameters](borrowed-parameters.md).
 The family and scalar type must agree after parameter renaming. Call-site
 permissions and interference checks apply across module boundaries.
@@ -164,7 +169,7 @@ sources need the resolver. `Elaborate.check` accepts an already resolved AST.
 The checked source artifact contains function origins, exported names, root
 aliases, and a canonical-file/source-digest manifest. Proof fingerprints include
 that artifact. Editing an imported source, including private code or comments,
-invalidates the old report. Reports use rule version `l-rules-57` and list the
+invalidates the old report. Reports use rule version `l-rules-58` and list the
 module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.

@@ -96,7 +96,7 @@ have coordinate-domain checks. Shape rules do not make an invalid scatter
 defined. General quantified scatter induction and arbitrary symbolic
 collections remain open.
 
-Reports use `l-rules-57`. Replay checks the source artifact and rule version,
+Reports use `l-rules-58`. Replay checks the source artifact and rule version,
 then reruns the trusted verifier. Runtime checks remain enabled. Lean/Rocq
 semantic mechanization remains deferred.
 

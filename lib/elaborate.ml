@@ -6,7 +6,7 @@ let theorem_function_name name = "$theorem$" ^ name
 let theorem_declaration (theorem : Syntax.theorem) =
   {
     Syntax.name = theorem_function_name theorem.theorem_name;
-    type_parameters = [];
+    type_parameters = theorem.type_parameters;
     instances = [];
     dimensions = theorem.dimensions;
     parameters = theorem.parameters;
@@ -23,7 +23,8 @@ let theorem_declaration (theorem : Syntax.theorem) =
   }
 
 let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
-    ?(result_type = Syntax.Scalar Syntax.Bool) functions (theorem : Syntax.theorem) proposition =
+    ?(result_type = Syntax.Scalar Syntax.Bool) ?(discard = false) functions
+    (theorem : Syntax.theorem) proposition =
   let declarations = List.map theorem_declaration theorems in
   let rec unused_name suffix =
     let name = "proof_subject_" ^ string_of_int suffix in
@@ -40,8 +41,24 @@ let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
     {
       (theorem_declaration theorem) with
       Syntax.name = unused_name 0;
-      result_type;
-      body = [ { Syntax.statement = Syntax.Return proposition; span = theorem.span } ];
+      result_type = (if discard then Syntax.Scalar Syntax.Unit else result_type);
+      body =
+        ([
+           {
+             Syntax.statement =
+               (if discard then Syntax.Eval proposition else Syntax.Return proposition);
+             span = theorem.span;
+           };
+         ]
+        @
+        if discard then
+          [
+            {
+              Syntax.statement = Syntax.Return (Syntax.expr theorem.span (Syntax.Tuple []));
+              span = theorem.span;
+            };
+          ]
+        else []);
     }
   in
   let effects =
@@ -70,7 +87,9 @@ let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
   let checked = Core.check program in
   let fn = List.find (fun fn -> fn.Core.source.name = formula.name) (Core.functions checked) in
   let term =
-    match fn.body with [ { operation = Core.Return term; _ } ] -> term | _ -> assert false
+    match fn.body with
+    | { operation = Core.Return term | Core.Eval term; _ } :: _ -> term
+    | _ -> assert false
   in
   (checked, term)
 
@@ -91,8 +110,9 @@ let theorem_application ?context ?records ?sums ~theorems functions theorem targ
       (Core.functions checked)
   in
   match (term.node, fn.body) with
-  | Core.Call (_, arguments), [ { operation = Core.Return proposition; _ } ] ->
-      (fn, arguments, proposition)
+  | Core.Call _, [ { operation = Core.Return _; _ } ] ->
+      let parameters, dimensions, arguments, proposition = Core.proof_application checked term in
+      (parameters, dimensions, arguments, proposition)
   | _ -> assert false
 
 let check (syntax : Syntax.program) =
@@ -140,7 +160,9 @@ let check (syntax : Syntax.program) =
                 formula claim;
                 proof body
             | Syntax.Witness value ->
-                formula (Syntax.expr value.span (Syntax.Binary ("==", value, value)))
+                ignore
+                  (theorem_environment ~context:syntax ~records:syntax.records ~sums:syntax.sums
+                     ~theorems:syntax.theorems ~discard:true syntax.functions theorem value)
             | Syntax.Cases (condition, yes, no) ->
                 formula condition;
                 proof yes;

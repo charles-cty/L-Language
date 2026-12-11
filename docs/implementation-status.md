@@ -63,6 +63,10 @@ The wider plan is not complete. These items need further implementation:
   [Generic functions](generic-functions.md) now use rigid definition checking,
   per-call inference, mixed type/dimension binders, shared erased execution,
   instantiated shape guards, and alpha-renamed module signatures.
+  [Generic theorems](generic-theorems.md) now bind rigid types and dimensions,
+  retain explicit and inferred type instances, and support imported theorem
+  applications in function-body claims and nested proof blocks. Witnesses,
+  source domains, and static shape obligations remain checked.
   [Effect instance parameters](effect-instances.md) now support explicit Reader
   and Fail arguments, finite instance rows, fresh runtime identities, module
   signature renaming, cross-call cleanup, and relational request substitution.

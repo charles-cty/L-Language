@@ -142,6 +142,7 @@ type t = {
   call_types : (int * typ list) list;
   call_instances : (int * binding list) list;
   proof_obligations : proof_obligation list;
+  proof_applications : (int * (binding list * binding list * term list * term)) list;
 }
 
 type admitted = Admitted of t
@@ -154,6 +155,7 @@ let proofs p = p.proof_obligations
 let obligations p = p.obligations
 let call_types p term = List.assoc term.id p.call_types
 let call_instances p term = List.assoc term.id p.call_instances
+let proof_application p term = List.assoc term.id p.proof_applications
 let checked (Admitted p) = p
 
 let admit p ~establish ~establish_safety ~establish_proof =
@@ -336,6 +338,45 @@ let rec map_type_parameters f = function
   | Capability (kind, payload) -> Capability (kind, map_type_parameters f payload)
   | t -> t
 
+let rec map_term_types transform (t : term) =
+  let term = map_term_types transform in
+  let binding (b : binding) = { b with typ = transform b.typ } in
+  let node =
+    match t.node with
+    | Number _ | StringLiteral _ | Boolean _ -> t.node
+    | Variable b -> Variable (binding b)
+    | Vector xs -> Vector (List.map term xs)
+    | Tuple xs -> Tuple (List.map term xs)
+    | RecordLiteral (name, fields) ->
+        RecordLiteral (name, List.map (fun (n, x) -> (n, term x)) fields)
+    | Unary (op, x) -> Unary (op, term x)
+    | Old x -> Old (term x)
+    | Binary (op, a, b) -> Binary (op, term a, term b)
+    | Primitive (name, args) -> Primitive (name, List.map term args)
+    | Call (name, args) -> Call (name, List.map term args)
+    | Rank (ranks, f, args) -> Rank (ranks, term f, List.map term args)
+    | Index (a, b) -> Index (term a, term b)
+    | Conditional (c, a, b) -> Conditional (term c, term a, term b)
+    | Lambda (ps, body) -> Lambda (List.map binding ps, term body)
+    | Quantify (q, b, d, p) -> Quantify (q, binding b, term d, term p)
+    | Perform (b, op, args) -> Perform (binding b, op, List.map term args)
+    | Handle (b, x, r, ret, clauses) ->
+        Handle
+          ( binding b,
+            term x,
+            binding r,
+            term ret,
+            List.map (fun (op, b, x) -> (op, Option.map binding b, term x)) clauses )
+    | Constructor (ok, x) -> Constructor (ok, term x)
+    | Projection (x, i) -> Projection (term x, i)
+    | MatchResult (x, a, yes, b, no) -> MatchResult (term x, binding a, term yes, binding b, term no)
+    | Variant (name, payload) -> Variant (name, Option.map term payload)
+    | MatchSum (x, arms) ->
+        MatchSum
+          (term x, List.map (fun (name, b, body) -> (name, Option.map binding b, term body)) arms)
+  in
+  { t with typ = transform t.typ; node }
+
 let rec term_has_effects term =
   match term.node with
   | Perform _ | Handle _ | Call _
@@ -366,6 +407,7 @@ let check (syntax : Syntax.program) =
   in
   let guards = ref [] and calls = ref [] in
   let typed_calls = ref [] in
+  let theorem_calls = ref [] in
   let instance_calls = ref [] in
   let resource_calls = ref [] in
   let handler_clauses = Hashtbl.create 16 in
@@ -817,12 +859,37 @@ let check (syntax : Syntax.program) =
       (fun (t : Syntax.theorem) ->
         let name = "$theorem$" ^ t.theorem_name in
         let dims = List.map (fun name -> bind name (Scalar Syntax.Nat)) t.dimensions in
+        let type_parameters =
+          List.map
+            (fun name ->
+              require t.span
+                (not
+                   (List.mem name
+                      [
+                        "Array";
+                        "Ranked";
+                        "Result";
+                        "Bool";
+                        "Nat";
+                        "I64";
+                        "Integer";
+                        "Unit";
+                        "String";
+                        "Bytes";
+                      ]))
+                "theorem type parameter cannot shadow a built-in type";
+              (name, TypeParameter (fresh (), name)))
+            t.type_parameters
+        in
         let env = List.map (fun b -> (b.name, b)) dims in
         let parameters =
-          List.map (fun (name, typ) -> bind name (translate_type env t.span typ)) t.parameters
+          List.map
+            (fun (name, typ) ->
+              bind name (translate_type ~parameters:type_parameters env t.span typ))
+            t.parameters
         in
         let result = bind "proof_result" bool in
-        unique t.span (t.dimensions @ List.map fst t.parameters);
+        unique t.span (t.type_parameters @ t.dimensions @ List.map fst t.parameters);
         List.iter
           (fun (d : binding) ->
             require t.span
@@ -831,12 +898,12 @@ let check (syntax : Syntax.program) =
                  parameters)
               "theorem dimension needs a stored array witness")
           dims;
-        Hashtbl.add type_environments name [];
+        Hashtbl.add type_environments name type_parameters;
         Hashtbl.add effect_environments name [];
         let source : Syntax.function_decl =
           {
             name;
-            type_parameters = [];
+            type_parameters = t.type_parameters;
             instances = [];
             dimensions = t.dimensions;
             parameters = t.parameters;
@@ -1879,6 +1946,8 @@ let check (syntax : Syntax.program) =
           calls :=
             { at = e.span; caller; callee = source.name; arguments = args; context } :: !calls;
         let call = make out (Call (name, args)) in
+        if String.starts_with ~prefix:"$theorem$" name then
+          theorem_calls := (call.id, (name, instances, args)) :: !theorem_calls;
         typed_calls :=
           (call.id, List.map (fun t -> instantiate (resolve_type t)) formal_types) :: !typed_calls;
         instance_calls := (call.id, supplied_instances) :: !instance_calls;
@@ -2720,6 +2789,17 @@ let check (syntax : Syntax.program) =
       compatible t.span bool formula.typ;
       Hashtbl.add proof_templates t.theorem_name (parameters, dims, formula))
     syntax.theorems;
+  let proof_application id =
+    let name, instances, arguments = List.assoc id !theorem_calls in
+    let theorem_name = String.sub name 9 (String.length name - 9) in
+    let parameters, dimensions, formula = Hashtbl.find proof_templates theorem_name in
+    let typ =
+      map_type_parameters (fun uid name ->
+          Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, name)))
+    in
+    let binding (b : binding) = { b with typ = typ b.typ } in
+    (List.map binding parameters, dimensions, arguments, map_term_types typ formula)
+  in
   let checked_functions =
     List.map
       (fun (source, dims, params, result, witness) ->
@@ -2874,15 +2954,7 @@ let check (syntax : Syntax.program) =
                           (claim, application))
                     in
                     let application =
-                      Option.map
-                        (fun application ->
-                          let parameters, dimensions, formula =
-                            Hashtbl.find proof_templates reference.lemma
-                          in
-                          match application.node with
-                          | Call (_, arguments) -> (parameters, dimensions, arguments, formula)
-                          | _ -> assert false)
-                        application
+                      Option.map (fun application -> proof_application application.id) application
                     in
                     proof_obligations :=
                       { at = s.span; caller = source.name; claim } :: !proof_obligations;
@@ -2911,7 +2983,7 @@ let check (syntax : Syntax.program) =
                              ])
                         "unknown proof rule or theorem";
                       match r.arguments with
-                      | Some arguments when user -> (
+                      | Some arguments when user ->
                           let application =
                             infer env context source.name ~expected:bool
                               (Syntax.expr r.at
@@ -2919,11 +2991,7 @@ let check (syntax : Syntax.program) =
                                     ( Syntax.expr r.at (Syntax.Name ("$theorem$" ^ r.lemma)),
                                       arguments )))
                           in
-                          let ps, ds, formula = Hashtbl.find proof_templates r.lemma in
-                          match application.node with
-                          | Call (_, args) ->
-                              applications := (r, (ps, ds, args, formula)) :: !applications
-                          | _ -> assert false)
+                          applications := (r, proof_application application.id) :: !applications
                       | Some _ -> error r.at "builtin proof rules take no arguments"
                       | None -> ()
                     in
@@ -3390,6 +3458,16 @@ let check (syntax : Syntax.program) =
       List.map
         (fun (p : proof_obligation) -> { p with claim = term p.claim })
         (List.rev !proof_obligations);
+    proof_applications =
+      List.map
+        (fun (id, _) ->
+          let parameters, dimensions, arguments, formula = proof_application id in
+          ( id,
+            ( List.map binding parameters,
+              List.map binding dimensions,
+              List.map term arguments,
+              term formula ) ))
+        !theorem_calls;
   }
 
 let rec format_term fmt t =

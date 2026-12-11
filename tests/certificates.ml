@@ -305,6 +305,7 @@ let () =
         "../examples/forest.l";
         "../examples/inductive_proofs.l";
         "../examples/synchronized_induction.l";
+        "../examples/generic_theorems.l";
       ];
     List.iter
       (fun source ->
