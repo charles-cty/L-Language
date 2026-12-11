@@ -291,6 +291,10 @@ row totals, Result matching, decimal digit parsing, and binary file copying.
 The broader proposed examples are in
 [language-examples.md](docs/language-examples.md).
 
+[Controlled comparisons](benchmarks/README.md) measure stable selection and
+forest roots under equal target contracts, with proof/replay, execution,
+allocation-budget, and native memory data.
+
 Tests exercise source parsing through execution/proof, wrong contracts,
 undefined specification expressions, borrowed permissions, empty dimensions,
 I64 extremes, deterministic structured array cases, deep recursion, proof replay,

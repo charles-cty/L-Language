@@ -51,7 +51,8 @@
   ordered_folds
   extrema
   entry_audit
-  ordering)
+  ordering
+  forest_comparison)
  (libraries l_language unix)
  (deps
   ../bin/main.exe
@@ -59,5 +60,6 @@
   (source_tree ../examples/modules)
   (glob_files ../stdlib/*.l)
   (glob_files ../benchmarks/stable-selection/*.l)
+  (glob_files ../benchmarks/forest-roots/*.l)
   ../analysis/analysis.dl
   ../runtime/l_runtime.h))

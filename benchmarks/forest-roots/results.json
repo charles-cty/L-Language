@@ -1,0 +1,179 @@
+{
+  "schema_version": 2,
+  "case": "forest roots",
+  "trials": 9,
+  "same_signature_and_contract": true,
+  "compiler_source_fingerprint": "a060ea3ae2ac078ff1a0a00ff09aa4e1",
+  "certificate_checked": false,
+  "native_sanitized": false,
+  "runtime_guards_retained": true,
+  "execution_steps_limit": 1000000,
+  "execution_elements_limit": 1000000,
+  "expected_workload_result": "87",
+  "ocaml_version": "5.2.0+ox",
+  "platform": "Linux 6.18.58.1-microsoft-standard-WSL2 x86_64",
+  "cvc5_version": "cvc5 1.4.2 [git 282d5e0 on branch HEAD]",
+  "c_compiler": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "variants": [
+    {
+      "source": "benchmarks/forest-roots/jumps.l",
+      "source_fingerprint": "3aa0aea62ade593546b9ef0fd43e6c4f",
+      "signature": {
+        "type_parameters": [],
+        "dimensions": [ "n" ],
+        "instances": [],
+        "parameters": [
+          [ "parent", [ [ "scalar", 1 ], "n" ] ],
+          [ "depth", [ [ "scalar", 1 ], "n" ] ]
+        ],
+        "result": "roots",
+        "result_type": [ [ "scalar", 1 ], "n" ],
+        "witness": null,
+        "total": true,
+        "effects": [],
+        "requires": [
+          [ "call", "all", [ "<", "parent", "n" ] ],
+          [
+            "forall",
+            "i",
+            [ "call", "iota", "n" ],
+            [
+              "or",
+              [ "==", [ "index", "parent", "i" ], "i" ],
+              [
+                "<",
+                [ "index", "depth", [ "index", "parent", "i" ] ],
+                [ "index", "depth", "i" ]
+              ]
+            ]
+          ]
+        ],
+        "ensures": [
+          [ "call", "all", [ "<", "roots", "n" ] ],
+          [ "==", [ "index", "parent", "roots" ], "roots" ],
+          [
+            "forall",
+            "i",
+            [ "call", "iota", "n" ],
+            [ "call", "ancestor", "parent", "i", [ "index", "roots", "i" ] ]
+          ]
+        ],
+        "fails": []
+      },
+      "rules_version": "l-rules-43",
+      "manual_invariants": 3,
+      "manual_loop_measures": 1,
+      "manual_claims": 0,
+      "manual_theorems": 0,
+      "solver_specific_annotations": 0,
+      "target": "forestRoots",
+      "target_obligations": 26,
+      "target_goals_without_reported_smt_dependency": 4,
+      "residual_obligations": 0,
+      "residual_quantifiers": 0,
+      "check_seconds": 3.695487976074219e-05,
+      "prove_seconds": 0.5522949695587158,
+      "prove_smt_queries": 91,
+      "record_admission_seconds": 0.5387670993804932,
+      "replay_seconds": 1.083770990371704,
+      "replay_smt_queries": 182,
+      "unused_function_prove_seconds": 0.5458540916442871,
+      "unused_function_smt_queries": 91,
+      "unused_function_same_obligations": true,
+      "unused_function_invalidates_record": true,
+      "interpreter_seconds_per_trial": 5.653169420030382e-05,
+      "minimum_interpreter_element_budget": 288,
+      "native": {
+        "build_seconds": 0.3927340507507324,
+        "wall_seconds": [
+          0.001477956771850586, 0.0014040470123291016, 0.0012891292572021484,
+          0.0013499259948730469, 0.0013320446014404297,
+          0.0013060569763183594, 0.0015380382537841797,
+          0.0014688968658447266, 0.0013859272003173828
+        ],
+        "median_wall_seconds": 0.0013859272003173828,
+        "peak_rss_kib": 1656
+      }
+    },
+    {
+      "source": "benchmarks/forest-roots/traversal.l",
+      "source_fingerprint": "0afb00d9b1dab0e98b2cfe1f08102167",
+      "signature": {
+        "type_parameters": [],
+        "dimensions": [ "n" ],
+        "instances": [],
+        "parameters": [
+          [ "parent", [ [ "scalar", 1 ], "n" ] ],
+          [ "depth", [ [ "scalar", 1 ], "n" ] ]
+        ],
+        "result": "roots",
+        "result_type": [ [ "scalar", 1 ], "n" ],
+        "witness": null,
+        "total": true,
+        "effects": [],
+        "requires": [
+          [ "call", "all", [ "<", "parent", "n" ] ],
+          [
+            "forall",
+            "i",
+            [ "call", "iota", "n" ],
+            [
+              "or",
+              [ "==", [ "index", "parent", "i" ], "i" ],
+              [
+                "<",
+                [ "index", "depth", [ "index", "parent", "i" ] ],
+                [ "index", "depth", "i" ]
+              ]
+            ]
+          ]
+        ],
+        "ensures": [
+          [ "call", "all", [ "<", "roots", "n" ] ],
+          [ "==", [ "index", "parent", "roots" ], "roots" ],
+          [
+            "forall",
+            "i",
+            [ "call", "iota", "n" ],
+            [ "call", "ancestor", "parent", "i", [ "index", "roots", "i" ] ]
+          ]
+        ],
+        "fails": []
+      },
+      "rules_version": "l-rules-43",
+      "manual_invariants": 0,
+      "manual_loop_measures": 0,
+      "manual_claims": 0,
+      "manual_theorems": 0,
+      "solver_specific_annotations": 0,
+      "target": "forestRoots",
+      "target_obligations": 10,
+      "target_goals_without_reported_smt_dependency": 1,
+      "residual_obligations": 0,
+      "residual_quantifiers": 0,
+      "check_seconds": 3.0994415283203125e-05,
+      "prove_seconds": 0.28128814697265625,
+      "prove_smt_queries": 39,
+      "record_admission_seconds": 0.2814970016479492,
+      "replay_seconds": 0.5679531097412109,
+      "replay_smt_queries": 78,
+      "unused_function_prove_seconds": 0.278623104095459,
+      "unused_function_smt_queries": 39,
+      "unused_function_same_obligations": true,
+      "unused_function_invalidates_record": true,
+      "interpreter_seconds_per_trial": 6.776385837131077e-05,
+      "minimum_interpreter_element_budget": 161,
+      "native": {
+        "build_seconds": 0.3982889652252197,
+        "wall_seconds": [
+          0.0014629364013671875, 0.001394033432006836, 0.001413106918334961,
+          0.0016369819641113281, 0.0014362335205078125,
+          0.0015799999237060547, 0.001416921615600586, 0.0012590885162353516,
+          0.00138092041015625
+        ],
+        "median_wall_seconds": 0.001416921615600586,
+        "peak_rss_kib": 1528
+      }
+    }
+  ]
+}

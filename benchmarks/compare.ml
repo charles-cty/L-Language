@@ -13,7 +13,29 @@ let with_file suffix action =
     (fun () -> action path)
 
 let require condition message = if not condition then failwith message
-let expected_workload = string_of_int (16 * ((17 * 7) + (37 * 19)))
+
+type comparison = {
+  name : string;
+  target : string;
+  variants : string list;
+  expected_workload : string;
+}
+
+let stable_selection =
+  {
+    name = "stable selection";
+    target = "select";
+    variants = [ "benchmarks/stable-selection/loop.l"; "benchmarks/stable-selection/array.l" ];
+    expected_workload = string_of_int (16 * ((17 * 7) + (37 * 19)));
+  }
+
+let forest_roots =
+  {
+    name = "forest roots";
+    target = "forestRoots";
+    variants = [ "benchmarks/forest-roots/jumps.l"; "benchmarks/forest-roots/traversal.l" ];
+    expected_workload = string_of_int (29 * 3);
+  }
 
 let timed action =
   let before = Unix.gettimeofday () in
@@ -149,11 +171,11 @@ let minimum_budget program =
   in
   search 0 Interpret.default_limits.elements
 
-let evaluate ~trials ~time_tool path =
+let evaluate ~comparison ~trials ~time_tool path =
   let source = read path in
   let syntax = L_language.Modules.load_source ~file:path source in
   let selected =
-    List.find (fun (fn : Syntax.function_decl) -> fn.name = "select") syntax.functions
+    List.find (fun (fn : Syntax.function_decl) -> fn.name = comparison.target) syntax.functions
   in
   let program, check_seconds = timed (fun () -> Elaborate.check syntax) in
   let report, prove_seconds, queries = measure_proof program in
@@ -183,7 +205,7 @@ let evaluate ~trials ~time_tool path =
             | Error error -> failwith error.message))
   in
   require
-    (List.for_all (( = ) expected_workload) interpreted)
+    (List.for_all (( = ) comparison.expected_workload) interpreted)
     "benchmark interpreter disagrees with model";
   let native =
     with_file "" (fun executable ->
@@ -197,7 +219,8 @@ let evaluate ~trials ~time_tool path =
                   let output, seconds =
                     timed (fun () -> command time_tool [ "-f"; "%M"; "-o"; memory; executable ])
                   in
-                  require (output = expected_workload)
+                  require
+                    (output = comparison.expected_workload)
                     "benchmark native result disagrees with model";
                   (seconds, int_of_string (String.trim (read memory)))))
         in
@@ -209,7 +232,9 @@ let evaluate ~trials ~time_tool path =
             ("peak_rss_kib", `Int (List.fold_left (fun peak (_, rss) -> max peak rss) 0 samples));
           ])
   in
-  let goals = List.filter (fun (e : Prove.evidence) -> e.subject = "select") report.goals in
+  let goals =
+    List.filter (fun (e : Prove.evidence) -> e.subject = comparison.target) report.goals
+  in
   let without_smt =
     List.filter (fun (e : Prove.evidence) -> not (List.mem "cvc5" e.dependencies)) goals
   in
@@ -226,8 +251,9 @@ let evaluate ~trials ~time_tool path =
       ("manual_claims", `Int claims);
       ("manual_theorems", `Int (List.length syntax.theorems));
       ("solver_specific_annotations", `Int 0);
-      ("select_obligations", `Int (List.length goals));
-      ("select_goals_without_reported_smt_dependency", `Int (List.length without_smt));
+      ("target", `String comparison.target);
+      ("target_obligations", `Int (List.length goals));
+      ("target_goals_without_reported_smt_dependency", `Int (List.length without_smt));
       ("residual_obligations", `Int (List.length residual));
       ( "residual_quantifiers",
         `Int
@@ -251,27 +277,47 @@ let evaluate ~trials ~time_tool path =
 let () =
   let trials = ref 5
   and output = ref "_build/stable-selection-comparison.json"
-  and time_tool = ref "/usr/bin/time" in
+  and time_tool = ref "/usr/bin/time"
+  and case = ref "stable-selection" in
   Arg.parse
     [
       ("--trials", Arg.Set_int trials, "Number of execution samples");
       ("--output", Arg.Set_string output, "Output JSON file");
       ("--time-tool", Arg.Set_string time_tool, "GNU time executable");
+      ("--case", Arg.Set_string case, "stable-selection or forest-roots");
     ]
     (fun _ -> raise (Arg.Bad "unexpected positional argument"))
     "compare [options] (run from repository root)";
   require (!trials > 0) "trials must be positive";
-  let variants =
+  let comparison =
+    match !case with
+    | "stable-selection" -> stable_selection
+    | "forest-roots" -> forest_roots
+    | _ -> failwith "unknown comparison case"
+  in
+  let interfaces =
     List.map
-      (evaluate ~trials:!trials ~time_tool:!time_tool)
-      [ "benchmarks/stable-selection/loop.l"; "benchmarks/stable-selection/array.l" ]
+      (fun path ->
+        let syntax = L_language.Modules.load ~file:path in
+        let target =
+          List.find
+            (fun (fn : Syntax.function_decl) -> fn.name = comparison.target)
+            syntax.functions
+        in
+        signature target)
+      comparison.variants
+  in
+  require (List.for_all (( = ) (List.hd interfaces)) interfaces) "benchmark signatures differ";
+  let variants =
+    List.map (evaluate ~comparison ~trials:!trials ~time_tool:!time_tool) comparison.variants
   in
   let signatures = List.map (Yojson.Basic.Util.member "signature") variants in
   require (List.for_all (( = ) (List.hd signatures)) signatures) "benchmark signatures differ";
   let report =
     `Assoc
       [
-        ("case", `String "stable selection");
+        ("schema_version", `Int 2);
+        ("case", `String comparison.name);
         ("trials", `Int !trials);
         ("same_signature_and_contract", `Bool true);
         ("compiler_source_fingerprint", `String (compiler_fingerprint ()));
@@ -280,7 +326,7 @@ let () =
         ("runtime_guards_retained", `Bool true);
         ("execution_steps_limit", `Int Interpret.default_limits.steps);
         ("execution_elements_limit", `Int Interpret.default_limits.elements);
-        ("expected_workload_result", `String expected_workload);
+        ("expected_workload_result", `String comparison.expected_workload);
         ("ocaml_version", `String Sys.ocaml_version);
         ("platform", `String (command "uname" [ "-srm" ]));
         ("cvc5_version", `String (first_line (command (Smt.executable ()) [ "--version" ])));
@@ -291,5 +337,10 @@ let () =
         ("variants", `List variants);
       ]
   in
-  Yojson.Basic.to_file !output report;
+  let channel = open_out_bin !output in
+  Fun.protect
+    ~finally:(fun () -> close_out channel)
+    (fun () ->
+      output_string channel (Yojson.Basic.pretty_to_string report);
+      output_char channel '\n');
   Printf.printf "Wrote equal-contract comparison to %s\n" !output

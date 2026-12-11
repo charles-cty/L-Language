@@ -1,9 +1,10 @@
 # Controlled proof and execution comparisons
 
-The first case compares two L implementations of stable selection with the
-same complete result specification. It supplies an initial experiment for
-implementation-plan section 10.2. Other algorithms and comparisons with other
-verification tools remain planned work.
+These cases compare L implementations with identical complete result
+specifications for implementation-plan section 10.2. The first case is stable
+selection. The second is [forest roots](forest-roots/README.md), comparing a
+doubling jump table with per-node traversal. Comparisons with other verification
+tools remain planned work.
 
 Run from the repository root on Linux/WSL with the normal compiler dependencies
 and GNU time:
@@ -13,6 +14,11 @@ dune exec benchmarks/compare.exe -- --trials 9 --output _build/stable-selection-
 ```
 
 `--time-tool` selects the GNU time executable. `--trials` must be positive.
+`--case forest-roots` selects the second case. The default is
+`--case stable-selection`. Current reports use schema version 2 and generic
+`target_obligations` / `target_goals_without_reported_smt_dependency` fields.
+The historical stable-selection record retains its original field names and
+rule version.
 The [recorded run](stable-selection/results.json) contains the measured values
 and environment metadata. Rerunning the command produces a separate report.
 

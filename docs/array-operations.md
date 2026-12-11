@@ -38,6 +38,16 @@ For rank two or more it also charges each coordinate product. Native lowering
 inlines literal callbacks and dispatches other checked pure function values
 through the [closure ABI](closures.md).
 
+For vector tabulation with a literal callback, the proof engine retains its
+extent and rewrites a valid element observation to the callback at that index.
+For numeric and Boolean scalar results, it checks callback domains at every
+output position, even when a specification observes only one element.
+Aggregate result shapes retain unsupported obligations. Empty vectors invoke
+no callback. These trusted
+rules support the [forest traversal comparison](../benchmarks/forest-roots/README.md).
+Higher-rank callback proofs retain unsupported obligations unless an existing
+specialized rule applies. Reports declare `trusted vector tabulation rules`.
+
 `rankOf(x)` evaluates x and returns its number of axes. Rank-zero arrays have
 rank 0 and one element. Arrays with a zero dimension retain their full rank.
 Both backends check each dimension against the reference interpreter's signed
@@ -96,7 +106,7 @@ shape has the same mathematical value as `iota`.
 These are trusted proof rules. They do not remove runtime checks or establish
 general tabulation and scatter induction. Known scatter collections support
 selected-element and frame rules with coordinate-domain obligations. Proof reports use rule version
-`l-rules-42`; reports from earlier versions fail replay. The relation projection
+`l-rules-43`; reports from earlier versions fail replay. The relation projection
 records tabulation's callback and coordinate argument. Updated arrays receive
 no inherited ordering fact merely because their input was sorted.
 

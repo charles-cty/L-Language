@@ -208,6 +208,10 @@ The wider plan is not complete. These items need further implementation:
   now measures loop and array implementations with identical contracts, proof
   effort, actual solver checks, replay, unrelated edits, execution, and memory.
   Additional algorithms and comparisons with other tools remain open.
+  The [forest-root comparison](../benchmarks/forest-roots/README.md) now checks
+  complete equal contracts for doubling jumps and per-node traversal, records
+  proof/replay and execution metrics, and compares both against an independent
+  exhaustive small-forest model.
 
 Lean/Rocq semantic models and rule mechanization are deferred by user decision.
 They are not project dependencies and are not part of the current implementation
@@ -390,6 +394,10 @@ Ordering tests compare numeric predicates and explicit bounded formulas with
 an independent pair model, and every short mask with independent sorting and
 selection. They check direction and duplicate boundaries, indexed domains,
 stale state, module dependencies, replay, CLI admission, and native sanitizers.
+
+Forest-comparison tests check full contract equality, exhaustive small forests,
+invalid depth/index/shape certificates, empty and relabeled native cases,
+source callback domains, tabulation equations, rule dependencies, and replay.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the
