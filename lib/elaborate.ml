@@ -151,6 +151,12 @@ let check (syntax : Syntax.program) =
                 | _ -> Diagnostic.error at "induction needs a Nat value parameter");
                 proof zero;
                 proof successor
+            | Syntax.ArrayInduct (name, empty, append, at) ->
+                (match List.assoc_opt name theorem.parameters with
+                | Some (Syntax.Array (_, [ _ ]) | Syntax.Bytes) -> ()
+                | _ -> Diagnostic.error at "array induction needs a vector value parameter");
+                proof empty;
+                proof append
             | Syntax.Have (claim, r) | Syntax.Show (claim, r) ->
                 formula claim;
                 reference r

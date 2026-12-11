@@ -120,7 +120,7 @@ requires `export theorem`. The theorem must pass its proof obligations before
 the function can use it. Updating a library proof invalidates replay and can
 reject a caller's previously established `have`.
 
-Reports use `l-rules-36`. They include each erased claim in static admission
+Reports use `l-rules-37`. They include each erased claim in static admission
 obligations, its source function, instantiated proposition, and transitive
 theorem/rule/solver dependencies. Replay reruns the trusted verifier; reports
 retain `certificate_checked: false`. Frontend checking, symbolic state,
@@ -148,5 +148,6 @@ modes, replay, and native execution with ASan/UBSan. Budget comparisons check
 that blocks allocate no logical arrays and consume no execution steps.
 Independent host loops check prefix sums and membership boundaries.
 
-General dependent type-family and array-structure induction require further
-rules. Lean/Rocq semantics remain deferred.
+[Vector-family induction](array-induction.md) now supports empty/append
+proofs in local blocks. General dependent type-family induction requires
+further rules. Lean/Rocq semantics remain deferred.

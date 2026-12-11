@@ -139,6 +139,10 @@ logical witnesses. They can establish nonempty arrays, weaker existential
 claims, and contradictions with universal premises. Call admission retains
 the source expression-domain checks.
 
+[Vector-family induction](docs/array-induction.md) checks empty and append
+branches while generalizing a vector and its length. It supports exact sum
+bounds in theorem proofs and local proof blocks.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See

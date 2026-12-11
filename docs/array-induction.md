@@ -1,0 +1,118 @@
+# Vector-family induction
+
+`induct input` with `case empty` and `case append` proves a property of all
+finite vectors in a declared family. It is available in theorem proofs and
+function-body proof blocks.
+
+```text
+theorem sumLower[n:Nat](input:Integer[n]):
+    (forall value in input. value>=1) implies sum(input)>=toInteger(n)
+proof
+    assume forall value in input. value>=1
+    induct input do
+        case empty do
+            show sum(input)>=toInteger(n) by arithmetic
+        end
+        case append do
+            have sum(take(n-1,input))>=toInteger(n-1) by induction
+            have input[n-1]>=1 by arithmetic
+            show sum(input)>=toInteger(n) by induction
+        end
+    end
+end
+```
+
+The complete [array_induction.l](../examples/array_induction.l) example also
+uses a local proof block in executable Nat code. Integer arithmetic executes
+in the interpreter; native executable Integer operations retain their
+existing restriction. Integer theorem proofs are erased before lowering.
+
+## Rule
+
+For an input parameter `input:A[n]`, the verifier generalizes the input and
+its declared length `n` together. Other parameters stay fixed. An empty
+branch substitutes `[]` for `input` and zero for `n`.
+
+The append branch introduces a fresh Nat length `k`, a fresh vector
+`prefix:A[k]`, and a fresh value `last:A`. It substitutes
+`concat(prefix,[last])` for `input` and `k+1` for `n`. Source expressions
+`take(n-1,input)` and `input[n-1]` then denote the prefix and last element.
+Their normal subtraction, prefix, and index domains remain checked.
+
+The induction hypothesis uses the pending property at `prefix` and `k`.
+As with [guarded Nat induction](guarded-induction.md), all local premises
+that depend on the generalized input or length become antecedents of that
+hypothesis. `by induction` must establish each predecessor premise before
+using its conclusion. A current nonempty condition does not prove that the
+prefix is nonempty. Type-witness metadata supplies no extra antecedent.
+
+Both branches must close. Every executed proof command must pass. A branch
+excluded by established specialized premises can close through contradiction.
+The verifier restores the original proof state after the induction command.
+Fresh lengths, prefix values, last elements, and branch facts cannot escape.
+Nat and vector induction share this scoped proof-state implementation.
+
+## Accepted families
+
+The inducted name must refer to a one-dimensional function or theorem value
+parameter. Its length is a declared Nat dimension or a dynamic dimension
+such as `Bytes`. A dynamic vector uses `size(input)` to observe its length.
+The element type can be scalar, structured, or a rigid function type
+parameter, subject to the ordinary source type and proof rules.
+
+The element type and all other binding types in scope must be independent
+of the inducted length. For example, a second parameter `other:A[n]`, a local
+value `local:A[n]`, or nested elements `Array[A[n],n]` require more dependent
+family rules. Fixed-length parameters such as `A[3]` do not expose a
+generalized family through this command. A shadowed name, a scalar, a matrix,
+or an already specialized parameter cannot serve as the induction subject.
+
+Independent vector parameters can be inducted in nested scopes. Local
+scalar expressions are translated to the frozen symbolic state before the
+branch substitutions. Resource-state symbols remain distinct from the
+fresh family symbols.
+
+## Exact sums and domains
+
+The trusted exact arithmetic model uses:
+
+```text
+sum([]) == 0
+sum(concat(prefix,[last])) == sum(prefix)+last
+```
+
+The extension equation applies to Nat and Integer elements. Residual Nat
+sums are nonnegative scalar values. Residual Integer sums are signed scalar
+values. No positivity is assumed for an Integer sum. cvc5 receives these
+scalar terms and finite equations, with no recursive quantified axiom.
+
+I64 sums keep their complete intermediate-overflow obligations. Vector
+induction does not remove arithmetic or shape guards, reorder a reduction,
+or authorize an undefined array observation. General recursive datatypes,
+multiple dependent vector families, and multidimensional structural
+induction need further rules.
+
+## Evidence and validation
+
+Reports use `l-rules-37`. They record empty/append completion, the generalized
+predicate, its local premises, and `trusted vector induction` dependencies.
+Imported theorem applications retain this dependency. Replay reruns the
+trusted verifier and rejects changed sources or earlier rule versions.
+Reports retain `certificate_checked: false`; Lean/Rocq semantics remain
+deferred.
+
+[array_induction.ml](../tests/array_induction.ml) checks lower and upper sum
+bounds, dynamic vectors, structured and generic values, nested induction,
+local blocks, guarded predecessor hypotheses, rejected dependent binding
+types, intermediate overflow, branch domains, imported proofs, replay, all
+CLI admission modes, erasure budgets, and ASan/UBSan native execution.
+An independent scalar model checks 25 lower-bound pairs on both sides of
+the valid boundary. Exhaustive short signed vectors check exact sums and
+entry premises against host arithmetic.
+
+```sh
+dune exec lc -- prove examples/array_induction.l --json _build/array-induction.json
+dune exec lc -- replay examples/array_induction.l -o _build/array-induction.json
+dune exec lc -- build examples/array_induction.l --sanitize -o _build/array-induction
+_build/array-induction
+```

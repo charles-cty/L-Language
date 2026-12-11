@@ -96,7 +96,7 @@ conservatively. General handler protocols and array induction remain open.
 ## Evidence and runtime checks
 
 Proof records include `trusted buffer state rules` in the dependency list for
-goals under these rules. Reports use `l-rules-36`; replay rejects earlier rule
+goals under these rules. Reports use `l-rules-37`; replay rejects earlier rule
 versions and reruns the trusted verifier. State transitions, expression
 sequencing, domain translation, primitive implementations, and the selected
 SMT backend remain trusted components. Lean/Rocq mechanization is deferred.

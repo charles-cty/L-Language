@@ -75,6 +75,7 @@ and proof_command =
   | Cases of expr * proof_command list * proof_command list
   | Witness of expr
   | Induct of string * proof_command list * proof_command list * span
+  | ArrayInduct of string * proof_command list * proof_command list * span
 
 type function_decl = {
   name : string;
@@ -711,17 +712,21 @@ let rec proof_commands p stops acc =
       let name = identifier p in
       expect p "do";
       expect p "case";
-      expect p "zero";
+      let array = accept p "empty" in
+      if not array then expect p "zero";
       expect p "do";
       let zero = proof_commands p [ "end" ] [] in
       expect p "end";
       expect p "case";
-      expect p "successor";
+      expect p (if array then "append" else "successor");
       expect p "do";
       let successor = proof_commands p [ "end" ] [] in
       expect p "end";
       expect p "end";
-      proof_commands p stops (Induct (name, zero, successor, at) :: acc)
+      let command =
+        if array then ArrayInduct (name, zero, successor, at) else Induct (name, zero, successor, at)
+      in
+      proof_commands p stops (command :: acc)
   | ("have" | "show") as kind ->
       ignore (take p);
       let claim = expression p 0 in

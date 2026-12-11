@@ -594,8 +594,19 @@ let rec normalize = function
       | "take", [ N n; x ] when Z.equal n Z.zero ->
           ignore x;
           Op ("vector", [])
+      | "take", [ cut; Op ("concat", [ prefix; _ ]) ]
+        when array_shape prefix
+             |> Option.fold ~none:false ~some:(function
+                  | [ length ] ->
+                      normalize cut = normalize length
+                      || normalize cut = normalize (Op ("size", [ prefix ]))
+                  | _ -> false) ->
+          prefix
       | "max", [ _; Op ("vector", []) ] -> Op ("vector", [])
       | "sum", [ Op ("vector", []) ] -> N Z.zero
+      | "sum", [ Op ("concat", [ prefix; Op ("vector", [ last ]) ]) ]
+        when match scalar_element prefix with Some (Syntax.Nat | Integer) -> true | _ -> false ->
+          normalize (Op ("+", [ Op ("sum", [ prefix ]); last ]))
       | "sum", [ Op ("iota", [ N n ]) ] when Z.equal n Z.zero -> N Z.zero
       | "sum", [ Op ("iota", [ N n ]) ] when Z.sign n >= 0 ->
           N (Z.div (Z.mul n (Z.sub n Z.one)) (Z.of_int 2))
@@ -996,6 +1007,10 @@ let smt context goal =
     | Op ("sum", [ Op ("take", [ _; array ]) ]) as value
       when scalar_element array = Some Syntax.Integer ->
         atom value Syntax.Integer
+    | Op ("sum", [ array ]) as value -> (
+        match scalar_element array with
+        | Some ((Syntax.Nat | Integer) as scalar) -> atom value scalar
+        | _ -> raise Unsupported)
     | Op ("axis", [ V (_, Array (_, dimensions)); N axis ]) as value
       when Z.sign axis >= 0 && Z.lt axis (Z.of_int (List.length dimensions)) ->
         atom value Syntax.Nat
@@ -1867,6 +1882,7 @@ let make_evidence subject goal assumptions proposition solved =
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
       (existential_dependencies @ equality_dependencies
+      @ (if solved = Some "array induction" then [ "trusted vector induction" ] else [])
       @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
            [ "trusted stable selection rules" ]
          else [])
@@ -1890,9 +1906,9 @@ let make_evidence subject goal assumptions proposition solved =
           ( "single-element update frame" | "scatter coordinate frame" | "borrowed interval frame"
           | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
           | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists"
-          | "natural induction" | "induction hypothesis" | "exhaustive match cases"
-          | "array prefix extension" | "stable selection prefix" | "inconsistent induction premises"
-          | "parent vector powers and finite forest bound" ) ->
+          | "natural induction" | "array induction" | "induction hypothesis"
+          | "exhaustive match cases" | "array prefix extension" | "stable selection prefix"
+          | "inconsistent induction premises" | "parent vector powers and finite forest bound" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -2598,8 +2614,8 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
           attempts lemma.formula)
 
 let structured_goals ~(syntax : Syntax.program) ~established ~subject ~span ~typed ~witness
-    ~application ~parameters ~bindings ~generalized ~reserved ~translate ~entry_translate
-    ~initial_context ~proposition commands =
+    ~application ~parameters ~dimensions ~bindings ~generalized ~reserved ~translate
+    ~entry_translate ~initial_context ~proposition commands =
   let conclusions = ref []
   and context = ref initial_context
   and pending = ref (translate proposition) in
@@ -2810,11 +2826,6 @@ let structured_goals ~(syntax : Syntax.program) ~established ~subject ~span ~typ
             | _ -> ignore (add "witness needs an existential goal" !context (B false) None []))
         | Syntax.Induct (name, zero, successor, _) ->
             let parameter = List.find (fun (b : binding) -> b.name = name) parameters in
-            let rec contains = function
-              | V (id, _) -> id = parameter.uid
-              | Op (_, args) -> List.exists contains args
-              | _ -> false
-            in
             let dependent_type typ =
               let found = ref false in
               ignore
@@ -2838,69 +2849,146 @@ let structured_goals ~(syntax : Syntax.program) ~established ~subject ~span ~typ
                 (add "induction needs a generalized Nat parameter and independent parameter types"
                    !context (B false) None [])
             else
-              let before = !context and goal = !pending and env = !proof_env in
-              let premises =
-                List.filter
-                  (fun fact ->
-                    contains fact
-                    && match fact with Op ("induction-hypothesis", _) -> false | _ -> true)
-                  before
-              in
-              let predicate =
-                List.fold_right
-                  (fun premise body -> Op ("implies", [ premise; body ]))
-                  premises goal
-              in
-              let branch replacement assumptions commands label =
-                proof_env := IntMap.add parameter.uid replacement env;
-                context :=
-                  assumptions
-                  @ List.map (substitute (IntMap.singleton parameter.uid replacement)) before;
-                pending := substitute (IntMap.singleton parameter.uid replacement) goal;
-                let impossible =
-                  List.exists (fun premise -> normalize premise = B false) !context
-                  || Option.is_some (establish !context (B false))
-                in
-                if impossible then (
-                  ignore
-                    (add "induction branch excluded by premises" !context (B false)
-                       (Some "inconsistent induction premises") []);
-                  pending := B true)
-                else run commands;
-                let closed = normalize !pending = B true in
-                ignore
-                  (add label !context (B closed)
-                     (if closed then Some "natural induction" else None)
-                     []);
-                closed
-              in
-              let zero = branch (N Z.zero) [] zero "induction zero case" in
-              context := before;
-              pending := goal;
-              proof_env := env;
               let index =
                 fresh_symbol
-                  (reserved @ List.map snd (IntMap.bindings env) @ before)
-                  goal (Scalar Syntax.Nat)
+                  (reserved @ List.map snd (IntMap.bindings !proof_env) @ !context)
+                  !pending (Scalar Syntax.Nat)
               in
-              let hypothesis = substitute (IntMap.singleton parameter.uid index) predicate in
-              let successor =
-                branch
-                  (Op ("+", [ index; N Z.one ]))
-                  [ hypothesis; Op ("induction-hypothesis", [ hypothesis ]) ]
-                  successor "induction successor case"
+              induction ~name ~rule:"natural induction" ~variables:[ parameter.uid ]
+                ~base:(IntMap.singleton parameter.uid (N Z.zero))
+                ~predecessor:(IntMap.singleton parameter.uid index)
+                ~step:(IntMap.singleton parameter.uid (Op ("+", [ index; N Z.one ])))
+                ~step_facts:[] ~base_label:"zero" ~step_label:"successor" zero successor
+        | Syntax.ArrayInduct (name, empty, append, _) ->
+            let parameter = List.find (fun (b : binding) -> b.name = name) parameters in
+            let element, length =
+              match parameter.typ with
+              | Array (element, [ length ]) -> (element, length)
+              | _ -> assert false
+            in
+            let dimension =
+              match length with
+              | Symbol (uid, _) -> List.find_opt (fun (b : binding) -> b.uid = uid) dimensions
+              | _ -> None
+            in
+            let variables =
+              parameter.uid :: List.map (fun (b : binding) -> b.uid) (Option.to_list dimension)
+            in
+            let dependent_type typ =
+              let found = ref false in
+              ignore
+                (Core.map_dimensions
+                   (function
+                     | Symbol (uid, _) as d ->
+                         if List.mem uid variables then found := true;
+                         d
+                     | d -> d)
+                   typ);
+              !found
+            in
+            let valid =
+              generalized parameter
+              && (not (IntMap.mem parameter.uid !proof_env))
+              && (match length with
+                 | Dynamic _ -> true
+                 | Symbol _ ->
+                     Option.fold ~none:false
+                       ~some:(fun (b : binding) ->
+                         generalized b && not (IntMap.mem b.uid !proof_env))
+                       dimension
+                 | Known _ -> false)
+              && (not (dependent_type element))
+              && not
+                   (List.exists
+                      (fun (b : binding) ->
+                        (not (List.mem b.uid variables)) && dependent_type b.typ)
+                      bindings)
+            in
+            if not valid then
+              ignore
+                (add
+                   "array induction needs a generalized vector family and independent binding types"
+                   !context (B false) None [])
+            else
+              let reserved = reserved @ List.map snd (IntMap.bindings !proof_env) @ !context in
+              let length = fresh_symbol reserved !pending (Scalar Syntax.Nat) in
+              let length_id = match length with V (id, _) -> id | _ -> assert false in
+              let prefix =
+                fresh_symbol (length :: reserved) !pending
+                  (Array (element, [ Symbol (length_id, "$prefix") ]))
               in
-              context := before;
-              proof_env := env;
-              let valid =
-                add ("induction on " ^ name)
-                  (List.filter (fun fact -> not (contains fact)) before)
-                  predicate
-                  (if zero && successor then Some "natural induction" else None)
-                  []
+              let last = fresh_symbol (prefix :: length :: reserved) !pending element in
+              let mapping value length =
+                List.fold_left
+                  (fun env (b : binding) -> IntMap.add b.uid length env)
+                  (IntMap.singleton parameter.uid value)
+                  (Option.to_list dimension)
               in
-              pending := if valid then B true else goal)
+              let extended = Op ("concat", [ prefix; Op ("vector", [ last ]) ]) in
+              let dimension_fact = Op ("dimension", [ length; Op ("$prefix", []) ]) in
+              induction ~name ~rule:"array induction" ~variables
+                ~base:(mapping (Op ("vector", [])) (N Z.zero))
+                ~predecessor:(mapping prefix length)
+                ~step:(mapping extended (Op ("+", [ length; N Z.one ])))
+                ~step_facts:[ dimension_fact ] ~base_label:"empty" ~step_label:"append" empty append)
       commands
+  and induction ~name ~rule ~variables ~base ~predecessor ~step ~step_facts ~base_label ~step_label
+      base_commands step_commands =
+    let rec contains_variables = function
+      | V (id, _) -> List.mem id variables
+      | Op (_, args) -> List.exists contains_variables args
+      | _ -> false
+    in
+    let before = !context and goal = !pending and env = !proof_env in
+    let premises =
+      List.filter
+        (fun fact ->
+          contains_variables fact
+          && match fact with Op (("induction-hypothesis" | "dimension"), _) -> false | _ -> true)
+        before
+    in
+    let predicate =
+      List.fold_right (fun premise body -> Op ("implies", [ premise; body ])) premises goal
+    in
+    let branch replacement assumptions commands label =
+      proof_env := IntMap.union (fun _ replacement _ -> Some replacement) replacement env;
+      context := assumptions @ List.map (substitute replacement) before;
+      pending := substitute replacement goal;
+      let impossible =
+        List.exists (fun premise -> normalize premise = B false) !context
+        || Option.is_some (establish !context (B false))
+      in
+      if impossible then (
+        ignore
+          (add "induction branch excluded by premises" !context (B false)
+             (Some "inconsistent induction premises") []);
+        pending := B true)
+      else run commands;
+      let closed = normalize !pending = B true in
+      ignore (add label !context (B closed) (if closed then Some rule else None) []);
+      closed
+    in
+    let base_closed = branch base [] base_commands ("induction " ^ base_label ^ " case") in
+    context := before;
+    pending := goal;
+    proof_env := env;
+    let hypothesis = substitute predecessor predicate in
+    let step_closed =
+      branch step
+        (hypothesis :: Op ("induction-hypothesis", [ hypothesis ]) :: step_facts)
+        step_commands
+        ("induction " ^ step_label ^ " case")
+    in
+    context := before;
+    proof_env := env;
+    let valid =
+      add ("induction on " ^ name)
+        (List.filter (fun fact -> not (contains_variables fact)) before)
+        predicate
+        (if base_closed && step_closed then Some rule else None)
+        []
+    in
+    pending := if valid then B true else goal
   in
   run commands;
   ignore
@@ -2955,7 +3043,8 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
   in
   let goals =
     structured_goals ~syntax ~established ~subject:theorem.theorem_name ~span:theorem.span ~typed
-      ~witness ~application ~parameters:owner.parameters ~bindings:owner.parameters
+      ~witness ~application ~parameters:owner.parameters ~dimensions:owner.dimensions
+      ~bindings:owner.parameters
       ~generalized:(fun _ -> true)
       ~reserved:[] ~translate ~entry_translate:translate ~initial_context:dimension_facts
       ~proposition theorem.proof
@@ -2998,7 +3087,9 @@ let prove_theorems p =
         | Syntax.Calc (_, steps) ->
             List.map (fun (step : Syntax.proof_step) -> step.reference) steps
         | Syntax.Subproof (_, body) -> references body
-        | Syntax.Cases (_, yes, no) | Syntax.Induct (_, yes, no, _) ->
+        | Syntax.Cases (_, yes, no)
+        | Syntax.Induct (_, yes, no, _)
+        | Syntax.ArrayInduct (_, yes, no, _) ->
             references yes @ references no
         | Syntax.Assume _ | Syntax.Witness _ -> [])
       commands
@@ -3696,7 +3787,8 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
               structured_goals ~syntax:(Core.syntax p) ~established:theorems ~subject:fn.source.name
                 ~span:s.span ~typed ~witness
                 ~application:(fun r -> List.assoc_opt r proof.applications)
-                ~parameters:fn.parameters ~bindings:proof.bindings ~generalized
+                ~parameters:fn.parameters ~dimensions:fn.dimensions ~bindings:proof.bindings
+                ~generalized
                 ~reserved:
                   (List.map snd (IntMap.bindings env)
                   @ List.map (fun (_, term) -> translate term) proof.formulas)
@@ -4012,7 +4104,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-36");
+      ("rules_version", `String "l-rules-37");
       ( "effect_interfaces",
         `List
           (List.map

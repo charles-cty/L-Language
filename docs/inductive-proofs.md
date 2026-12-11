@@ -99,7 +99,7 @@ theorems must be established before use; circular references remain
 unproved. Imported `export theorem` declarations can contain these commands.
 Reports include base/successor obligations, branch completion, witness
 membership, instantiated claims, and trusted dependencies. Rule version is
-`l-rules-36`; replay rejects earlier reports and reruns the trusted verifier.
+`l-rules-37`; replay rejects earlier reports and reruns the trusted verifier.
 Reports retain `certificate_checked: false`. The proof rules, substitution,
 domain translation, solver, frontend, and execution backends remain trusted.
 Lean/Rocq semantics remain deferred.
@@ -124,6 +124,7 @@ proof erasure with ASan/UBSan. Independent host loops check prefix sums and
 the mathematical bound. Executed quantifiers check witnesses at zero, the
 last valid position, and outside the domain.
 
-General array-structure induction, datatype pattern cases, arbitrary recursive
-definitions, and induction over dependent
-resource/region families remain open.
+[Vector-family induction](array-induction.md) now provides explicit
+empty/append branches for an independent one-dimensional array family.
+General datatype pattern cases, arbitrary recursive definitions, multiple
+dependent families, and resource/region-family induction remain open.

@@ -44,7 +44,8 @@
   inductive_proofs
   function_proofs
   function_blocks
-  existential_proofs)
+  existential_proofs
+  array_induction)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

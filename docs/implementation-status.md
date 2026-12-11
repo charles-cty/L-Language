@@ -113,12 +113,18 @@ The wider plan is not complete. These items need further implementation:
   [Guarded Nat induction](guarded-induction.md) now generalizes local premises,
   verifies predecessor conditions, closes excluded cases, and proves exact
   Integer array-prefix bounds. Dependent type-family induction remains open.
+  [Vector-family induction](array-induction.md) now generalizes a vector and
+  its independent length together, checks empty/append branches and guarded
+  predecessor hypotheses, and proves exact Nat/Integer sum bounds. Dynamic
+  vectors and local proof blocks use the same rule. Multiple dependent
+  families and multidimensional structural induction remain open.
   [Function-body claims](function-proofs.md) now use erased `have` statements,
   established imported/user theorems, current-state facts, and mandatory static
   admission in every execution mode. Nested `have P proof ... end` blocks now
   share theorem proof rules, scoped assumptions, cases, typed witnesses,
   and independent Nat induction. Local dependent binding types block
-  induction. General dependent/array induction remains open.
+  induction. Vector-family induction now supports local blocks as described
+  above. General dependent family induction remains open.
 - Generalize resource ownership, region/interval parameters, and transfer rules.
   [Explicit source regions](regions.md) now reclaim temporary native storage,
   promote published values, and preserve borrow restoration. [Scoped buffers](buffers.md)
@@ -332,6 +338,10 @@ Existential-premise tests cover fresh and nested positions, empty and literal
 domains, universal/existential interaction, branch and state boundaries,
 module dependencies, CLI admission, replay, and native sanitizers. Independent
 host models check range implications and exhaustive short input vectors.
+Vector-induction tests cover empty/append proofs, guarded premises, dynamic
+lengths, nested independent vectors, dependent-type rejection, local scopes,
+source domains, checked-I64 folds, module dependencies, CLI admission, replay,
+erasure budgets, native sanitizers, and independent scalar/vector sum models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

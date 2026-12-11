@@ -2927,6 +2927,15 @@ let check (syntax : Syntax.program) =
                               ignore (check context pending zero);
                               ignore (check context pending successor);
                               (context, pending)
+                          | Syntax.ArrayInduct (name, empty, append, at) ->
+                              let parameter = lookup at env name in
+                              require at
+                                ((match parameter.typ with Array (_, [ _ ]) -> true | _ -> false)
+                                && List.exists (fun (b : binding) -> b.uid = parameter.uid) params)
+                                "array induction needs a vector value parameter";
+                              ignore (check context pending empty);
+                              ignore (check context pending append);
+                              (context, pending)
                           | Syntax.Calc (first, steps) ->
                               let previous = ref first in
                               List.iter
