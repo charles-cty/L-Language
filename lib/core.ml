@@ -2122,7 +2122,13 @@ let check (syntax : Syntax.program) =
         guard e.span "tabulate shape product, initialized construction, and callback domain";
         make (Array (scalar, dimensions)) (Primitive (name, [ shape; callback ]))
     | "transpose" ->
-        unary ?expected (fun x ->
+        let input_expected =
+          Option.map
+            (function
+              | Array (element, dimensions) -> Array (element, List.rev dimensions) | t -> t)
+            expected
+        in
+        unary ?expected:input_expected (fun x ->
             let scalar, dimensions =
               match x.typ with
               | Array (s, ds) -> (s, ds)
@@ -2135,12 +2141,6 @@ let check (syntax : Syntax.program) =
         let order =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
         in
-        let x = infer_arg ?expected (List.nth args 1) in
-        let scalar, dimensions =
-          match x.typ with
-          | Array (s, ds) -> (s, ds)
-          | _ -> error e.span "permuteAxes requires an array"
-        in
         let axes =
           match order.node with
           | Vector xs ->
@@ -2151,6 +2151,27 @@ let check (syntax : Syntax.program) =
                   | _ -> error x.span "axis order must be a constant vector")
                 xs
           | _ -> error order.span "axis order must be a constant vector"
+        in
+        require order.span
+          (List.sort compare axes = List.init (List.length axes) Fun.id)
+          "axis order must be a permutation of the input axes";
+        let input_expected =
+          Option.map
+            (function
+              | Array (element, dimensions) when List.length dimensions = List.length axes ->
+                  let inverse =
+                    List.init (List.length axes) (fun axis ->
+                        List.combine axes dimensions |> List.assoc axis)
+                  in
+                  Array (element, inverse)
+              | t -> t)
+            expected
+        in
+        let x = infer_arg ?expected:input_expected (List.nth args 1) in
+        let scalar, dimensions =
+          match x.typ with
+          | Array (s, ds) -> (s, ds)
+          | _ -> error e.span "permuteAxes requires an array"
         in
         require order.span
           (List.sort compare axes = List.init (List.length dimensions) Fun.id)

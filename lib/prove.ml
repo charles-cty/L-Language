@@ -334,6 +334,11 @@ let rec has_axis_permutation = function
   | Op (_, args) -> List.exists has_axis_permutation args
   | _ -> false
 
+let rec has_reshape = function
+  | Op ("reshape", _) -> true
+  | Op (_, args) -> List.exists has_reshape args
+  | _ -> false
+
 let rec rank_callback = function
   | Op (("rankValue" | "rankCallback"), [ callback ]) -> rank_callback callback
   | callback -> callback
@@ -695,6 +700,8 @@ let rec normalize = function
                              ] ))
                   | None -> Op (name, args))
               | _ -> Op (name, args)))
+      | "reshape", [ Op ("vector", [ length ]); array ] when array_shape array = Some [ length ] ->
+          array
       | "sum", [ Op ("compress", [ Op (">", [ x; N z ]); y ]) ] when x = y && Z.equal z Z.zero ->
           normalize (Op ("sum", [ Op ("max", [ N Z.zero; x ]) ]))
       | ( "sum",
@@ -785,6 +792,18 @@ let rec normalize = function
           normalize (substitute (IntMap.singleton id index) body)
       | "gather", [ Op ("transpose", [ contents ]); Op ("tuple", coordinates) ] ->
           normalize (Op ("gather", [ contents; Op ("tuple", List.rev coordinates) ]))
+      | "gather", [ Op ("reshape", [ Op ("vector", dimensions); contents ]); index ]
+        when array_shape index = None -> (
+          match coordinate_components (List.length dimensions) index with
+          | Some coordinates ->
+              let offset =
+                List.fold_left2
+                  (fun offset dimension coordinate ->
+                    Op ("+", [ Op ("*", [ offset; dimension ]); coordinate ]))
+                  (N Z.zero) dimensions coordinates
+              in
+              normalize (Op ("gather", [ contents; offset ]))
+          | None -> Op (name, args))
       | "gather", [ Op ("permuteAxes", [ order; contents ]); index ] -> (
           match array_shape contents with
           | Some shape -> (
@@ -2201,6 +2220,14 @@ let rec establish context goal =
                             left right ->
                     Some "array shape equality"
                 | _ -> None)
+            | Op ("==", [ Op ("gather", [ a; i ]); Op ("gather", [ b; j ]) ])
+              when a = b
+                   && Option.is_some (array_shape a)
+                   && array_shape i = None
+                   && array_shape j = None ->
+                if Option.is_some (establish context (Op ("==", [ i; j ]))) then
+                  Some "array coordinate congruence"
+                else smt context goal
             | Op
                 ( "==",
                   [
@@ -2551,6 +2578,7 @@ let make_evidence subject goal assumptions proposition solved =
             | Op ("proof-dependency", [ Op (name, []) ]) -> Some name
             | Op ("rank-lifting-rules", []) -> Some "trusted rank cell rules"
             | Op ("axis-permutation-rules", []) -> Some "trusted finite axis permutation rules"
+            | Op ("reshape-rules", []) -> Some "trusted row-major reshape rules"
             | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
             | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
             | _ -> None)
@@ -2565,7 +2593,7 @@ let make_evidence subject goal assumptions proposition solved =
           | "bounded forall" | "bounded exists" | "natural induction" | "array induction"
           | "induction hypothesis" | "exhaustive match cases" | "array prefix extension"
           | "stable selection prefix" | "inconsistent induction premises"
-          | "parent vector powers and finite forest bound" ) ->
+          | "parent vector powers and finite forest bound" | "array coordinate congruence" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -2841,6 +2869,17 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         @ if Core.element t.typ = Some Syntax.I64 then [ Op ("defined", [ value ]) ] else []
     | Primitive (("minimum" | "maximum"), [ x ]) ->
         domains x @ [ Op (">", [ Op ("size", [ substitute env (expression x) ]); N Z.zero ]) ]
+    | Primitive ("reshape", [ ({ node = Vector dimensions; _ } as shape); input ]) ->
+        domains shape @ domains input
+        @ [
+            Op
+              ( "==",
+                [
+                  product
+                    (List.map (fun dimension -> substitute env (expression dimension)) dimensions);
+                  Op ("size", [ substitute env (expression input) ]);
+                ] );
+          ]
     | Primitive (("take" | "drop"), [ k; x ]) ->
         domains k @ domains x
         @ [
@@ -3873,9 +3912,9 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
       (fun (b : binding) -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ]))
       owner.dimensions
     @ (if has_rank (expression proposition) then [ Op ("rank-lifting-rules", []) ] else [])
-    @
-    if has_axis_permutation (expression proposition) then [ Op ("axis-permutation-rules", []) ]
-    else []
+    @ (if has_axis_permutation (expression proposition) then [ Op ("axis-permutation-rules", []) ]
+       else [])
+    @ if has_reshape (expression proposition) then [ Op ("reshape-rules", []) ] else []
   in
   let translate term = expression term in
   let witness (source : Syntax.expr) typ =
@@ -4010,6 +4049,11 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
               (fun term -> has_axis_permutation (expression term))
               (fn.requires @ fn.ensures)
        then [ Op ("axis-permutation-rules", []) ]
+       else [])
+    @ (if
+         block_has_expression has_reshape fn.body
+         || List.exists (fun term -> has_reshape (expression term)) (fn.requires @ fn.ensures)
+       then [ Op ("reshape-rules", []) ]
        else [])
     @ (if IntMap.is_empty initial_env then [] else [ Op ("buffer-state-rules", []) ])
     @ List.filter_map
@@ -4991,7 +5035,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-48"
+let rules_version = "l-rules-49"
 
 let json p report =
   ignore (admit p);

@@ -166,6 +166,8 @@ empty result cells still execute their callbacks.
 
 [Axis permutation proofs](docs/axis-permutations.md) check output coordinates,
 composition, inverses, and transpose order while retaining source domains.
+[Reshape proofs](docs/reshape-proofs.md) map coordinates to row-major vector
+positions and check element counts, per-axis bounds, and eager input domains.
 
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening

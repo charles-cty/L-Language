@@ -89,6 +89,11 @@ The wider plan is not complete. These items need further implementation:
   normalize composition and inverses, and prove explicit coordinate equations.
   Transpose uses the reverse axis order; source domains and runtime allocations
   remain checked.
+  [Reshape rules](reshape-proofs.md) now map output coordinates to row-major
+  vector positions, check element-count domains, and retain per-axis bounds.
+  Scalar coordinate congruence checks equivalent linear index expressions.
+  Nested named calls receive the inverse expected shape for transpose and
+  explicit axis permutations. General nonlinear shape arithmetic remains conservative.
   [Tabulation and value updates](array-operations.md) now execute with checked
   dimensions and initialized construction. Literal scalar tabulation callbacks
   now support fixed-rank element equations and complete bounded callback-domain
@@ -437,6 +442,12 @@ Axis-permutation tests compare all three-axis orders with an independent
 source-coordinate movement model, separately derive inverses, and check zero
 axes, rank zero, invalid orders, coordinate/overflow domains, imported theorem
 dependencies, replay, CLI admission, and native sanitizers.
+
+Reshape tests independently enumerate three-dimensional coordinates in storage
+order and compare both proof and execution results. They cover shape mismatch,
+wrong strides, per-axis bounds, rank zero, each zero-axis position, eager input
+failures, equivalent linear indices, nested-call shape inference, exact
+allocation budgets, module dependencies, replay, CLI admission, and native sanitizers.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the
