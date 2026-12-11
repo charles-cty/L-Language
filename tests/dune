@@ -55,7 +55,8 @@
   forest_comparison
   tabulation_proofs
   rank_proofs
-  multi_rank_proofs)
+  multi_rank_proofs
+  array_rank_proofs)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

@@ -157,10 +157,12 @@ invariants; I64 proofs retain intermediate overflow obligations.
 bounded pairwise order, preserve order through stable selection, and retain
 the index and source-state premises.
 
-[Rank proofs](docs/rank.md) express scalar callback results over their
+[Rank proofs](docs/rank.md) express scalar and numeric/Boolean array callback results over their
 frames, support multiple arguments and empty-frame replication, and check every
 callback domain. The row-totals example proves each
 result equals the corresponding exact Integer row sum.
+Array results retain their cell axes and per-frame result-shape obligations;
+empty result cells still execute their callbacks.
 
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening

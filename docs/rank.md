@@ -141,12 +141,24 @@ per cell parameter. It preserves unknown effects for open higher-order
 parameters and never enumerates runtime frames.
 
 The trusted verifier supports literal callbacks with numeric or Boolean
-scalar results and one or more arguments. It splits each argument shape into
-frame and cell axes, represents the cell as a coordinate tabulation, substitutes
-all cells simultaneously into the callback, and
-tabulates the scalar result over the frame. An empty frame shape applies the
-callback once. A zero frame extent applies it zero times. Rank-zero cells are
+scalar and array results and one or more arguments. It splits each argument
+shape into frame and cell axes, represents the cell as a coordinate tabulation,
+substitutes all cells simultaneously into the callback, and tabulates the
+result over the frame. For an array result, its axes follow the
+frame axes. The output coordinate splits into a frame coordinate and a
+result-cell coordinate. An empty frame shape applies the callback once.
+A zero frame extent applies it zero times. Rank-zero cells are
 element values; a rank-zero array still has one element.
+
+Array callback results retain shape obligations at every frame position.
+Actual result axes must match the declared axes. Numeric and Boolean result
+elements use pointwise rules. Products, records, sums, closures, and nested-array
+result elements keep their existing conservative proof boundary.
+
+[array_rank_proofs.l](../examples/array_rank_proofs.l) proves a per-row offset
+transformation and imports the source theorem from
+[array_rank_laws.l](../stdlib/array_rank_laws.l). Its output shape is `[m,n]`
+and each coordinate is `input[i,j]+offset[i]`.
 
 Every nonempty frame shape must agree, axis by axis. Empty frame shapes
 replicate one scalar or whole cell over the selected common frame. They do not
@@ -185,8 +197,8 @@ Rank identity value laws remain supported. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-46`.
-Aggregate callback result proofs, general rank induction, and higher-order
+be equated with the original array. Reports use rule version `l-rules-47`.
+General aggregate element proofs, rank induction, and higher-order
 behavioral contracts remain open. Unsupported
 callbacks retain explicit obligations. Reports include
 `trusted rank cell rules` across imported theorem and callee contracts.
@@ -201,6 +213,14 @@ independent rectangular coordinate models. Mixed cell ranks are compared with
 separate row sums. Tests also cover mismatched frames, fixed cell premises,
 empty frames, rank-zero arrays, imported theorem dependencies, retained I64
 intermediates, CLI admission, replay, and native ASan/UBSan failures.
+
+Array-result tests compare row offsets, paired vector cells, and matrix cells
+with independent rectangular coordinate models. They distinguish an empty
+frame from an empty result cell. A nonempty frame still executes callbacks
+whose results have zero elements, so eager operand failures remain observable
+and require domain evidence in a static claim. Tests cover result shapes,
+rank-zero result cells, Integer equations, I64 intermediate overflow, native
+cleanup, module dependencies, CLI admission, and replay.
 
 [rank.ml](../tests/rank.ml) compares interpreter and sanitized native outcomes
 with explicit expected values and failures. Independent matrix/vector models

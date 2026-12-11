@@ -84,6 +84,20 @@ let product dimensions =
   | first :: rest -> List.fold_left (fun size dimension -> Op ("*", [ size; dimension ])) first rest
 
 let rec array_shape = function
+  | Op ("gather", _) as array
+    when match expression_type array with Some (Array _) -> true | _ -> false -> (
+      match expression_type array with
+      | Some (Array (_, dimensions)) ->
+          Some
+            (List.mapi
+               (fun axis -> function
+                 | Known n -> N n
+                 | Symbol (id, _) -> V (id, Scalar Syntax.Nat)
+                 | Dynamic _ ->
+                     if List.length dimensions = 1 then Op ("size", [ array ])
+                     else Op ("axis", [ array; N (Z.of_int axis) ]))
+               dimensions)
+      | _ -> assert false)
   | Op ("projection", _) as array -> (
       match expression_type array with
       | Some (Array (_, dimensions)) ->
@@ -343,23 +357,22 @@ let coordinate_components rank = function
 let coordinate_rank = function Op ("tuple", xs) -> List.length xs | _ -> 1
 let coordinate_value = function [ index ] -> index | indices -> Op ("tuple", indices)
 
+let coordinate_type = function
+  | 0 -> Core.unit
+  | 1 -> Scalar Syntax.Nat
+  | count -> Product (List.init count (fun _ -> Scalar Syntax.Nat))
+
+let coordinate_fields count index =
+  if count = 1 then [ index ]
+  else List.init count (fun axis -> Op ("projection", [ index; N (Z.of_int axis) ]))
+
 let unary_rank_cell ~context ~goal rank array =
   match array_shape array with
   | Some dimensions when rank >= 0 && rank <= List.length dimensions ->
       let frame = List.filteri (fun axis _ -> axis < List.length dimensions - rank) dimensions in
       let cell = List.filteri (fun axis _ -> axis >= List.length dimensions - rank) dimensions in
-      let coordinate_type count =
-        match count with
-        | 0 -> Core.unit
-        | 1 -> Scalar Syntax.Nat
-        | count -> Product (List.init count (fun _ -> Scalar Syntax.Nat))
-      in
       let frame_index = fresh_symbol context goal (coordinate_type (List.length frame)) in
-      let components count index =
-        if count = 1 then [ index ]
-        else List.init count (fun axis -> Op ("projection", [ index; N (Z.of_int axis) ]))
-      in
-      let frame_coordinates = components (List.length frame) frame_index in
+      let frame_coordinates = coordinate_fields (List.length frame) frame_index in
       let contents =
         if frame = [] && rank > 0 then array
         else if rank = 0 then Op ("gather", [ array; coordinate_value frame_coordinates ])
@@ -376,7 +389,8 @@ let unary_rank_cell ~context ~goal rank array =
                       Op
                         ( "gather",
                           [
-                            array; coordinate_value (frame_coordinates @ components rank cell_index);
+                            array;
+                            coordinate_value (frame_coordinates @ coordinate_fields rank cell_index);
                           ] );
                     ] );
               ] )
@@ -429,6 +443,28 @@ let rank_cells ~context ~goal ranks arrays =
         in
         (frame, index, cells, values))
       (collect context [] ranks arrays)
+
+let rank_array_result ~goal frame frame_index result result_shape =
+  let index =
+    fresh_symbol [ frame_index; result ] goal
+      (coordinate_type (List.length frame + List.length result_shape))
+  in
+  let coordinates = coordinate_fields (List.length frame + List.length result_shape) index in
+  let frame_coordinates = List.filteri (fun axis _ -> axis < List.length frame) coordinates in
+  let cell_coordinates = List.filteri (fun axis _ -> axis >= List.length frame) coordinates in
+  let result =
+    substitute
+      (IntMap.singleton
+         (match frame_index with V (id, _) -> id | _ -> assert false)
+         (coordinate_value frame_coordinates))
+      result
+  in
+  Op
+    ( "tabulate",
+      [
+        Op ("vector", frame @ result_shape);
+        Op ("lambda", [ index; Op ("gather", [ result; coordinate_value cell_coordinates ]) ]);
+      ] )
 
 let coordinate_separation rank a b =
   match (coordinate_components rank a, coordinate_components rank b) with
@@ -750,8 +786,6 @@ let rec normalize = function
           let body = List.hd (List.rev callback)
           and parameters = List.rev (List.tl (List.rev callback)) in
           if
-            array_shape body = None
-            &&
             match scalar_element body with
             | Some (Syntax.Bool | Nat | I64 | Integer) -> true
             | _ -> false
@@ -762,7 +796,7 @@ let rec normalize = function
                 (List.map (function N n -> Z.to_int n | _ -> assert false) ranks)
                 arrays
             with
-            | Some (frame, index, _, cells) ->
+            | Some (frame, index, _, cells) -> (
                 let env =
                   List.fold_left2
                     (fun env parameter cell ->
@@ -771,7 +805,12 @@ let rec normalize = function
                 in
                 let result = normalize (substitute env body) in
                 if frame = [] then result
-                else Op ("tabulate", [ Op ("vector", frame); Op ("lambda", [ index; result ]) ])
+                else
+                  match array_shape result with
+                  | None ->
+                      Op ("tabulate", [ Op ("vector", frame); Op ("lambda", [ index; result ]) ])
+                  | Some cell ->
+                      normalize (rank_array_result ~goal:(Op (name, args)) frame index result cell))
             | None -> Op (name, args)
           else Op (name, args)
       | "size", [ Op ("gather", [ _; i ]) ]
@@ -935,6 +974,12 @@ let rec normalize = function
       | "old", [ x ] -> Op ("old", [ x ])
       | "defined", [ V (_, Scalar _) ] -> B true
       | "==", [ a; b ] when a = b -> B true
+      | "==", [ a; b ]
+        when match (array_shape a, array_shape b) with
+             | Some left, Some right ->
+                 left = right && List.exists (function N n -> Z.equal n Z.zero | _ -> false) left
+             | _ -> false ->
+          B true
       | "==", [ Op ("tuple", xs); Op ("tuple", ys) ] when List.length xs = List.length ys ->
           normalize
             (List.fold_right2
@@ -2777,8 +2822,11 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
     | Rank (ranks, callback, arguments) -> (
         match callback.node with
         | Lambda (binders, body)
-          when match body.typ with Scalar (Syntax.Bool | Nat | I64 | Integer) -> true | _ -> false
-          -> (
+          when match body.typ with
+               | Scalar (Syntax.Bool | Nat | I64 | Integer)
+               | Array (Scalar (Syntax.Bool | Nat | I64 | Integer), _) ->
+                   true
+               | _ -> false -> (
             let arrays =
               List.map (fun argument -> substitute env (expression argument)) arguments
             in
@@ -2839,6 +2887,21 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                          frame_goals @ cell_goals)
                        binders cells)
                 in
+                let result_domains =
+                  match body.typ with
+                  | Array (_, expected) -> (
+                      let actual = normalize (substitute body_env (expression body)) in
+                      match array_shape actual with
+                      | Some axes when List.length axes = List.length expected ->
+                          List.filter_map
+                            (fun (expected, actual) ->
+                              match expected with
+                              | Dynamic _ -> Some (Op ("rankResultShape", [ value ]))
+                              | _ -> Some (Op ("==", [ dimension expected; actual ])))
+                            (List.combine expected axes)
+                      | _ -> [ Op ("rankResultShape", [ value ]) ])
+                  | _ -> []
+                in
                 domains callback @ List.concat_map domains arguments @ shape_domains
                 @ List.map
                     (fun goal ->
@@ -2846,8 +2909,9 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                         (fun index extent body ->
                           Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
                         indices frame goal)
-                    (domain_goals ~translate ~entry_translate body_env (assumptions @ context) body)
-            )
+                    (result_domains
+                    @ domain_goals ~translate ~entry_translate body_env (assumptions @ context) body
+                    ))
         | _ -> [ Op ("defined", [ value ]) ])
     | Primitive ("update", [ x; i; v ]) -> (
         domains x @ domains i @ domains v
@@ -4849,7 +4913,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-46"
+let rules_version = "l-rules-47"
 
 let json p report =
   ignore (admit p);
