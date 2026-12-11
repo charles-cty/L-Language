@@ -157,6 +157,10 @@ invariants; I64 proofs retain intermediate overflow obligations.
 executed callback and support record summary proofs by vector induction.
 Native scans check every returned accumulator before publication.
 
+[Callback folds](docs/callback-folds.md) use pure behavior contracts for finite
+left/right folds and scans. Stored closures retain original source domains,
+and imported contracts retain their established application obligations.
+
 [Sorted-vector proofs](docs/ordering.md) connect `sorted(input)` to the explicit
 bounded pairwise order, preserve order through stable selection, and retain
 the index and source-state premises.

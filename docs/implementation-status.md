@@ -48,6 +48,9 @@ The wider plan is not complete. These items need further implementation:
   domains, application congruence, entry snapshots, and established callee
   condition domains remain part of the proof. General higher-order termination
   and effectful behavior contracts remain open.
+  [Callback folds](callback-folds.md) now use finite behavior premises for
+  left/right folds and scans, retain stored closure source domains and recursive
+  argument/result shapes, and export established fold domains across contracts.
   [Named records](records.md) now support field access, dimension witnesses,
   value promotion, concrete exports, and field contracts.
   [Generic records](generic-records.md) now support type and dimension arguments,
@@ -506,6 +509,13 @@ an independent shape model, and exhaustive short width sequences with separate
 left/right/scan execution models. They check recursive shapes, record summary
 induction, empty inputs, eager and intermediate failures, CLI admission,
 imported laws, replay, and sanitized native result checks.
+
+Callback fold tests compare asymmetric finite behavior tables and adjacent false
+results with independent arithmetic models. A separate sequence model checks
+captured signed callbacks and complete left/right/scan results. Cases cover
+missing premises, argument order, partial domains, stale closures, stored values,
+recursive shapes, eager failures, module contracts, CLI admission, replay, and
+native sanitizers.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

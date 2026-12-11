@@ -60,7 +60,7 @@ record law and verifies an executable I64 record reconstruction. Native
 Integer execution retains its existing restriction; exact Integer arithmetic
 in the imported theorems is erased.
 
-Reports use `l-rules-54` and name
+Reports use `l-rules-55` and name
 `trusted value structure and array extensionality rules` together with the
 applicable primitive, theorem, and solver dependencies. Replay checks source
 and rule identity and reruns the trusted verifier. `certificate_checked` remains

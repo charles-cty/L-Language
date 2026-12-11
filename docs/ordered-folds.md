@@ -41,8 +41,9 @@ backend retains its existing Integer restriction.
 Scalar residual folds become typed symbolic values for scalar reasoning.
 Callback comparison respects parameter renaming and retains the identities
 of captured values. Two callbacks that capture different values supply no
-equality. Higher-order parameters and callback calls with unresolved domains
-keep unresolved obligations.
+equality. [Callback fold rules](callback-folds.md) use finite behavior premises
+for typed function parameters and original source domains for stored closures.
+Callback applications with unresolved domains keep unresolved obligations.
 
 ## Scan observations
 
@@ -85,7 +86,7 @@ searches remain unproved; no source trigger or fuel is required.
 
 ## Evidence and validation
 
-Reports use `l-rules-54` and identify `trusted ordered fold and scan rules`.
+Reports use `l-rules-55` and identify `trusted ordered fold and scan rules`.
 Imported theorem applications retain their dependencies. Replay checks source
 and rule versions and reruns the trusted verifier. Reports retain
 `certificate_checked: false`. Callback substitution, recurrence, VC generation,

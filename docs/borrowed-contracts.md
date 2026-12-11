@@ -98,7 +98,7 @@ resource-bearing closures, region/interval binders, higher-order borrowed
 arrows, and general array induction need further rules. Lean/Rocq semantics
 and rule mechanization remain deferred.
 
-Reports use `l-rules-54`. They list established callee contracts, buffer-state
+Reports use `l-rules-55`. They list established callee contracts, buffer-state
 rules, and scalar solver dependencies. Replay reruns the trusted verifier and
 rejects older rule versions. VC generation, state transitions, frame rules,
 the solver, SCI, primitive implementations, lowering, and cleanup remain in

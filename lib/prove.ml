@@ -67,13 +67,22 @@ let rec expression_type = function
   | N _ -> Some (Scalar Syntax.Integer)
   | B _ -> Some (Scalar Syntax.Bool)
   | Op ("ancestorAt", _) -> Some (Scalar Syntax.Nat)
-  | Op ("foldl", [ Op ("lambda", [ V (_, accumulator); _; _ ]); seed; _ ])
-  | Op ("foldr", [ Op ("lambda", [ _; V (_, accumulator); _ ]); seed; _ ]) -> (
+  | Op ((("foldl" | "foldr") as operation), [ callback; seed; _ ]) -> (
+      let accumulator =
+        match (operation, callback) with
+        | "foldl", Op ("lambda", [ V (_, typ); _; _ ]) | "foldr", Op ("lambda", [ _; V (_, typ); _ ])
+          ->
+            Some typ
+        | _ -> (
+            match expression_type callback with
+            | Some (Function ([ left; right ], _)) ->
+                Some (if operation = "foldr" then right else left)
+            | _ -> None)
+      in
       (* Each result has the seed's type. Callback parameters can have narrower shapes. *)
-      match expression_type seed with
-      | Some typ when not (shape_independent_type accumulator) -> Some typ
-      | _ when shape_independent_type accumulator -> Some accumulator
-      | _ -> None)
+      match accumulator with
+      | Some typ when shape_independent_type typ -> Some typ
+      | _ -> expression_type seed)
   | Op ("rankCallback", [ value ]) -> (
       match expression_type value with Some (Ranked (_, callback)) -> Some callback | _ -> None)
   | Op ("bufferValues", [ V (id, Buffer scalar) ]) when scalar <> Syntax.Unit ->
@@ -366,12 +375,12 @@ let rec has_reshape = function
   | _ -> false
 
 let rec has_callback = function
-  | Closure _ | Op ("apply", _) -> true
+  | Closure _ | Op (("apply" | "foldl" | "foldr" | "scanl"), _) -> true
   | Op (_, arguments) -> List.exists has_callback arguments
   | _ -> false
 
 let rec has_application = function
-  | Op ("apply", _) -> true
+  | Op (("apply" | "foldl" | "foldr" | "scanl"), _) -> true
   | Op (_, arguments) -> List.exists has_application arguments
   | _ -> false
 
@@ -625,7 +634,8 @@ let fold_unroll_limit operation callback =
           if next > 2048 then steps else limit (steps + 1) next
       in
       limit 0 1
-  | _ -> 0
+  | callback -> (
+      match expression_type callback with Some (Function ([ _; _ ], _)) -> 64 | _ -> 0)
 
 let rec normalize = function
   | Closure (_, value) -> normalize value
@@ -1067,6 +1077,23 @@ let rec normalize = function
                 (seed, [ seed ]) values
             in
             if operation = "scanl" then Op ("vector", List.rev reversed) else result
+      | (("foldl" | "foldr" | "scanl") as operation), [ callback; seed; Op ("vector", values) ]
+        when List.length values <= fold_unroll_limit operation callback
+             &&
+             match expression_type callback with
+             | Some (Function ([ _; _ ], _)) -> true
+             | _ -> false ->
+          let apply left right = normalize (Op ("apply", [ callback; left; right ])) in
+          if operation = "foldr" then List.fold_right apply values seed
+          else
+            let result, reversed =
+              List.fold_left
+                (fun (acc, values) item ->
+                  let next = apply acc item in
+                  (next, next :: values))
+                (seed, [ seed ]) values
+            in
+            if operation = "scanl" then Op ("vector", List.rev reversed) else result
       | "foldl", [ Op ("lambda", [ V (id, _); _; V (other, _) ]); seed; _ ]
       | "foldr", [ Op ("lambda", [ _; V (id, _); V (other, _) ]); seed; _ ]
         when id = other ->
@@ -1108,6 +1135,30 @@ let rec normalize = function
                body)
       | "gather", [ Op ("scanl", [ callback; seed; array ]); index ] ->
           normalize (Op ("foldl", [ callback; seed; Op ("take", [ index; array ]) ]))
+      | "foldl", [ callback; seed; Op ("concat", [ prefix; Op ("vector", [ last ]) ]) ]
+        when match expression_type callback with
+             | Some (Function ([ _; _ ], _)) -> true
+             | _ -> false ->
+          normalize (Op ("apply", [ callback; Op ("foldl", [ callback; seed; prefix ]); last ]))
+      | "foldr", [ callback; seed; Op ("concat", [ Op ("vector", [ first ]); suffix ]) ]
+        when match expression_type callback with
+             | Some (Function ([ _; _ ], _)) -> true
+             | _ -> false ->
+          normalize (Op ("apply", [ callback; first; Op ("foldr", [ callback; seed; suffix ]) ]))
+      | "foldl", [ callback; seed; Op ("take", [ Op ("+", [ index; N one ]); array ]) ]
+        when Z.equal one Z.one
+             &&
+             match expression_type callback with
+             | Some (Function ([ _; _ ], _)) -> true
+             | _ -> false ->
+          normalize
+            (Op
+               ( "apply",
+                 [
+                   callback;
+                   Op ("foldl", [ callback; seed; Op ("take", [ index; array ]) ]);
+                   Op ("gather", [ array; index ]);
+                 ] ))
       | "gather", [ Op ("sums", [ array ]); index ] ->
           normalize (Op ("sum", [ Op ("take", [ Op ("+", [ index; N Z.one ]); array ]) ]))
       | "take", [ cut; Op ("concat", [ prefix; _ ]) ]
@@ -3034,56 +3085,14 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               (predicate_domains env context))
     | Primitive ("values", [ view ]) -> domains view
     | Primitive (("rankValue" | "rankCallback"), [ callback ]) -> domains callback
-    | Primitive ("apply", callback :: arguments) -> (
-        let operands = domains callback @ List.concat_map domains arguments in
-        match callable_value (substitute env (expression callback)) with
-        | Closure ({ node = Lambda (parameters, body); _ }, Op ("lambda", closed))
-          when List.length closed = List.length parameters + 1 -> (
-            let closed_body = List.hd (List.rev closed) in
-            match closure_environment (expression_with (fun _ -> None) body) closed_body with
-            | Some captures ->
-                let body_env =
-                  List.fold_left2
-                    (fun captures (parameter : binding) argument ->
-                      IntMap.add parameter.uid (substitute env (expression argument)) captures)
-                    (IntMap.union (fun _ captured _ -> Some captured) captures env)
-                    parameters arguments
-                in
-                let dimension = function
-                  | Known n -> N n
-                  | Symbol (id, _) -> substitute body_env (V (id, Scalar Syntax.Nat))
-                  | Dynamic id -> Unknown id
-                in
-                let shape expected actual =
-                  match expected with
-                  | Scalar _ | TypeParameter _ | Function _ | Ranked _ -> []
-                  | Array (Scalar _, dimensions) -> (
-                      match array_shape actual with
-                      | Some axes when List.length axes = List.length dimensions ->
-                          List.filter_map
-                            (fun (expected, actual) ->
-                              match expected with
-                              | Dynamic _ -> None
-                              | _ -> Some (Op ("==", [ dimension expected; actual ])))
-                            (List.combine dimensions axes)
-                      | _ -> [ Op ("callback-shape", [ actual ]) ])
-                  | expected -> (
-                      match expression_type actual with
-                      | Some actual_type when not (needs_shape_check expected actual_type) -> []
-                      | _ -> [ Op ("callback-shape", [ actual ]) ])
-                in
-                let actuals =
-                  List.map (fun argument -> substitute env (expression argument)) arguments
-                in
-                operands
-                @ List.concat
-                    (List.map2
-                       (fun (parameter : binding) -> shape parameter.typ)
-                       parameters actuals)
-                @ domain_goals body_env context body
-                @ shape t.typ (substitute body_env (expression_with (fun _ -> None) body))
-            | None -> operands @ [ Op ("defined", [ value ]) ])
-        | _ -> operands @ [ Op ("defined", [ value ]) ])
+    | Primitive ("apply", callback :: arguments) ->
+        domains callback @ List.concat_map domains arguments
+        @ callback_domain_goals ~entry_translate env context
+            (substitute env (expression callback))
+            (List.map
+               (fun argument -> (argument.typ, substitute env (expression argument)))
+               arguments)
+            t.typ
     | Primitive ("viewAt", [ view; index ]) ->
         domains view @ domains index
         @ [
@@ -3532,27 +3541,18 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                 body.typ
                 (substitute body_env (expression body)))
     | Primitive ("iota", [ n ]) -> domains n
-    | Primitive
-        ( (("foldl" | "foldr" | "scanl") as operation),
-          [ ({ node = Lambda ([ left; right ], body); _ } as callback); seed; array ] ) ->
+    | Primitive ((("foldl" | "foldr" | "scanl") as operation), [ callback; seed; array ]) ->
         let callback_value = substitute env (expression callback) in
         let initial = substitute env (expression seed) in
         let array_value = substitute env (expression array) in
-        let accumulator, item = if operation = "foldr" then (right, left) else (left, right) in
         let step accumulator_value element context =
-          let left_value, right_value =
-            if operation = "foldr" then (element, accumulator_value)
-            else (accumulator_value, element)
+          let accumulator = (seed.typ, accumulator_value)
+          and item = (Option.get (Core.array_element array.typ), element) in
+          let arguments =
+            if operation = "foldr" then [ item; accumulator ] else [ accumulator; item ]
           in
-          let body_env = IntMap.add left.uid left_value (IntMap.add right.uid right_value env) in
-          let result = substitute body_env (expression body) in
-          ( value_shape_goals env accumulator.typ seed.typ (normalize accumulator_value)
-            @ value_shape_goals env item.typ
-                (Option.get (Core.array_element array.typ))
-                (normalize element)
-            @ domain_goals ~translate ~entry_translate body_env context body
-            @ value_shape_goals body_env seed.typ body.typ (normalize result),
-            result )
+          ( callback_domain_goals ~entry_translate env context callback_value arguments seed.typ,
+            Op ("apply", callback_value :: List.map snd arguments) )
         in
         let checks =
           match explicit_elements (normalize array_value) with
@@ -3625,6 +3625,42 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           xs ) ->
         List.concat_map domains xs
     | Primitive _ | Call _ | Perform _ | Handle _ -> [ Op ("defined", [ value ]) ]
+
+and callback_domain_goals ~entry_translate env context callback arguments result_type =
+  let callback = callable_value callback in
+  let application = Op ("apply", callback :: List.map snd arguments) in
+  let shape expected (actual, value) = value_shape_goals env expected actual (normalize value) in
+  match callback with
+  | Closure ({ node = Lambda (parameters, body); _ }, Op ("lambda", closed))
+    when List.length closed = List.length parameters + 1 -> (
+      let closed_body = List.hd (List.rev closed) in
+      match closure_environment (expression_with (fun _ -> None) body) closed_body with
+      | Some captures ->
+          let body_env =
+            List.fold_left2
+              (fun captures (parameter : binding) (_, argument) ->
+                IntMap.add parameter.uid argument captures)
+              (IntMap.union (fun _ captured _ -> Some captured) captures env)
+              parameters arguments
+          in
+          List.concat
+            (List.map2
+               (fun (parameter : binding) (actual, value) ->
+                 value_shape_goals body_env parameter.typ actual (normalize value))
+               parameters arguments)
+          @ domain_goals
+              ~translate:(expression_with (fun _ -> None))
+              ~entry_translate body_env context body
+          @ value_shape_goals body_env result_type body.typ
+              (normalize (substitute body_env (expression_with (fun _ -> None) body)))
+      | None -> [ Op ("defined", [ application ]) ])
+  | _ -> (
+      match expression_type callback with
+      | Some (Function (parameters, result)) ->
+          List.concat (List.map2 shape parameters arguments)
+          @ [ Op ("defined", [ application ]) ]
+          @ value_shape_goals env result_type result (normalize application)
+      | _ -> [ Op ("defined", [ application ]) ])
 
 type established_theorem = {
   declaration : Syntax.theorem;
@@ -5494,7 +5530,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-54"
+let rules_version = "l-rules-55"
 
 let json p report =
   ignore (admit p);

@@ -49,6 +49,11 @@ arguments are proved equal. Different callbacks and argument orders remain
 separate. Scalar residuals use the existing QF_LIA encoder and solver. No
 global callback axioms are added to SMT.
 
+[Callback fold rules](callback-folds.md) now use these behavior premises at
+each finite left/right fold or scan step. Stored closures retain their source
+domains. Fold requirements and established normal/failure conditions retain
+their application domains across contract boundaries.
+
 ## Contract and state boundaries
 
 A valid entry contract includes its expression domains. For callback observations,
@@ -79,7 +84,7 @@ existing conservative domain requirements.
 
 ## Evidence and validation
 
-Reports use `l-rules-54` and declare `trusted pure callback rules`. Imported
+Reports use `l-rules-55` and declare `trusted pure callback rules`. Imported
 callback factories retain their established contract dependencies. Replay checks
 the source and rule version and reruns the trusted verifier;
 `certificate_checked` remains false.
