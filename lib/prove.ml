@@ -61,6 +61,7 @@ let rec shape_independent_type = function
 
 let rec expression_type = function
   | Closure (source, _) -> Some source.typ
+  | Op ("reverse", [ array ]) -> expression_type array
   | Op ("apply", callback :: _) -> (
       match expression_type callback with Some (Function (_, result)) -> Some result | _ -> None)
   | V (_, typ) -> Some typ
@@ -166,6 +167,7 @@ let rec array_shape = function
   | Op ("reshape", [ Op ("vector", dimensions); _ ]) -> Some dimensions
   | Op ("tabulate", [ Op ("vector", dimensions); _ ]) -> Some dimensions
   | Op ("transpose", [ array ]) -> Option.map List.rev (array_shape array)
+  | Op ("reverse", [ array ]) -> array_shape array
   | Op ("permuteAxes", [ order; array ]) ->
       Option.bind (array_shape array) (fun shape ->
           Option.map (List.map (List.nth shape)) (axis_permutation (List.length shape) order))
@@ -213,7 +215,7 @@ let rec scalar_element = function
   | Op ("iota", _) -> Some Syntax.Nat
   | Op ("grade", _) -> Some Syntax.Nat
   | Op ("ancestorAt", _) -> Some Syntax.Nat
-  | Op ("sort", [ array ]) -> scalar_element array
+  | Op (("sort" | "reverse"), [ array ]) -> scalar_element array
   | Op ("permuteAxes", [ _; array ]) -> scalar_element array
   | Op (("eq" | ">" | ">=" | "<" | "<=" | "boolAnd" | "boolOr" | "boolNot"), _) -> Some Syntax.Bool
   | Op ("toInteger", _) -> Some Syntax.Integer
@@ -381,6 +383,12 @@ let rec has_reshape = function
   | Closure (_, value) -> has_reshape value
   | Op ("reshape", _) -> true
   | Op (_, args) -> List.exists has_reshape args
+  | _ -> false
+
+let rec has_reverse = function
+  | Closure (_, value) -> has_reverse value
+  | Op ("reverse", _) -> true
+  | Op (_, args) -> List.exists has_reverse args
   | _ -> false
 
 let rec has_callback = function
@@ -820,6 +828,8 @@ let rec normalize = function
                    outer;
                  ] ))
       | "sort", [ x ] -> normalize (Op ("gather", [ x; Op ("grade", [ x ]) ]))
+      | "reverse", [ Op ("reverse", [ array ]) ] -> array
+      | "reverse", [ Op ("vector", values) ] -> Op ("vector", List.rev values)
       | "transpose", [ Op ("transpose", [ x ]) ] -> x
       | "transpose", [ array ] when Option.is_some (array_shape array) ->
           let rank = List.length (Option.get (array_shape array)) in
@@ -874,6 +884,7 @@ let rec normalize = function
         when id = id2 && x = y && Z.equal z Z.zero ->
           normalize (Op ("sum", [ Op ("max", [ N Z.zero; x ]) ]))
       | "size", [ Op ("vector", xs) ] -> N (Z.of_int (List.length xs))
+      | "size", [ Op ("reverse", [ array ]) ] -> normalize (Op ("size", [ array ]))
       | "size", [ Op (("update" | "scatter"), [ x; _; _ ]) ] -> normalize (Op ("size", [ x ]))
       | "shape", [ Op (("update" | "scatter"), [ x; _; _ ]) ] -> normalize (Op ("shape", [ x ]))
       | "gather", [ Op ("update", [ _; i; v ]); j ] when i = j -> v
@@ -892,6 +903,11 @@ let rec normalize = function
       | "ancestorAt", [ parent; index; N steps ] when Z.equal steps Z.one ->
           normalize (Op ("gather", [ parent; index ]))
       | "gather", [ Op ("iota", [ _ ]); index ] -> index
+      | "gather", [ Op ("reverse", [ array ]); index ] when array_shape index = None ->
+          normalize
+            (Op
+               ( "gather",
+                 [ array; Op ("-", [ Op ("-", [ Op ("size", [ array ]); N Z.one ]); index ]) ] ))
       | "gather", [ Op ("concat", [ a; b ]); index ] ->
           normalize
             (Op
@@ -3089,6 +3105,9 @@ let make_evidence subject goal assumptions proposition solved =
       (structural_dependencies @ tabulation_dependencies @ ordering_dependencies
      @ extrema_dependencies @ fold_dependencies @ existential_dependencies @ equality_dependencies
       @ (if solved = Some "array induction" then [ "trusted vector induction" ] else [])
+      @ (if Option.is_some solved && List.exists has_reverse (proposition :: assumptions) then
+           [ "trusted vector reversal rules" ]
+         else [])
       @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
            [ "trusted stable selection rules" ]
          else [])
@@ -3104,6 +3123,7 @@ let make_evidence subject goal assumptions proposition solved =
             | Op ("rank-lifting-rules", []) -> Some "trusted rank cell rules"
             | Op ("axis-permutation-rules", []) -> Some "trusted finite axis permutation rules"
             | Op ("reshape-rules", []) -> Some "trusted row-major reshape rules"
+            | Op ("reverse-rules", []) -> Some "trusted vector reversal rules"
             | Op ("callback-rules", []) -> Some "trusted pure callback rules"
             | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
             | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
@@ -3852,7 +3872,8 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         domains a @ domains b @ shape_domains a b @ arithmetic ()
     | Primitive
         ( ( "size" | "viewLength" | "bufferLength" | "bufferCapacity" | "bufferValues" | "all"
-          | "any" | "sort" | "grade" | "sorted" | "toInteger" | "transpose" | "permuteAxes" ),
+          | "any" | "sort" | "grade" | "reverse" | "sorted" | "toInteger" | "transpose"
+          | "permuteAxes" ),
           xs ) ->
         List.concat_map domains xs
     | Primitive _ | Call _ | Perform _ | Handle _ -> [ Op ("defined", [ value ]) ]
@@ -4657,6 +4678,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
     @ (if has_axis_permutation (expression proposition) then [ Op ("axis-permutation-rules", []) ]
        else [])
     @ (if has_reshape (expression proposition) then [ Op ("reshape-rules", []) ] else [])
+    @ (if has_reverse (expression proposition) then [ Op ("reverse-rules", []) ] else [])
     @ if has_callback (expression proposition) then [ Op ("callback-rules", []) ] else []
   in
   let translate term = expression term in
@@ -4802,6 +4824,13 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
               (fun term -> has_callback (expression term))
               (fn.requires @ fn.ensures @ List.map snd fn.failures)
        then [ Op ("callback-rules", []) ]
+       else [])
+    @ (if
+         block_has_expression has_reverse fn.body
+         || List.exists
+              (fun term -> has_reverse (expression term))
+              (fn.requires @ fn.ensures @ List.map snd fn.failures)
+       then [ Op ("reverse-rules", []) ]
        else [])
     @ (if IntMap.is_empty initial_env then [] else [ Op ("buffer-state-rules", []) ])
     @ List.filter_map
@@ -5823,7 +5852,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-58"
+let rules_version = "l-rules-59"
 
 let json p report =
   ignore (admit p);

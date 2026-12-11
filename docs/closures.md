@@ -106,7 +106,7 @@ The verifier checks indirect termination separately. A plain pure arrow type
 does not establish that its body terminates. `total` functions that invoke an
 unknown callback remain unproved until a behavioral termination contract is
 available. Literal callbacks can be checked through their bodies. Creating a
-closure does not execute that body. Proof reports use `l-rules-58` so earlier
+closure does not execute that body. Proof reports use `l-rules-59` so earlier
 termination evidence cannot replay under these rules.
 
 ## Validation

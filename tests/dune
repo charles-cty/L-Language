@@ -69,7 +69,8 @@
   callback_tabulation
   callback_rank
   certificates
-  generic_theorems)
+  generic_theorems
+  reversal)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

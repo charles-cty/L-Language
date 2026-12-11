@@ -306,6 +306,7 @@ let () =
         "../examples/inductive_proofs.l";
         "../examples/synchronized_induction.l";
         "../examples/generic_theorems.l";
+        "../examples/reversal.l";
       ];
     List.iter
       (fun source ->

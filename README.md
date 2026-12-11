@@ -137,6 +137,10 @@ theorems with `export theorem`; unresolved and cyclic claims remain unproved.
 Explicit and inferred applications retain types and dimensions across modules
 and function-body claims. The example runs in both backends and returns `(3,2,0)`.
 
+[Vector reversal proofs](docs/reversal.md) preserve symbolic lengths, prove
+double reversal and valid-index equations, and connect reversed prefixes with
+original suffixes. Source domains and runtime allocation checks remain enabled.
+
 [Inductive proofs](docs/inductive-proofs.md) add checked Nat base/successor
 branches, Boolean cases, and explicit existential witnesses. Each branch
 retains its local assumptions and expression-domain obligations.

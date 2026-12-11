@@ -201,7 +201,7 @@ Rank identity value laws remain supported. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-58`.
+be equated with the original array. Reports use rule version `l-rules-59`.
 [Callback rank proofs](callback-rank.md) now use bounded higher-order behavior
 contracts and structured cell results. Rank induction and general higher-order
 termination remain open. Unsupported callbacks retain explicit obligations. Reports include

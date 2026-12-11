@@ -124,6 +124,10 @@ The wider plan is not complete. These items need further implementation:
   Scalar coordinate congruence checks equivalent linear index expressions.
   Nested named calls receive the inverse expected shape for transpose and
   explicit axis permutations. General nonlinear shape arithmetic remains conservative.
+  [Vector reversal](reversal.md) now preserves symbolic shapes and element
+  types, proves inverse and valid-index equations, and combines with prefix,
+  suffix, gather, structured-value, and rank-cell rules. Complete input domains
+  remain checked and both backends retain their actual allocations.
   [Tabulation and value updates](array-operations.md) now execute with checked
   dimensions and initialized construction. Literal scalar tabulation callbacks
   now support fixed-rank element equations and complete bounded callback-domain

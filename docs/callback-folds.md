@@ -66,7 +66,7 @@ the existing backends. These rules add no fusion or check elimination.
 
 ## Evidence and validation
 
-Reports use `l-rules-58`, `trusted pure callback rules`, and
+Reports use `l-rules-59`, `trusted pure callback rules`, and
 `trusted ordered fold and scan rules`. Imported uses retain established
 contract dependencies. Replay checks source and rule versions and reruns the
 trusted verifier. `certificate_checked` remains false. Lean/Rocq semantics

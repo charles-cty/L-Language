@@ -92,11 +92,11 @@ unknown rules.
 Tests use real cvc5 and Carcara for linear implications, 25 independently
 enumerated integer boundary cases, 54 conditional models, adjacent
 countermodels, source proofs, proof/problem binding, tool failures, timeouts,
-and mutation rejection. Eighteen representative source programs exercise checked
+and mutation rejection. Nineteen representative source programs exercise checked
 queries, including prefix balance, extrema, ordering, array updates through
 borrows, failure contracts, callback contracts/tabulation/folds/rank, physical
 allocation failure examples, forest roots, content loops, and Nat/vector
-induction, and imported generic theorems. Two
+induction, imported generic theorems, and vector reversal. Two
 additional array-law-only programs retain zero-query unchecked status.
 
 If Carcara is absent, the default suite prints an explicit skip for external
