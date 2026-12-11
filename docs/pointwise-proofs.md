@@ -38,6 +38,22 @@ using a universal fact outside its domain. Instantiation has a fixed internal
 bound and uses source terms; no trigger or solver quantifier is emitted.
 `all` and `any` use the corresponding bounded rules for supported Bool arrays.
 
+True existential assumptions also supply a fresh logical witness. For a
+range domain, the witness is a Nat index with its lower and upper bounds.
+For another vector domain, a fresh valid position selects an element.
+The selected predicate enters the same local proof context. This proves,
+for example, that `(exists value in input. value>7)` implies `size(input)>0`.
+The witness can support a weaker existential goal and instantiate a universal
+assumption at the same position.
+
+Nested existential assumptions use distinct witnesses. A true `any(input)`
+or `not forall value in input. P(value)` can supply the corresponding
+existential premise. Conditional and disjunctive assumptions retain their
+guards; a witness cannot establish either guard. Witnesses stay inside the
+logical proof context. General quantifier elimination remains open. See
+[existential proofs](existential-proofs.md) for the rules, state boundaries,
+and validation.
+
 The source evaluates quantifiers in vector order and stops at the first
 decisive predicate. Domain verification retains this prefix condition. An
 existential that succeeds at zero does not require a later division to be
@@ -96,7 +112,7 @@ describe a mutated slice and support a caller's snapshot proof. Unsupported
 effectful quantifiers still invalidate state conservatively. Pure quantifier
 observations preserve tracked resource state.
 
-Reports use `l-rules-35` and retain `certificate_checked: false`. Bounded and
+Reports use `l-rules-36` and retain `certificate_checked: false`. Bounded and
 extensional rules report their rule, primitive, VC encoder, and scalar solver
 dependencies. Replay checks source and rule versions and reruns the trusted
 verifier. The frontend, domain translation, rewrites, solver, runtime,

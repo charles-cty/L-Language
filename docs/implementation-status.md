@@ -99,6 +99,11 @@ The wider plan is not complete. These items need further implementation:
   extensionality, map composition, pointwise arithmetic, quantifier-prefix
   domains, and array intermediate overflow obligations. General quantifier
   elimination and induction remain open.
+  [Bounded existential assumptions](existential-proofs.md) now supply fresh
+  valid positions, scoped predicates, nonempty evidence, weaker existential
+  conclusions, and universal instances at witness positions. Negated
+  universals and Bool `any` premises use the same finite rule. Source domains,
+  branch scopes, resource-state versions, and call admission remain checked.
   [Structured proofs](structured-proofs.md) now support scoped implication
   assumptions, checked intermediate claims, goal closure, explicit/inferred
   user theorem applications, acyclic established dependencies, and exported
@@ -323,6 +328,10 @@ membership, guarded local induction, local dependent-type rejection, resource
 entry/current domains, module proof dependencies, CLI admission, replay, and
 proof erasure under execution/allocation budgets. Separate host models check
 prefix sums and membership boundaries. Native checks use ASan/UBSan.
+Existential-premise tests cover fresh and nested positions, empty and literal
+domains, universal/existential interaction, branch and state boundaries,
+module dependencies, CLI admission, replay, and native sanitizers. Independent
+host models check range implications and exhaustive short input vectors.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

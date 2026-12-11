@@ -134,6 +134,11 @@ support scoped assumptions, cases, witnesses, and independent Nat induction.
 They are erased from execution and must pass static admission in both normal
 and development modes.
 
+[Bounded existential assumptions](docs/existential-proofs.md) supply scoped
+logical witnesses. They can establish nonempty arrays, weaker existential
+claims, and contradictions with universal premises. Call admission retains
+the source expression-domain checks.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See

@@ -1109,8 +1109,66 @@ let scalar_candidates goal =
   in
   List.sort_uniq compare (N Z.zero :: collect goal)
 
+let witness_candidates context goal =
+  List.sort_uniq compare
+    (scalar_candidates goal
+    @ List.filter_map
+        (function Op ("existential-evidence", [ _; index ]) -> Some index | _ -> None)
+        context)
+
+(* A true bounded existential supplies a valid position and its predicate.
+   Witnesses stay inside this logical context and never become source values. *)
+let existential_context context goal =
+  let opened =
+    List.filter_map
+      (function Op ("existential-evidence", [ source; _ ]) -> Some source | _ -> None)
+      context
+  in
+  let remaining = ref (max 0 (64 - List.length opened)) in
+  let facts = ref context and opened = ref opened in
+  let rec visit source =
+    let source = normalize source in
+    match source with
+    | Op ("and", [ a; b ]) ->
+        visit a;
+        visit b
+    | _ when !remaining = 0 || contains_unknown source || List.mem source !opened -> ()
+    | _ -> (
+        let existential =
+          match source with
+          | Op ("not", [ Op ("forall", [ binder; domain; body ]) ]) ->
+              Op ("exists", [ binder; domain; Op ("not", [ body ]) ])
+          | Op ("any", [ array ])
+            when Option.is_some (array_shape array) && scalar_element array = Some Syntax.Bool ->
+              quantify_cells "exists" array (fun index -> Op ("gather", [ array; index ]))
+          | value -> value
+        in
+        match existential with
+        | Op ("exists", [ V (id, _); domain; body ]) -> (
+            match array_shape domain with
+            | Some [ length ] ->
+                let index = fresh_symbol !facts goal (Scalar Syntax.Nat) in
+                let value =
+                  match domain with
+                  | Op ("iota", _) -> index
+                  | _ -> normalize (Op ("gather", [ domain; index ]))
+                in
+                let predicate = normalize (substitute (IntMap.singleton id value) body) in
+                decr remaining;
+                opened := source :: !opened;
+                facts :=
+                  Op ("existential-evidence", [ source; index ])
+                  :: normalize (range_condition index length)
+                  :: predicate :: !facts;
+                visit predicate
+            | _ -> ())
+        | _ -> ())
+  in
+  List.iter visit context;
+  !facts
+
 let instantiate_universals context goal =
-  let candidates = scalar_candidates goal in
+  let candidates = witness_candidates context goal in
   let remaining = ref 256 in
   let rec visit guards = function
     | Op ("and", [ a; b ]) -> visit guards a @ visit guards b
@@ -1150,6 +1208,11 @@ let instantiate_universals context goal =
           ]
   in
   List.sort_uniq compare (context @ List.map normalize (List.concat_map (visit []) context))
+
+let quantified_context context goal =
+  let context = existential_context context goal in
+  let context = instantiate_universals context goal in
+  existential_context context goal
 
 (* A parent vector denotes a total function on its finite index set. A graph
    premise records a power of that function, rather than only idempotence. *)
@@ -1436,7 +1499,7 @@ let rec establish context goal =
     let context = List.filter (fun fact -> not (contains_unknown fact)) context in
     let context, goal = array_context context goal in
     let context = selection_context context goal in
-    let context = instantiate_universals context goal in
+    let context = quantified_context context goal in
     match rule context goal with
     | Some rule -> Some rule
     | None when Option.is_some (selection_prefix_rule context goal) ->
@@ -1476,7 +1539,9 @@ let rec establish context goal =
                         (fun index ->
                           Option.is_some (establish context (range_condition index length))
                           && prove index [])
-                        (List.filter (fun value -> value <> V (id, typ)) (scalar_candidates body))
+                        (List.filter
+                           (fun value -> value <> V (id, typ))
+                           (witness_candidates context body))
                   | domain
                     when array_shape domain
                          |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
@@ -1491,7 +1556,7 @@ let rec establish context goal =
                           (fun index ->
                             Option.is_some (establish context (range_condition index length))
                             && prove (normalize (Op ("gather", [ domain; index ]))) [])
-                          (scalar_candidates goal)
+                          (witness_candidates context goal)
                   | _ -> false
                 in
                 if solved then Some ("bounded " ^ quantifier) else None
@@ -1748,6 +1813,34 @@ let inline_calls p ~caller subject =
   expand [] subject
 
 let make_evidence subject goal assumptions proposition solved =
+  let rec existential = function
+    | Op (("exists" | "any"), _) | Op ("not", [ Op ("forall", _) ]) -> true
+    | Op (_, arguments) -> List.exists existential arguments
+    | _ -> false
+  in
+  let existential_assumptions =
+    if List.exists existential assumptions then
+      let context, goal = array_context assumptions proposition in
+      quantified_context context goal
+    else assumptions
+  in
+  let existential_dependencies =
+    if
+      Option.is_some solved
+      && List.exists
+           (function Op ("existential-evidence", _) -> true | _ -> false)
+           existential_assumptions
+    then
+      [
+        "trusted bounded existential elimination";
+        "proof rules";
+        "primitive contracts";
+        "VC encoder";
+        "cvc5";
+      ]
+    else []
+  in
+  let assumptions = existential_assumptions in
   let equality_dependencies =
     if Option.is_some solved then
       let context, _ = array_context assumptions proposition in
@@ -1773,7 +1866,7 @@ let make_evidence subject goal assumptions proposition solved =
     status = (if Option.is_some solved then "proved" else "unproved");
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
-      (equality_dependencies
+      (existential_dependencies @ equality_dependencies
       @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
            [ "trusted stable selection rules" ]
          else [])
@@ -3919,7 +4012,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-35");
+      ("rules_version", `String "l-rules-36");
       ( "effect_interfaces",
         `List
           (List.map
