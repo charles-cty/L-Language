@@ -48,7 +48,8 @@
   array_induction
   synchronized_induction
   buffer_reuse
-  ordered_folds)
+  ordered_folds
+  extrema)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

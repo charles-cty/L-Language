@@ -153,6 +153,10 @@ and checks SCI permissions and runtime boundaries.
 scan prefixes, and every callback domain. Explicit loops can use fold-prefix
 invariants; I64 proofs retain intermediate overflow obligations.
 
+[Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
+values. The balance example proves the necessary and sufficient opening
+condition for every prefix, including the initial state.
+
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,
 and failures unwind temporary storage to the matching handler. See

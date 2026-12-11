@@ -125,6 +125,10 @@ The wider plan is not complete. These items need further implementation:
   evaluation, left-prefix/right-suffix recurrence, typed residual folds,
   scan observations, ordered callback domains, intermediate I64 overflow,
   alpha-renamed callbacks, and explicit fold-prefix loop invariants.
+  [Finite extrema](extrema.md) now support nonempty numeric bounds, attained
+  values, universal bound equivalences, and exact Integer translations. The
+  prefix balance example proves the necessary and sufficient opening condition
+  and checks a total update loop with nonnegative intermediate balances.
   [Function-body claims](function-proofs.md) now use erased `have` statements,
   established imported/user theorems, current-state facts, and mandatory static
   admission in every execution mode. Nested `have P proof ... end` blocks now
@@ -365,6 +369,12 @@ Ordered-fold tests compare a separate checked-integer step model with source
 proofs and interpreter outcomes. They cover fold direction, scan observations,
 prefix-loop invariants, callback domains/captures, intermediate overflow,
 module dependencies, CLI admission, replay, and native sanitizers.
+
+Finite-extrema tests compare exhaustive short vectors with an independent
+sorting model and prefix balances with a separate update-and-search model.
+They check nonempty premises, attained values, translation and quantified
+scope, stale resource states, source arithmetic domains, imported theorems,
+CLI admission, replay, and native sanitizers.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

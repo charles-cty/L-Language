@@ -157,6 +157,7 @@ let rec scalar_element = function
   | Op ("reshape", [ _; array ]) | Op (("take" | "drop"), [ _; array ]) -> scalar_element array
   | Op ("compress", [ _; array ]) -> scalar_element array
   | Op ("sums", [ array ]) -> scalar_element array
+  | Op (("minimum" | "maximum"), [ array ]) -> scalar_element array
   | Op ("scanl", [ Op ("lambda", [ V (_, Scalar scalar); _; _ ]); _; _ ]) -> Some scalar
   | Op ("if", [ _; yes; _ ]) -> scalar_element yes
   | Op ("gather", [ array; _ ]) -> (
@@ -746,6 +747,22 @@ let rec normalize = function
           Op ("vector", List.map (fun b -> normalize (Op (op, [ a; b ]))) xs)
       | "max", [ N a; N b ] -> N (Z.max a b)
       | "min", [ N a; N b ] -> N (Z.min a b)
+      | ("minimum" | "maximum"), [ Op ("vector", first :: rest) ] ->
+          let operation = if name = "minimum" then "min" else "max" in
+          List.fold_left
+            (fun result item -> normalize (Op (operation, [ result; item ])))
+            first rest
+      | ("minimum" | "maximum"), [ Op ("+", [ a; b ]) ]
+        when scalar_element a = Some Syntax.Integer
+             && Option.is_some (array_shape a)
+             && array_shape b = None
+             && scalar_element b = Some Syntax.Integer
+             || scalar_element b = Some Syntax.Integer
+                && Option.is_some (array_shape b)
+                && array_shape a = None
+                && scalar_element a = Some Syntax.Integer ->
+          let array, scalar = if Option.is_some (array_shape a) then (a, b) else (b, a) in
+          normalize (Op ("+", [ scalar; Op (name, [ array ]) ]))
       | ">", [ N a; N b ] -> B (Z.gt a b)
       | ">=", [ N a; N b ] -> B (Z.geq a b)
       | "<", [ N a; N b ] -> B (Z.lt a b)
@@ -1163,6 +1180,10 @@ let smt context goal =
         match scalar_element array with
         | Some ((Syntax.Nat | Integer) as scalar) -> atom value scalar
         | _ -> raise Unsupported)
+    | Op (("minimum" | "maximum"), [ array ]) as value -> (
+        match scalar_element array with
+        | Some ((Syntax.Nat | I64 | Integer) as scalar) -> atom value scalar
+        | _ -> raise Unsupported)
     | Op (("foldl" | "foldr"), _) as value -> (
         match expression_type value with
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
@@ -1384,6 +1405,53 @@ let quantified_context context goal =
   let context = existential_context context goal in
   let context = instantiate_universals context goal in
   existential_context context goal
+
+let extrema_context context goal =
+  let rec depends_on bound = function
+    | V (id, _) -> List.mem id bound
+    | Op (_, args) -> List.exists (depends_on bound) args
+    | _ -> false
+  in
+  let rec collect bound = function
+    | Op (("lambda" | "sum-arm" | "extremum-evidence"), _) -> []
+    | Op (("forall" | "exists"), [ V (id, _); domain; body ]) ->
+        collect bound domain @ collect (id :: bound) body
+    | Op (("minimum" | "maximum"), [ array ]) as extremum ->
+        (if depends_on bound extremum then [] else [ extremum ]) @ collect bound array
+    | Op (_, args) -> List.concat_map (collect bound) args
+    | _ -> []
+  in
+  let extrema = List.sort_uniq compare (List.concat_map (collect []) (goal :: context)) in
+  List.fold_left
+    (fun context extremum ->
+      let marker = Op ("extremum-evidence", [ extremum ]) in
+      if List.mem marker context then context
+      else
+        let operation, array =
+          match extremum with Op (operation, [ array ]) -> (operation, array) | _ -> assert false
+        in
+        match (array_shape array, scalar_element array) with
+        | Some [ length ], Some (Syntax.Nat | I64 | Integer) ->
+            let nonempty = normalize (Op (">", [ length; N Z.zero ])) in
+            if Option.is_none (rule context nonempty) && Option.is_none (smt context nonempty) then
+              context
+            else
+              let index =
+                fresh_symbol context (Op ("extremum-goal", [ goal; extremum ])) (Scalar Syntax.Nat)
+              in
+              let selected = Op ("gather", [ array; index ]) in
+              marker
+              :: Op
+                   ( "forall",
+                     [
+                       index;
+                       Op ("iota", [ length ]);
+                       Op ((if operation = "minimum" then "<=" else ">="), [ extremum; selected ]);
+                     ] )
+              :: Op ("exists", [ index; Op ("iota", [ length ]); Op ("==", [ selected; extremum ]) ])
+              :: context
+        | _ -> context)
+    context extrema
 
 (* A parent vector denotes a total function on its finite index set. A graph
    premise records a power of that function, rather than only idempotence. *)
@@ -1664,7 +1732,7 @@ let selection_prefix_rule context goal =
 
 let fold_boundary_context context goal =
   let rec has_fold = function
-    | Op (("foldl" | "foldr" | "scanl"), _) -> true
+    | Op (("foldl" | "foldr" | "scanl" | "sum"), _) -> true
     | Op (_, args) -> List.exists has_fold args
     | _ -> false
   in
@@ -1700,6 +1768,7 @@ let rec establish context goal =
     let context = List.filter (fun fact -> not (contains_unknown fact)) context in
     let context, goal = array_context context goal in
     let context, goal = fold_boundary_context context goal in
+    let context = extrema_context context goal in
     let context = selection_context context goal in
     let context = quantified_context context goal in
     match rule context goal with
@@ -1781,6 +1850,10 @@ let rec establish context goal =
               when Option.is_some (establish context a) && Option.is_some (establish context b) ->
                 Some "conjunction"
             | Op ("implies", [ a; b ]) -> establish (a :: context) b
+            | Op ("iff", [ a; b ])
+              when Option.is_some (establish (a :: context) b)
+                   && Option.is_some (establish (b :: context) a) ->
+                Some "logical equivalence"
             | Op ("or", [ a; b ])
               when Option.is_some (establish context a) || Option.is_some (establish context b) ->
                 Some "disjunction"
@@ -2015,6 +2088,18 @@ let inline_calls p ~caller subject =
   expand [] subject
 
 let make_evidence subject goal assumptions proposition solved =
+  let extrema_assumptions = extrema_context assumptions proposition in
+  let rec extremum = function
+    | Op (("minimum" | "maximum"), _) -> true
+    | Op (_, args) -> List.exists extremum args
+    | _ -> false
+  in
+  let extrema_dependencies =
+    if Option.is_some solved && List.exists extremum (proposition :: assumptions) then
+      [ "trusted finite extrema rules"; "proof rules"; "VC encoder"; "cvc5" ]
+    else []
+  in
+  let assumptions = extrema_assumptions in
   let rec fold = function
     | Op (("foldl" | "foldr" | "scanl"), _) -> true
     | Op (_, args) -> List.exists fold args
@@ -2078,7 +2163,7 @@ let make_evidence subject goal assumptions proposition solved =
     status = (if Option.is_some solved then "proved" else "unproved");
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
-      (fold_dependencies @ existential_dependencies @ equality_dependencies
+      (extrema_dependencies @ fold_dependencies @ existential_dependencies @ equality_dependencies
       @ (if solved = Some "array induction" then [ "trusted vector induction" ] else [])
       @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
            [ "trusted stable selection rules" ]
@@ -2101,11 +2186,12 @@ let make_evidence subject goal assumptions proposition solved =
       | Some "trusted cvc5/QF_LIA" -> [ "VC encoder"; "cvc5" ]
       | Some
           ( "single-element update frame" | "scatter coordinate frame" | "borrowed interval frame"
-          | "empty prefix frame" | "disjunction" | "exact integer positive-prefix extension"
-          | "complete prefix" | "array extensionality" | "bounded forall" | "bounded exists"
-          | "natural induction" | "array induction" | "induction hypothesis"
-          | "exhaustive match cases" | "array prefix extension" | "stable selection prefix"
-          | "inconsistent induction premises" | "parent vector powers and finite forest bound" ) ->
+          | "empty prefix frame" | "disjunction" | "logical equivalence"
+          | "exact integer positive-prefix extension" | "complete prefix" | "array extensionality"
+          | "bounded forall" | "bounded exists" | "natural induction" | "array induction"
+          | "induction hypothesis" | "exhaustive match cases" | "array prefix extension"
+          | "stable selection prefix" | "inconsistent induction premises"
+          | "parent vector powers and finite forest bound" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -4397,7 +4483,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-40");
+      ("rules_version", `String "l-rules-41");
       ( "effect_interfaces",
         `List
           (List.map
