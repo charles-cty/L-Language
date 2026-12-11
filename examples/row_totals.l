@@ -1,4 +1,7 @@
-fn rowTotals[m:Nat,n:Nat](a:Integer[m,n]) returns (r:Integer[m]) do
+fn rowTotals[m:Nat,n:Nat](a:Integer[m,n]) returns (r:Integer[m])
+    ensures forall i in iota(m).
+        r[i]==sum(tabulate([n],fn(j:Nat)=>a[i,j]))
+do
     return rank(sum,1)(a)
 end
 

@@ -53,7 +53,8 @@
   entry_audit
   ordering
   forest_comparison
-  tabulation_proofs)
+  tabulation_proofs
+  rank_proofs)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

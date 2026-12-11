@@ -164,6 +164,7 @@ let rec scalar_element = function
   | Op ("reshape", [ _; array ]) | Op (("take" | "drop"), [ _; array ]) -> scalar_element array
   | Op ("compress", [ _; array ]) -> scalar_element array
   | Op ("sums", [ array ]) -> scalar_element array
+  | Op (("sum" | "product"), [ array ]) -> scalar_element array
   | Op (("minimum" | "maximum"), [ array ]) -> scalar_element array
   | Op ("scanl", [ Op ("lambda", [ V (_, Scalar scalar); _; _ ]); _; _ ]) -> Some scalar
   | Op ("if", [ _; yes; _ ]) -> scalar_element yes
@@ -299,6 +300,31 @@ let rec expression_with override t =
 
 let expression = expression_with (fun _ -> None)
 
+let rec has_rank = function
+  | Op ("rank", _) -> true
+  | Op (_, args) -> List.exists has_rank args
+  | _ -> false
+
+let rec rank_callback = function
+  | Op (("rankValue" | "rankCallback"), [ callback ]) -> rank_callback callback
+  | callback -> callback
+
+let rec block_has_rank body =
+  List.exists
+    (fun statement ->
+      let term value = has_rank (expression value) in
+      match statement.operation with
+      | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) | Have (x, _, _)
+        ->
+          term x
+      | HaveBlock (x, proof) -> term x || List.exists (fun (_, value) -> term value) proof.formulas
+      | Branch (c, a, b) -> term c || block_has_rank a || block_has_rank b
+      | Loop (c, invariants, measure, body) ->
+          List.exists term ((c :: invariants) @ Option.to_list measure) || block_has_rank body
+      | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) -> term cut || block_has_rank body
+      | Region (_, body) | BufferView (_, _, body) -> block_has_rank body)
+    body
+
 let rec substitute env = function
   | V (id, _) as x -> Option.value (IntMap.find_opt id env) ~default:x
   | Op (name, args) -> Op (name, List.map (substitute env) args)
@@ -315,6 +341,48 @@ let coordinate_components rank = function
   | _ -> None
 
 let coordinate_rank = function Op ("tuple", xs) -> List.length xs | _ -> 1
+let coordinate_value = function [ index ] -> index | indices -> Op ("tuple", indices)
+
+let unary_rank_cell ~context ~goal rank array =
+  match array_shape array with
+  | Some dimensions when rank >= 0 && rank <= List.length dimensions ->
+      let frame = List.filteri (fun axis _ -> axis < List.length dimensions - rank) dimensions in
+      let cell = List.filteri (fun axis _ -> axis >= List.length dimensions - rank) dimensions in
+      let coordinate_type count =
+        match count with
+        | 0 -> Core.unit
+        | 1 -> Scalar Syntax.Nat
+        | count -> Product (List.init count (fun _ -> Scalar Syntax.Nat))
+      in
+      let frame_index = fresh_symbol context goal (coordinate_type (List.length frame)) in
+      let components count index =
+        if count = 1 then [ index ]
+        else List.init count (fun axis -> Op ("projection", [ index; N (Z.of_int axis) ]))
+      in
+      let frame_coordinates = components (List.length frame) frame_index in
+      let contents =
+        if frame = [] && rank > 0 then array
+        else if rank = 0 then Op ("gather", [ array; coordinate_value frame_coordinates ])
+        else
+          let cell_index = fresh_symbol (frame_index :: context) goal (coordinate_type rank) in
+          Op
+            ( "tabulate",
+              [
+                Op ("vector", cell);
+                Op
+                  ( "lambda",
+                    [
+                      cell_index;
+                      Op
+                        ( "gather",
+                          [
+                            array; coordinate_value (frame_coordinates @ components rank cell_index);
+                          ] );
+                    ] );
+              ] )
+      in
+      Some (frame, cell, frame_index, contents)
+  | _ -> None
 
 let coordinate_separation rank a b =
   match (coordinate_components rank a, coordinate_components rank b) with
@@ -616,6 +684,8 @@ let rec normalize = function
       | "tabulate", [ Op ("vector", [ n ]); Op ("lambda", [ V (id, _); V (other, _) ]) ]
         when id = other ->
           Op ("iota", [ n ])
+      | "tabulate", [ Op ("vector", [ N length ]); _ ] when Z.equal length Z.zero ->
+          Op ("vector", [])
       | ( "rank",
           [ Op ("lambda", [ V (id, Array _); V (other, _) ]); Op ("cell-ranks", [ N rank ]); x ] )
         when id = other && Z.sign rank > 0 ->
@@ -628,6 +698,19 @@ let rec normalize = function
           ] )
         when id = other && Z.sign rank = 0 ->
           x
+      | "rank", [ Op ("lambda", [ V (id, _); body ]); Op ("cell-ranks", [ N rank ]); array ]
+        when Z.fits_int rank
+             && array_shape body = None
+             &&
+             match scalar_element body with
+             | Some (Syntax.Bool | Nat | I64 | Integer) -> true
+             | _ -> false -> (
+          match unary_rank_cell ~context:[] ~goal:(Op (name, args)) (Z.to_int rank) array with
+          | Some (frame, _, index, cell) ->
+              let result = normalize (substitute (IntMap.singleton id cell) body) in
+              if frame = [] then result
+              else Op ("tabulate", [ Op ("vector", frame); Op ("lambda", [ index; result ]) ])
+          | None -> Op (name, args))
       | "size", [ Op ("gather", [ _; i ]) ]
         when match (expression_type i, i) with
              | Some (Array _), _ | _, Op ("vector", _) -> true
@@ -2291,6 +2374,7 @@ let make_evidence subject goal assumptions proposition solved =
             | Op ("array-equality-rules", []) -> Some "trusted array equality rules"
             | Op ("selection-rules", []) -> Some "trusted stable selection rules"
             | Op ("proof-dependency", [ Op (name, []) ]) -> Some name
+            | Op ("rank-lifting-rules", []) -> Some "trusted unary rank cell rules"
             | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
             | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
             | _ -> None)
@@ -2592,7 +2676,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
     | Primitive ("compress", [ mask; x ]) -> domains mask @ domains x @ shape_domains mask x
     | Primitive (("rankOf" | "shape"), [ x ]) -> domains x
     | Rank ([ rank ], callback, [ x ]) -> (
-        match normalize (substitute env (expression callback)) with
+        match rank_callback (substitute env (expression callback)) with
         | Op ("lambda", [ V (id, parameter); V (other, _) ])
           when id = other
                &&
@@ -2623,7 +2707,64 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               | _ -> [ Op ("rankCellShape", [ value ]) ]
             in
             domains callback @ domains x @ cell_domains
-        | _ -> [ Op ("defined", [ value ]) ])
+        | _ -> (
+            match callback.node with
+            | Lambda ([ binder ], body)
+              when match body.typ with
+                   | Scalar (Syntax.Bool | Nat | I64 | Integer) -> true
+                   | _ -> false -> (
+                let array = substitute env (expression x) in
+                match unary_rank_cell ~context ~goal:value rank array with
+                | None -> [ Op ("defined", [ value ]) ]
+                | Some (frame, cell, frame_index, contents) ->
+                    let indices =
+                      List.fold_left
+                        (fun indices _ ->
+                          indices @ [ fresh_symbol (indices @ context) value (Scalar Syntax.Nat) ])
+                        [] frame
+                    in
+                    let contents =
+                      substitute
+                        (IntMap.singleton
+                           (match frame_index with V (id, _) -> id | _ -> assert false)
+                           (coordinate_value indices))
+                        contents
+                    in
+                    let assumptions = List.map2 range_condition indices frame in
+                    let body_env = IntMap.add binder.uid contents env in
+                    let callback_domains =
+                      domain_goals ~translate ~entry_translate body_env (assumptions @ context) body
+                    in
+                    let dimension = function
+                      | Known n -> N n
+                      | Symbol (id, _) -> substitute env (V (id, Scalar Syntax.Nat))
+                      | Dynamic id -> Unknown id
+                    in
+                    let shape_domains =
+                      match binder.typ with
+                      | Array (_, expected) when rank > 0 && List.length expected = List.length cell
+                        ->
+                          List.filter_map
+                            (fun (expected, actual) ->
+                              match expected with
+                              | Dynamic _ -> None
+                              | _ ->
+                                  let expected = dimension expected in
+                                  if normalize expected = normalize actual then None
+                                  else Some (Op ("==", [ expected; actual ])))
+                            (List.combine expected cell)
+                      | Scalar _ when rank = 0 -> []
+                      | _ -> [ Op ("rankCellShape", [ value ]) ]
+                    in
+                    domains callback @ domains x @ shape_domains
+                    @ List.map
+                        (fun goal ->
+                          List.fold_right2
+                            (fun index extent body ->
+                              Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
+                            indices frame goal)
+                        callback_domains)
+            | _ -> [ Op ("defined", [ value ]) ]))
     | Primitive ("update", [ x; i; v ]) -> (
         domains x @ domains i @ domains v
         @ (if needs_shape_check (Option.get (Core.array_element x.typ)) v.typ then
@@ -3515,6 +3656,7 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
     List.map
       (fun (b : binding) -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ]))
       owner.dimensions
+    @ if has_rank (expression proposition) then [ Op ("rank-lifting-rules", []) ] else []
   in
   let translate term = expression term in
   let witness (source : Syntax.expr) typ =
@@ -3640,6 +3782,9 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
   let logical_raw env value = logical_expression ~reduce:false ~entry:initial_env env value in
   let initial_context =
     List.map (fun t -> logical initial_env (expression t)) fn.requires
+    @ (if block_has_rank fn.body || List.exists (fun term -> has_rank (expression term)) fn.ensures
+       then [ Op ("rank-lifting-rules", []) ]
+       else [])
     @ (if IntMap.is_empty initial_env then [] else [ Op ("buffer-state-rules", []) ])
     @ List.filter_map
         (fun (b : binding) ->
@@ -3965,7 +4110,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     let done_ env context value =
       finish env
         (Op ("defined", [ source_value ]) :: Op ("defined", [ value ]) :: context)
-        (normalize value)
+        (match t.typ with Function _ | Ranked _ -> value | _ -> normalize value)
     in
     let recurse = evaluate ~verify ~handlers in
     let request env context (instance : binding) operation arguments finish =
@@ -4095,8 +4240,12 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
               | None -> done_ (forget_buffers env) context (Unknown t.id))
         in
         operands env context [] arguments
-    | Lambda _ | Number _ | Boolean _ | StringLiteral _ | Variable _ ->
-        done_ env context (logical env (expression t))
+    | Lambda _ -> done_ env context (logical_raw env (expression t))
+    | Number _ | Boolean _ | StringLiteral _ | Variable _ ->
+        done_ env context
+          (match t.typ with
+          | Function _ | Ranked _ -> logical_raw env (expression t)
+          | _ -> logical env (expression t))
     | Call (name, arguments) ->
         let rec operands env context values = function
           | [] ->
@@ -4206,7 +4355,11 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         let rec operands env context replacements = function
           | [] ->
               let translated = expression_with (fun t -> List.assoc_opt t.id replacements) t in
-              let value = logical env translated in
+              let value =
+                match t.typ with
+                | Function _ | Ranked _ -> logical_raw env translated
+                | _ -> logical env translated
+              in
               if verify then
                 List.iter
                   (emit ("domain of " ^ Core.term_string t) context)
@@ -4612,7 +4765,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-44"
+let rules_version = "l-rules-45"
 
 let json p report =
   ignore (admit p);

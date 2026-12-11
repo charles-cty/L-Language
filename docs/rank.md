@@ -140,12 +140,42 @@ The relational projection exports callback targets and one abstract argument
 per cell parameter. It preserves unknown effects for open higher-order
 parameters and never enumerates runtime frames.
 
-The trusted verifier supports rank identity value laws. Cell-shape obligations
+The trusted verifier supports unary literal callbacks with numeric or Boolean
+scalar results. It splits each argument shape into frame and cell axes, represents
+the cell as a coordinate tabulation, substitutes it into the callback, and
+tabulates the scalar result over the frame. An empty frame shape applies the
+callback once. A zero frame extent applies it zero times. Rank-zero cells are
+element values; a rank-zero array still has one element.
+
+[row_totals.l](../examples/row_totals.l) now proves its complete per-row
+specification:
+
+```text
+ensures forall i in iota(m).
+    r[i]==sum(tabulate([n],fn(j:Nat)=>a[i,j]))
+```
+
+The source theorem in [rank_laws.l](../stdlib/rank_laws.l) exports the same
+row-sum equation. [rank_proofs.l](../examples/rank_proofs.l) imports that theorem
+and executes a row-width callback. No application loop invariant is required.
+
+Callback domains are checked at every frame coordinate. A positive frame with
+empty vector cells rejects `minimum`; an empty frame performs no minimum
+calls. Cell-shape agreement is checked even when the frame is empty. I64 sums
+retain ordered intermediate overflow obligations. Exact Integer equations
+cannot discharge those obligations by cancellation. Stored callable values
+retain their original bodies for domain checks, including intermediates that
+normalize away in value equations.
+
+Rank identity value laws remain supported. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-44`.
-General rank induction and callback behavioral contracts remain open.
+be equated with the original array. Reports use rule version `l-rules-45`.
+General multi-argument rank proofs, aggregate callback result proofs, rank
+induction, and higher-order behavioral contracts remain open. Unsupported
+callbacks retain explicit obligations. Reports include
+`trusted unary rank cell rules` across imported theorem and callee contracts.
 Saved identity callbacks use the same value law when substitution establishes
 their body and exact cell interface. Static claims retain cell-shape domains;
 open higher-order callbacks retain unresolved domain and totality obligations.
