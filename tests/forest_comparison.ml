@@ -209,7 +209,7 @@ let () =
   ensure
     (List.exists
        (fun (entry : Prove.evidence) ->
-         List.mem "trusted vector tabulation rules" entry.dependencies)
+         List.mem "trusted fixed-rank tabulation rules" entry.dependencies)
        table_report.goals)
     "tabulation proof dependency";
   List.iter (fun source -> ensure (not (Prove.success (Prove.run (checked source)))) source) bad;

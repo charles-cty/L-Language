@@ -574,8 +574,12 @@ let rec normalize = function
       | "gather", [ Op ("map", [ Op ("lambda", [ V (id, _); body ]); contents ]); index ] ->
           normalize (substitute (IntMap.singleton id (Op ("gather", [ contents; index ]))) body)
       | ( "gather",
-          [ Op ("tabulate", [ Op ("vector", [ _ ]); Op ("lambda", [ V (id, _); body ]) ]); index ] )
-        ->
+          [
+            Op ("tabulate", [ Op ("vector", dimensions); Op ("lambda", [ V (id, _); body ]) ]);
+            index;
+          ] )
+        when array_shape index = None
+             && Option.is_some (coordinate_components (List.length dimensions) index) ->
           normalize (substitute (IntMap.singleton id index) body)
       | "gather", [ Op ("transpose", [ contents ]); Op ("tuple", coordinates) ] ->
           normalize (Op ("gather", [ contents; Op ("tuple", List.rev coordinates) ]))
@@ -2256,7 +2260,7 @@ let make_evidence subject goal assumptions proposition solved =
   let tabulation_dependencies =
     if Option.is_some solved && List.exists tabulation (proposition :: assumptions) then
       [
-        "trusted vector tabulation rules";
+        "trusted fixed-rank tabulation rules";
         "proof rules";
         "primitive contracts";
         "VC encoder";
@@ -2707,17 +2711,27 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         domains shape
     | Primitive
         ( "tabulate",
-          [ ({ node = Vector [ length ]; _ } as shape); { node = Lambda ([ binder ], body); _ } ] )
+          [ ({ node = Vector lengths; _ } as shape); { node = Lambda ([ binder ], body); _ } ] )
       when match body.typ with Scalar (Syntax.Bool | Nat | I64 | Integer) -> true | _ -> false ->
-        let extent = substitute env (expression length) in
-        let index = fresh_symbol context value (Scalar Syntax.Nat) in
-        let body_env = IntMap.add binder.uid index env in
+        let extents = List.map (fun length -> substitute env (expression length)) lengths in
+        let indices =
+          List.fold_left
+            (fun indices _ ->
+              indices @ [ fresh_symbol (indices @ context) value (Scalar Syntax.Nat) ])
+            [] extents
+        in
+        let coordinate =
+          match indices with [ index ] -> index | indices -> Op ("tuple", indices)
+        in
+        let assumptions = List.map2 range_condition indices extents in
+        let body_env = IntMap.add binder.uid coordinate env in
         domains shape
         @ List.map
-            (fun goal -> Op ("forall", [ index; Op ("iota", [ extent ]); goal ]))
-            (domain_goals ~translate ~entry_translate body_env
-               (range_condition index extent :: context)
-               body)
+            (fun goal ->
+              List.fold_right2
+                (fun index extent body -> Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
+                indices extents goal)
+            (domain_goals ~translate ~entry_translate body_env (assumptions @ context) body)
     | Primitive ("iota", [ n ]) -> domains n
     | Primitive
         ( (("foldl" | "foldr" | "scanl") as operation),
@@ -4598,7 +4612,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-43"
+let rules_version = "l-rules-44"
 
 let json p report =
   ignore (admit p);

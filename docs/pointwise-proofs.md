@@ -112,7 +112,7 @@ describe a mutated slice and support a caller's snapshot proof. Unsupported
 effectful quantifiers still invalidate state conservatively. Pure quantifier
 observations preserve tracked resource state.
 
-Reports use `l-rules-43` and retain `certificate_checked: false`. Bounded and
+Reports use `l-rules-44` and retain `certificate_checked: false`. Bounded and
 extensional rules report their rule, primitive, VC encoder, and scalar solver
 dependencies. Replay checks source and rule versions and reruns the trusted
 verifier. The frontend, domain translation, rewrites, solver, runtime,

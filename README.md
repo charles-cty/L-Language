@@ -186,8 +186,12 @@ check Reader captures. Buffer growth in a callee retains the caller's owner
 arena. See [borrowed_parameters.l](examples/borrowed_parameters.l).
 
 See [array operations](docs/array-operations.md) for tabulation order, coordinate
-types, value-update checks, and eager selection. Native tabulation accepts pure
-function values. [Coordinate scatter](docs/scatter.md) accepts fixed-rank arrays
+types, value-update checks, and eager selection. Literal scalar callbacks
+support fixed-rank proof domains. The
+[tabulation proof example](examples/tabulation_proofs.l) checks matrix element
+equations, rank-zero values, and an imported exact Integer matrix theorem.
+Native tabulation accepts pure function values.
+[Coordinate scatter](docs/scatter.md) accepts fixed-rank arrays
 of Unit, Nat, or product coordinates and preserves the target shape.
 
 [Source modules](docs/modules.md) use relative imports, explicit aliases, and

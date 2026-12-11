@@ -78,7 +78,10 @@ The wider plan is not complete. These items need further implementation:
   frames, value/array results, named pure callbacks, and empty-frame shape
   inference. The dedicated `rank(sum,1)` implementation has been removed.
   [Tabulation and value updates](array-operations.md) now execute with checked
-  dimensions and initialized construction. [Coordinate scatter](scatter.md)
+  dimensions and initialized construction. Literal scalar tabulation callbacks
+  now support fixed-rank element equations and complete bounded callback-domain
+  proofs, including rank zero and every zero-axis placement. Aggregate callback
+  shape proofs remain conservative. [Coordinate scatter](scatter.md)
   now supports fixed-rank targets and collections, complete shape/bounds checks,
   duplicate rejection, and known-collection proof rules. The wider derived array library remains open.
 - Extend the [relational projection](analysis.md) as new resource and effect
@@ -398,6 +401,10 @@ stale state, module dependencies, replay, CLI admission, and native sanitizers.
 Forest-comparison tests check full contract equality, exhaustive small forests,
 invalid depth/index/shape certificates, empty and relabeled native cases,
 source callback domains, tabulation equations, rule dependencies, and replay.
+
+Fixed-rank tabulation tests check scalar and coordinate callbacks, rank-zero
+and zero-frame behavior, callback domains at unobserved positions, shape and
+overflow failures, replay, CLI admission, and sanitized native execution.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

@@ -99,7 +99,7 @@ resolver records theorem origins. Proof elaboration preserves those origins
 when it creates temporary checking functions. A client theorem receives its
 own module scope and cannot inherit the library's field permissions.
 
-Reports use `l-rules-43` and list `opaque_records`. Source fingerprints include
+Reports use `l-rules-44` and list `opaque_records`. Source fingerprints include
 the declarations and module origins. Replay rejects earlier rule versions and
 reruns the trusted verifier. Representation hiding, type checking, proof
 translation, execution, and cleanup remain trusted compiler work. Independent

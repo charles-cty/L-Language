@@ -52,7 +52,8 @@
   extrema
   entry_audit
   ordering
-  forest_comparison)
+  forest_comparison
+  tabulation_proofs)
  (libraries l_language unix)
  (deps
   ../bin/main.exe
