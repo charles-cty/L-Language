@@ -109,7 +109,11 @@ element's length; the vector-gather length rule requires an array index. Rank
 identity rules retain explicit cell ranks, so lifting an array-valued element
 cannot silently equate nested and flattened arrays.
 
-Reports use `l-rules-51`. Replay reruns the trusted verifier and checks the source
+[Value-array extensionality](value-array-proofs.md) now checks outer shapes
+and recursively proves comparable record, product, Result/sum, and nested array
+elements equal. Record-map laws and field observations use these finite rules.
+
+Reports use `l-rules-52`. Replay reruns the trusted verifier and checks the source
 artifact and rule version. General ADT-array induction remains open. Lean/Rocq
 semantic mechanization remains deferred.
 

@@ -76,6 +76,10 @@ The wider plan is not complete. These items need further implementation:
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
   [Value arrays](value-arrays.md) now admit products, records, sums, closures,
   and nested arrays with recursive shape checks and destination-arena copies.
+  [Value-array equality](value-array-proofs.md) now proves shape-first
+  extensionality, record/product fields, active Result/sum payloads, nested
+  arrays, record-map reconstruction and composition, and scalar observations
+  of fields in array elements. General ADT induction remains open.
 - Extend rank interfaces with quantified rank binders and dynamic cell ranks.
   [Stored derived values](rank.md) now use `Ranked[callback_type,ranks]`, support
   per-call frame ranks, generic type/dimension interfaces, aggregate storage,
@@ -478,6 +482,11 @@ Structured tabulation tests check coordinate and field observations, active
 payloads, recursive shapes, unobserved eager failures, later-cell failures,
 rank zero, empty frames, replay, CLI admission, and sanitized native cleanup.
 An independent nested-loop model checks rectangular record grids.
+
+Value-array equality tests check fields, map reconstruction/composition,
+active payloads, nested shapes, matrix/rank-zero observations, zero-field records,
+wrong fields and shapes, source domains, imported laws, replay, and CLI admission.
+Independent affine models and sanitized native execution check the value behavior.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

@@ -64,12 +64,14 @@ source constructor domains are checked separately.
 
 These rules keep all existing runtime checks and allocations. They add no
 fusion, mutable alias, or result-storage optimization. Unknown aggregate
-operations, whole-array aggregate extensionality, nonliteral callbacks without
-adequate evidence, and general higher-order termination remain conservative.
+operations, nonliteral callbacks without adequate evidence, and general
+higher-order termination remain conservative.
+[Value-array extensionality](value-array-proofs.md) now proves complete
+aggregate array equations through shape and recursive element checks.
 
 ## Evidence and validation
 
-Reports use `l-rules-51` and retain `trusted fixed-rank tabulation rules` and
+Reports use `l-rules-52` and retain `trusted fixed-rank tabulation rules` and
 the applicable constructor, proof, and solver dependencies. Module calls retain
 their established public contracts. Replay reruns the trusted verifier and
 rejects earlier rule versions; `certificate_checked` remains false.

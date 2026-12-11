@@ -61,7 +61,8 @@
   reshape_proofs
   allocation_faults
   callback_contracts
-  structured_tabulation)
+  structured_tabulation
+  value_array_proofs)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

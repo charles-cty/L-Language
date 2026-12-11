@@ -1318,10 +1318,8 @@ let array_context context goal =
         (function
           | equality when List.mem (Op ("array-cell-evidence", [ equality ])) facts -> []
           | Op ("==", [ a; b ]) as equality -> (
-              match (array_shape a, array_shape b, scalar_element a, scalar_element b) with
-              | Some dimensions, Some other, left_scalar, right_scalar
-                when List.length dimensions = List.length other
-                     && (Option.is_some left_scalar || Option.is_some right_scalar) ->
+              match (array_shape a, array_shape b) with
+              | Some dimensions, Some other when List.length dimensions = List.length other ->
                   let coordinates =
                     List.fold_left
                       (fun indices _ ->
@@ -1520,11 +1518,6 @@ let scalar_query context goal =
         add name (Scalar scalar);
         name
   in
-  let rec projection_name = function
-    | V (id, _) -> variable id
-    | Op ("projection", [ base; N index ]) -> projection_name base ^ "_" ^ Z.to_string index
-    | _ -> raise Unsupported
-  in
   let rec encode = function
     | N n -> if Z.sign n < 0 then Printf.sprintf "(- %s)" (Z.to_string (Z.neg n)) else Z.to_string n
     | B b -> string_of_bool b
@@ -1534,10 +1527,7 @@ let scalar_query context goal =
         name
     | Op ("projection", _) as value -> (
         match expression_type value with
-        | Some (Scalar (Syntax.Bool | Nat | I64 | Integer) as ty) ->
-            let name = "field_" ^ projection_name value in
-            add name ty;
-            name
+        | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> raise Unsupported)
     | Op ("gather", [ Op ("vector", first :: rest); index ]) ->
         let index = encode index in
@@ -2242,6 +2232,46 @@ let callback_context context goal =
   in
   (List.map (replace substitutions) context, replace substitutions goal)
 
+let structural_layout value =
+  match expression_type value with
+  | Some (Record (name, _, _, fields)) -> Some (name, List.length fields)
+  | Some (Product fields) -> Some ("tuple", List.length fields)
+  | _ -> (
+      match value with
+      | Op (name, fields) when name = "tuple" -> Some (name, List.length fields)
+      | Op (name, fields) when String.starts_with ~prefix:"record:" name ->
+          Some (String.sub name 7 (String.length name - 7), List.length fields)
+      | _ -> None)
+
+let structural_field_count left right =
+  match (structural_layout left, structural_layout right) with
+  | Some a, Some b when a = b -> Some (snd a)
+  | Some _, Some _ -> None
+  | Some (_, count), None | None, Some (_, count) -> Some count
+  | None, None -> None
+
+let structural_context context =
+  let fields =
+    List.concat_map
+      (function
+        | Op ("==", [ left; right ]) -> (
+            match structural_field_count left right with
+            | Some count ->
+                List.init count (fun index ->
+                    normalize
+                      (Op
+                         ( "==",
+                           [
+                             Op ("projection", [ left; N (Z.of_int index) ]);
+                             Op ("projection", [ right; N (Z.of_int index) ]);
+                           ] )))
+            | None -> [])
+        | _ -> [])
+      (List.concat_map conjunction_facts context)
+  in
+  if fields = [] then context
+  else List.sort_uniq compare ((Op ("value-structure-rules", []) :: fields) @ context)
+
 let rec establish context goal =
   if match goal with Op (("forall" | "exists"), [ _; Op ("vector", []); _ ]) -> true | _ -> false
   then match goal with Op ("forall", _) -> Some "empty bounded forall" | _ -> None
@@ -2254,6 +2284,7 @@ let rec establish context goal =
     let context = ordering_context context goal in
     let context = selection_context context goal in
     let context = quantified_context context goal in
+    let context = structural_context context in
     let context, goal = callback_context context goal in
     match rule context goal with
     | Some rule -> Some rule
@@ -2482,11 +2513,24 @@ let rec establish context goal =
                        (establish context (Op ("==", [ element; Op ("gather", [ xs; k ]) ])))
                 then Some "array prefix extension"
                 else None
+            | Op ("==", [ a; b ]) when Option.is_some (structural_field_count a b) ->
+                let count = Option.get (structural_field_count a b) in
+                if
+                  List.for_all
+                    (fun index ->
+                      Option.is_some
+                        (establish context
+                           (Op
+                              ( "==",
+                                [
+                                  Op ("projection", [ a; N (Z.of_int index) ]);
+                                  Op ("projection", [ b; N (Z.of_int index) ]);
+                                ] ))))
+                    (List.init count Fun.id)
+                then Some "structural value extensionality"
+                else None
             | Op ("==", [ a; b ])
-              when Option.is_some (array_shape a)
-                   && Option.is_some (array_shape b)
-                   && Option.is_some (scalar_element a)
-                   && Option.is_some (scalar_element b) ->
+              when Option.is_some (array_shape a) && Option.is_some (array_shape b) ->
                 let left = Option.get (array_shape a) and right = Option.get (array_shape b) in
                 if
                   List.length left <> List.length right
@@ -2602,6 +2646,22 @@ let inline_calls p ~caller subject =
   expand [] subject
 
 let make_evidence subject goal assumptions proposition solved =
+  let rec structural = function
+    | V (_, (Record _ | Product _ | Array ((Record _ | Product _ | Array _ | Sum _ | Result _), _)))
+      ->
+        true
+    | Closure (_, body) -> structural body
+    | Op (name, arguments) ->
+        name = "tuple" || name = "value-structure-rules"
+        || String.starts_with ~prefix:"record:" name
+        || List.exists structural arguments
+    | _ -> false
+  in
+  let structural_dependencies =
+    if Option.is_some solved && List.exists structural (proposition :: assumptions) then
+      [ "trusted value structure and array extensionality rules" ]
+    else []
+  in
   let extrema_assumptions = extrema_context assumptions proposition in
   let rec extremum = function
     | Op (("minimum" | "maximum"), _) -> true
@@ -2713,8 +2773,8 @@ let make_evidence subject goal assumptions proposition solved =
     status = (if Option.is_some solved then "proved" else "unproved");
     rule = Option.value solved ~default:"remaining mathematical obligation";
     dependencies =
-      (tabulation_dependencies @ ordering_dependencies @ extrema_dependencies @ fold_dependencies
-     @ existential_dependencies @ equality_dependencies
+      (structural_dependencies @ tabulation_dependencies @ ordering_dependencies
+     @ extrema_dependencies @ fold_dependencies @ existential_dependencies @ equality_dependencies
       @ (if solved = Some "array induction" then [ "trusted vector induction" ] else [])
       @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
            [ "trusted stable selection rules" ]
@@ -2747,7 +2807,8 @@ let make_evidence subject goal assumptions proposition solved =
           | "induction hypothesis" | "exhaustive match cases" | "array prefix extension"
           | "stable selection prefix" | "inconsistent induction premises"
           | "parent vector powers and finite forest bound" | "array coordinate congruence"
-          | "vacuous implication" | "guarded callback domain" ) ->
+          | "vacuous implication" | "guarded callback domain" | "structural value extensionality" )
+        ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
@@ -3496,7 +3557,14 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
             (fun goal -> Op ("forall", [ index; Op ("iota", [ length ]); goal ]))
             (domain_goals ~translate ~entry_translate body_env
                (range_condition index length :: context)
-               body)
+               body
+            @ value_shape_goals body_env binder.typ
+                (Option.get (Core.array_element array.typ))
+                element
+            @ value_shape_goals body_env
+                (Option.get (Core.array_element t.typ))
+                body.typ
+                (substitute body_env (expression body)))
     | Primitive ("concat", [ a; b ]) ->
         domains a @ domains b
         @
@@ -5385,7 +5453,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-51"
+let rules_version = "l-rules-52"
 
 let json p report =
   ignore (admit p);

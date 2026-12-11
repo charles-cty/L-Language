@@ -181,6 +181,9 @@ module interfaces while retaining original source domains.
 product fields, Result/sum payloads, nested arrays, complete callback domains,
 and recursive element shapes.
 
+[Value-array equality proofs](docs/value-array-proofs.md) extend shape-first
+array extensionality to records, products, Result/sum values, and nested arrays.
+
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening
 condition for every prefix, including the initial state.
