@@ -264,6 +264,9 @@ The wider plan is not complete. These items need further implementation:
   against regenerated queries without starting cvc5. Whole-source proof trees
   and independently checked array rules remain open. Ordinary proof records
   explicitly report `certificate_checked: false`.
+  Conditional normalization now supports prefix-balance, pointwise-array,
+  and pure-callback proof queries in addition to linear arithmetic. The SMT
+  rewrite interface has its own explicit version and exact rule-file checks.
 - Run the research comparisons in plan §10.2 against equal specifications and
   error models. The [stable-selection comparison](../benchmarks/README.md)
   now measures loop and array implementations with identical contracts, proof

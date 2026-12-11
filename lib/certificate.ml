@@ -1,5 +1,7 @@
 (* These rewrite schemas are part of the trusted certificate interface.
    Carcara checks their instances, not the validity of the schemas themselves. *)
+let rewrite_rules_version = "l-smt-rewrites-2"
+
 let rewrites =
   {|(declare-rare-rule bool-double-not-elim ((p Bool))
   :args (p) :conclusion (= (not (not p)) p))
@@ -23,6 +25,25 @@ let rewrites =
   :args (p x) :conclusion (= (ite p x x) x))
 (declare-rare-rule eq-refl ((@T Type) (x @T))
   :args (x) :conclusion (= (= x x) true))
+(declare-rare-rule ite-not-cond ((@T Type) (p Bool) (x @T) (y @T))
+  :args (p x y) :conclusion (= (ite (not p) x y) (ite p y x)))
+(declare-rare-rule ite-eq ((@T Type) (p Bool) (x @T) (y @T))
+  :args (p x y)
+  :conclusion (= (ite p (= (ite p x y) x) (= (ite p x y) y)) true))
+(declare-rare-rule arith-geq-ite-lift ((p Bool) (x Int) (y Int) (bound Int))
+  :args (p x y bound)
+  :conclusion (= (>= (ite p x y) bound) (ite p (>= x bound) (>= y bound))))
+(declare-rare-rule ite-then-true ((p Bool) (q Bool))
+  :args (p q) :conclusion (= (ite p true q) (or p q)))
+(declare-rare-rule arith-geq-norm1-int ((x Int) (y Int))
+  :args (x y) :conclusion (= (>= x y) (>= (- x y) 0)))
+(declare-rare-rule bool-eq-false ((p Bool))
+  :args (p) :conclusion (= (= p false) (not p)))
+(declare-rare-rule bool-eq-true ((p Bool))
+  :args (p) :conclusion (= (= p true) p))
+(declare-rare-rule eq-ite-lift ((@T Type) (p Bool) (x @T) (y @T) (value @T))
+  :args (p x y value)
+  :conclusion (= (= (ite p x y) value) (ite p (= x value) (= y value))))
 |}
 
 let read path =
@@ -97,6 +118,7 @@ let manifest report scripts checked =
   `Assoc
     [
       ("schema_version", `Int 1);
+      ("rewrite_rules_version", `String rewrite_rules_version);
       ("scope", `String "captured unsat SMT queries; trusted integer rewrite schemas");
       ( "trusted_dependencies",
         `List

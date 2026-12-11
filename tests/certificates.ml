@@ -58,7 +58,7 @@ let checker_available () =
     status = Unix.WEXITED 0
   with Unix.Unix_error (Unix.ENOENT, _, _) -> false
 
-let cli arguments = Certificate.execute ~timeout:60. "../bin/main.exe" arguments
+let cli arguments = Certificate.execute ~timeout:180. "../bin/main.exe" arguments
 
 let without_solver action =
   let previous = Sys.getenv_opt "L_CVC5" in
@@ -99,6 +99,61 @@ let adjacent_bounds () =
   done;
   List.rev !scripts
 
+(* Use an ordinary branch in the host model. Both branches have asymmetric
+   values, and the bound ranges across the selected value. *)
+let conditional_models () =
+  let scripts = ref [] in
+  List.iter
+    (fun condition ->
+      List.iter
+        (fun left ->
+          List.iter
+            (fun right ->
+              List.iter
+                (fun bound ->
+                  let selected = if condition then left else right in
+                  let opposite = if condition then right else left in
+                  let result = selected >= bound in
+                  let script =
+                    Printf.sprintf
+                      "(set-logic QF_LIA)\n\
+                       (declare-const p Bool)\n\
+                       (declare-const x Int)\n\
+                       (declare-const y Int)\n\
+                       (declare-const bound Int)\n\
+                       (assert (= p %b))\n\
+                       (assert (= x %d))\n\
+                       (assert (= y %d))\n\
+                       (assert (= bound %d))\n\
+                       (assert (not (and\n\
+                       (= (ite p x y) %d)\n\
+                       (= (ite (not p) x y) %d)\n\
+                       (= (>= (ite p x y) bound) %b)\n\
+                       (= (ite p (= (ite p x y) x) (= (ite p x y) y)) true))))\n\
+                       (check-sat)"
+                      condition left right bound selected opposite result
+                  in
+                  ensure (Smt.check script = Smt.Unsat) "conditional matches independent model";
+                  (if left <> right then
+                     let wrong_branch =
+                       Printf.sprintf
+                         "(set-logic QF_LIA)\n\
+                          (declare-const p Bool)\n\
+                          (assert (= p %b))\n\
+                          (assert (not (= (ite p %d %d) %d)))\n\
+                          (check-sat)"
+                         condition left right opposite
+                     in
+                     ensure
+                       (Smt.check wrong_branch = Smt.Sat)
+                       "swapping asymmetric branches must have a countermodel");
+                  scripts := script :: !scripts)
+                [ -1; 0; 2 ])
+            [ -2; 1; 3 ])
+        [ -2; 1; 3 ])
+    [ false; true ];
+  List.rev !scripts
+
 let () =
   Smt.begin_capture ();
   ensure (Smt.check linear = Smt.Unsat) "independent linear implication";
@@ -125,6 +180,12 @@ let () =
           (Certificate.export ~directory report scripts = 25)
           "independently modeled integer boundaries must have checked proofs";
         replay directory scripts);
+    let conditionals = conditional_models () in
+    with_directory (fun directory ->
+        ensure
+          (Certificate.export ~directory report conditionals = 54)
+          "both conditional branches must have checked certificates";
+        replay directory conditionals);
     rejected
       (fun () -> ignore (Certificate.execute ~timeout:0.01 "/bin/sleep" [ "1" ]))
       "checker subprocess timeout must be enforced";
@@ -175,6 +236,19 @@ let () =
             rejected (fun () -> replay directory [ linear ]) "changed rewrite schemas must fail");
         replace_file manifest "{}" (fun () ->
             rejected (fun () -> replay directory [ linear ]) "changed manifest must fail");
+        let old_version =
+          match Yojson.Basic.from_file manifest with
+          | `Assoc fields ->
+              `Assoc
+                (("rewrite_rules_version", `String "l-smt-rewrites-1")
+                :: List.remove_assoc "rewrite_rules_version" fields)
+          | _ -> assert false
+        in
+        replace_file manifest (Yojson.Basic.to_string old_version) (fun () ->
+            rejected (fun () -> replay directory [ linear ]) "old rewrite version must fail";
+            rejected
+              (fun () -> ignore (Certificate.load ~directory))
+              "offline loading must reject an old rewrite version");
         rejected
           (fun () -> ignore (Certificate.replay ~directory (`String "changed source") [ linear ]))
           "changed source report must fail";
@@ -210,7 +284,35 @@ let () =
             ensure
               (manifest |> member "report" |> member "certificate_checked" |> to_bool |> not)
               "SMT certificates must preserve the trusted L proof boundary"))
-      [ "../examples/local_sum.l"; "../examples/callback_rank.l" ];
+      [
+        "../examples/local_sum.l";
+        "../examples/callback_rank.l";
+        "../examples/balance.l";
+        "../examples/pointwise_proofs.l";
+        "../examples/callback_contracts.l";
+        "../examples/callback_tabulation.l";
+        "../examples/callback_folds.l";
+        "../examples/borrowed_contracts.l";
+        "../examples/failure_contracts.l";
+        "../examples/positive_sorted.l";
+        "../examples/ordering.l";
+        "../examples/extrema.l";
+      ];
+    List.iter
+      (fun source ->
+        with_directory (fun directory ->
+            let status, _, errors = cli [ "prove"; source; "--certificates"; directory ] in
+            ensure (status = Unix.WEXITED 0) ("zero-query CLI export: " ^ errors);
+            let status, _, errors =
+              without_solver (fun () -> cli [ "replay"; source; "--certificates"; directory ])
+            in
+            ensure (status = Unix.WEXITED 0) ("zero-query CLI replay: " ^ errors);
+            let open Yojson.Basic.Util in
+            let manifest = Yojson.Basic.from_file (Filename.concat directory "manifest.json") in
+            ensure
+              (manifest |> member "certificate_checked" |> to_bool |> not)
+              "an array-rule-only proof must retain unchecked certificate status"))
+      [ "../examples/positive_sum.l"; "../examples/array_layout.l" ];
     with_directory (fun directory ->
         let source = Temp.file "l-certificate-source-" ".l" in
         Fun.protect

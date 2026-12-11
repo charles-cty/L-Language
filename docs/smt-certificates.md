@@ -64,24 +64,38 @@ The schemas in [certificate.ml](../lib/certificate.ml) are:
 | Schema | Justification |
 |---|---|
 | Boolean double negation | Boolean truth table |
+| Boolean equality with true or false | The equality follows the value or its negation |
 | `>` and `<` elimination, `<=` reversal | Integer total order |
 | Integer `<=` normalization and negated `>=` tightening | No integer lies strictly between adjacent integers |
 | Integer equality as two inequalities | Antisymmetry of integer order |
 | Nonintegral real threshold tightened to an integer bound | For integer `x` and nonintegral `c`, `x >= c` iff `x >= floor(c)+1`; the proof must establish both premises |
 | Equal branches of `ite` | Each Boolean branch returns the same value |
 | Reflexive equality | Every value equals itself |
+| Negated `ite` condition | Swapping the branches preserves the selected result |
+| `ite-eq` | The selected value equals the selected branch |
+| Integer comparison over `ite` | Compare the value from the selected branch |
+| Equality over `ite` | Compare the selected branch with the same value |
+| Boolean `ite` with a true then branch | The result equals the disjunction of the condition and the else branch |
+| Integer `>=` normalization | Subtracting the same integer preserves order |
 
 The schemas use cvc5 rule names and their statements follow cvc5's rewrite
 database. They are finite, built into the compiler, and compared exactly during
-replay. Additional solver rewrites remain unsupported until explicitly added
-and reviewed. The compiler never loads the full solver rewrite database as a
-trusted file and never asks Carcara to permit unknown rules.
+replay. The manifest names rewrite version `l-smt-rewrites-2`; this version is
+separate from the L source proof rules. Additional solver rewrites remain
+unsupported until explicitly added and reviewed. The compiler never loads the
+full solver rewrite database as a trusted file and never asks Carcara to permit
+unknown rules.
 
 Tests use real cvc5 and Carcara for linear implications, 25 independently
-enumerated integer boundary cases, adjacent countermodels, source proofs,
-proof/problem binding, tool failures, timeouts, and mutation rejection. If Carcara is
-absent, the default suite prints an explicit skip for external certificate
-tests. When `L_CARCARA` is set, absence is an error. Set it when running
+enumerated integer boundary cases, 54 conditional models, adjacent
+countermodels, source proofs, proof/problem binding, tool failures, timeouts,
+and mutation rejection. Twelve representative source programs exercise checked
+queries, including prefix balance, extrema, ordering, array updates through
+borrows, failure contracts, and callback contracts/tabulation/folds/rank. Two
+additional array-law-only programs retain zero-query unchecked status.
+
+If Carcara is absent, the default suite prints an explicit skip for external
+certificate tests. When `L_CARCARA` is set, absence is an error. Set it when running
 `dune runtest` to require the complete integration path.
 CLI replay tests set `L_CVC5` to a missing executable to check that certificate
 replay has no solver dependency.
