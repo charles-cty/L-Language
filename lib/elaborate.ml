@@ -151,10 +151,17 @@ let check (syntax : Syntax.program) =
                 | _ -> Diagnostic.error at "induction needs a Nat value parameter");
                 proof zero;
                 proof successor
-            | Syntax.ArrayInduct (name, empty, append, at) ->
-                (match List.assoc_opt name theorem.parameters with
-                | Some (Syntax.Array (_, [ _ ]) | Syntax.Bytes) -> ()
-                | _ -> Diagnostic.error at "array induction needs a vector value parameter");
+            | Syntax.ArrayInduct (names, empty, append, at) ->
+                if
+                  names = []
+                  || List.length (List.sort_uniq String.compare names) <> List.length names
+                then Diagnostic.error at "array induction needs distinct vector value parameters";
+                List.iter
+                  (fun name ->
+                    match List.assoc_opt name theorem.parameters with
+                    | Some (Syntax.Array (_, [ _ ]) | Syntax.Bytes) -> ()
+                    | _ -> Diagnostic.error at "array induction needs a vector value parameter")
+                  names;
                 proof empty;
                 proof append
             | Syntax.Have (claim, r) | Syntax.Show (claim, r) ->

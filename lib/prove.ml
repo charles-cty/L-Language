@@ -2859,21 +2859,28 @@ let structured_goals ~(syntax : Syntax.program) ~established ~subject ~span ~typ
                 ~predecessor:(IntMap.singleton parameter.uid index)
                 ~step:(IntMap.singleton parameter.uid (Op ("+", [ index; N Z.one ])))
                 ~step_facts:[] ~base_label:"zero" ~step_label:"successor" zero successor
-        | Syntax.ArrayInduct (name, empty, append, _) ->
-            let parameter = List.find (fun (b : binding) -> b.name = name) parameters in
-            let element, length =
-              match parameter.typ with
-              | Array (element, [ length ]) -> (element, length)
-              | _ -> assert false
+        | Syntax.ArrayInduct (names, empty, append, _) ->
+            let subjects =
+              List.map (fun name -> List.find (fun (b : binding) -> b.name = name) parameters) names
             in
-            let dimension =
-              match length with
-              | Symbol (uid, _) -> List.find_opt (fun (b : binding) -> b.uid = uid) dimensions
-              | _ -> None
+            let families =
+              List.map
+                (fun (parameter : binding) ->
+                  match parameter.typ with
+                  | Array (element, [ length ]) -> (parameter, element, length)
+                  | _ -> assert false)
+                subjects
             in
-            let variables =
-              parameter.uid :: List.map (fun (b : binding) -> b.uid) (Option.to_list dimension)
+            let family_dimensions =
+              List.filter_map
+                (fun (_, _, length) ->
+                  match length with
+                  | Symbol (uid, _) -> List.find_opt (fun (b : binding) -> b.uid = uid) dimensions
+                  | _ -> None)
+                families
+              |> List.sort_uniq (fun (a : binding) b -> compare a.uid b.uid)
             in
+            let variables = List.map (fun (b : binding) -> b.uid) (subjects @ family_dimensions) in
             let dependent_type typ =
               let found = ref false in
               ignore
@@ -2887,17 +2894,20 @@ let structured_goals ~(syntax : Syntax.program) ~established ~subject ~span ~typ
               !found
             in
             let valid =
-              generalized parameter
-              && (not (IntMap.mem parameter.uid !proof_env))
-              && (match length with
-                 | Dynamic _ -> true
-                 | Symbol _ ->
-                     Option.fold ~none:false
-                       ~some:(fun (b : binding) ->
-                         generalized b && not (IntMap.mem b.uid !proof_env))
-                       dimension
-                 | Known _ -> false)
-              && (not (dependent_type element))
+              List.for_all
+                (fun (parameter, element, length) ->
+                  generalized parameter
+                  && (not (IntMap.mem parameter.uid !proof_env))
+                  && (match length with
+                     | Dynamic _ -> true
+                     | Symbol (uid, _) ->
+                         List.exists (fun (b : binding) -> b.uid = uid) family_dimensions
+                     | Known _ -> false)
+                  && not (dependent_type element))
+                families
+              && List.for_all
+                   (fun (b : binding) -> generalized b && not (IntMap.mem b.uid !proof_env))
+                   family_dimensions
               && not
                    (List.exists
                       (fun (b : binding) ->
@@ -2907,30 +2917,63 @@ let structured_goals ~(syntax : Syntax.program) ~established ~subject ~span ~typ
             if not valid then
               ignore
                 (add
-                   "array induction needs a generalized vector family and independent binding types"
+                   "array induction needs generalized vector families and independent binding types"
                    !context (B false) None [])
             else
-              let reserved = reserved @ List.map snd (IntMap.bindings !proof_env) @ !context in
-              let length = fresh_symbol reserved !pending (Scalar Syntax.Nat) in
-              let length_id = match length with V (id, _) -> id | _ -> assert false in
-              let prefix =
-                fresh_symbol (length :: reserved) !pending
-                  (Array (element, [ Symbol (length_id, "$prefix") ]))
+              let sizes =
+                List.map
+                  (fun (parameter : binding) ->
+                    normalize (Op ("size", [ V (parameter.uid, parameter.typ) ])))
+                  subjects
               in
-              let last = fresh_symbol (prefix :: length :: reserved) !pending element in
-              let mapping value length =
-                List.fold_left
-                  (fun env (b : binding) -> IntMap.add b.uid length env)
-                  (IntMap.singleton parameter.uid value)
-                  (Option.to_list dimension)
+              let synchronized =
+                match sizes with
+                | [] -> assert false
+                | size :: rest ->
+                    List.map
+                      (fun other ->
+                        let goal = Op ("==", [ size; other ]) in
+                        add "synchronized vector lengths" !context goal (establish !context goal) [])
+                      rest
+                    |> List.for_all Fun.id
               in
-              let extended = Op ("concat", [ prefix; Op ("vector", [ last ]) ]) in
-              let dimension_fact = Op ("dimension", [ length; Op ("$prefix", []) ]) in
-              induction ~name ~rule:"array induction" ~variables
-                ~base:(mapping (Op ("vector", [])) (N Z.zero))
-                ~predecessor:(mapping prefix length)
-                ~step:(mapping extended (Op ("+", [ length; N Z.one ])))
-                ~step_facts:[ dimension_fact ] ~base_label:"empty" ~step_label:"append" empty append)
+              if synchronized then
+                let reserved = reserved @ List.map snd (IntMap.bindings !proof_env) @ !context in
+                let length = fresh_symbol reserved !pending (Scalar Syntax.Nat) in
+                let length_id = match length with V (id, _) -> id | _ -> assert false in
+                let _, vectors =
+                  List.fold_left
+                    (fun (reserved, values) (parameter, element, _) ->
+                      let prefix =
+                        fresh_symbol reserved !pending
+                          (Array (element, [ Symbol (length_id, "$prefix") ]))
+                      in
+                      let last = fresh_symbol (prefix :: reserved) !pending element in
+                      (last :: prefix :: reserved, (parameter, prefix, last) :: values))
+                    (length :: reserved, [])
+                    families
+                in
+                let mapping length select =
+                  let env =
+                    List.fold_left
+                      (fun env (b : binding) -> IntMap.add b.uid length env)
+                      IntMap.empty family_dimensions
+                  in
+                  List.fold_left
+                    (fun env (parameter, prefix, last) ->
+                      IntMap.add parameter.uid (select prefix last) env)
+                    env vectors
+                in
+                let dimension_fact = Op ("dimension", [ length; Op ("$prefix", []) ]) in
+                induction ~name:(String.concat ", " names) ~rule:"array induction" ~variables
+                  ~base:(mapping (N Z.zero) (fun _ _ -> Op ("vector", [])))
+                  ~predecessor:(mapping length (fun prefix _ -> prefix))
+                  ~step:
+                    (mapping
+                       (Op ("+", [ length; N Z.one ]))
+                       (fun prefix last -> Op ("concat", [ prefix; Op ("vector", [ last ]) ])))
+                  ~step_facts:[ dimension_fact ] ~base_label:"empty" ~step_label:"append" empty
+                  append)
       commands
   and induction ~name ~rule ~variables ~base ~predecessor ~step ~step_facts ~base_label ~step_label
       base_commands step_commands =
@@ -4104,7 +4147,7 @@ let json p report =
   `Assoc
     [
       ("schema_version", `Int 1);
-      ("rules_version", `String "l-rules-37");
+      ("rules_version", `String "l-rules-38");
       ( "effect_interfaces",
         `List
           (List.map

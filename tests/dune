@@ -45,7 +45,8 @@
   function_proofs
   function_blocks
   existential_proofs
-  array_induction)
+  array_induction
+  synchronized_induction)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

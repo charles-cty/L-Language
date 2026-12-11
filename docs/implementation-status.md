@@ -116,8 +116,11 @@ The wider plan is not complete. These items need further implementation:
   [Vector-family induction](array-induction.md) now generalizes a vector and
   its independent length together, checks empty/append branches and guarded
   predecessor hypotheses, and proves exact Nat/Integer sum bounds. Dynamic
-  vectors and local proof blocks use the same rule. Multiple dependent
-  families and multidimensional structural induction remain open.
+  vectors and local proof blocks use the same rule. Synchronized subject
+  lists now generalize multiple vectors and their shared or proved-equal
+  dimensions together. Separate prefixes/last values, mixed element types,
+  dynamic lengths, and pointwise-to-sum ordering proofs use the same rule.
+  Nested dependent families and multidimensional structural induction remain open.
   [Function-body claims](function-proofs.md) now use erased `have` statements,
   established imported/user theorems, current-state facts, and mandatory static
   admission in every execution mode. Nested `have P proof ... end` blocks now
@@ -342,6 +345,10 @@ Vector-induction tests cover empty/append proofs, guarded premises, dynamic
 lengths, nested independent vectors, dependent-type rejection, local scopes,
 source domains, checked-I64 folds, module dependencies, CLI admission, replay,
 erasure budgets, native sanitizers, and independent scalar/vector sum models.
+Synchronized-induction tests add shared/distinct/dynamic length equality,
+separate fresh values, mixed element types, three subjects, guarded and
+missing synchronization, nested scopes, invalid invariant admission, imports,
+replay, native execution, and independent gap-bound/paired-vector models.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

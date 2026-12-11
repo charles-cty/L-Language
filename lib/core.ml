@@ -2927,12 +2927,24 @@ let check (syntax : Syntax.program) =
                               ignore (check context pending zero);
                               ignore (check context pending successor);
                               (context, pending)
-                          | Syntax.ArrayInduct (name, empty, append, at) ->
-                              let parameter = lookup at env name in
+                          | Syntax.ArrayInduct (names, empty, append, at) ->
                               require at
-                                ((match parameter.typ with Array (_, [ _ ]) -> true | _ -> false)
-                                && List.exists (fun (b : binding) -> b.uid = parameter.uid) params)
-                                "array induction needs a vector value parameter";
+                                (names <> []
+                                && List.length (List.sort_uniq String.compare names)
+                                   = List.length names)
+                                "array induction needs distinct vector value parameters";
+                              List.iter
+                                (fun name ->
+                                  let parameter = lookup at env name in
+                                  require at
+                                    ((match parameter.typ with
+                                     | Array (_, [ _ ]) -> true
+                                     | _ -> false)
+                                    && List.exists
+                                         (fun (b : binding) -> b.uid = parameter.uid)
+                                         params)
+                                    "array induction needs a vector value parameter")
+                                names;
                               ignore (check context pending empty);
                               ignore (check context pending append);
                               (context, pending)

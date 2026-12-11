@@ -75,7 +75,7 @@ modes use the same call and erased-claim admission rules.
 
 ## Evidence and validation
 
-Reports use `l-rules-37`. They retain the original premise, fresh position,
+Reports use `l-rules-38`. They retain the original premise, fresh position,
 membership bounds, and instantiated predicate in their logical assumptions.
 The dependency `trusted bounded existential elimination` identifies this
 rule. Replay checks the source and rule versions and reruns the trusted

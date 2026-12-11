@@ -3,6 +3,7 @@
 `induct input` with `case empty` and `case append` proves a property of all
 finite vectors in a declared family. It is available in theorem proofs and
 function-body proof blocks.
+Use `induct (left,right)` to generalize several equal-length vectors together.
 
 ```text
 theorem sumLower[n:Nat](input:Integer[n]):
@@ -52,6 +53,50 @@ The verifier restores the original proof state after the induction command.
 Fresh lengths, prefix values, last elements, and branch facts cannot escape.
 Nat and vector induction share this scoped proof-state implementation.
 
+## Synchronized vectors
+
+`induct (left,right)` uses the same empty/append branches. Each named subject
+must be a distinct vector value parameter. The verifier first establishes
+that all selected vectors have equal lengths in the current proof context.
+This follows from a shared dimension binder or from proved premises, such
+as `n==m` or `size(left)==size(right)`. An unproved equality rejects the
+induction even if its pending goal is `true`.
+
+The empty branch substitutes an empty vector for every subject and zero
+for every selected dimension. The append branch introduces one common
+prefix length, a separate prefix vector for each subject, and a separate
+last element for each subject. Last elements can have different types.
+The predecessor hypothesis changes all selected vectors and dimensions at
+the same time. It retains their dependent local premises as antecedents.
+
+```text
+theorem sumOrder[n:Nat](left:Integer[n],right:Integer[n]):
+    (forall i in iota(n). left[i]<=right[i]) implies sum(left)<=sum(right)
+proof
+    assume forall i in iota(n). left[i]<=right[i]
+    induct (left,right) do
+        case empty do
+            show sum(left)<=sum(right) by arithmetic
+        end
+        case append do
+            have sum(take(n-1,left))<=sum(take(n-1,right)) by induction
+            have left[n-1]<=right[n-1] by arithmetic
+            show sum(left)<=sum(right) by induction
+        end
+    end
+end
+```
+
+The subjects can use a shared declared dimension, different declared
+dimensions proved equal, dynamic lengths, or a mix of declared and dynamic
+lengths. Source names such as `n` and `m` keep their own identities; their
+branch substitutions use the same generalized length. Dynamic vectors use
+their `size` observations. Each prefix and last element has a fresh identity,
+including when all selected vectors have the same element type.
+
+The [synchronized_induction.l](../examples/synchronized_induction.l) example
+also proves and executes ordered Nat totals. The result is `(4,13)`.
+
 ## Accepted families
 
 The inducted name must refer to a one-dimensional function or theorem value
@@ -60,10 +105,11 @@ such as `Bytes`. A dynamic vector uses `size(input)` to observe its length.
 The element type can be scalar, structured, or a rigid function type
 parameter, subject to the ordinary source type and proof rules.
 
-The element type and all other binding types in scope must be independent
-of the inducted length. For example, a second parameter `other:A[n]`, a local
-value `local:A[n]`, or nested elements `Array[A[n],n]` require more dependent
-family rules. Fixed-length parameters such as `A[3]` do not expose a
+Element types and all unselected binding types in scope must be independent
+of the generalized lengths. A second parameter `other:A[n]` must therefore
+be included in the synchronized subject list. A local value `local:A[n]`,
+an unselected third vector, or nested elements `Array[A[n],n]` require more
+dependent family rules. Fixed-length parameters such as `A[3]` do not expose a
 generalized family through this command. A shadowed name, a scalar, a matrix,
 or an already specialized parameter cannot serve as the induction subject.
 
@@ -89,12 +135,12 @@ scalar terms and finite equations, with no recursive quantified axiom.
 I64 sums keep their complete intermediate-overflow obligations. Vector
 induction does not remove arithmetic or shape guards, reorder a reduction,
 or authorize an undefined array observation. General recursive datatypes,
-multiple dependent vector families, and multidimensional structural
+nested dependent vector families, and multidimensional structural
 induction need further rules.
 
 ## Evidence and validation
 
-Reports use `l-rules-37`. They record empty/append completion, the generalized
+Reports use `l-rules-38`. They record empty/append completion, the generalized
 predicate, its local premises, and `trusted vector induction` dependencies.
 Imported theorem applications retain this dependency. Replay reruns the
 trusted verifier and rejects changed sources or earlier rule versions.
@@ -109,6 +155,14 @@ CLI admission modes, erasure budgets, and ASan/UBSan native execution.
 An independent scalar model checks 25 lower-bound pairs on both sides of
 the valid boundary. Exhaustive short signed vectors check exact sums and
 entry premises against host arithmetic.
+
+[synchronized_induction.ml](../tests/synchronized_induction.ml) adds shared,
+distinct, and dynamic length families; mixed element types; three subjects;
+independent fresh values; missing or guarded length equalities; dependent
+binding rejection; scoped and imported proofs; invariant-gated admission;
+replay; and native sanitizers. An independent difference-sum model checks
+25 gap bounds. Exhaustive short vector pairs check shape agreement,
+pointwise preconditions, and complete sum results.
 
 ```sh
 dune exec lc -- prove examples/array_induction.l --json _build/array-induction.json

@@ -141,7 +141,9 @@ the source expression-domain checks.
 
 [Vector-family induction](docs/array-induction.md) checks empty and append
 branches while generalizing a vector and its length. It supports exact sum
-bounds in theorem proofs and local proof blocks.
+bounds in theorem proofs and local proof blocks. `induct (left,right)`
+generalizes vectors of proved-equal lengths together and can derive sum
+ordering from a pointwise relation.
 
 [Effect instance parameters](docs/effect-instances.md) let named functions
 request a caller's Reader or Fail instance. Calls pass explicit instance names,

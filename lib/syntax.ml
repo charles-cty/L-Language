@@ -75,7 +75,7 @@ and proof_command =
   | Cases of expr * proof_command list * proof_command list
   | Witness of expr
   | Induct of string * proof_command list * proof_command list * span
-  | ArrayInduct of string * proof_command list * proof_command list * span
+  | ArrayInduct of string list * proof_command list * proof_command list * span
 
 type function_decl = {
   name : string;
@@ -709,7 +709,7 @@ let rec proof_commands p stops acc =
       proof_commands p stops (Cases (condition, yes, no) :: acc)
   | "induct" ->
       let at = (take p).at in
-      let name = identifier p in
+      let names = if accept p "(" then separated p ")" identifier else [ identifier p ] in
       expect p "do";
       expect p "case";
       let array = accept p "empty" in
@@ -724,7 +724,11 @@ let rec proof_commands p stops acc =
       expect p "end";
       expect p "end";
       let command =
-        if array then ArrayInduct (name, zero, successor, at) else Induct (name, zero, successor, at)
+        if array then ArrayInduct (names, zero, successor, at)
+        else
+          match names with
+          | [ name ] -> Induct (name, zero, successor, at)
+          | _ -> error at "Nat induction needs one value parameter"
       in
       proof_commands p stops (command :: acc)
   | ("have" | "show") as kind ->

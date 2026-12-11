@@ -81,7 +81,7 @@ copy operations preserve that property.
 
 ## Evidence and validation
 
-Reports use `l-rules-37` and list `opaque_sums`. Source fingerprints include
+Reports use `l-rules-38` and list `opaque_sums`. Source fingerprints include
 the declaration and its module origins. Replay rejects older rule versions
 and reruns the trusted verifier. These checks enforce the source interface;
 Core dumps, generated code, and trusted host APIs retain the representation.
