@@ -107,7 +107,7 @@ deletion of intermediate nodes need additional premises and rules.
 
 ## Evidence and validation
 
-Reports use `l-rules-49`. Successful model proofs declare
+Reports use `l-rules-50`. Successful model proofs declare
 `trusted parent vector model and finite forest rules` as a dependency, including
 uses nested inside quantified goals. Replay rejects earlier records and reruns
 the trusted verifier. Reports retain `certificate_checked: false`. The model,

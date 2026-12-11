@@ -100,7 +100,7 @@ cannot preserve stale length/content facts. Higher-order borrowed arrows and
 explicit resource/region/interval binders remain open. Permissions determine
 the current parameter footprint.
 
-Proof reports use `l-rules-49` and replay through the trusted verifier. The
+Proof reports use `l-rules-50` and replay through the trusted verifier. The
 frontend interference checker, runtime descriptors, analysis rules, lowering,
 cleanup, and primitive implementations remain trusted. Lean/Rocq mechanization
 remains deferred.

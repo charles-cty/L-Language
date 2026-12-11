@@ -6,6 +6,8 @@ type expression =
   | B of bool
   | V of int * typ
   | Op of string * expression list
+  (* Keep the checked body for source-domain checks after value normalization. *)
+  | Closure of term * expression
   | Unknown of int
 
 type evidence = {
@@ -47,6 +49,9 @@ let constructor_payload nominal = function
   | _ -> None
 
 let rec expression_type = function
+  | Closure (source, _) -> Some source.typ
+  | Op ("apply", callback :: _) -> (
+      match expression_type callback with Some (Function (_, result)) -> Some result | _ -> None)
   | V (_, typ) -> Some typ
   | N _ -> Some (Scalar Syntax.Integer)
   | B _ -> Some (Scalar Syntax.Bool)
@@ -168,6 +173,8 @@ let rec array_shape = function
   | _ -> None
 
 let rec scalar_element = function
+  | Op ("apply", _) as value -> (
+      match expression_type value with Some (Scalar scalar) -> Some scalar | _ -> None)
   | V (_, Array (Scalar scalar, _)) | V (_, Scalar scalar) -> Some scalar
   | N _ -> Some Syntax.Integer
   | B _ -> Some Syntax.Bool
@@ -205,6 +212,7 @@ let rec scalar_element = function
 
 let fresh_symbol context goal typ =
   let rec smallest minimum = function
+    | Closure (_, value) -> smallest minimum value
     | V (id, _) -> min minimum id
     | Op (_, args) -> List.fold_left smallest minimum args
     | _ -> minimum
@@ -301,7 +309,7 @@ let rec expression_with override t =
       | Old x -> Op ("old", [ expression x ])
       | Quantify (q, b, d, p) -> Op (q, [ V (b.uid, b.typ); expression d; expression p ])
       | Lambda (ps, body) ->
-          Op ("lambda", List.map (fun b -> V (b.uid, b.typ)) ps @ [ expression body ])
+          Closure (t, Op ("lambda", List.map (fun b -> V (b.uid, b.typ)) ps @ [ expression body ]))
       | Call (name, args) ->
           Op ("call:" ^ name, Op ("callsite", [ N (Z.of_int t.id) ]) :: List.map expression args)
       | Tuple xs -> Op ("tuple", List.map expression xs)
@@ -325,21 +333,35 @@ let rec expression_with override t =
 let expression = expression_with (fun _ -> None)
 
 let rec has_rank = function
+  | Closure (_, value) -> has_rank value
   | Op ("rank", _) -> true
   | Op (_, args) -> List.exists has_rank args
   | _ -> false
 
 let rec has_axis_permutation = function
+  | Closure (_, value) -> has_axis_permutation value
   | Op (("permuteAxes" | "transpose"), _) -> true
   | Op (_, args) -> List.exists has_axis_permutation args
   | _ -> false
 
 let rec has_reshape = function
+  | Closure (_, value) -> has_reshape value
   | Op ("reshape", _) -> true
   | Op (_, args) -> List.exists has_reshape args
   | _ -> false
 
+let rec has_callback = function
+  | Closure _ | Op ("apply", _) -> true
+  | Op (_, arguments) -> List.exists has_callback arguments
+  | _ -> false
+
+let rec has_application = function
+  | Op ("apply", _) -> true
+  | Op (_, arguments) -> List.exists has_application arguments
+  | _ -> false
+
 let rec rank_callback = function
+  | Closure (_, callback) -> rank_callback callback
   | Op (("rankValue" | "rankCallback"), [ callback ]) -> rank_callback callback
   | callback -> callback
 
@@ -365,9 +387,56 @@ let rec block_has_expression predicate body =
 let block_has_rank = block_has_expression has_rank
 
 let rec substitute env = function
+  | Closure (source, value) -> Closure (source, substitute env value)
   | V (id, _) as x -> Option.value (IntMap.find_opt id env) ~default:x
   | Op (name, args) -> Op (name, List.map (substitute env) args)
   | x -> x
+
+let rec has_closure = function
+  | Closure _ -> true
+  | Op (_, arguments) -> List.exists has_closure arguments
+  | _ -> false
+
+let rec stores_callable = function
+  | Function _ | Ranked _ -> true
+  | Array (element, _) -> stores_callable element
+  | Product fields -> List.exists stores_callable fields
+  | Record (_, _, _, fields) -> List.exists (fun (_, typ) -> stores_callable typ) fields
+  | Sum (_, _, variants) ->
+      List.exists
+        (fun (_, payload) -> Option.fold ~none:false ~some:stores_callable payload)
+        variants
+  | Result (yes, no) -> stores_callable yes || stores_callable no
+  | _ -> false
+
+let rec callable_value = function
+  | Op ("projection", [ aggregate; N index ]) as value -> (
+      match callable_value aggregate with
+      | Op (name, fields)
+        when (name = "tuple" || String.starts_with ~prefix:"record:" name)
+             && Z.fits_int index
+             && Z.sign index >= 0 ->
+          Option.fold ~none:value ~some:callable_value (List.nth_opt fields (Z.to_int index))
+      | _ -> value)
+  | Op ("gather", [ aggregate; N index ]) as value -> (
+      match callable_value aggregate with
+      | Op ("vector", fields) when Z.fits_int index && Z.sign index >= 0 ->
+          Option.fold ~none:value ~some:callable_value (List.nth_opt fields (Z.to_int index))
+      | _ -> value)
+  | Op ("apply", callback :: arguments) as value -> (
+      match callable_value callback with
+      | Closure (_, Op ("lambda", closed)) when List.length closed = List.length arguments + 1 ->
+          let parameters = List.rev (List.tl (List.rev closed)) in
+          let body = List.hd (List.rev closed) in
+          let env =
+            List.fold_left2
+              (fun env parameter argument ->
+                match parameter with V (id, _) -> IntMap.add id argument env | _ -> assert false)
+              IntMap.empty parameters arguments
+          in
+          callable_value (substitute env body)
+      | _ -> value)
+  | value -> value
 
 let rec explicit_elements = function
   | Op ("vector", xs) -> Some xs
@@ -501,7 +570,7 @@ let coordinate_separation rank a b =
   | _ -> None
 
 let fold_unroll_limit operation callback =
-  match callback with
+  match rank_callback callback with
   | Op ("lambda", [ V (left, _); V (right, _); body ]) ->
       let accumulator = if operation = "foldr" then right else left in
       let rec measure = function
@@ -525,6 +594,7 @@ let fold_unroll_limit operation callback =
   | _ -> 0
 
 let rec normalize = function
+  | Closure (_, value) -> normalize value
   | Op (name, args) -> (
       let args = List.map normalize args in
       match (name, args) with
@@ -540,6 +610,17 @@ let rec normalize = function
       | "bufferLength", [ Op ("buffer-state", [ _; contents ]) ] ->
           normalize (Op ("size", [ contents ]))
       | ("rankValue" | "rankCallback"), [ callback ] -> callback
+      | "apply", Op ("lambda", callback) :: arguments
+        when List.length callback = List.length arguments + 1 ->
+          let parameters = List.rev (List.tl (List.rev callback)) in
+          let body = List.hd (List.rev callback) in
+          let env =
+            List.fold_left2
+              (fun env parameter argument ->
+                match parameter with V (id, _) -> IntMap.add id argument env | _ -> assert false)
+              IntMap.empty parameters arguments
+          in
+          normalize (substitute env body)
       | "viewLength", [ Op ("view-value", [ contents ]) ] -> normalize (Op ("size", [ contents ]))
       | "viewLength", [ Op ("view-state", [ _; _; length ]) ] -> length
       | "values", [ Op ("view-value", [ contents ]) ] -> contents
@@ -1140,6 +1221,7 @@ let rec rewrite_value before after value =
   if value = before then after
   else
     match value with
+    | Closure (source, body) -> Closure (source, rewrite_value before after body)
     | Op (name, args) -> Op (name, List.map (rewrite_value before after) args)
     | value -> value
 
@@ -1188,6 +1270,7 @@ let rec conjunction_facts = function
   | value -> [ value ]
 
 let rec observes_resource = function
+  | Closure (_, value) -> observes_resource value
   | Op (("bufferValues" | "bufferLength" | "bufferCapacity" | "values" | "viewLength" | "viewAt"), _)
     ->
       true
@@ -1203,7 +1286,11 @@ let array_reference value =
 
 let rec contains_expression needle value =
   value = needle
-  || match value with Op (_, args) -> List.exists (contains_expression needle) args | _ -> false
+  ||
+  match value with
+  | Closure (_, body) -> contains_expression needle body
+  | Op (_, args) -> List.exists (contains_expression needle) args
+  | _ -> false
 
 let array_context context goal =
   let original = normalize goal in
@@ -1304,8 +1391,9 @@ let array_context context goal =
 
 let rec logical_expression ?(reduce = true) ~entry env value =
   let recurse = logical_expression ~reduce ~entry env in
-  let simplify value = if reduce then normalize value else value in
+  let simplify value = if reduce && not (has_closure value) then normalize value else value in
   match value with
+  | Closure (source, body) -> Closure (source, logical_expression ~reduce:false ~entry env body)
   | V (id, _) -> (
       match IntMap.find_opt id env with
       | Some replacement when replacement <> value -> recurse replacement
@@ -1334,6 +1422,7 @@ let rec logical_expression ?(reduce = true) ~entry env value =
   | _ -> value
 
 let rec contract_expression ?(reduce = true) ~entry env = function
+  | Closure (source, body) -> Closure (source, contract_expression ~reduce:false ~entry env body)
   | V (id, _) as value -> Option.value (IntMap.find_opt id env) ~default:value
   | Op ("old", [ value ]) -> contract_expression ~reduce ~entry entry value
   | Op (name, args) ->
@@ -1467,6 +1556,10 @@ let scalar_query context goal =
             match (array_shape value, scalar_element value) with
             | None, Some ((Syntax.Bool | Nat | I64 | Integer) as scalar) -> atom value scalar
             | _ -> raise Unsupported))
+    | Op ("apply", _) as value -> (
+        match expression_type value with
+        | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
+        | _ -> raise Unsupported)
     | Op ("sum", [ Op ("iota", [ _ ]) ]) as value -> atom value Syntax.Nat
     | Op ("size", [ Op ("compress", _) ]) as value -> atom value Syntax.Nat
     | Op ("ancestorAt", _) as value -> atom value Syntax.Nat
@@ -1591,6 +1684,7 @@ let smt context goal =
   | _ -> None
 
 let rec contains_unknown = function
+  | Closure (_, body) -> contains_unknown body
   | Unknown _ -> true
   | Op (_, xs) -> List.exists contains_unknown xs
   | _ -> false
@@ -2104,6 +2198,50 @@ let fold_boundary_context context goal =
   if List.exists has_fold (goal :: context) then (List.map rewrite context, rewrite goal)
   else (context, goal)
 
+let callback_context context goal =
+  (* Establish argument equalities before identifying two pure observations. *)
+  let rec applications = function
+    | Op ("apply", _ :: arguments) as value -> List.concat_map applications arguments @ [ value ]
+    | Op (("forall" | "exists" | "lambda"), _) | Closure _ -> []
+    | Op (_, arguments) -> List.concat_map applications arguments
+    | _ -> []
+  in
+  let replace substitutions value =
+    List.fold_left
+      (fun value (before, after) -> rewrite_value before after value)
+      value substitutions
+  in
+  let substitutions, _ =
+    List.fold_left
+      (fun (substitutions, seen) observed ->
+        let value = replace substitutions observed in
+        let same =
+          match value with
+          | Op ("apply", callback :: arguments) ->
+              List.find_opt
+                (function
+                  | Op ("apply", other :: actuals)
+                    when callback = other && List.length arguments = List.length actuals ->
+                      List.for_all2
+                        (fun left right ->
+                          normalize left = normalize right
+                          || Option.is_some
+                               (smt
+                                  (List.map (replace substitutions) context)
+                                  (Op ("==", [ left; right ]))))
+                        arguments actuals
+                  | _ -> false)
+                seen
+          | _ -> None
+        in
+        match same with
+        | Some original when value <> original -> ((value, original) :: substitutions, seen)
+        | _ -> (substitutions, value :: seen))
+      ([], [])
+      (List.concat_map applications (goal :: context) |> List.sort_uniq compare)
+  in
+  (List.map (replace substitutions) context, replace substitutions goal)
+
 let rec establish context goal =
   if match goal with Op (("forall" | "exists"), [ _; Op ("vector", []); _ ]) -> true | _ -> false
   then match goal with Op ("forall", _) -> Some "empty bounded forall" | _ -> None
@@ -2116,6 +2254,7 @@ let rec establish context goal =
     let context = ordering_context context goal in
     let context = selection_context context goal in
     let context = quantified_context context goal in
+    let context, goal = callback_context context goal in
     match rule context goal with
     | Some rule -> Some rule
     | None when Option.is_some (selection_prefix_rule context goal) ->
@@ -2135,6 +2274,15 @@ let rec establish context goal =
             else None
         | None -> (
             match normalize goal with
+            | Op ("defined", [ Op ("apply", _) ]) ->
+                let rec guarded guards = function
+                  | Op ("implies", [ premise; conclusion ]) ->
+                      guarded (premise :: guards) conclusion
+                  | conclusion ->
+                      conclusion = normalize goal
+                      && List.for_all (fun guard -> Option.is_some (establish context guard)) guards
+                in
+                if List.exists (guarded []) context then Some "guarded callback domain" else None
             | Op ("sorted", [ array ])
               when match (array_shape array, scalar_element array) with
                    | Some [ _ ], Some (Syntax.Nat | I64 | Integer) -> true
@@ -2203,6 +2351,9 @@ let rec establish context goal =
             | Op ("and", [ a; b ])
               when Option.is_some (establish context a) && Option.is_some (establish context b) ->
                 Some "conjunction"
+            | Op ("implies", [ a; _ ]) when Option.is_some (establish context (Op ("not", [ a ])))
+              ->
+                Some "vacuous implication"
             | Op ("implies", [ a; b ]) -> establish (a :: context) b
             | Op ("iff", [ a; b ])
               when Option.is_some (establish (a :: context) b)
@@ -2410,6 +2561,7 @@ let inline_calls p ~caller subject =
     origins = [] || List.assoc_opt caller origins = List.assoc_opt name origins
   in
   let rec expand path = function
+    | Closure (source, body) -> Closure (source, expand path body)
     | Op (name, Op ("callsite", [ N site ]) :: args) when String.starts_with ~prefix:"call:" name
       -> (
         let name = String.sub name 5 (String.length name - 5) in
@@ -2579,6 +2731,7 @@ let make_evidence subject goal assumptions proposition solved =
             | Op ("rank-lifting-rules", []) -> Some "trusted rank cell rules"
             | Op ("axis-permutation-rules", []) -> Some "trusted finite axis permutation rules"
             | Op ("reshape-rules", []) -> Some "trusted row-major reshape rules"
+            | Op ("callback-rules", []) -> Some "trusted pure callback rules"
             | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
             | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
             | _ -> None)
@@ -2593,11 +2746,32 @@ let make_evidence subject goal assumptions proposition solved =
           | "bounded forall" | "bounded exists" | "natural induction" | "array induction"
           | "induction hypothesis" | "exhaustive match cases" | "array prefix extension"
           | "stable selection prefix" | "inconsistent induction premises"
-          | "parent vector powers and finite forest bound" | "array coordinate congruence" ) ->
+          | "parent vector powers and finite forest bound" | "array coordinate congruence"
+          | "vacuous implication" | "guarded callback domain" ) ->
           [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
       | Some _ -> [ "proof rules"; "primitive contracts" ]
       | None -> []);
   }
+
+let closure_environment pattern actual =
+  let rec matching env pattern actual =
+    match (pattern, actual) with
+    | V (id, _), value -> (
+        match IntMap.find_opt id env with
+        | None -> Some (IntMap.add id value env)
+        | Some previous when previous = value -> Some env
+        | _ -> None)
+    | Closure (source, body), Closure (other, actual) when source = other ->
+        matching env body actual
+    | Op (name, args), Op (other, values) when name = other && List.length args = List.length values
+      ->
+        List.fold_left2
+          (fun env pattern value -> Option.bind env (fun env -> matching env pattern value))
+          (Some env) args values
+    | a, b when a = b -> Some env
+    | _ -> None
+  in
+  matching IntMap.empty pattern actual
 
 let rec domain_goals ?(translate = expression) ?entry_translate env context t =
   let expression = translate in
@@ -2697,6 +2871,56 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               (predicate_domains env context))
     | Primitive ("values", [ view ]) -> domains view
     | Primitive (("rankValue" | "rankCallback"), [ callback ]) -> domains callback
+    | Primitive ("apply", callback :: arguments) -> (
+        let operands = domains callback @ List.concat_map domains arguments in
+        match callable_value (substitute env (expression callback)) with
+        | Closure ({ node = Lambda (parameters, body); _ }, Op ("lambda", closed))
+          when List.length closed = List.length parameters + 1 -> (
+            let closed_body = List.hd (List.rev closed) in
+            match closure_environment (expression_with (fun _ -> None) body) closed_body with
+            | Some captures ->
+                let body_env =
+                  List.fold_left2
+                    (fun captures (parameter : binding) argument ->
+                      IntMap.add parameter.uid (substitute env (expression argument)) captures)
+                    (IntMap.union (fun _ captured _ -> Some captured) captures env)
+                    parameters arguments
+                in
+                let dimension = function
+                  | Known n -> N n
+                  | Symbol (id, _) -> substitute body_env (V (id, Scalar Syntax.Nat))
+                  | Dynamic id -> Unknown id
+                in
+                let shape expected actual =
+                  match expected with
+                  | Scalar _ | TypeParameter _ | Function _ | Ranked _ -> []
+                  | Array (Scalar _, dimensions) -> (
+                      match array_shape actual with
+                      | Some axes when List.length axes = List.length dimensions ->
+                          List.filter_map
+                            (fun (expected, actual) ->
+                              match expected with
+                              | Dynamic _ -> None
+                              | _ -> Some (Op ("==", [ dimension expected; actual ])))
+                            (List.combine dimensions axes)
+                      | _ -> [ Op ("callback-shape", [ actual ]) ])
+                  | expected -> (
+                      match expression_type actual with
+                      | Some actual_type when not (needs_shape_check expected actual_type) -> []
+                      | _ -> [ Op ("callback-shape", [ actual ]) ])
+                in
+                let actuals =
+                  List.map (fun argument -> substitute env (expression argument)) arguments
+                in
+                operands
+                @ List.concat
+                    (List.map2
+                       (fun (parameter : binding) -> shape parameter.typ)
+                       parameters actuals)
+                @ domain_goals body_env context body
+                @ shape t.typ (substitute body_env (expression_with (fun _ -> None) body))
+            | None -> operands @ [ Op ("defined", [ value ]) ])
+        | _ -> operands @ [ Op ("defined", [ value ]) ])
     | Primitive ("viewAt", [ view; index ]) ->
         domains view @ domains index
         @ [
@@ -3229,6 +3453,7 @@ type established_theorem = {
 let same_formula a b = alpha_normalize a = alpha_normalize b
 
 let rec canonical_match_order = function
+  | Closure (source, body) -> Closure (source, canonical_match_order body)
   | Op ("match-sum", nominal :: subject :: arms) ->
       Op ("match-sum", nominal :: canonical_match_order subject :: ordered_arms arms)
   | Op ("match-result", subject :: arms) ->
@@ -3247,6 +3472,7 @@ let freshen_proof_binders context goal formula =
     | _ -> assert false
   in
   let rec rewrite env = function
+    | Closure (source, body) -> Closure (source, rewrite env body)
     | V (id, _) as value -> Option.value (IntMap.find_opt id env) ~default:value
     | Op ((("forall" | "exists") as name), [ V (id, typ); domain; body ]) ->
         let binder = V (!next, typ) in
@@ -3914,7 +4140,8 @@ let theorem_goals p ~established (theorem : Syntax.theorem) =
     @ (if has_rank (expression proposition) then [ Op ("rank-lifting-rules", []) ] else [])
     @ (if has_axis_permutation (expression proposition) then [ Op ("axis-permutation-rules", []) ]
        else [])
-    @ if has_reshape (expression proposition) then [ Op ("reshape-rules", []) ] else []
+    @ (if has_reshape (expression proposition) then [ Op ("reshape-rules", []) ] else [])
+    @ if has_callback (expression proposition) then [ Op ("callback-rules", []) ] else []
   in
   let translate term = expression term in
   let witness (source : Syntax.expr) typ =
@@ -4039,6 +4266,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
   let logical env value = logical_expression ~entry:initial_env env value in
   let logical_raw env value = logical_expression ~reduce:false ~entry:initial_env env value in
   let initial_context =
+    (* Call admission establishes these required application domains at entry. *)
     List.map (fun t -> logical initial_env (expression t)) fn.requires
     @ (if block_has_rank fn.body || List.exists (fun term -> has_rank (expression term)) fn.ensures
        then [ Op ("rank-lifting-rules", []) ]
@@ -4054,6 +4282,13 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
          block_has_expression has_reshape fn.body
          || List.exists (fun term -> has_reshape (expression term)) (fn.requires @ fn.ensures)
        then [ Op ("reshape-rules", []) ]
+       else [])
+    @ (if
+         block_has_expression has_callback fn.body
+         || List.exists
+              (fun term -> has_callback (expression term))
+              (fn.requires @ fn.ensures @ List.map snd fn.failures)
+       then [ Op ("callback-rules", []) ]
        else [])
     @ (if IntMap.is_empty initial_env then [] else [ Op ("buffer-state-rules", []) ])
     @ List.filter_map
@@ -4071,6 +4306,16 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
           | _ -> None)
         fn.parameters
     @ List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
+  in
+  let initial_context =
+    let translate term = logical_raw initial_env (expression term) in
+    List.concat_map
+      (fun premise ->
+        if has_application (expression premise) then
+          domain_goals ~translate IntMap.empty initial_context premise
+        else [])
+      fn.requires
+    @ initial_context
   in
   let emit label context proposition =
     let proposition = inline_calls p ~caller:fn.source.name proposition in
@@ -4286,8 +4531,18 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     let postconditions =
       if List.mem name contracts then
         Op ("contract:" ^ name, [])
-        :: List.map
-             (fun goal -> contract_expression ~entry:before instantiated (expression goal))
+        :: List.concat_map
+             (fun goal ->
+               let translate goal =
+                 contract_expression ~reduce:false ~entry:before instantiated (expression goal)
+               in
+               let entry_translate goal =
+                 contract_expression ~reduce:false ~entry:before before (expression goal)
+               in
+               (if has_application (expression goal) then
+                  domain_goals ~translate ~entry_translate IntMap.empty context goal
+                else [])
+               @ [ contract_expression ~entry:before instantiated (expression goal) ])
              callee.ensures
       else []
     in
@@ -4343,12 +4598,28 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                       List.filter_map
                         (fun ((error : binding), condition) ->
                           if Core.same_failure_type error.typ payload_type then
+                            let translate goal =
+                              contract_expression ~reduce:false ~entry:before
+                                (IntMap.add error.uid payload instantiated)
+                                (expression goal)
+                            in
+                            let entry_translate goal =
+                              contract_expression ~reduce:false ~entry:before before
+                                (expression goal)
+                            in
                             Some
-                              (contract_expression ~entry:before
-                                 (IntMap.add error.uid payload instantiated)
-                                 (expression condition))
+                              ((if has_application (expression condition) then
+                                  domain_goals ~translate ~entry_translate IntMap.empty context
+                                    condition
+                                else [])
+                              @ [
+                                  contract_expression ~entry:before
+                                    (IntMap.add error.uid payload instantiated)
+                                    (expression condition);
+                                ])
                           else None)
                         callee.failures
+                      |> List.concat
                     else []
                   in
                   let resolve = resolve_post conditions in
@@ -4380,7 +4651,9 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     let done_ env context value =
       finish env
         (Op ("defined", [ source_value ]) :: Op ("defined", [ value ]) :: context)
-        (match t.typ with Function _ | Ranked _ -> value | _ -> normalize value)
+        (match t.typ with
+        | Function _ | Ranked _ -> value
+        | _ -> if stores_callable t.typ && has_closure value then value else normalize value)
     in
     let recurse = evaluate ~verify ~handlers in
     let request env context (instance : binding) operation arguments finish =
@@ -5028,6 +5301,8 @@ let admit p =
       else List.for_all snd outcomes)
 
 let rec expression_json = function
+  | Closure (source, value) ->
+      `List [ `String "closure-source"; `Int source.id; expression_json value ]
   | N n -> `List [ `String "number"; `String (Z.to_string n) ]
   | B b -> `List [ `String "bool"; `Bool b ]
   | V (id, typ) -> `List [ `String "variable"; `Int id; `String (Core.type_name typ) ]
@@ -5035,7 +5310,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-49"
+let rules_version = "l-rules-50"
 
 let json p report =
   ignore (admit p);

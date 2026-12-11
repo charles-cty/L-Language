@@ -42,6 +42,12 @@ The wider plan is not complete. These items need further implementation:
   Source module linking, qualified exports, interface conformance, and opaque
   cross-module proof use now execute through the existing Core. Pure arrow-typed parameters and
   [immutable closures](closures.md) now execute in both backends.
+  [Pure callback contracts](callback-contracts.md) now use ordinary scalar and
+  bounded behavior premises to verify applications, concrete/stored lambdas,
+  tabulation, and returned callbacks across module signatures. Source lambda
+  domains, application congruence, entry snapshots, and established callee
+  condition domains remain part of the proof. General higher-order termination
+  and effectful behavior contracts remain open.
   [Named records](records.md) now support field access, dimension witnesses,
   value promotion, concrete exports, and field contracts.
   [Generic records](generic-records.md) now support type and dimension arguments,
@@ -458,6 +464,12 @@ Physical allocation tests enumerate all observed metadata and backing-storage
 allocation ordinals on selected source paths. They use independent ownership
 tracking, deliberate invalid controls, open-file failures, close-error paths,
 and the first ordinal beyond each path. ASan/UBSan execute every native case.
+
+Pure callback tests check finite behavior premises, source-body domains,
+captures and aggregate storage, returned/public contracts, application congruence,
+short-circuit scope, stale bindings, and hidden shapes. Independent arithmetic
+models, old-state counterclaims after truncation, replay, all CLI admission
+modes, and sanitized native calls cover the accepted fragment.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

@@ -173,6 +173,10 @@ positions and check element counts, per-axis bounds, and eager input domains.
 allocation on selected native execution paths and check memory and file cleanup,
 including error construction after a failed file close.
 
+[Pure callback contracts](docs/callback-contracts.md) connect bounded behavior
+premises with callback applications, concrete lambdas, returned closures, and
+module interfaces while retaining original source domains.
+
 [Finite extrema](docs/extrema.md) provide nonempty vector bounds and attained
 values. The balance example proves the necessary and sufficient opening
 condition for every prefix, including the initial state.

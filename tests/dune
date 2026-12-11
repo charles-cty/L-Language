@@ -59,7 +59,8 @@
   array_rank_proofs
   axis_proofs
   reshape_proofs
-  allocation_faults)
+  allocation_faults
+  callback_contracts)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

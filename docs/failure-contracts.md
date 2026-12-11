@@ -102,7 +102,7 @@ their mandatory checks. No failure clause is inserted as a runtime assertion.
 
 Reports list declared failure interfaces and identify exit goals with
 `fails binder:`. A declared interface can have no exit goals when no matching
-request escapes. Rule version `l-rules-49`
+request escapes. Rule version `l-rules-50`
 invalidates earlier replay records. Replay reruns the trusted verifier and
 retains `certificate_checked: false`. The frontend, symbolic state, contract
 substitution, proof rules, solver, backends, and cleanup remain trusted.

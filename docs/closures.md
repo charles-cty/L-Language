@@ -5,6 +5,9 @@ selected by a branch, stored in products or Result, captured by another closure,
 and passed through a checked arrow-typed parameter. Source closures still reject
 mutable captures, resource permissions, and effectful bodies.
 
+[Pure callback contracts](callback-contracts.md) now verify scalar and bounded
+behavior premises for these values, including returned public interfaces.
+
 ```text
 fn makeOffset(amount:I64) returns (r:I64 -> I64) do
     region work do
@@ -103,7 +106,7 @@ The verifier checks indirect termination separately. A plain pure arrow type
 does not establish that its body terminates. `total` functions that invoke an
 unknown callback remain unproved until a behavioral termination contract is
 available. Literal callbacks can be checked through their bodies. Creating a
-closure does not execute that body. Proof reports use `l-rules-49` so earlier
+closure does not execute that body. Proof reports use `l-rules-50` so earlier
 termination evidence cannot replay under these rules.
 
 ## Validation
@@ -118,7 +121,7 @@ copy depth, and allocation failure.
 
 The frontend, capture projection, closure conversion, dispatcher, shape checks,
 deep copies, arena cleanup, compiler frame bound, and platform stack reserve
-remain trusted implementation components. Higher-order behavioral contracts,
+remain trusted implementation components. General higher-order behavioral contracts,
 resource-capturing closures and escaping continuations still need their own
 rules and implementation. [Stored rank-derived values](rank.md) use the same
 immutable closure representation, promotion, and cleanup rules.
