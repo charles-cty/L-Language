@@ -61,15 +61,16 @@ values. Array-result contexts remove the known frame axes before checking the
 cell result. Scalar and rank-zero array results keep their existing distinction.
 Stored ranked values retain their explicitly declared callback interfaces.
 
-The accepted proof fragment uses literal callbacks with finite value types.
-Function-valued fields, unknown callback bodies, general polymorphic rank
-binders, and unresolved result shapes retain conservative obligations.
+The accepted proof fragment uses finite value types.
+[Callback rank proofs](callback-rank.md) also use function parameters and stored
+ranked values with complete bounded behavior contracts. Function-valued fields,
+general polymorphic rank binders, and unresolved result shapes retain conservative obligations.
 Execution still uses the ordinary interpreter and native rank implementations.
 These value proofs add no callback fusion or allocation optimization.
 
 ## Evidence and tests
 
-Reports use `l-rules-56`, `trusted rank cell rules`, and the applicable value
+Reports use `l-rules-57`, `trusted rank cell rules`, and the applicable value
 structure, constructor, theorem, and solver dependencies. Replay checks source
 and rule identity and reruns the trusted verifier. `certificate_checked` remains
 false.

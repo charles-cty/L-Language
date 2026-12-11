@@ -105,6 +105,10 @@ The wider plan is not complete. These items need further implementation:
   and arrays of structured result values. Each executed cell retains its
   source domains and recursive shapes. Unknown callbacks and unresolved
   aggregate representations remain conservative.
+  [Callback rank proofs](callback-rank.md) now use bounded behavior premises
+  for scalar and array cells, multiple arguments, structured replication,
+  and stored ranked parameters. Complete source domains, fixed cell/frame
+  shapes, recursive results, and capture dimensions remain checked.
   [Axis permutation rules](axis-permutations.md) now preserve output axes,
   normalize composition and inverses, and prove explicit coordinate equations.
   Transpose uses the reverse axis order; source domains and runtime allocations
@@ -523,6 +527,10 @@ native sanitizers.
 Callback tabulation tests add independent rectangular execution and affine proof
 models, dependent coordinate guards, component order, recursive results, partial
 domains, stale closures, CLI admission, replay, and native sanitizer cases.
+
+Callback rank tests add independent cell-width, asymmetric coordinate, and
+frame-count proof models, binding-scope counterexamples, stored ranked parameters,
+empty shapes, module contracts, replay, and native sanitizer cases.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

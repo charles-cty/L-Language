@@ -165,6 +165,9 @@ and imported contracts retain their established application obligations.
 coordinate contracts for stored and parameter callbacks, including structured
 and nested-array results.
 
+[Callback rank](docs/callback-rank.md) uses bounded cell behavior contracts for
+function parameters and stored ranked values, with complete frame and cell domains.
+
 [Sorted-vector proofs](docs/ordering.md) connect `sorted(input)` to the explicit
 bounded pairwise order, preserve order through stable selection, and retain
 the index and source-state premises.

@@ -50,7 +50,7 @@ allocation, arithmetic, and shape guards.
 
 ## Evidence and validation
 
-Reports use `l-rules-56` and retain `trusted ordered fold and scan rules`.
+Reports use `l-rules-57` and retain `trusted ordered fold and scan rules`.
 Imported summary proofs also record vector induction and theorem dependencies.
 Replay rejects older rule versions and reruns the trusted verifier.
 `certificate_checked` remains `false`; Lean/Rocq semantics remain deferred.

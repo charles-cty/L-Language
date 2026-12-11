@@ -66,7 +66,8 @@
   structured_rank
   structured_folds
   callback_folds
-  callback_tabulation)
+  callback_tabulation
+  callback_rank)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

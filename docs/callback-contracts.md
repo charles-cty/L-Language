@@ -58,6 +58,10 @@ their application domains across contract boundaries.
 every coordinate of a fixed-rank result. Nested bounded behavior premises,
 product coordinates, and recursive result shapes remain explicit obligations.
 
+[Callback rank](callback-rank.md) applies these behavior premises at each
+executed cell. Declared frame/cell shapes remain global obligations, including
+empty frames; bound coordinate names and captured dimensions retain their scope.
+
 ## Contract and state boundaries
 
 A valid entry contract includes its expression domains. For callback observations,
@@ -88,7 +92,7 @@ existing conservative domain requirements.
 
 ## Evidence and validation
 
-Reports use `l-rules-56` and declare `trusted pure callback rules`. Imported
+Reports use `l-rules-57` and declare `trusted pure callback rules`. Imported
 callback factories retain their established contract dependencies. Replay checks
 the source and rule version and reruns the trusted verifier;
 `certificate_checked` remains false.
