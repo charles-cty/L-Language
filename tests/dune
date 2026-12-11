@@ -67,7 +67,8 @@
   structured_folds
   callback_folds
   callback_tabulation
-  callback_rank)
+  callback_rank
+  certificates)
  (libraries l_language unix)
  (deps
   ../bin/main.exe

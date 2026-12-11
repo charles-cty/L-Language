@@ -1,0 +1,179 @@
+(* These rewrite schemas are part of the trusted certificate interface.
+   Carcara checks their instances, not the validity of the schemas themselves. *)
+let rewrites =
+  {|(declare-rare-rule bool-double-not-elim ((p Bool))
+  :args (p) :conclusion (= (not (not p)) p))
+(declare-rare-rule arith-elim-gt ((x Int) (y Int))
+  :args (x y) :conclusion (= (> x y) (not (>= y x))))
+(declare-rare-rule arith-elim-lt ((x Int) (y Int))
+  :args (x y) :conclusion (= (< x y) (not (>= x y))))
+(declare-rare-rule arith-elim-leq ((x Int) (y Int))
+  :args (x y) :conclusion (= (<= x y) (>= y x)))
+(declare-rare-rule arith-leq-norm ((x Int) (y Int))
+  :args (x y) :conclusion (= (<= x y) (not (>= x (+ y 1)))))
+(declare-rare-rule arith-geq-tighten ((x Int) (y Int))
+  :args (x y) :conclusion (= (not (>= x y)) (>= y (+ x 1))))
+(declare-rare-rule arith-eq-elim-int ((x Int) (y Int))
+  :args (x y) :conclusion (= (= x y) (and (>= x y) (<= x y))))
+(declare-rare-rule arith-int-geq-tighten ((x Int) (c Real) (bound Int))
+  :premises ((= (= (to_real (to_int c)) c) false) (= bound (+ (to_int c) 1)))
+  :args (x c bound)
+  :conclusion (= (>= (to_real x) c) (>= x bound)))
+(declare-rare-rule ite-eq-branch ((@T Type) (p Bool) (x @T))
+  :args (p x) :conclusion (= (ite p x x) x))
+(declare-rare-rule eq-refl ((@T Type) (x @T))
+  :args (x) :conclusion (= (= x x) true))
+|}
+
+let read path =
+  let channel = open_in_bin path in
+  Fun.protect
+    ~finally:(fun () -> close_in channel)
+    (fun () -> really_input_string channel (in_channel_length channel))
+
+let write path contents =
+  let channel = open_out_bin path in
+  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel contents)
+
+(* File-backed output avoids pipe deadlocks. Both tools have a wall-clock limit. *)
+let execute ?(timeout = 10.) executable arguments =
+  let output = Temp.file "l-certificate-" ".stdout"
+  and errors = Temp.file "l-certificate-" ".stderr" in
+  Fun.protect
+    ~finally:(fun () ->
+      Sys.remove output;
+      Sys.remove errors)
+    (fun () ->
+      let out = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
+      and err = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
+      let pid =
+        Fun.protect
+          ~finally:(fun () ->
+            Unix.close out;
+            Unix.close err)
+          (fun () ->
+            Unix.create_process executable
+              (Array.of_list (executable :: arguments))
+              Unix.stdin out err)
+      in
+      let deadline = Unix.gettimeofday () +. timeout in
+      let rec wait () =
+        match Unix.waitpid [ Unix.WNOHANG ] pid with
+        | 0, _ when Unix.gettimeofday () >= deadline ->
+            Unix.kill pid Sys.sigkill;
+            ignore (Unix.waitpid [] pid);
+            failwith (executable ^ " certificate operation timed out")
+        | 0, _ ->
+            ignore (Unix.select [] [] [] 0.02);
+            wait ()
+        | _, status -> (status, read output, read errors)
+      in
+      wait ())
+
+let checker () = Option.value (Sys.getenv_opt "L_CARCARA") ~default:"carcara"
+let query_name index suffix = Printf.sprintf "query-%04d%s" (index + 1) suffix
+
+let check ~directory index =
+  let path name = Filename.concat directory name in
+  let status, output, errors =
+    execute (checker ())
+      [
+        "check";
+        path (query_name index ".alethe");
+        path (query_name index ".smt2");
+        "--rare-file";
+        path "rewrites.rare";
+        "--no-color";
+        "--log";
+        "error";
+      ]
+  in
+  if status <> Unix.WEXITED 0 || String.trim output <> "valid" then
+    failwith
+      (Printf.sprintf "SMT certificate %d was not checked: %s %s" (index + 1) (String.trim output)
+         (String.trim errors))
+
+let manifest report scripts checked =
+  `Assoc
+    [
+      ("schema_version", `Int 1);
+      ("scope", `String "captured unsat SMT queries; trusted integer rewrite schemas");
+      ( "trusted_dependencies",
+        `List
+          (List.map
+             (fun value -> `String value)
+             [
+               "L frontend and proof rules";
+               "VC translation and scalar abstraction";
+               "fixed RARE rewrite schemas";
+               "Carcara checker";
+             ]) );
+      ("certificate_checked", `Bool (checked && scripts <> []));
+      ("report", report);
+      ( "queries",
+        `List
+          (List.mapi
+             (fun index _ ->
+               `Assoc
+                 [
+                   ("problem", `String (query_name index ".smt2"));
+                   ("proof", `String (query_name index ".alethe"));
+                   ("certificate_checked", `Bool checked);
+                 ])
+             scripts) );
+    ]
+
+let export ~directory report scripts =
+  (* A new directory prevents a failed export from reusing an old certificate. *)
+  Unix.mkdir directory 0o700;
+  let path name = Filename.concat directory name in
+  let save checked =
+    write (path "manifest.json")
+      (Yojson.Basic.pretty_to_string (manifest report scripts checked) ^ "\n")
+  in
+  save false;
+  write (path "rewrites.rare") rewrites;
+  List.iteri
+    (fun index script ->
+      let problem = path (query_name index ".smt2") in
+      write problem script;
+      let input = Temp.file "l-certificate-" ".smt2" in
+      Fun.protect
+        ~finally:(fun () -> Sys.remove input)
+        (fun () ->
+          write input (script ^ "\n(get-proof)\n");
+          let status, output, errors =
+            execute (Smt.executable ())
+              [
+                "--lang=smt2";
+                "--tlimit=2000";
+                "--produce-proofs";
+                "--proof-format-mode=alethe";
+                "--proof-granularity=dsl-rewrite";
+                input;
+              ]
+          in
+          let proof =
+            match String.index_opt output '\n' with
+            | Some newline when status = Unix.WEXITED 0 && String.sub output 0 newline = "unsat" ->
+                String.sub output (newline + 1) (String.length output - newline - 1)
+            | _ -> failwith ("cvc5 did not produce an unsat certificate: " ^ output ^ errors)
+          in
+          write (path (query_name index ".alethe")) proof);
+      check ~directory index)
+    scripts;
+  save true;
+  List.length scripts
+
+let replay ~directory report scripts =
+  let path name = Filename.concat directory name in
+  if Yojson.Basic.from_file (path "manifest.json") <> manifest report scripts true then
+    failwith "certificate manifest does not match this source, rules, report, or query set";
+  if read (path "rewrites.rare") <> rewrites then failwith "certificate rewrite schemas changed";
+  List.iteri
+    (fun index script ->
+      if read (path (query_name index ".smt2")) <> script then
+        failwith "certificate problem differs from the regenerated SMT query";
+      check ~directory index)
+    scripts;
+  List.length scripts

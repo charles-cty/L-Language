@@ -1,0 +1,199 @@
+open L_language
+
+let checks = ref 0
+
+let ensure condition message =
+  incr checks;
+  if not condition then failwith message
+
+let rejected action message =
+  let failed =
+    try
+      action ();
+      false
+    with Failure _ | Unix.Unix_error _ -> true
+  in
+  ensure failed message
+
+let with_directory action =
+  let directory = Temp.file "l-certificates-" "" in
+  Sys.remove directory;
+  Fun.protect
+    ~finally:(fun () ->
+      if Sys.file_exists directory then (
+        Array.iter (fun name -> Sys.remove (Filename.concat directory name)) (Sys.readdir directory);
+        Unix.rmdir directory))
+    (fun () -> action directory)
+
+let replace_file path contents action =
+  let original = Certificate.read path in
+  Fun.protect
+    ~finally:(fun () -> Certificate.write path original)
+    (fun () ->
+      Certificate.write path contents;
+      action ())
+
+let linear =
+  "(set-logic QF_LIA)\n\
+   (declare-const x Int)\n\
+   (declare-const y Int)\n\
+   (assert (>= x 3))\n\
+   (assert (>= y (+ x 2)))\n\
+   (assert (not (>= y 5)))\n\
+   (check-sat)"
+
+let boundary =
+  "(set-logic QF_LIA)\n\
+   (declare-const x Int)\n\
+   (assert (>= x 3))\n\
+   (assert (not (>= x 4)))\n\
+   (check-sat)"
+
+let report = `Assoc [ ("certificate_checked", `Bool false); ("source", `String "test") ]
+let replay directory scripts = ignore (Certificate.replay ~directory report scripts)
+
+let checker_available () =
+  try
+    let status, _, _ = Certificate.execute (Certificate.checker ()) [ "--version" ] in
+    status = Unix.WEXITED 0
+  with Unix.Unix_error (Unix.ENOENT, _, _) -> false
+
+let cli arguments = Certificate.execute ~timeout:60. "../bin/main.exe" arguments
+
+(* Derive the adjacent-bound facts directly over integers, independently of
+   cvc5's normalization and the production rewrite schemas. *)
+let adjacent_bounds () =
+  let scripts = ref [] in
+  for x = -2 to 2 do
+    for bound = -2 to 2 do
+      let valid =
+        (not (x >= bound)) = (bound >= x + 1)
+        && x <= bound = not (x >= bound + 1)
+        && x = bound = (x >= bound && x <= bound)
+      in
+      ensure valid "independent integer adjacency model";
+      let script =
+        Printf.sprintf
+          "(set-logic QF_LIA)\n\
+           (declare-const x Int)\n\
+           (declare-const y Int)\n\
+           (assert (= x %d))\n\
+           (assert (= y %d))\n\
+           (assert (not (and (= (not (>= x y)) (>= y (+ x 1)))\n\
+           (= (<= x y) (not (>= x (+ y 1))))\n\
+           (= (= x y) (and (>= x y) (<= x y))))))\n\
+           (check-sat)"
+          x bound
+      in
+      ensure (Smt.check script = Smt.Unsat) "integer adjacency encoding";
+      scripts := script :: !scripts
+    done
+  done;
+  List.rev !scripts
+
+let () =
+  Smt.begin_capture ();
+  ensure (Smt.check linear = Smt.Unsat) "independent linear implication";
+  ensure (Smt.check boundary = Smt.Sat) "adjacent bound has a countermodel at x=3";
+  ensure (Smt.check linear = Smt.Unsat) "repeated query";
+  ensure (Smt.captured_unsat () = [ linear ]) "only distinct unsat queries enter the bundle";
+  Smt.end_capture ();
+  with_directory (fun directory ->
+      ensure (Certificate.export ~directory report [] = 0) "empty export";
+      let open Yojson.Basic.Util in
+      let manifest = Yojson.Basic.from_file (Filename.concat directory "manifest.json") in
+      ensure
+        (manifest |> member "certificate_checked" |> to_bool |> not)
+        "zero queries must not claim a checked certificate";
+      ensure (Certificate.replay ~directory report [] = 0) "empty replay");
+  if not (checker_available ()) then (
+    if Option.is_some (Sys.getenv_opt "L_CARCARA") then
+      failwith "L_CARCARA was set, but the certificate checker is unavailable";
+    Printf.printf "certificates: %d checks; SKIP external certificates (set L_CARCARA)\n" !checks)
+  else
+    let scripts = adjacent_bounds () in
+    with_directory (fun directory ->
+        ensure
+          (Certificate.export ~directory report scripts = 25)
+          "independently modeled integer boundaries must have checked proofs";
+        replay directory scripts);
+    rejected
+      (fun () -> ignore (Certificate.execute ~timeout:0.01 "/bin/sleep" [ "1" ]))
+      "checker subprocess timeout must be enforced";
+    with_directory (fun directory ->
+        ensure (Certificate.export ~directory report [ linear ] = 1) "real linear Alethe proof";
+        replay directory [ linear ];
+        let problem = Filename.concat directory "query-0001.smt2"
+        and proof = Filename.concat directory "query-0001.alethe"
+        and rules = Filename.concat directory "rewrites.rare"
+        and manifest = Filename.concat directory "manifest.json" in
+        replace_file problem boundary (fun () ->
+            rejected (fun () -> replay directory [ linear ]) "changed query must be rejected";
+            rejected
+              (fun () -> Certificate.check ~directory 0)
+              "checker must bind proof assumptions to the problem");
+        replace_file proof "(step hole (cl) :rule hole)\n" (fun () ->
+            rejected (fun () -> replay directory [ linear ]) "holey with exit zero must be rejected");
+        replace_file proof "(step bad (cl) :rule refl)\n" (fun () ->
+            rejected (fun () -> replay directory [ linear ]) "invalid inference must be rejected");
+        replace_file proof "(step bad (cl) :rule unknown_rule)\n" (fun () ->
+            rejected (fun () -> replay directory [ linear ]) "unknown rules must be rejected");
+        let previous_checker = Sys.getenv_opt "L_CARCARA" in
+        Fun.protect
+          ~finally:(fun () ->
+            Unix.putenv "L_CARCARA" (Option.value previous_checker ~default:"carcara"))
+          (fun () ->
+            Unix.putenv "L_CARCARA" "/bin/false";
+            rejected (fun () -> replay directory [ linear ]) "nonzero checker exit must fail";
+            Unix.putenv "L_CARCARA" (Filename.concat directory "absent-checker");
+            rejected (fun () -> replay directory [ linear ]) "missing checker must fail");
+        replace_file rules "" (fun () ->
+            rejected (fun () -> replay directory [ linear ]) "changed rewrite schemas must fail");
+        replace_file manifest "{}" (fun () ->
+            rejected (fun () -> replay directory [ linear ]) "changed manifest must fail");
+        rejected
+          (fun () -> ignore (Certificate.replay ~directory (`String "changed source") [ linear ]))
+          "changed source report must fail";
+        rejected (fun () -> replay directory []) "removed query must fail";
+        rejected (fun () -> replay directory [ linear; boundary ]) "added query must fail";
+        replay directory [ linear ];
+        rejected
+          (fun () -> ignore (Certificate.export ~directory report [ linear ]))
+          "export must not overwrite a bundle");
+    with_directory (fun directory ->
+        rejected
+          (fun () -> ignore (Certificate.export ~directory report [ boundary ]))
+          "a satisfiable query cannot acquire a certificate";
+        let open Yojson.Basic.Util in
+        let manifest = Yojson.Basic.from_file (Filename.concat directory "manifest.json") in
+        ensure
+          (manifest |> member "certificate_checked" |> to_bool |> not)
+          "failed export must keep an unchecked manifest");
+    List.iter
+      (fun source ->
+        with_directory (fun directory ->
+            let status, output, errors = cli [ "prove"; source; "--certificates"; directory ] in
+            ensure (status = Unix.WEXITED 0) ("CLI export: " ^ errors ^ output);
+            let status, _, errors = cli [ "replay"; source; "--certificates"; directory ] in
+            ensure (status = Unix.WEXITED 0) ("CLI certificate replay: " ^ errors);
+            let open Yojson.Basic.Util in
+            let manifest = Yojson.Basic.from_file (Filename.concat directory "manifest.json") in
+            ensure
+              (manifest |> member "certificate_checked" |> to_bool)
+              "CLI bundle must contain checked queries";
+            ensure
+              (manifest |> member "report" |> member "certificate_checked" |> to_bool |> not)
+              "SMT certificates must preserve the trusted L proof boundary"))
+      [ "../examples/local_sum.l"; "../examples/callback_rank.l" ];
+    with_directory (fun directory ->
+        let source = Temp.file "l-certificate-source-" ".l" in
+        Fun.protect
+          ~finally:(fun () -> Sys.remove source)
+          (fun () ->
+            Certificate.write source "fn bound(x:Integer)requires x>=3 ensures x>=2 do end";
+            let status, _, errors = cli [ "prove"; source; "--certificates"; directory ] in
+            ensure (status = Unix.WEXITED 0) ("CLI scalar export: " ^ errors);
+            Certificate.write source "fn bound(x:Integer)requires x>=4 ensures x>=2 do end";
+            let status, _, _ = cli [ "replay"; source; "--certificates"; directory ] in
+            ensure (status = Unix.WEXITED 1) "stronger but changed source must not replay"));
+    Printf.printf "certificates: %d checks with real cvc5/Carcara\n" !checks

@@ -12,7 +12,7 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, nested split borrow and named borrowed parameters, call interference checks, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail and custom multi-operation handlers with explicit instances and cross-call cleanup |
 | Stage 4 | C11 statement AST and runtime, live value slots, fixed-rank and rank-zero arrays, owned shape metadata, caller-result/scratch separation, checked arithmetic/access/allocation, products, records and generic sums, Result/match with nested shape guards, immutable closures and dynamic calls, bounded recursion/copying, strings, terminal and recoverable byte-file operations, CSV parsing/file normalization, and native/interpreter differential cases |
-| Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, replay by the trusted verifier, and entry feasibility audits |
+| Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, replay by the trusted verifier, entry feasibility audits, and optional cvc5 Alethe/Carcara checking for captured residual SMT queries |
 
 Execution admission is required by the interpreter and native build paths.
 Development mode can defer functional proof goals and retains safety guards.
@@ -23,8 +23,10 @@ exported only after its generated obligations pass.
 
 The current trusted proof rules cover a finite subset. A proof report means the
 specified obligations passed those rules or the declared SMT backend. Replay
-reruns that backend and checks the record; it is not independent certificate
-checking. The frontend, rule implementation, VC translation, solver, primitive
+reruns that backend and checks the record. Optional [SMT certificate bundles](smt-certificates.md)
+also check captured queries with Carcara and fixed trusted rewrite schemas.
+The complete L report keeps `certificate_checked: false`.
+The frontend, rule implementation, VC translation, solver in ordinary mode, primitive
 implementations, code generator, allocator, cleanup machinery, and platform
 remain trusted as applicable.
 
@@ -256,9 +258,12 @@ The wider plan is not complete. These items need further implementation:
   errors through source modules.
 - Add check-elimination and fusion only when their safety, failure-order, and
   resource premises are established. Current builds retain all runtime guards.
-- Integrate independent certificates for supported SMT/array proof fragments
-  when a suitable checker is selected. Current proof records explicitly report
-  `certificate_checked: false`.
+- Extend [SMT certificates](smt-certificates.md) beyond the current checked
+  Alethe subset and fixed trusted rewrite schemas. Captured unsat queries now
+  have exact problem/proof artifacts and Carcara checks, including replay
+  against regenerated queries. Whole-source proof trees, independently checked
+  array rules, and solver-free replay remain open. Ordinary proof records
+  explicitly report `certificate_checked: false`.
 - Run the research comparisons in plan §10.2 against equal specifications and
   error models. The [stable-selection comparison](../benchmarks/README.md)
   now measures loop and array implementations with identical contracts, proof

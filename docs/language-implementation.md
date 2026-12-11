@@ -428,6 +428,11 @@ prove(goal):
 
 开发阶段允许明确标注的可信 SMT 结果；之后为支持片段采用 cvc5 的 Alethe/ALF 等证书与独立检查器（例如 Carcara 支持的 Alethe 子集）。证书无法重建就不标记 `certificate-checked`。不需要同时集成多个求解器。
 
+The prototype now supports optional [Alethe certificate bundles](smt-certificates.md)
+for captured residual SMT queries. Carcara checks each proof against its exact
+problem. Fixed RARE rewrite schemas, VC generation, and L proof rules remain
+trusted. Whole-source certificates and solver-free replay remain open.
+
 ## 7. 参考解释器、C 后端与栈优先运行时
 
 ### 7.1 参考解释器

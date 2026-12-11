@@ -62,6 +62,13 @@ all host memory. Step budgets measure work in the selected backend and need not
 expire at the same point across backends. Native and interpreted results are
 compared under sufficient resources. Allocation failure is always explicit.
 
+Optional [SMT certificate bundles](docs/smt-certificates.md) use cvc5 Alethe
+proofs and Carcara. `prove FILE --certificates DIRECTORY` exports and checks
+the captured unsat queries. `replay FILE --certificates DIRECTORY` regenerates
+those queries and rechecks their proofs. `L_CARCARA` selects the checker.
+The bundle status applies to its SMT queries; L rules and source translation
+remain trusted, and the ordinary report keeps `certificate_checked: false`.
+
 The native executable currently has a parameterless entry function and prints
 its result. `--arg` constructs and checks a temporary entry adapter before
 interpretation or compilation. `--runtime HEADER` and `--rules FILE` select the
@@ -101,9 +108,10 @@ The implementation is a staged subset of the
 consume the [normalized Core](docs/cbpv.md). General higher-order resource
 contracts, polymorphic effect rows, general handler protocols, resource pools,
 network capabilities, and resource-capturing closures
-remain open. Quantified rank binders, dynamic cell ranks, arbitrary broadcasts, independent proof
-certificates, and semantic mechanization also remain open. Unsupported source
-constructs are rejected; unresolved proof goals stay unproved.
+remain open. Quantified rank binders, dynamic cell ranks, arbitrary broadcasts,
+independent certificates for L array rules, and semantic mechanization also
+remain open. Unsupported source constructs are rejected; unresolved proof
+goals stay unproved.
 
 [Borrowed state contracts](docs/borrowed-contracts.md) specify buffer and slice
 entry snapshots with `old(...)`, check calls against current resource states,

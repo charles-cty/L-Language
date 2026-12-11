@@ -4,6 +4,17 @@ let queries = ref 0
 let query_count () = !queries
 let executable () = Option.value (Sys.getenv_opt "L_CVC5") ~default:"cvc5"
 
+module Scripts = Set.Make (String)
+
+let capture = ref None
+let begin_capture () = capture := Some Scripts.empty
+let end_capture () = capture := None
+
+let captured_unsat () =
+  match !capture with
+  | None -> invalid_arg "SMT query capture is not active"
+  | Some scripts -> Scripts.elements scripts
+
 let check script =
   incr queries;
   let file = Temp.file "l-vc-" ".smt2" in
@@ -24,7 +35,9 @@ let check script =
         let status = Unix.close_process_in channel in
         let text = String.concat "\n" (List.rev !lines) in
         match (status, String.trim text) with
-        | Unix.WEXITED 0, "unsat" -> Unsat
+        | Unix.WEXITED 0, "unsat" ->
+            Option.iter (fun scripts -> capture := Some (Scripts.add script scripts)) !capture;
+            Unsat
         | Unix.WEXITED 0, "sat" -> Sat
         | _ -> Unknown text
       with Unix.Unix_error (error, _, _) -> Unknown (Unix.error_message error))

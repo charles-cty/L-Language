@@ -9,6 +9,7 @@ let usage () =
     "Usage: lc (check|prove|audit|replay|run|build|dump-core|dump-facts|analyze) FILE [options]";
   print_endline "Options: --entry NAME --arg EXPR --steps N --elements N --json FILE";
   print_endline "         -o PATH --development --sanitize --runtime HEADER --rules FILE";
+  print_endline "         --certificates DIRECTORY (prove or replay)";
   exit 64
 
 let () =
@@ -20,6 +21,7 @@ let () =
     let steps = ref Interpret.default_limits.steps
     and elements = ref Interpret.default_limits.elements in
     let json = ref None and arguments = ref [] and sanitize = ref false in
+    let certificates = ref None in
     let index = ref 3 in
     let parameter () =
       incr index;
@@ -37,10 +39,14 @@ let () =
       | "--steps" -> steps := int_of_string (parameter ())
       | "--elements" -> elements := int_of_string (parameter ())
       | "--json" -> json := Some (parameter ())
+      | "--certificates" -> certificates := Some (parameter ())
       | "--arg" -> arguments := !arguments @ [ parameter () ]
       | _ -> usage ());
       incr index
     done;
+    if Option.is_some !certificates && command <> "prove" && command <> "replay" then
+      failwith "--certificates requires prove or replay";
+    Option.iter (fun _ -> Smt.begin_capture ()) !certificates;
     if !steps < 1 || !elements < 0 then
       failwith "budgets must be nonnegative; steps must be positive";
     let syntax = Modules.load ~file in
@@ -194,11 +200,27 @@ let () =
             Printf.printf "%s: %s: %s (%s)\n" goal.Prove.subject goal.status goal.goal goal.rule)
           report.goals;
         save_report ();
-        if not (Prove.success report) then exit 1
-    | "replay" ->
-        if not (Prove.replay p (Yojson.Basic.from_file !output)) then
-          failwith "proof report does not replay for this source and rule version";
-        print_endline "proof report replayed (trusted backend; no independent certificate)"
+        if not (Prove.success report) then exit 1;
+        Option.iter
+          (fun directory ->
+            let recorded = Prove.json p report in
+            let count = Certificate.export ~directory recorded (Smt.captured_unsat ()) in
+            Printf.printf "%d distinct unsat SMT certificates checked; L rules remain trusted\n"
+              count)
+          !certificates
+    | "replay" -> (
+        match !certificates with
+        | None ->
+            if not (Prove.replay p (Yojson.Basic.from_file !output)) then
+              failwith "proof report does not replay for this source and rule version";
+            print_endline "proof report replayed (trusted backend; no independent certificate)"
+        | Some directory ->
+            let report = Lazy.force report in
+            if not (Prove.success report) then failwith "source proof remains unresolved";
+            let recorded = Prove.json p report in
+            let count = Certificate.replay ~directory recorded (Smt.captured_unsat ()) in
+            Printf.printf "%d distinct unsat SMT certificates rechecked; L rules remain trusted\n"
+              count)
     | "run" -> (
         match Interpret.run ~limits admitted ~entry:!entry [] with
         | Ok value -> print_endline (Interpret.display value)
