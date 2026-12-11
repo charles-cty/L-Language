@@ -111,7 +111,7 @@ The fixed example prints
 
 The source invariants prove parser buffer capacity and loop termination. The
 encoder's loop measures and nested boundary invariants prove termination.
-Reports use `l-rules-45`. The scalar VC encoder treats each dynamic vector
+Reports use `l-rules-46`. The scalar VC encoder treats each dynamic vector
 length as a distinct nonnegative symbol, including projections from records.
 It retains dimension-binder substitution where an explicit witness exists.
 The CSV grammar, offset monotonicity, and parse/encode inverse are checked by

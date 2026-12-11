@@ -77,8 +77,10 @@ The wider plan is not complete. These items need further implementation:
   Cell/frame lifting supports multiple arguments, equal or empty
   frames, value/array results, named pure callbacks, and empty-frame shape
   inference. The dedicated `rank(sum,1)` implementation has been removed.
-  Unary literal rank callbacks now support scalar result equations over their
-  frames and complete callback domains. The row-totals example proves the
+  Literal rank callbacks now support scalar result equations over their
+  frames and complete callback domains for multiple arguments. Equal frames,
+  empty-frame replication, mixed cell ranks, and per-argument shapes retain
+  their proof obligations. The row-totals example proves the
   per-row sum specification; I64 intermediates and cell shapes remain checked.
   [Tabulation and value updates](array-operations.md) now execute with checked
   dimensions and initialized construction. Literal scalar tabulation callbacks
@@ -413,6 +415,11 @@ Unary rank proof tests check row/cube equations, empty frames and cells,
 scalar and stored callback intermediates, fixed cell-shape premises,
 independent row-coordinate models, module dependencies, replay, CLI admission,
 and sanitized native success/failure paths.
+
+Multi-argument rank tests compare paired matrix frames, reversed scalar
+replication, and mixed cell ranks against independent coordinate/row models.
+They check three-argument substitution, frame/cell mismatches, source domains,
+module dependencies, replay, CLI admission, and native failure paths.
 
 The tests compare mathematical results with separate host-language models where
 appropriate. They do not prove the universal memory-safety theorem, the

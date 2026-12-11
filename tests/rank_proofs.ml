@@ -109,7 +109,7 @@ let () =
   ensure (Prove.success report) "row totals full contract";
   ensure
     (List.exists
-       (fun (e : Prove.evidence) -> List.mem "trusted unary rank cell rules" e.dependencies)
+       (fun (e : Prove.evidence) -> List.mem "trusted rank cell rules" e.dependencies)
        report.goals)
     "rank dependency";
   let record = Prove.json rows report in
@@ -133,7 +133,7 @@ let () =
        (fun (e : Prove.evidence) ->
          e.subject = "rows"
          && List.mem "theorem:RankLaws::rowSums" e.dependencies
-         && List.mem "trusted unary rank cell rules" e.dependencies)
+         && List.mem "trusted rank cell rules" e.dependencies)
        imported_report.goals)
     "rank transitive dependency";
   ensure (Prove.replay imported (Prove.json imported imported_report)) "imported rank replay";

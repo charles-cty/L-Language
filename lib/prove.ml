@@ -382,7 +382,53 @@ let unary_rank_cell ~context ~goal rank array =
               ] )
       in
       Some (frame, cell, frame_index, contents)
+  | None when rank = 0 && Option.is_some (scalar_element array) ->
+      Some ([], [], fresh_symbol context goal Core.unit, array)
   | _ -> None
+
+let rank_cells ~context ~goal ranks arrays =
+  if List.length ranks <> List.length arrays || arrays = [] then None
+  else
+    let rec collect used cells ranks arrays =
+      match (ranks, arrays) with
+      | [], [] -> Some (List.rev cells)
+      | rank :: ranks, array :: arrays -> (
+          match unary_rank_cell ~context:used ~goal rank array with
+          | Some ((_, _, index, contents) as cell) ->
+              collect (contents :: index :: used) (cell :: cells) ranks arrays
+          | None -> None)
+      | _ -> None
+    in
+    Option.map
+      (fun cells ->
+        let frame =
+          List.find_opt (fun (frame, _, _, _) -> frame <> []) cells
+          |> Option.map (fun (frame, _, _, _) -> frame)
+          |> Option.value ~default:[]
+        in
+        let parameter =
+          match frame with
+          | [] -> Core.unit
+          | [ _ ] -> Scalar Syntax.Nat
+          | axes -> Product (List.map (fun _ -> Scalar Syntax.Nat) axes)
+        in
+        let index =
+          fresh_symbol
+            (context @ List.concat_map (fun (_, _, index, contents) -> [ index; contents ]) cells)
+            goal parameter
+        in
+        let values =
+          List.map
+            (fun (own, _, binder, value) ->
+              if own = [] then value
+              else
+                substitute
+                  (IntMap.singleton (match binder with V (id, _) -> id | _ -> assert false) index)
+                  value)
+            cells
+        in
+        (frame, index, cells, values))
+      (collect context [] ranks arrays)
 
 let coordinate_separation rank a b =
   match (coordinate_components rank a, coordinate_components rank b) with
@@ -698,19 +744,36 @@ let rec normalize = function
           ] )
         when id = other && Z.sign rank = 0 ->
           x
-      | "rank", [ Op ("lambda", [ V (id, _); body ]); Op ("cell-ranks", [ N rank ]); array ]
-        when Z.fits_int rank
-             && array_shape body = None
-             &&
-             match scalar_element body with
-             | Some (Syntax.Bool | Nat | I64 | Integer) -> true
-             | _ -> false -> (
-          match unary_rank_cell ~context:[] ~goal:(Op (name, args)) (Z.to_int rank) array with
-          | Some (frame, _, index, cell) ->
-              let result = normalize (substitute (IntMap.singleton id cell) body) in
-              if frame = [] then result
-              else Op ("tabulate", [ Op ("vector", frame); Op ("lambda", [ index; result ]) ])
-          | None -> Op (name, args))
+      | "rank", Op ("lambda", callback) :: Op ("cell-ranks", ranks) :: arrays
+        when List.for_all (function N rank -> Z.fits_int rank | _ -> false) ranks
+             && List.length callback = List.length arrays + 1 ->
+          let body = List.hd (List.rev callback)
+          and parameters = List.rev (List.tl (List.rev callback)) in
+          if
+            array_shape body = None
+            &&
+            match scalar_element body with
+            | Some (Syntax.Bool | Nat | I64 | Integer) -> true
+            | _ -> false
+          then
+            match
+              rank_cells ~context:[]
+                ~goal:(Op (name, args))
+                (List.map (function N n -> Z.to_int n | _ -> assert false) ranks)
+                arrays
+            with
+            | Some (frame, index, _, cells) ->
+                let env =
+                  List.fold_left2
+                    (fun env parameter cell ->
+                      match parameter with V (id, _) -> IntMap.add id cell env | _ -> env)
+                    IntMap.empty parameters cells
+                in
+                let result = normalize (substitute env body) in
+                if frame = [] then result
+                else Op ("tabulate", [ Op ("vector", frame); Op ("lambda", [ index; result ]) ])
+            | None -> Op (name, args)
+          else Op (name, args)
       | "size", [ Op ("gather", [ _; i ]) ]
         when match (expression_type i, i) with
              | Some (Array _), _ | _, Op ("vector", _) -> true
@@ -2374,7 +2437,7 @@ let make_evidence subject goal assumptions proposition solved =
             | Op ("array-equality-rules", []) -> Some "trusted array equality rules"
             | Op ("selection-rules", []) -> Some "trusted stable selection rules"
             | Op ("proof-dependency", [ Op (name, []) ]) -> Some name
-            | Op ("rank-lifting-rules", []) -> Some "trusted unary rank cell rules"
+            | Op ("rank-lifting-rules", []) -> Some "trusted rank cell rules"
             | Op (name, []) when String.starts_with ~prefix:"theorem:" name -> Some name
             | Op (name, []) when String.starts_with ~prefix:"contract:" name -> Some name
             | _ -> None)
@@ -2675,7 +2738,10 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           ]
     | Primitive ("compress", [ mask; x ]) -> domains mask @ domains x @ shape_domains mask x
     | Primitive (("rankOf" | "shape"), [ x ]) -> domains x
-    | Rank ([ rank ], callback, [ x ]) -> (
+    | Rank ([ rank ], callback, [ x ])
+      when match rank_callback (substitute env (expression callback)) with
+           | Op ("lambda", [ V (id, _); V (other, _) ]) -> id = other
+           | _ -> false -> (
         match rank_callback (substitute env (expression callback)) with
         | Op ("lambda", [ V (id, parameter); V (other, _) ])
           when id = other
@@ -2707,64 +2773,82 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               | _ -> [ Op ("rankCellShape", [ value ]) ]
             in
             domains callback @ domains x @ cell_domains
-        | _ -> (
-            match callback.node with
-            | Lambda ([ binder ], body)
-              when match body.typ with
-                   | Scalar (Syntax.Bool | Nat | I64 | Integer) -> true
-                   | _ -> false -> (
-                let array = substitute env (expression x) in
-                match unary_rank_cell ~context ~goal:value rank array with
-                | None -> [ Op ("defined", [ value ]) ]
-                | Some (frame, cell, frame_index, contents) ->
-                    let indices =
-                      List.fold_left
-                        (fun indices _ ->
-                          indices @ [ fresh_symbol (indices @ context) value (Scalar Syntax.Nat) ])
-                        [] frame
-                    in
-                    let contents =
-                      substitute
-                        (IntMap.singleton
-                           (match frame_index with V (id, _) -> id | _ -> assert false)
-                           (coordinate_value indices))
-                        contents
-                    in
-                    let assumptions = List.map2 range_condition indices frame in
-                    let body_env = IntMap.add binder.uid contents env in
-                    let callback_domains =
-                      domain_goals ~translate ~entry_translate body_env (assumptions @ context) body
-                    in
-                    let dimension = function
-                      | Known n -> N n
-                      | Symbol (id, _) -> substitute env (V (id, Scalar Syntax.Nat))
-                      | Dynamic id -> Unknown id
-                    in
-                    let shape_domains =
-                      match binder.typ with
-                      | Array (_, expected) when rank > 0 && List.length expected = List.length cell
-                        ->
-                          List.filter_map
-                            (fun (expected, actual) ->
-                              match expected with
-                              | Dynamic _ -> None
-                              | _ ->
-                                  let expected = dimension expected in
-                                  if normalize expected = normalize actual then None
-                                  else Some (Op ("==", [ expected; actual ])))
-                            (List.combine expected cell)
-                      | Scalar _ when rank = 0 -> []
-                      | _ -> [ Op ("rankCellShape", [ value ]) ]
-                    in
-                    domains callback @ domains x @ shape_domains
-                    @ List.map
-                        (fun goal ->
-                          List.fold_right2
-                            (fun index extent body ->
-                              Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
-                            indices frame goal)
-                        callback_domains)
-            | _ -> [ Op ("defined", [ value ]) ]))
+        | _ -> [ Op ("defined", [ value ]) ])
+    | Rank (ranks, callback, arguments) -> (
+        match callback.node with
+        | Lambda (binders, body)
+          when match body.typ with Scalar (Syntax.Bool | Nat | I64 | Integer) -> true | _ -> false
+          -> (
+            let arrays =
+              List.map (fun argument -> substitute env (expression argument)) arguments
+            in
+            match rank_cells ~context ~goal:value ranks arrays with
+            | None -> [ Op ("defined", [ value ]) ]
+            | Some (frame, frame_index, cells, contents) ->
+                let reserved =
+                  (frame_index :: contents)
+                  @ List.map (fun (_, _, index, _) -> index) cells
+                  @ context
+                in
+                let indices =
+                  List.fold_left
+                    (fun indices _ ->
+                      indices @ [ fresh_symbol (indices @ reserved) value (Scalar Syntax.Nat) ])
+                    [] frame
+                in
+                let index_id = match frame_index with V (id, _) -> id | _ -> assert false in
+                let contents =
+                  List.map
+                    (substitute (IntMap.singleton index_id (coordinate_value indices)))
+                    contents
+                in
+                let assumptions = List.map2 range_condition indices frame in
+                let body_env =
+                  List.fold_left2
+                    (fun env (binder : binding) contents -> IntMap.add binder.uid contents env)
+                    env binders contents
+                in
+                let dimension = function
+                  | Known n -> N n
+                  | Symbol (id, _) -> substitute env (V (id, Scalar Syntax.Nat))
+                  | Dynamic id -> Unknown id
+                in
+                let shape_domains =
+                  List.concat
+                    (List.map2
+                       (fun (binder : binding) (own, cell, _, _) ->
+                         let frame_goals =
+                           if own = [] then []
+                           else if List.length own = List.length frame then
+                             List.map2 (fun left right -> Op ("==", [ left; right ])) own frame
+                           else [ Op ("rankFrameShape", [ value ]) ]
+                         in
+                         let cell_goals =
+                           match binder.typ with
+                           | Array (_, expected)
+                             when List.length expected = List.length cell && cell <> [] ->
+                               List.filter_map
+                                 (fun (expected, actual) ->
+                                   match expected with
+                                   | Dynamic _ -> None
+                                   | _ -> Some (Op ("==", [ dimension expected; actual ])))
+                                 (List.combine expected cell)
+                           | Scalar _ when cell = [] -> []
+                           | _ -> [ Op ("rankCellShape", [ value ]) ]
+                         in
+                         frame_goals @ cell_goals)
+                       binders cells)
+                in
+                domains callback @ List.concat_map domains arguments @ shape_domains
+                @ List.map
+                    (fun goal ->
+                      List.fold_right2
+                        (fun index extent body ->
+                          Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
+                        indices frame goal)
+                    (domain_goals ~translate ~entry_translate body_env (assumptions @ context) body)
+            )
+        | _ -> [ Op ("defined", [ value ]) ])
     | Primitive ("update", [ x; i; v ]) -> (
         domains x @ domains i @ domains v
         @ (if needs_shape_check (Option.get (Core.array_element x.typ)) v.typ then
@@ -2961,7 +3045,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           | "any" | "sort" | "grade" | "sorted" | "toInteger" | "transpose" | "permuteAxes" ),
           xs ) ->
         List.concat_map domains xs
-    | Rank _ | Primitive _ | Call _ | Perform _ | Handle _ -> [ Op ("defined", [ value ]) ]
+    | Primitive _ | Call _ | Perform _ | Handle _ -> [ Op ("defined", [ value ]) ]
 
 type established_theorem = {
   declaration : Syntax.theorem;
@@ -4765,7 +4849,7 @@ let rec expression_json = function
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-45"
+let rules_version = "l-rules-46"
 
 let json p report =
   ignore (admit p);

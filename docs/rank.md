@@ -140,12 +140,26 @@ The relational projection exports callback targets and one abstract argument
 per cell parameter. It preserves unknown effects for open higher-order
 parameters and never enumerates runtime frames.
 
-The trusted verifier supports unary literal callbacks with numeric or Boolean
-scalar results. It splits each argument shape into frame and cell axes, represents
-the cell as a coordinate tabulation, substitutes it into the callback, and
+The trusted verifier supports literal callbacks with numeric or Boolean
+scalar results and one or more arguments. It splits each argument shape into
+frame and cell axes, represents the cell as a coordinate tabulation, substitutes
+all cells simultaneously into the callback, and
 tabulates the scalar result over the frame. An empty frame shape applies the
 callback once. A zero frame extent applies it zero times. Rank-zero cells are
 element values; a rank-zero array still has one element.
+
+Every nonempty frame shape must agree, axis by axis. Empty frame shapes
+replicate one scalar or whole cell over the selected common frame. They do not
+add axes or permit singleton-axis broadcasting. Frame agreement and each
+callback parameter's cell shape remain source domains, including when a frame
+extent is zero. Distinct cell binders and the common frame binder retain fresh
+identities.
+
+[multi_rank_proofs.l](../examples/multi_rank_proofs.l) proves matrix subtraction
+and row-sum-plus-offset equations. It also imports the checked vector difference
+theorem from [multi_rank_laws.l](../stdlib/multi_rank_laws.l). Reversing operand
+order changes subtraction, so scalar replication on either side is tested
+separately. Three-argument callbacks use the same simultaneous substitution.
 
 [row_totals.l](../examples/row_totals.l) now proves its complete per-row
 specification:
@@ -171,16 +185,22 @@ Rank identity value laws remain supported. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use rule version `l-rules-45`.
-General multi-argument rank proofs, aggregate callback result proofs, rank
-induction, and higher-order behavioral contracts remain open. Unsupported
+be equated with the original array. Reports use rule version `l-rules-46`.
+Aggregate callback result proofs, general rank induction, and higher-order
+behavioral contracts remain open. Unsupported
 callbacks retain explicit obligations. Reports include
-`trusted unary rank cell rules` across imported theorem and callee contracts.
+`trusted rank cell rules` across imported theorem and callee contracts.
 Saved identity callbacks use the same value law when substitution establishes
 their body and exact cell interface. Static claims retain cell-shape domains;
 open higher-order callbacks retain unresolved domain and totality obligations.
 Executable function postconditions describe successful returns under the
 existing partial-correctness rules; runtime guards still check failing paths.
+
+Multi-argument tests compare paired frames and scalar replication with
+independent rectangular coordinate models. Mixed cell ranks are compared with
+separate row sums. Tests also cover mismatched frames, fixed cell premises,
+empty frames, rank-zero arrays, imported theorem dependencies, retained I64
+intermediates, CLI admission, replay, and native ASan/UBSan failures.
 
 [rank.ml](../tests/rank.ml) compares interpreter and sanitized native outcomes
 with explicit expected values and failures. Independent matrix/vector models
