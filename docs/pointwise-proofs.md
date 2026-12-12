@@ -75,13 +75,15 @@ have zero elements. The verifier records which operands are arrays when it
 translates each comparison from Core. It applies scalar comparison rules
 after it selects a coordinate or expands a literal vector.
 
-The proof engine normalizes `0<x` to `x>0` and `0<=x` to `x>=0` for masks.
-Execution and checks on the source operands keep their original order.
+To compare `0<x` and `x>0`, L compares their shapes and proves
+`0<x[i]` equivalent to `x[i]>0` for an arbitrary valid position. The same
+procedure handles other thresholds and `x>=1` on integers. Execution and
+source domain checks keep the original operand order.
 For `x=[-2,0,3]`, the strict filter selects `[3]` and the inclusive filter
 selects `[0,3]`. Both sums equal `sum(max(0,x))` because zero contributes
 nothing. Only the strict filter guarantees that every selected value is
-positive. The sum rule requires the mask and the selected data to use the
-same array.
+positive. The checked [masked sum theorem](rewriting.md#standard-theory) accepts
+any Boolean mask with the same length as the integer data.
 
 The verifier also checks the operand type before it broadcasts a value
 over a literal vector. For `x=[3,5]`, the first element of `x+[0,1]` is

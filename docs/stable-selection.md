@@ -25,7 +25,7 @@ On a selected index, it appends `input[i]`. On an omitted index, it keeps the
 buffer contents. The measure `n-i` establishes termination. Both functions
 verify their complete result and length specifications.
 
-## Trusted prefix rules
+## Proof of the prefix equations
 
 For equal-length Boolean masks and vector data, let
 `P(i)=compress(take(i,mask),take(i,input))`. The verifier supports:
@@ -36,8 +36,9 @@ For equal-length Boolean masks and vector data, let
 - If `i==n`, then `P(i)==compress(mask,input)`.
 - A defined selection has a nonnegative length bounded by its input length.
 
-The extension rule checks the source arrays, prefix index, branch decision,
-and appended value. It cannot substitute another mask or an unrelated element.
+L expands a successor prefix into the preceding prefix and one element.
+The append equation for `compress` then produces a conditional. The loop
+branch establishes its test or its negation.
 Source domain obligations still check both take bounds and mask/data shape
 agreement. The length bound uses matching vector shapes and a nonnegative
 extent. Collection stops at quantifier and lambda binders; later proof steps

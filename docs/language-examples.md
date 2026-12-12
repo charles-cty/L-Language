@@ -87,17 +87,16 @@ theorem positiveSum[n: Nat](x: Integer[n]):
 proof
     calc
         sum(compress(x > 0, x))
-        == sum(map(toInteger, x > 0) * x) by maskSum
-        == sum(max(0, x)) by pointwiseMax
+        == sum(select(x > 0, x, 0)) by auto
+        == sum(max(0, x)) by auto
     end
 end
 ```
 
-Here `toInteger` maps false to 0 and true to 1. `maskSum` states the sum of a
-stable selection as a masked sum. `pointwiseMax` states that masking each integer
-by its positivity gives its maximum with zero; equality is preserved by `sum`.
-Both steps include the empty case. These named library lemmas need checked
-proofs or an explicit trusted-library status.
+The first step uses [maskedSum](rewriting.md#standard-theory), proved by
+vector induction. For the second step, congruence reduces the goal to array
+equality. At each valid position the selected value equals its maximum with
+zero. Both steps include the empty case.
 
 The specification and proof use the same array expressions as the program.
 The proof gives a result equality. Applying it as an execution optimization also

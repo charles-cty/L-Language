@@ -1,0 +1,257 @@
+open L_language
+
+let check condition message = if not condition then failwith message
+let program source = Elaborate.parse_and_check ~file:"rewriting.l" source
+let proves source = Prove.success (Prove.run (program source))
+
+let guarded =
+  {|
+rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
+proof
+    assume x<=0
+    show max(x,0)==0 by arithmetic
+end
+
+fn client(x:Integer,y:Integer)
+    requires x<0
+    ensures max(x,0)*y==0
+do end
+
+fn branch(x:Integer,y:Integer)
+    ensures (if x<=0 then max(x,0)*y else 0 end)==0
+do end
+
+fn quantified[n:Nat](xs:Integer[n],y:Integer)
+    ensures forall i in iota(n). xs[i]<0 implies max(xs[i],0)*y==0
+do end
+
+fn boundary(x:Integer,y:Integer)
+    requires x==0
+    ensures max(x,0)*y==0
+do end
+|}
+
+let comparison =
+  {|
+fn sums[n:Nat](x:Integer[n])
+    ensures sum(compress(x>=1,x))==sum(max(0,x))
+    ensures sum(compress(0<x,x))==sum(max(x,0))
+    ensures sum(compress(x>=0,x))==sum(compress(x>0,x))
+    ensures sum(compress(x<0,x))==sum(min(0,x))
+    ensures sum(compress(0>=x,x))==sum(min(x,0))
+do end
+
+fn general[n:Nat](x:Integer[n],y:Integer[n],k:Integer)
+    ensures sum(compress(k<x,y))==sum(select(x>k,y,0))
+    ensures size(compress(k+3<x,x))==size(compress(x>k+3,x))
+    ensures compress(x<=y,x)==compress(y>=x,x)
+    ensures all(compress(k<x,x)>k)
+    ensures compress(map(fn(v:Integer)=>k<v,x),x)==compress(map(fn(v:Integer)=>v>k,x),x)
+do end
+
+fn samePosition[n:Nat](xs:Integer[n],ys:Integer[n],mask:Bool[n],i:Nat)
+    requires forall k in iota(n). xs[k]<ys[k]
+    requires i<size(compress(mask,xs))
+    requires i<size(compress(mask,ys))
+    ensures compress(mask,xs)[i]<compress(mask,ys)[i]
+do end
+
+fn grid[m:Nat,n:Nat](x:Nat[m,n],y:Nat[m,n])
+    ensures transpose(x<y)==transpose(y>x)
+do end
+
+fn forward[n:Nat](x:Integer[n],f:Bool[n] -> Nat)
+    returns(r:Nat)
+    ensures r==f(x>0)
+do
+    let p=x>=1
+    have p==(x>0) by auto
+    return f(x>=1)
+end
+
+fn backward[n:Nat](x:Integer[n],f:Bool[n] -> Nat)
+    returns(r:Nat)
+    ensures r==f(x>0)
+do
+    let p=x>0
+    have p==(x>=1) by auto
+    return f(x>=1)
+end
+
+fn callback[n:Nat](x:Integer[n],f:Bool[n] -> Nat)
+    returns(r:Nat)
+    ensures r==f(x>0)
+do return f(0<x) end
+|}
+
+let controls =
+  [
+    {|fn differentMasks[n:Nat](xs:Integer[n],ys:Integer[n],a:Bool[n],b:Bool[n],i:Nat)
+        requires forall k in iota(n). xs[k]<ys[k]
+        requires i<size(compress(a,xs))
+        requires i<size(compress(b,ys))
+        ensures compress(a,xs)[i]<compress(b,ys)[i]
+      do end|};
+    "fn missing(x:Integer,y:Integer) ensures max(x,0)*y==0 do end";
+    "fn opposite(x:Integer,y:Integer) requires x>0 ensures max(x,0)*y==0 do end";
+    "fn leak(x:Integer,y:Integer) ensures (if x<=0 then toInteger(0) else max(x,0)*y end)==0 do end";
+    "fn domain(x:Integer,y:Integer) ensures max(x/0,0)*y==0 do end";
+    "fn masks[n:Nat](x:Integer[n]) ensures compress(x>=0,x)==compress(x>0,x) do end";
+    "fn other[n:Nat](x:Integer[n],y:Integer[n]) ensures sum(compress(x<0,y))==sum(min(0,x)) do end";
+    "fn strict[n:Nat](x:Integer[n]) ensures all(compress(x>=0,x)>0) do end";
+    "fn distinct[n:Nat](x:Integer[n],f:Bool[n] -> Nat,g:Bool[n] -> Nat) ensures f(x>0)==g(0<x) do \
+     end";
+    "fn shape[n:Nat,m:Nat](x:Integer[n],mask:Bool[m]) ensures \
+     sum(compress(mask,x))==sum(select(mask,x,0)) do end";
+  ]
+
+let modules () =
+  let directory = Filename.temp_dir ~temp_dir:(Temp.directory ()) "rewrite-" "" in
+  let library = Filename.concat directory "rules.l" in
+  let file = Filename.concat directory "client.l" in
+  let load () =
+    L_language.Modules.load_source ~file
+      {|
+      import "rules.l" as Rules
+      fn client(x:Integer,y:Integer)
+          requires x<0
+          ensures max(x,0)*y==0
+      do end
+    |}
+    |> Elaborate.check |> Prove.run |> Prove.success
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      Sys.remove library;
+      Unix.rmdir directory)
+    (fun () ->
+      Certificate.write library
+        {|
+        module Rules
+        rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
+        proof assume x<=0 show max(x,0)==0 by auto end
+      |};
+      check (not (load ())) "private rule escaped";
+      Certificate.write library
+        {|
+        module Rules
+        export rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
+        proof assume x<=0 show max(x,0)==0 by auto end
+      |};
+      check (load ()) "exported rule unavailable")
+
+let () =
+  let library = program (L_language.Modules.read "../stdlib/rewrite.l") in
+  let obligations, _ = Prove.prove_theorems ~base:Prove.no_rules library in
+  check (obligations <> [] && List.for_all Prove.proved obligations) "standard theory needs itself";
+  let syntax = Syntax.parse ~file:"guarded.l" guarded in
+  let ordinary =
+    List.map (fun (t : Syntax.theorem) -> { t with rewrite = false }) syntax.theorems
+  in
+  let control = Prove.run (Elaborate.check { syntax with theorems = ordinary }) in
+  check
+    (List.exists
+       (fun (e : Prove.evidence) -> e.subject = "client" && not (Prove.proved e))
+       control.goals)
+    "ordinary theorem used as a rule";
+  let p = Elaborate.check syntax in
+  let report = Prove.run p in
+  check (Prove.success report) "guarded rule or branch scope";
+  List.iter
+    (fun subject ->
+      check
+        (List.exists
+           (fun (e : Prove.evidence) ->
+             e.subject = subject && List.mem "theorem:below" e.dependencies)
+           report.goals)
+        ("lost dependency for " ^ subject))
+    [ "client"; "quantified"; "branch" ];
+  let json = Prove.json p report in
+  check (Prove.replay p json) "rewrite replay";
+  let rec tamper = function
+    | `List xs -> `List (List.map tamper xs)
+    | `Assoc fields ->
+        `Assoc
+          (List.map
+             (function
+               | "premises", `List (_ :: _) -> ("premises", `List []) | k, v -> (k, tamper v))
+             fields)
+    | x -> x
+  in
+  check (not (Prove.replay p (tamper json))) "removed premise replayed";
+  List.iter
+    (fun source ->
+      let case = Syntax.parse ~file:"control.l" source in
+      let negative = Elaborate.check { case with theorems = syntax.theorems } in
+      check (not (Prove.success (Prove.run negative))) source)
+    controls;
+  let invalid =
+    program
+      {|
+    rewrite theorem invalid(x:Integer): max(x,0)==0
+    proof show max(x,0)==0 by auto end
+    fn use(x:Integer,y:Integer) ensures max(x,0)*y==0 do end
+  |}
+  in
+  check
+    (List.exists
+       (fun (e : Prove.evidence) -> e.subject = "use" && not (Prove.proved e))
+       (Prove.run invalid).goals)
+    "unverified theorem entered the theory";
+  check
+    (try
+       ignore
+         (proves
+            {|
+    rewrite theorem free(x:Integer,y:Integer): y==x implies max(x,x)==y
+    proof assume y==x show max(x,x)==y by auto end
+  |});
+       false
+     with Diagnostic.Error _ -> true)
+    "unbound parameter accepted";
+  let loops =
+    program
+      {|
+    rewrite theorem sign(x:Integer): (0<x) iff (x>=1)
+    proof show (0<x) iff (x>=1) by auto end
+    rewrite theorem swap(x:Integer,y:Integer): max(x,y)==max(y,x)
+    proof show max(x,y)==max(y,x) by auto end
+    rewrite theorem expand(x:Integer): max(x,0)==max(max(x,0),0)
+    proof show max(x,0)==max(max(x,0),0) by auto end
+    fn wrong(x:Integer,y:Integer) ensures max(x,0)*y==0 do end
+  |}
+  in
+  let failures =
+    (Prove.run loops).goals
+    |> List.filter_map (fun (e : Prove.evidence) -> if Prove.proved e then None else Some e.subject)
+  in
+  check (failures = [ "wrong" ]) "expansion and permutation guards";
+  let repeated =
+    program
+      {|
+    rewrite theorem cancel(x:Integer): (x-x)==0
+    proof show (x-x)==0 by auto end
+    fn same(x:Integer,y:Integer) ensures (x-x)*y==0 do end
+    fn different(x:Integer,y:Integer) ensures (x-y)*y==0 do end
+    fn partial(x:Integer,y:Integer) ensures (x/0-x/0)*y==0 do end
+  |}
+  in
+  let report = Prove.run repeated in
+  let failed subject =
+    List.exists
+      (fun (e : Prove.evidence) -> e.subject = subject && not (Prove.proved e))
+      report.goals
+  in
+  check
+    ((not (failed "same")) && failed "different" && failed "partial")
+    "repeated variable or erased domain";
+  let p = program comparison in
+  let report = Prove.run p in
+  check (Prove.success report) "comparison, congruence or masked sum";
+  check
+    (List.exists
+       (fun (e : Prove.evidence) -> List.mem "theorem:maskedSum" e.dependencies)
+       report.goals)
+    "masked sum bypassed the library";
+  modules ();
+  print_endline "Conditional rewriting, scope, evidence, selection and congruence checks passed"

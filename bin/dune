@@ -1,5 +1,6 @@
 (executable
  (name main)
+ (link_deps ../stdlib/rewrite.l)
  (public_name lc)
  (package l_language)
  (libraries l_language unix))

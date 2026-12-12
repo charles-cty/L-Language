@@ -3,25 +3,33 @@
 type builtin = Automatic | Hypothesis
 
 let builtin = function
-  | "maskSum" | "pointwiseMax" | "arithmetic" | "reflexivity" | "gradeSort" -> Some Automatic
+  | "auto" | "arithmetic" | "reflexivity" -> Some Automatic
   | "induction" -> Some Hypothesis
   | _ -> None
 
-type t =
+type 'term t =
   | Theorem of string
+  | Rewrite of {
+      theorem : string;
+      dependencies : string list;
+      before : 'term;
+      after : 'term;
+      branch : 'term list;
+      premises : ('term * 'term t) list;
+    }
+  | Subgoals of 'term t * 'term t list
+  | Congruence of 'term t list
+  | Contextual of 'term * 'term
+  | Chain of 'term t list
   | Assumption
   | Grade_order
-  | Filter_predicate
-  | Filter_length
   | Linear_arithmetic
   | Forest_bound
-  | Selection_prefix
   | Empty_forall
   | Bounded_forall
   | Bounded_exists
   | Exhaustive_match
   | Callback_domain
-  | Sorted_subsequence
   | Conjunction
   | Vacuous_implication
   | Equivalence
@@ -32,9 +40,6 @@ type t =
   | Empty_prefix_frame
   | Borrowed_frame
   | Scatter_frame
-  | Positive_prefix
-  | Complete_prefix
-  | Prefix_extension
   | Value_extensionality
   | Array_extensionality
   | Induction_hypothesis
@@ -49,21 +54,22 @@ type t =
   | Structured_completion
   | Termination
 
-let name = function
+let rec name = function
+  | Rewrite step -> "rewrite: " ^ step.theorem
+  | Subgoals (rule, _) -> name rule
+  | Contextual _ -> "contextual simplification"
+  | Chain _ -> "conditional rewriting"
+  | Congruence _ -> "function congruence"
   | Theorem name -> "theorem application: " ^ name
   | Assumption -> "local equality/assumption"
-  | Grade_order -> "grade ordering + stable subsequence"
-  | Filter_predicate -> "filter predicate"
-  | Filter_length -> "filter length"
+  | Grade_order -> "grade ordering"
   | Linear_arithmetic -> "trusted cvc5/QF_LIA"
   | Forest_bound -> "parent vector powers and finite forest bound"
-  | Selection_prefix -> "stable selection prefix"
   | Empty_forall -> "empty bounded forall"
   | Bounded_forall -> "bounded forall"
   | Bounded_exists -> "bounded exists"
   | Exhaustive_match -> "exhaustive match cases"
   | Callback_domain -> "guarded callback domain"
-  | Sorted_subsequence -> "sorted stable subsequence"
   | Conjunction -> "conjunction"
   | Vacuous_implication -> "vacuous implication"
   | Equivalence -> "logical equivalence"
@@ -74,9 +80,6 @@ let name = function
   | Empty_prefix_frame -> "empty prefix frame"
   | Borrowed_frame -> "borrowed interval frame"
   | Scatter_frame -> "scatter coordinate frame"
-  | Positive_prefix -> "exact integer positive-prefix extension"
-  | Complete_prefix -> "complete prefix"
-  | Prefix_extension -> "array prefix extension"
   | Value_extensionality -> "structural value extensionality"
   | Array_extensionality -> "array extensionality"
   | Induction_hypothesis -> "induction hypothesis"
@@ -91,15 +94,20 @@ let name = function
   | Structured_completion -> "structured proof completion"
   | Termination -> "finite primitives, loop measures, established callback termination"
 
-let dependencies = function
+let rec dependencies = function
+  | Rewrite step ->
+      (("theorem:" ^ step.theorem) :: step.dependencies)
+      @ List.concat_map (fun (_, proof) -> dependencies proof) step.premises
+  | Subgoals (rule, children) -> dependencies rule @ List.concat_map dependencies children
+  | Contextual _ -> [ "proof rules" ]
+  | Chain steps | Congruence steps -> "proof rules" :: List.concat_map dependencies steps
   | Linear_arithmetic -> [ "VC encoder"; "cvc5" ]
   | Update_frame | Scatter_frame | Borrowed_frame | Empty_prefix_frame | Disjunction | Equivalence
-  | Positive_prefix | Complete_prefix | Array_extensionality | Bounded_forall | Bounded_exists
-  | Natural_induction | Array_induction | Induction_hypothesis | Exhaustive_match | Prefix_extension
-  | Selection_prefix | Inconsistent_premises | Forest_bound | Coordinate_congruence
-  | Vacuous_implication | Callback_domain | Value_extensionality ->
+  | Array_extensionality | Bounded_forall | Bounded_exists | Natural_induction | Array_induction
+  | Induction_hypothesis | Exhaustive_match | Inconsistent_premises | Forest_bound
+  | Coordinate_congruence | Vacuous_implication | Callback_domain | Value_extensionality ->
       [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
-  | Theorem _ | Assumption | Grade_order | Filter_predicate | Filter_length | Empty_forall
-  | Sorted_subsequence | Conjunction | Shape_equality | Implication_introduction | Scoped_completion
-  | Goal_identity | Chain_endpoints | Case_elimination | Structured_completion | Termination ->
+  | Theorem _ | Assumption | Grade_order | Empty_forall | Conjunction | Shape_equality
+  | Implication_introduction | Scoped_completion | Goal_identity | Chain_endpoints
+  | Case_elimination | Structured_completion | Termination ->
       [ "proof rules"; "primitive contracts" ]

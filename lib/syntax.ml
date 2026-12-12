@@ -104,6 +104,7 @@ type function_decl = {
 
 type theorem = {
   theorem_name : string;
+  rewrite : bool;
   type_parameters : string list;
   dimensions : string list;
   parameters : (string * typ) list;
@@ -404,9 +405,7 @@ let binding_power = function
   | `Plus | `Minus -> (6, 7)
   | `Times | `Divide -> (7, 8)
 
-let is_comparison = function
-  | `Equal | `NotEqual | `Lt | `Le | `Gt | `Ge | `Iff -> true
-  | _ -> false
+let is_comparison = function `Equal | `NotEqual | `Lt | `Le | `Gt | `Ge -> true | _ -> false
 
 let rec expression ?(fields = true) p minimum =
   let token = take p in
@@ -984,6 +983,7 @@ let function_decl ?(signature = false) p total =
 
 let theorem p public_ =
   let span = (current p).at in
+  let rewrite = accept p "rewrite" in
   expect p "theorem";
   let theorem_name = identifier p in
   let type_parameters, dimensions, instances = generic_parameters p in
@@ -995,7 +995,17 @@ let theorem p public_ =
   expect p "proof";
   let proof = proof_commands p [ "end" ] [] in
   expect p "end";
-  { theorem_name; type_parameters; dimensions; parameters; proposition; proof; public_; span }
+  {
+    theorem_name;
+    rewrite;
+    type_parameters;
+    dimensions;
+    parameters;
+    proposition;
+    proof;
+    public_;
+    span;
+  }
 
 let record_decl ?(opaque_ = false) p public_ =
   let at = (current p).at in
@@ -1127,7 +1137,7 @@ let parse_unit ~file source =
         declarations fs ts
     | "export" ->
         ignore (take p);
-        if peek p = "theorem" then declarations fs (theorem p true :: ts)
+        if peek p = "theorem" || peek p = "rewrite" then declarations fs (theorem p true :: ts)
         else (
           if peek p = "effect" then add_effect true
           else if accept p "opaque" then
@@ -1164,7 +1174,7 @@ let parse_unit ~file source =
         ignore (take p);
         let f = function_decl p true in
         declarations (f :: fs) ts
-    | "theorem" ->
+    | "theorem" | "rewrite" ->
         let t = theorem p false in
         declarations fs (t :: ts)
     | "effect" ->

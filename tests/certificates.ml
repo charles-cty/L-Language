@@ -297,6 +297,7 @@ let () =
         "../examples/borrowed_contracts.l";
         "../examples/failure_contracts.l";
         "../examples/positive_sorted.l";
+        "../examples/positive_sum.l";
         "../examples/ordering.l";
         "../examples/extrema.l";
         "../examples/allocation_safety.l";
@@ -321,7 +322,7 @@ let () =
             ensure
               (manifest |> member "certificate_checked" |> to_bool |> not)
               "an array-rule-only proof must retain unchecked certificate status"))
-      [ "../examples/positive_sum.l"; "../examples/array_layout.l" ];
+      [ "../examples/array_layout.l" ];
     with_directory (fun directory ->
         let source = Temp.file "l-certificate-source-" ".l" in
         Fun.protect

@@ -1,11 +1,6 @@
 type lifting = [ `Array_scalar | `Scalar_array | `Array_array ]
 (** Logical heads distinct from source spellings and user names. *)
 
-let swap : lifting -> lifting = function
-  | `Array_scalar -> `Scalar_array
-  | `Scalar_array -> `Array_scalar
-  | `Array_array -> `Array_array
-
 let lifting_name : lifting -> string = function
   | `Array_scalar -> "array-scalar"
   | `Scalar_array -> "scalar-array"
@@ -52,6 +47,7 @@ type t =
   | `SegmentFill
   | `SegmentReplace
   | `SegmentWrite
+  | `SelectionIndex
   | `SelectionRules
   | `SumArm
   | `Tuple
@@ -116,6 +112,7 @@ let name : t -> string = function
   | `SegmentFill -> "segmentFill"
   | `SegmentReplace -> "segmentReplace"
   | `SegmentWrite -> "segmentWrite"
+  | `SelectionIndex -> "selection-index"
   | `SelectionRules -> "selection-rules"
   | `SumArm -> "sum-arm"
   | `Tuple -> "tuple"

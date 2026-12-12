@@ -128,6 +128,10 @@ equalities by shape and valid coordinates. They support explicit lambda maps,
 scalar arithmetic, and borrowed slice postconditions while retaining source
 domain and intermediate overflow obligations.
 
+[Conditional rewriting](docs/rewriting.md) uses proved `rewrite theorem`
+declarations. It checks each premise in the current context. The standard
+library proves the masked sum identity by vector induction.
+
 [Structured proofs](docs/structured-proofs.md) add checked `assume`, `have`, and
 `show` commands to theorem declarations. `calc` and local claims can apply
 established user theorems with explicit or inferred arguments. Modules export

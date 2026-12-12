@@ -32,7 +32,7 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-61`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-62`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
 - `Prove.Admission.check` issues an abstract execution token for the checked
@@ -55,7 +55,9 @@ The following checks apply to both execution modes.
   [array comparisons](pointwise-proofs.md#comparison-masks) from scalar tests.
   Auxiliary applications still use argument lists. Their arity and operand
   types depend on the translation and rewrite rules.
-- Each proved obligation carries a `Proof_rule.t`. The report printer derives
+- [Conditional rewriting](rewriting.md) uses checked equalities and
+  equivalences. Reports retain instantiated steps and premise proofs.
+- Each proved obligation carries an `expression Proof_rule.t`. The report printer derives
   the status and rule name from that value. The scalar encoder builds
   `Smt_term` expressions before the printer writes SMT-LIB.
 - [CBPV requests](cbpv.md) carry the scoped operation ordinal, request type,
@@ -259,7 +261,7 @@ The wider plan is not complete. These items need further implementation:
   prefix copies with array-equality length/pointwise facts, fresh typed states,
   preserved snapshots, and checked successor/loop measures.
   [Stable selection](stable-selection.md) now proves exact buffer-loop
-  selection through selected/omitted prefix rules and scoped cardinality bounds.
+  selection through the append equations and scoped cardinality bounds.
   [Borrowed function parameters](borrowed-parameters.md) now accept exclusive
   scalar slices and buffers, enforce call disjointness and Reader capture
   footprints, retain callee growth in the caller's owner arena, and substitute

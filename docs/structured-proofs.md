@@ -92,8 +92,8 @@ parameters, quantifiers, callbacks, and the instantiated proposition.
 
 A referenced theorem can establish its full proposition or the conclusion of
 an implication after all antecedents are established in the current context.
-`by arithmetic`, `by reflexivity`, and the existing array-rule names still
-invoke the finite trusted verifier. A user theorem with the same name takes
+`by auto`, `by arithmetic` and `by reflexivity` invoke the verifier with
+the current [rewrite theory](rewriting.md). A user theorem with the same name takes
 precedence and must be proved before use.
 
 The verifier traverses theorem dependencies before checking a caller. Forward

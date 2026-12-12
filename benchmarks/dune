@@ -1,3 +1,4 @@
 (executable
  (name compare)
+ (link_deps ../stdlib/rewrite.l)
  (libraries l_language unix))

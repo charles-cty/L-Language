@@ -1,0 +1,91 @@
+# Conditional rewriting
+
+Use `rewrite theorem` to make a proved equality available to automatic
+proofs. The following rule lets L prove a product is zero. The variable
+`y` has no sign or size constraint.
+
+```text
+rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
+proof
+    assume x<=0
+    show max(x,0)==0 by arithmetic
+end
+
+fn client(x:Integer,y:Integer)
+    requires x<0
+    ensures max(x,0)*y==0
+do end
+```
+
+The verifier matches `max(x,0)`, proves `x<=0` from `x<0`, and replaces
+the maximum with zero. Arithmetic can then prove `0*y==0`. Without the
+precondition, `x=1,y=1` refutes the claim. An ordinary `theorem` remains
+available for explicit use with `by`.
+
+## Rule admission
+
+- A rule concludes with `lhs == rhs` or `lhs iff rhs`. Each leading
+  `implies` adds a condition. Parenthesize the conclusion if it uses `iff`.
+- The left side must be a first-order application. All value parameters
+  must occur on the left. Use primitive value operations and scalar or
+  vector parameters. Rules cannot bind callbacks, cross quantifiers,
+  unfold named calls or rewrite state observations.
+- L checks the original theorem and its source domains before registering
+  the rule. The theorem cannot use itself. Theorems can use rules already
+  established during dependency traversal. Functions can use the resulting
+  theory. Use `export rewrite theorem` to share a rule across linked modules.
+- The matcher checks the logical operator, arity, repeated occurrences of
+  the same variable, scalar sorts, array rank and element types. Shapes
+  determine dimension parameters. Different expressions for a shared extent
+  generate equality obligations. Missing type or dimension evidence blocks
+  the application.
+
+## Proof search and replay
+
+The simplifier follows the ACL2 approach of directed replacement and recursive
+proof of hypotheses. It works on the current goal when the existing proof
+procedures leave it open. It simplifies arguments first, uses local equalities
+in a stable direction and tries indexed rules from left to right. On a
+conditional expression the test can select a branch. Otherwise each branch
+gets its own assumption. For applications with the same head, congruence
+reduces equality to equalities between the differing arguments. Two callback
+applications require the same callback. Array extensionality compares shapes
+and then cells at fresh, in-range coordinates.
+
+A permutation must decrease the term order. This order uses node count,
+then structural order. The verifier detects repeated goals and inverse
+steps. Each obligation has a budget of 96 fallback attempts and 64 replacement
+steps. The size limit is 256 plus four times the original goal size. A failed
+attempt leaves the remaining proof obligation open. The procedure can miss
+valid equalities. It maintains no equivalence classes or saturation worklist.
+
+The JSON report records theorem names, instantiated terms before and after
+replacement, premise proofs and dependencies. Replay runs the trusted L
+verifier again. [SMT certificates](smt-certificates.md) cover the residual
+solver queries. The source domain checks still apply to expressions that
+disappear during simplification.
+
+## Standard theory
+
+[rewrite.l](../stdlib/rewrite.l) proves the following rule by simultaneous
+vector induction and a case split on the last Boolean.
+
+```text
+sum(compress(mask,x)) == sum(select(mask,x,0))
+```
+
+The rule accepts an arbitrary Boolean mask and an integer vector of equal
+length. The remaining proof can compare selected values with another array
+at a single arbitrary coordinate. In particular, strict and inclusive
+filters can yield equal sums and different lengths.
+
+The verifier checks the standard theory in isolation on demand. It records
+the source digest when it uses a rule. Dune installs the file at
+`share/l_language/rewrite.l` under the installation prefix. Set `L_STDLIB`
+to a directory containing `rewrite.l` to select a different checked theory.
+
+```sh
+dune exec lc -- prove stdlib/rewrite.l
+dune exec lc -- prove examples/positive_sum.l --json _build/positive-sum.json
+dune exec lc -- replay examples/positive_sum.l -o _build/positive-sum.json
+```

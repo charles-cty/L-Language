@@ -480,13 +480,13 @@ theorem positiveSum[n: Nat](x: Integer[n]):
 proof
     calc
         sum(compress(x > 0, x))
-        == sum(map(toInteger, x > 0) * x) by maskSum
-        == sum(max(0, x)) by pointwiseMax
+        == sum(select(x > 0, x, 0)) by auto
+        == sum(max(0, x)) by auto
     end
 end
 ```
 
-`toInteger` 在此为显式布尔转整数函数，将 false、true 分别映射到 0、1。`calc` 中每个 `== ... by lemma` 建立前一项与当前项的等式，检查首尾与目标一致；也支持同质的 `implies` 和 `iff` 链。链中每步都是合法的逻辑表达式；不靠不受控的混合关系传递。此定理在精确整数及稳定筛选条件下成立，包含空向量。
+`calc` 中每个 `== ... by lemma` 建立前一项与当前项的等式，检查首尾与目标一致；也支持同质的 `implies` 和 `iff` 链。链中每步都是合法的逻辑表达式；不靠不受控的混合关系传递。此定理在精确整数及稳定筛选条件下成立，包含空向量。
 
 结构化证明可用 `assume` 引入当前目标允许的假设，`have P by lemma` 建立中间命题，`show P by lemma` 关闭相应目标，`induct` / `case` 提供归纳和分类结构，`witness` 给出存在见证。`assume` 不是任意引入未证明事实的接口；外部公理必须显式报告。普通引理使用 `by name` 或 `by name(args)`；参数可由检查器有限匹配，不要求用户控制搜索。完整证明文法及定理绑定细节可随核心规则逐步确定。证明步骤应具有独立数学含义，不能依赖某个 SMT 的 trigger、展开次数或搜索顺序。
 

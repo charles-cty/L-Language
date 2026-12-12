@@ -34,8 +34,12 @@ and the strict position relation. The reverse direction proves the definition
 with fresh bounded indices. The rules reuse the bounded quantifier engine
 and its finite candidate limit.
 
-A `sort` result is sorted. A stable `compress` result preserves a sorted
-input. This also works when the input order follows from an explicit quantified
+A `sort` result is sorted. Each valid read from `compress(mask,input)`
+has a source position determined by the mask and the output index.
+The primitive semantics specify that the bit is true, the value comes
+from that position, and source positions increase strictly with output
+positions. Applying the input order at these positions proves that a
+stable selection preserves order. This also works when the input order follows from an explicit quantified
 precondition. Nested stable selections preserve order. Source mask/data shape
 conditions remain separate obligations.
 

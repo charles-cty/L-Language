@@ -1,0 +1,236 @@
+open Logic_term
+(** First-order, directed rewriting. A theory contains only established theorems. The simplifier has
+    no knowledge of individual mathematical functions. *)
+
+type rule = {
+  name : string;
+  lhs : expression;
+  rhs : expression;
+  guards : expression list;
+  parameters : Core.binding list;
+  dimensions : Core.binding list;
+  dependencies : string list;
+  permutative : bool;
+}
+
+module Index = Map.Make (struct
+  type t = Proof_symbol.t * int
+
+  let compare = Stdlib.compare
+end)
+
+type theory = rule list Index.t
+
+let empty = Index.empty
+
+(* Do not cross logical binders or treat domain markers, execution events or
+   private state descriptors as value constructors. *)
+let value_head : Proof_symbol.t -> bool = function
+  | `Forall | `Exists | `Old | `Apply | `RankCallback | `RankValue | `BufferCapacity | `BufferLength
+  | `BufferReserve | `BufferTruncate | `BufferValues | `Fill | `TryAppend | `Values | `ViewLength
+  | `ViewWrite | `Independent ->
+      false
+  | #Operator.t
+  | `Pointwise _ | `Index | `Tuple | `Vector | `Projection | `Record _ | `Variant | `Constructor _
+  | `Nominal _ | `Text _ | `Ok | `Err | `If ->
+      true
+  | _ -> false
+
+let rec weight = function
+  | Op (_, args) -> List.fold_left (fun n t -> n + weight t) 1 args
+  | Closure (_, body) -> 1 + weight body
+  | Gather (a, b) -> 1 + weight a + weight b
+  | _ -> 1
+
+let order a b =
+  let by_size = compare (weight a) (weight b) in
+  if by_size <> 0 then by_size else compare a b
+
+let orient a b = if order a b < 0 then (b, a) else (a, b)
+
+let rec variables set = function
+  | V (id, _) -> IntSet.add id set
+  | Op (_, args) -> List.fold_left variables set args
+  | Gather (a, b) -> variables (variables set a) b
+  | _ -> set
+
+let rec first_order = function
+  | N _ | B _ | V _ -> true
+  | Op (op, args) -> value_head op && List.for_all first_order args
+  | Gather (x, i) -> first_order x && first_order i
+  | _ -> false
+
+let compile ~name ~parameters ~dimensions ~dependencies formula =
+  let rec split guards = function
+    | Op (`Implies, [ p; q ]) -> split (p :: guards) q
+    | Op ((`Equal | `Iff), [ (Op (head, args) as lhs); rhs ]) ->
+        let ids = variables IntSet.empty lhs in
+        let bound (b : Core.binding) = IntSet.mem b.uid ids in
+        if not (first_order formula && List.for_all bound parameters) then None
+        else
+          let permutative =
+            match rhs with
+            | Op (other, values) ->
+                other = head && List.sort compare args = List.sort compare values
+            | _ -> false
+          in
+          Some
+            ( (head, List.length args),
+              {
+                name;
+                lhs;
+                rhs;
+                guards = List.rev guards;
+                parameters;
+                dimensions;
+                dependencies;
+                permutative;
+              } )
+    | _ -> None
+  in
+  split [] formula
+
+let add (key, rule) theory =
+  Index.update key (fun rules -> Some (rule :: Option.value ~default:[] rules)) theory
+
+let rec match_term env pattern actual =
+  match (pattern, actual) with
+  | V (id, _), value -> (
+      match IntMap.find_opt id env with
+      | None -> Some (IntMap.add id value env)
+      | Some previous when previous = value -> Some env
+      | _ -> None)
+  | Op (op, args), Op (other, values) when op = other && List.length args = List.length values ->
+      List.fold_left2
+        (fun env x y -> Option.bind env (fun env -> match_term env x y))
+        (Some env) args values
+  | Gather (x, i), Gather (y, j) -> Option.bind (match_term env x y) (fun env -> match_term env i j)
+  | _ when pattern = actual -> Some env
+  | _ -> None
+
+let rec collect f = function
+  | [] -> Some []
+  | x :: xs -> Option.bind (f x) (fun y -> Option.map (List.cons y) (collect f xs))
+
+(* Shape constraints from matching are ordinary subgoals. In particular a
+   repeated dimension cannot silently acquire the last argument's extent. *)
+let apply ~limit ~instantiate ~normalize ~prove ~branch term rule =
+  let ( let* ) = Option.bind in
+  let* matched = match_term IntMap.empty rule.lhs term in
+  let* env, shapes = instantiate rule matched in
+  let replace t = normalize (substitute env t) in
+  let instance = substitute env rule.rhs in
+  if weight instance > limit then None
+  else
+    let result = normalize instance in
+    if
+      result = term
+      || (rule.permutative && order term result <= 0)
+      || substitute env rule.lhs <> term
+    then None
+    else
+      let conditions = shapes @ List.map replace rule.guards in
+      let* proofs = collect prove conditions in
+      Some
+        ( result,
+          Proof_rule.Rewrite
+            {
+              theorem = rule.name;
+              dependencies = rule.dependencies;
+              before = term;
+              after = result;
+              branch;
+              premises = List.combine conditions proofs;
+            } )
+
+let assumptions facts =
+  List.filter_map
+    (function
+      | Op ((`Equal | `Iff), [ a; b ]) when a <> b -> Some (orient a b)
+      | Op (`Not, [ p ]) -> Some (p, B false)
+      | Op (op, _) as p when value_head op -> Some (p, B true)
+      | V (_, Core.Scalar Syntax.Bool) as p -> Some (p, B true)
+      | _ -> None)
+    facts
+  |> List.sort_uniq compare
+
+(* The active chain stops inverse rules. The bounded number of successful
+   replacements and the size limit also bound expanding rules. *)
+let simplify ~fuel ~limit ~normalize ~instantiate ~prove ~rules ~facts goal =
+  let steps = ref [] in
+  let rec visit local known active term =
+    if !fuel <= 0 || List.mem term active then term
+    else
+      let descend = visit local known active in
+      let reduced =
+        match term with
+        | Op (`If, [ test; yes; no ]) -> (
+            let test = descend test in
+            let branch condition body =
+              visit (condition :: local) (assumptions [ condition ] @ known) active body
+            in
+            let choose reason body =
+              decr fuel;
+              steps := reason :: !steps;
+              descend body
+            in
+            let negative = Op (`Not, [ test ]) in
+            match test with
+            | B true -> descend yes
+            | B false -> descend no
+            | _ -> (
+                match prove local test with
+                | Some proof -> choose proof yes
+                | None -> (
+                    match prove local negative with
+                    | Some proof -> choose proof no
+                    | None ->
+                        let yes = branch test yes in
+                        let no = branch negative no in
+                        normalize (Op (`If, [ test; yes; no ])))))
+        | Op (`Apply, callback :: args) ->
+            normalize (Op (`Apply, callback :: List.map descend args))
+        | Op (op, args) when value_head op -> normalize (Op (op, List.map descend args))
+        | Gather (a, b) -> normalize (Gather (descend a, descend b))
+        | _ -> term
+      in
+      let candidate =
+        match List.assoc_opt reduced known with
+        | Some result -> Some (result, Proof_rule.Contextual (reduced, result))
+        | None -> (
+            match reduced with
+            | Op (head, args) when value_head head ->
+                List.find_map
+                  (apply ~limit ~normalize ~instantiate ~prove:(prove local) ~branch:local reduced)
+                  (rules (head, List.length args))
+            | _ -> None)
+      in
+      match candidate with
+      | Some (value, proof)
+        when !fuel > 0 && value <> reduced && weight value <= limit && not (List.mem value active)
+        ->
+          decr fuel;
+          steps := proof :: !steps;
+          visit local known (reduced :: active) value
+      | _ -> reduced
+  in
+  let result = visit [] (assumptions facts) [] goal in
+  if result = goal || weight result > limit then None else Some (result, List.rev !steps)
+
+let congruence prove a b =
+  let arguments = function
+    | Op (`Apply, callback :: args) -> Some (`Callback callback, args)
+    | Op (op, args) when value_head op -> Some (`Operator op, args)
+    | Gather (a, i) -> Some (`Gather, [ a; i ])
+    | _ -> None
+  in
+  match (arguments a, arguments b) with
+  | Some (f, xs), Some (g, ys) when f = g && List.length xs = List.length ys ->
+      let pairs = List.combine xs ys in
+      let subgoals = List.filter (fun (x, y) -> x <> y) pairs in
+      if subgoals = [] then Some Proof_rule.Assumption
+      else
+        Option.map
+          (fun proofs -> Proof_rule.Congruence proofs)
+          (collect (fun (x, y) -> prove (Op (`Equal, [ x; y ]))) subgoals)
+  | _ -> None

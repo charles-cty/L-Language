@@ -40,6 +40,7 @@
   borrowed_parameters
   borrowed_contracts
   pointwise
+  rewriting
   structured_proofs
   inductive_proofs
   function_proofs
