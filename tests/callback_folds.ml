@@ -17,7 +17,7 @@ let successful program =
   if not (Prove.success report) then
     List.iter
       (fun (goal : Prove.evidence) ->
-        if goal.status <> "proved" then
+        if not (Prove.proved goal) then
           Printf.eprintf "%s: %s: %s\n%!" goal.subject goal.goal
             (Yojson.Basic.to_string (Prove.expression_json goal.proposition)))
       report.goals;

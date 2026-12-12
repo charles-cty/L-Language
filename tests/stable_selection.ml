@@ -91,20 +91,20 @@ let () =
   let mask = V (8000, Core.Array (Core.Scalar Syntax.Bool, [ Core.Known (Z.of_int 3) ]))
   and data = V (8001, Core.Array (Core.Scalar Syntax.I64, [ Core.Known (Z.of_int 3) ])) in
   let partial =
-    Op ("compress", [ Op ("take", [ negative; mask ]); Op ("take", [ negative; data ]) ])
+    Op (`Compress, [ Op (`Take, [ negative; mask ]); Op (`Take, [ negative; data ]) ])
   in
   let scoped =
     Op
-      ( "forall",
+      ( `Forall,
         [
           V (8002, Core.Scalar Syntax.Nat);
-          Op ("iota", [ zero ]);
-          Op ("<=", [ Op ("size", [ partial ]); negative ]);
+          Op (`Iota, [ zero ]);
+          Op (`Le, [ Op (`Size, [ partial ]); negative ]);
         ] )
   in
   ensure (establish [ scoped ] (B false) = None) "vacuous quantified selection leaked a bound";
   ensure
-    (establish [] (Op ("<=", [ Op ("size", [ partial ]); negative ])) = None)
+    (establish [] (Op (`Le, [ Op (`Size, [ partial ]); negative ])) = None)
     "undefined negative prefix acquired a cardinality bound";
   List.iteri
     (fun i source ->

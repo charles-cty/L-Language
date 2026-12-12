@@ -199,7 +199,8 @@ let () =
         let report = Lazy.force report in
         List.iter
           (fun goal ->
-            Printf.printf "%s: %s: %s (%s)\n" goal.Prove.subject goal.status goal.goal goal.rule)
+            Printf.printf "%s: %s: %s (%s)\n" goal.Prove.subject (Prove.status_name goal) goal.goal
+              (Prove.rule_name goal))
           report.goals;
         save_report ();
         if not (Prove.success report) then exit 1;

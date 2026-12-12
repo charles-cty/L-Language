@@ -370,15 +370,15 @@ let () =
                   let signature =
                     {
                       signature with
-                      requires = [ comparison "x" "<=" public_max ];
-                      ensures = [ comparison "r" ">=" public_min ];
+                      requires = [ comparison "x" `Le public_max ];
+                      ensures = [ comparison "r" `Ge public_min ];
                     }
                   in
                   let implementation =
                     {
                       implementation with
-                      requires = [ comparison "value" "<=" private_max ];
-                      ensures = [ comparison "out" ">=" private_min ];
+                      requires = [ comparison "value" `Le private_max ];
+                      ensures = [ comparison "out" `Ge private_min ];
                     }
                   in
                   let declarations =

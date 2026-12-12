@@ -187,7 +187,7 @@ let good_program source =
   if not (Prove.success report) then
     List.iter
       (fun (e : Prove.evidence) ->
-        if e.status <> "proved" then
+        if not (Prove.proved e) then
           Printf.eprintf "%s: %s under %s\n%!" e.goal
             (Yojson.Basic.to_string (Prove.expression_json e.proposition))
             (Yojson.Basic.to_string (`List (List.map Prove.expression_json e.assumptions))))
@@ -206,7 +206,7 @@ let () =
   let fixed name value =
     Syntax.expr fn.span
       (Syntax.Binary
-         ( "==",
+         ( `Equal,
            Syntax.expr fn.span (Syntax.Name name),
            Syntax.expr fn.span (Syntax.Number (Z.of_int value)) ))
   in
@@ -267,7 +267,7 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.subject = "prefixBound" && e.goal = "induction on n" && e.status = "proved")
+         e.subject = "prefixBound" && e.goal = "induction on n" && Prove.proved e)
        report.goals)
     "local induction evidence";
   let admitted = Prove.admit p in

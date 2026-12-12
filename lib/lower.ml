@@ -8,7 +8,7 @@ type expression =
   | Field of expression * string
   | Subscript of expression * expression
   | Address of expression
-  | Binary of string * expression * expression
+  | Binary of [ `Minus | `Plus | `Equal | `Lt | `Gt ] * expression * expression
   | Not of expression
   | Void of expression
 
@@ -47,21 +47,20 @@ let scalar_tag = function
 
 let binding_name (b : binding) = "v" ^ string_of_int b.uid
 
-let op = function
-  | "+" | "add" -> "OP_ADD"
-  | "-" | "sub" -> "OP_SUB"
-  | "*" | "mul" -> "OP_MUL"
-  | "/" -> "OP_DIV"
-  | "<" -> "OP_LT"
-  | "<=" -> "OP_LE"
-  | ">" -> "OP_GT"
-  | ">=" -> "OP_GE"
-  | "eq" -> "OP_EQ"
-  | "max" -> "OP_MAX"
-  | "min" -> "OP_MIN"
-  | "boolAnd" -> "OP_AND"
-  | "boolOr" -> "OP_OR"
-  | _ -> invalid_arg "unsupported native operator"
+let op : Operator.lifted -> string = function
+  | `Plus | `Add -> "OP_ADD"
+  | `Minus | `Sub -> "OP_SUB"
+  | `Times | `Mul -> "OP_MUL"
+  | `Divide -> "OP_DIV"
+  | `Lt -> "OP_LT"
+  | `Le -> "OP_LE"
+  | `Gt -> "OP_GT"
+  | `Ge -> "OP_GE"
+  | `Eq -> "OP_EQ"
+  | `Max -> "OP_MAX"
+  | `Min -> "OP_MIN"
+  | `BoolAnd -> "OP_AND"
+  | `BoolOr -> "OP_OR"
 
 let length x = Field (x, "length")
 let item x i = Subscript (Field (x, "items"), i)
@@ -78,11 +77,10 @@ let lower admitted ~entry =
   let binding_arenas = Hashtbl.create 32 in
   let home (b : binding) = Hashtbl.find binding_arenas b.uid in
   let functions = Core.functions p in
-  let names = List.mapi (fun i f -> (f.source.name, "l_fn" ^ string_of_int i)) functions in
-  let find name = List.assoc name names in
-  let () =
+  let native_name symbol = Printf.sprintf "l_fn%d" symbol.slot in
+  let entry_function =
     match List.find_opt (fun f -> f.source.name = entry) functions with
-    | Some f when f.parameters = [] && f.instances = [] -> ()
+    | Some f when f.parameters = [] && f.instances = [] -> f
     | _ ->
         Diagnostic.error Diagnostic.nowhere "native entry must name a function with no parameters"
   in
@@ -104,7 +102,8 @@ let lower admitted ~entry =
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
       | Ranked (_, callback) -> check (depth + 1) callback
-      | Capability (_, payload) when Core.effect_operations ty <> [] -> check (depth + 1) payload
+      | Capability c when Core.effect_operations ty <> [] ->
+          List.iter (check (depth + 1)) (Core.capability_types c)
       | Bottom | TypeParameter _ -> ()
       | Scalar Syntax.Integer | Array (Scalar Syntax.Integer, _) ->
           Diagnostic.error at "native Integer execution is unsupported; use I64 or the interpreter"
@@ -172,7 +171,7 @@ let lower admitted ~entry =
                   | Some typ ->
                       [
                         If
-                          ( Binary ("==", tag, int index),
+                          ( Binary (`Equal, tag, int index),
                             shape_check typ (call "l_project" [ value; int 0 ]),
                             [] );
                       ])
@@ -513,10 +512,10 @@ let lower admitted ~entry =
             out )
       | Quantify (q, b, domain, body) ->
           let before, domain = operand domain in
-          let decl, out = value (call "l_bool" [ int (if q = "forall" then 1 else 0) ]) in
+          let decl, out = value (call "l_bool" [ int (if q = `Forall then 1 else 0) ]) in
           let index = temporary "i" in
           let body_code, predicate = compute body in
-          let test = if q = "forall" then Not (truth predicate) else truth predicate in
+          let test = if q = `Forall then Not (truth predicate) else truth predicate in
           ( before @ decl
             @ [
                 For
@@ -527,7 +526,7 @@ let lower admitted ~entry =
                         If
                           ( test,
                             [
-                              Assign (out, call "l_bool" [ int (if q = "forall" then 0 else 1) ]);
+                              Assign (out, call "l_bool" [ int (if q = `Forall then 0 else 1) ]);
                               Break;
                             ],
                             [] );
@@ -567,7 +566,7 @@ let lower admitted ~entry =
                 in
                 [
                   If
-                    ( Binary ("==", call "l_variant_tag" [ input; Text name ], int index),
+                    ( Binary (`Equal, call "l_variant_tag" [ input; Text name ], int index),
                       binders @ code @ [ Assign (out, result) ],
                       branches rest );
                 ]
@@ -608,21 +607,20 @@ let lower admitted ~entry =
         (before @ checks @ allocation, out)
     | Read b -> value (id (binding_name b))
     | Text text -> value (call "l_string" [ ctx; !arena; Text text; int (String.length text) ])
-    | Perform (_, operation, External_file, args) ->
+    | Perform (_, External_file operation, args) ->
         let before, args = operands args in
         let after, out =
           value
             (call
                (match operation with
-               | "read" -> "l_read_file"
-               | "write" -> "l_write_file"
-               | "tryRead" -> "l_try_read_file"
-               | "tryWrite" -> "l_try_write_file"
-               | _ -> assert false)
+               | `Read -> "l_read_file"
+               | `Write -> "l_write_file"
+               | `TryRead -> "l_try_read_file"
+               | `TryWrite -> "l_try_write_file")
                (ctx :: !arena :: args))
         in
         (before @ after, out)
-    | Perform (instance, _, Scoped { ordinal; request; protocol }, args) -> (
+    | Perform (instance, Scoped { ordinal; request; protocol }, args) -> (
         let evidence = call "l_effect_operation" [ id (binding_name instance); int ordinal ] in
         let before, values = operands args in
         let payload = match values with [] -> unit | [ value ] -> value | _ -> assert false in
@@ -642,24 +640,25 @@ let lower admitted ~entry =
         let checks = List.concat_map (shape_check element) values in
         let alloc, out = value (call "l_array" [ ctx; !arena; int (List.length xs); id "true" ]) in
         (before @ checks @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
-    | Unary ("not", x) ->
+    | Unary (`Not, x) ->
         let before, x = operand x in
         let after, out = value (call "l_bool" [ Not (truth x) ]) in
         (before @ after, out)
-    | Unary ("-", x) ->
+    | Unary (`Minus, x) ->
         let before, x = operand x in
         let after, out = value (call "l_negate" [ ctx; !arena; x ]) in
         (before @ after, out)
-    | Unary _ -> Diagnostic.error t.span "unsupported native unary operator"
-    | Binary ((("==" | "!=" | "iff") as op), a, b) ->
+    | Binary (((`Equal | `NotEqual | `Iff) as op), a, b) ->
         let before, xs = operands [ a; b ] in
         let expr = call "l_equal" xs in
-        let expr = if op = "!=" then Not expr else expr in
+        let expr = if op = `NotEqual then Not expr else expr in
         let after, out = value (call "l_bool" [ expr ]) in
         (before @ after, out)
-    | Binary (operator, a, b) ->
+    | Binary ((#Operator.numeric as operator), a, b) ->
         let before, xs = operands [ a; b ] in
-        let after, out = value (call "l_binary" (ctx :: !arena :: id (op operator) :: xs)) in
+        let after, out =
+          value (call "l_binary" (ctx :: !arena :: id (op (operator :> Operator.lifted)) :: xs))
+        in
         (before @ after, out)
     | Index (x, i) ->
         let before, xs = operands [ x; i ] in
@@ -709,13 +708,13 @@ let lower admitted ~entry =
         let after, out = value (call "l_project" [ x; int index ]) in
         (before @ after, out)
     | Primitive (name, args) -> primitive t name args
-    | Rank (ranks, f, args) -> primitive ~ranks t "rank" (f :: args)
+    | Rank (ranks, f, args) -> primitive ~ranks t `Rank (f :: args)
     | Call (name, instances, types, args) ->
         List.iter (ensure_type t.span) (t.typ :: types);
         let before, xs = operands args in
         let checks = List.concat (List.map2 shape_check types xs) in
         let evidence = List.map (fun (b : binding) -> id (binding_name b)) instances in
-        let after, out = value (call (find name) ((ctx :: !arena :: evidence) @ xs)) in
+        let after, out = value (call (native_name name) ((ctx :: !arena :: evidence) @ xs)) in
         (before @ checks @ after @ propagate () @ shape_check t.typ out, out)
   and primitive ?(ranks = []) t name args =
     let unary helper args =
@@ -729,9 +728,8 @@ let lower admitted ~entry =
       (before @ after, out)
     in
     match (name, args) with
-    | ("rankValue" | "rankCallback"), [ callback ] -> operand callback
-    | "rank", ({ Cbpv.typ = Function (parameter_types, cell_result); _ } as callback) :: arguments
-      ->
+    | (`RankValue | `RankCallback), [ callback ] -> operand callback
+    | `Rank, ({ Cbpv.typ = Function (parameter_types, cell_result); _ } as callback) :: arguments ->
         let callback_code, callable =
           match callback.form with
           | Thunk _ -> ([], None)
@@ -860,17 +858,17 @@ let lower admitted ~entry =
           @ allocation
           @ [ For (index, id count, [ loop ]) ],
           out )
-    | "rankOf", [ x ] ->
+    | `RankOf, [ x ] ->
         let before, x = operand x in
         let after, result = value (call "l_number" [ id "L_NAT"; call "l_rank" [ x ] ]) in
         (before @ after, result)
-    | "update", [ input; index; replacement ] ->
+    | `Update, [ input; index; replacement ] ->
         let before, vs = operands [ input; index; replacement ] in
         let element = Option.get (Core.array_element input.typ) in
         let checks = shape_check element (List.nth vs 2) in
         let allocation, out = value (call "l_update" (ctx :: !arena :: vs)) in
         (before @ checks @ allocation, out)
-    | "scatter", [ input; indices; replacements ] ->
+    | `Scatter, [ input; indices; replacements ] ->
         let before, vs = operands [ input; indices; replacements ] in
         let typ =
           Core.Array (Option.get (Core.array_element input.typ), Core.dimensions_of replacements.typ)
@@ -878,8 +876,8 @@ let lower admitted ~entry =
         let checks = shape_check typ (List.nth vs 2) in
         let allocation, out = value (call "l_scatter" (ctx :: !arena :: vs)) in
         (before @ checks @ allocation, out)
-    | "select", _ -> allocated "l_select" args
-    | "tabulate", [ shape; { Cbpv.form = Thunk ([ parameter ], body); _ } ] ->
+    | `Select, _ -> allocated "l_select" args
+    | `Tabulate, [ shape; { Cbpv.form = Thunk ([ parameter ], body); _ } ] ->
         let before, shape = operand shape in
         let alloc, result = value (call "l_tabulate_array" [ ctx; !arena; shape ]) in
         let index = temporary "index" in
@@ -898,7 +896,7 @@ let lower admitted ~entry =
                   @ [ Assign (item result (id index), body_value) ] );
             ],
           result )
-    | "tabulate", [ shape; callback ] ->
+    | `Tabulate, [ shape; callback ] ->
         let before, shape = operand shape in
         let callback_code, callback = operand callback in
         let allocation, result = value (call "l_tabulate_array" [ ctx; !arena; shape ]) in
@@ -917,26 +915,26 @@ let lower admitted ~entry =
                   @ [ Assign (item result (id index), element) ] );
             ],
           result )
-    | "tryAppend", _ -> unary "l_buffer_append" args
-    | "bufferTruncate", _ -> unary "l_buffer_truncate" args
-    | "bufferLength", _ -> unary "l_buffer_length" args
-    | "bufferCapacity", _ -> unary "l_buffer_capacity" args
-    | "bufferValues", _ -> allocated "l_buffer_values" args
-    | "bufferReserve", { Cbpv.form = Variable b; _ } :: _ ->
+    | `TryAppend, _ -> unary "l_buffer_append" args
+    | `BufferTruncate, _ -> unary "l_buffer_truncate" args
+    | `BufferLength, _ -> unary "l_buffer_length" args
+    | `BufferCapacity, _ -> unary "l_buffer_capacity" args
+    | `BufferValues, _ -> allocated "l_buffer_values" args
+    | `BufferReserve, { Cbpv.form = Variable b; _ } :: _ ->
         let before, values = operands args in
         let after, result = value (call "l_buffer_reserve" (ctx :: home b :: values)) in
         (before @ after, result)
-    | "transpose", _ -> allocated "l_transpose" args
-    | "permuteAxes", _ -> allocated "l_permute_axes" args
-    | "sums", [ x ] ->
+    | `Transpose, _ -> allocated "l_transpose" args
+    | `PermuteAxes, _ -> allocated "l_permute_axes" args
+    | `Sums, [ x ] ->
         let before, x = operand x in
         let after, out =
           value (call "l_sums" [ ctx; !arena; x; id (scalar_tag (Option.get (element t.typ))) ])
         in
         (before @ after, out)
-    | "reshape", _ -> allocated "l_reshape" args
-    | "shape", _ -> allocated "l_shape" args
-    | "apply", callback :: arguments ->
+    | `Reshape, _ -> allocated "l_reshape" args
+    | `Shape, _ -> allocated "l_shape" args
+    | `Apply, callback :: arguments ->
         let before, fn = operand callback in
         let arguments_code, values = operands arguments in
         let types, result_type =
@@ -945,53 +943,55 @@ let lower admitted ~entry =
         let checks = List.concat (List.map2 shape_check types values) in
         let code, result = apply_values fn values in
         (before @ arguments_code @ checks @ code @ shape_check result_type result, result)
-    | "fill", _ -> unary "l_fill" args
-    | "viewAt", _ -> unary "l_view_at" args
-    | "viewWrite", _ -> unary "l_view_write" args
-    | "values", _ -> allocated "l_snapshot" args
-    | "independent", _ -> value (call "l_bool" [ int 1 ])
-    | ("max" | "min" | "add" | "sub" | "mul" | "eq" | "boolAnd" | "boolOr"), _ ->
+    | `Fill, _ -> unary "l_fill" args
+    | `ViewAt, _ -> unary "l_view_at" args
+    | `ViewWrite, _ -> unary "l_view_write" args
+    | `Values, _ -> allocated "l_snapshot" args
+    | `Independent, _ -> value (call "l_bool" [ int 1 ])
+    | (#Operator.pointwise_builtin as name), _ ->
         let before, xs = operands args in
-        let after, out = value (call "l_binary" (ctx :: !arena :: id (op name) :: xs)) in
+        let after, out =
+          value (call "l_binary" (ctx :: !arena :: id (op (name :> Operator.lifted)) :: xs))
+        in
         (before @ after, out)
-    | ("size" | "viewLength"), [ x ] ->
+    | (`Size | `ViewLength), [ x ] ->
         let before, x = operand x in
         let after, out = value (call "l_number" [ id "L_NAT"; length x ]) in
         (before @ after, out)
-    | "compress", _ -> allocated "l_compress" args
-    | "concat", _ -> allocated "l_concat" args
-    | "take", _ | "drop", _ ->
+    | `Compress, _ -> allocated "l_compress" args
+    | `Concat, _ -> allocated "l_concat" args
+    | `Take, _ | `Drop, _ ->
         let before, xs = operands args in
         let after, out =
           value
             (call "l_slice"
-               ((ctx :: !arena :: xs) @ [ id (if name = "drop" then "true" else "false") ]))
+               ((ctx :: !arena :: xs) @ [ id (if name = `Drop then "true" else "false") ]))
         in
         (before @ after, out)
-    | "grade", _ | "sort", _ ->
+    | `Grade, _ | `Sort, _ ->
         let before, xs = operands args in
         let after, out =
           value
             (call "l_order"
-               ((ctx :: !arena :: xs) @ [ id (if name = "grade" then "true" else "false") ]))
+               ((ctx :: !arena :: xs) @ [ id (if name = `Grade then "true" else "false") ]))
         in
         (before @ after, out)
-    | ("sum" | "product"), [ x ] ->
+    | (`Sum | `Product), [ x ] ->
         let before, x = operand x in
         let seed =
-          number (scalar_tag (Option.get (element t.typ))) (if name = "sum" then Z.zero else Z.one)
+          number (scalar_tag (Option.get (element t.typ))) (if name = `Sum then Z.zero else Z.one)
         in
         let after, out =
-          value (call "l_reduce" [ id (if name = "sum" then "OP_ADD" else "OP_MUL"); seed; x ])
+          value (call "l_reduce" [ id (if name = `Sum then "OP_ADD" else "OP_MUL"); seed; x ])
         in
         (before @ after, out)
-    | ("minimum" | "maximum"), [ x ] ->
+    | (`Minimum | `Maximum), [ x ] ->
         let before, x = operand x in
         let decl, out = value unit in
         let index = temporary "i" in
         ( before @ decl
           @ [
-              If (Binary ("==", length x, int 0), [ fail "DomainError: empty extremum" ], []);
+              If (Binary (`Equal, length x, int 0), [ fail "DomainError: empty extremum" ], []);
               Assign (out, item x (int 0));
               For
                 ( index,
@@ -1001,19 +1001,19 @@ let lower admitted ~entry =
                       ( out,
                         call "l_scalar"
                           [
-                            id (if name = "minimum" then "OP_MIN" else "OP_MAX");
+                            id (if name = `Minimum then "OP_MIN" else "OP_MAX");
                             out;
                             item x (id index);
                           ] );
                   ] );
             ],
           out )
-    | ("all" | "any"), [ x ] ->
+    | (`All | `Any), [ x ] ->
         let before, x = operand x in
-        let decl, out = value (call "l_bool" [ int (if name = "all" then 1 else 0) ]) in
+        let decl, out = value (call "l_bool" [ int (if name = `All then 1 else 0) ]) in
         let index = temporary "i" in
         let v = truth (item x (id index)) in
-        let test = if name = "all" then Not v else v in
+        let test = if name = `All then Not v else v in
         ( before @ decl
           @ [
               For
@@ -1023,26 +1023,26 @@ let lower admitted ~entry =
                     If
                       ( test,
                         [
-                          Assign (out, call "l_bool" [ int (if name = "all" then 0 else 1) ]); Break;
+                          Assign (out, call "l_bool" [ int (if name = `All then 0 else 1) ]); Break;
                         ],
                         [] );
                   ] );
             ],
           out )
-    | ("ancestorAt" | "ancestor"), _ ->
+    | (`AncestorAt | `Ancestor), _ ->
         let before, xs = operands args in
         let after, out =
           value
             (call "l_ancestor"
-               ((ctx :: xs) @ [ id (if name = "ancestor" then "true" else "false") ]))
+               ((ctx :: xs) @ [ id (if name = `Ancestor then "true" else "false") ]))
         in
         (before @ after, out)
-    | "sorted", [ x ] ->
+    | `Sorted, [ x ] ->
         let before, x = operand x in
         let decl, out = value (call "l_bool" [ int 1 ]) in
         let index = temporary "i" in
         let i = id index in
-        let previous = Binary ("-", i, int 1) in
+        let previous = Binary (`Minus, i, int 1) in
         ( before @ decl
           @ [
               For
@@ -1050,11 +1050,11 @@ let lower admitted ~entry =
                   length x,
                   [
                     If
-                      ( Binary (">", i, int 0),
+                      ( Binary (`Gt, i, int 0),
                         [
                           If
                             ( Binary
-                                (">", Field (item x previous, "number"), Field (item x i, "number")),
+                                (`Gt, Field (item x previous, "number"), Field (item x i, "number")),
                               [ Assign (out, call "l_bool" [ int 0 ]); Break ],
                               [] );
                         ],
@@ -1062,7 +1062,7 @@ let lower admitted ~entry =
                   ] );
             ],
           out )
-    | "iota", [ n ] ->
+    | `Iota, [ n ] ->
         let before, n = operand n in
         let alloc, out = value (call "l_array" [ ctx; !arena; Field (n, "number"); id "true" ]) in
         let i = temporary "i" in
@@ -1071,7 +1071,7 @@ let lower admitted ~entry =
               For (i, length out, [ Assign (item out (id i), call "l_number" [ id "L_NAT"; id i ]) ]);
             ],
           out )
-    | "reverse", [ x ] ->
+    | `Reverse, [ x ] ->
         let before, x = operand x in
         let alloc, out = value (call "l_array" [ ctx; !arena; length x; id "true" ]) in
         let i = temporary "i" in
@@ -1082,12 +1082,13 @@ let lower admitted ~entry =
                   length out,
                   [
                     Assign
-                      (item out (id i), item x (Binary ("-", Binary ("-", length x, int 1), id i)));
+                      ( item out (id i),
+                        item x (Binary (`Minus, Binary (`Minus, length x, int 1), id i)) );
                   ] );
             ],
           out )
-    | "boolNot", args -> allocated "l_bool_not" args
-    | "map", [ { Cbpv.form = Thunk (params, body); _ }; xs ] ->
+    | `BoolNot, args -> allocated "l_bool_not" args
+    | `Map, [ { Cbpv.form = Thunk (params, body); _ }; xs ] ->
         let before, xs = operand xs in
         let alloc, out = value (call "l_array" [ ctx; !arena; length xs; id "true" ]) in
         let index = temporary "i" in
@@ -1103,21 +1104,21 @@ let lower admitted ~entry =
                   @ [ Assign (item out (id index), result) ] );
             ],
           out )
-    | ("foldl" | "foldr" | "scanl"), [ { Cbpv.form = Thunk (params, body); _ }; seed; xs ] ->
+    | (`Foldl | `Foldr | `Scanl), [ { Cbpv.form = Thunk (params, body); _ }; seed; xs ] ->
         let seed_type = seed.Cbpv.typ in
         let before, values = operands [ seed; xs ] in
         let seed = List.hd values and xs = List.nth values 1 in
         let decl, acc = value seed in
         let alloc, out =
-          if name = "scanl" then
-            value (call "l_array" [ ctx; !arena; Binary ("+", length xs, int 1); id "true" ])
+          if name = `Scanl then
+            value (call "l_array" [ ctx; !arena; Binary (`Plus, length xs, int 1); id "true" ])
           else ([], acc)
         in
         let i = temporary "i" in
         let index =
-          if name = "foldr" then Binary ("-", Binary ("-", length xs, int 1), id i) else id i
+          if name = `Foldr then Binary (`Minus, Binary (`Minus, length xs, int 1), id i) else id i
         in
-        let args = if name = "foldr" then [ item xs index; acc ] else [ acc; item xs index ] in
+        let args = if name = `Foldr then [ item xs index; acc ] else [ acc; item xs index ] in
         let bindings =
           List.map2 (fun b x -> Declare ("LValue", binding_name b, Some x)) params args
         in
@@ -1126,7 +1127,7 @@ let lower admitted ~entry =
         in
         let code, result = compute body in
         ( before @ decl @ alloc
-          @ (if name = "scanl" then [ Assign (item out (int 0), seed) ] else [])
+          @ (if name = `Scanl then [ Assign (item out (int 0), seed) ] else [])
           @ [
               For
                 ( i,
@@ -1134,29 +1135,29 @@ let lower admitted ~entry =
                   checks @ bindings @ code @ shape_check seed_type result
                   @ [ Assign (acc, result) ]
                   @
-                  if name = "scanl" then [ Assign (item out (Binary ("+", id i, int 1)), acc) ]
+                  if name = `Scanl then [ Assign (item out (Binary (`Plus, id i, int 1)), acc) ]
                   else [] );
             ],
           out )
-    | ("foldl" | "foldr" | "scanl"), [ callback; seed; xs ] ->
+    | (`Foldl | `Foldr | `Scanl), [ callback; seed; xs ] ->
         let seed_type = seed.Cbpv.typ in
         let callback_code, callback = operand callback in
         let before, values = operands [ seed; xs ] in
         let seed = List.hd values and xs = List.nth values 1 in
         let declaration, acc = value seed in
         let allocation, out =
-          if name = "scanl" then
-            value (call "l_array" [ ctx; !arena; Binary ("+", length xs, int 1); id "true" ])
+          if name = `Scanl then
+            value (call "l_array" [ ctx; !arena; Binary (`Plus, length xs, int 1); id "true" ])
           else ([], acc)
         in
         let i = temporary "index" in
         let index =
-          if name = "foldr" then Binary ("-", Binary ("-", length xs, int 1), id i) else id i
+          if name = `Foldr then Binary (`Minus, Binary (`Minus, length xs, int 1), id i) else id i
         in
-        let args = if name = "foldr" then [ item xs index; acc ] else [ acc; item xs index ] in
+        let args = if name = `Foldr then [ item xs index; acc ] else [ acc; item xs index ] in
         let code, result = apply_values callback args in
         ( callback_code @ before @ declaration @ allocation
-          @ (if name = "scanl" then [ Assign (item out (int 0), seed) ] else [])
+          @ (if name = `Scanl then [ Assign (item out (int 0), seed) ] else [])
           @ [
               For
                 ( i,
@@ -1164,13 +1165,13 @@ let lower admitted ~entry =
                   code @ shape_check seed_type result
                   @ [ Assign (acc, result) ]
                   @
-                  if name = "scanl" then [ Assign (item out (Binary ("+", id i, int 1)), acc) ]
+                  if name = `Scanl then [ Assign (item out (Binary (`Plus, id i, int 1)), acc) ]
                   else [] );
             ],
           out )
     | _ ->
         ignore unary;
-        Diagnostic.error t.span "native primitive %s is unsupported" name
+        Diagnostic.error t.span "native primitive %s is unsupported" (Operator.name name)
   and statements body =
     List.concat_map
       (fun (s : Core.statement) ->
@@ -1352,7 +1353,7 @@ let lower admitted ~entry =
             fn.parameters
         in
         {
-          name = find fn.source.name;
+          name = native_name fn.symbol;
           parameters = List.map binding_name (fn.instances @ fn.parameters);
           body =
             [
@@ -1366,8 +1367,8 @@ let lower admitted ~entry =
       functions
   in
   let entry =
-    let fn = List.find (fun f -> f.source.name = entry) functions in
-    let target = find entry in
+    let fn = entry_function in
+    let target = native_name fn.symbol in
     match fn.requires with
     | [] -> (target, [])
     | requirements ->
@@ -1394,7 +1395,7 @@ let lower admitted ~entry =
     List.init !closure_count (fun code ->
         let result = "dispatch" ^ string_of_int code in
         If
-          ( Binary ("==", Field (id "closure", "number"), int code),
+          ( Binary (`Equal, Field (id "closure", "number"), int code),
             [
               Declare
                 ( "LValue",
@@ -1423,7 +1424,7 @@ let lower admitted ~entry =
     List.init !effect_count (fun code ->
         let result = "effectResult" ^ string_of_int code in
         If
-          ( Binary ("==", call "l_effect_code" [ id "evidence" ], int code),
+          ( Binary (`Equal, call "l_effect_code" [ id "evidence" ], int code),
             [
               Declare
                 ( "LValue",

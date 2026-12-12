@@ -152,7 +152,7 @@ let prove source =
   if not (Prove.success report) then
     List.iter
       (fun (e : Prove.evidence) ->
-        if e.status <> "proved" then Printf.eprintf "%s: %s\n%!" e.subject e.goal)
+        if not (Prove.proved e) then Printf.eprintf "%s: %s\n%!" e.subject e.goal)
       report.goals;
   ensure (Prove.success report) source;
   (p, report)
@@ -174,11 +174,14 @@ let () =
   ensure (Prove.replay p record) "induction replay";
   ensure
     (List.exists
-       (fun (e : Prove.evidence) -> e.rule = "natural induction" && List.mem "cvc5" e.dependencies)
+       (fun (e : Prove.evidence) ->
+         e.rule = Some Proof_rule.Natural_induction && List.mem "cvc5" e.dependencies)
        report.goals)
     "induction trusted dependencies";
   ensure
-    (List.exists (fun (e : Prove.evidence) -> e.rule = "induction hypothesis") report.goals)
+    (List.exists
+       (fun (e : Prove.evidence) -> e.rule = Some Proof_rule.Induction_hypothesis)
+       report.goals)
     "successor did not consume its induction hypothesis";
   let program = Prove.admit p in
   ensure

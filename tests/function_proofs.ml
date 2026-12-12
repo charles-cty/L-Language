@@ -188,10 +188,10 @@ let () =
   let () =
     let open Prove in
     let outer = V (-1, Core.Scalar Syntax.Nat) in
-    let singleton = Op ("vector", [ N Z.zero ]) in
+    let singleton = Op (`Vector, [ N Z.zero ]) in
     let claim =
-      quantify_shape ~reserved:[ outer ] "forall" singleton [ N Z.one ] (fun i ->
-          Op ("==", [ i; outer ]))
+      quantify_shape ~reserved:[ outer ] `Forall singleton [ N Z.one ] (fun i ->
+          Op (`Equal, [ i; outer ]))
     in
     let holds n = Option.is_some (establish [] (substitute (IntMap.singleton (-1) (N n)) claim)) in
     ensure (holds Z.zero && not (holds Z.one)) "coordinate binder captured the outer value"

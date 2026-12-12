@@ -12,7 +12,7 @@ let number n = Call ("l_number", [ Id "L_NAT"; int n ])
 let read_number name = Field (Id name, "number")
 let add a b = Call ("l_binary", [ Id "ctx"; Address (Id "scratch"); Id "OP_ADD"; a; b ])
 let copy name value = Declare ("LValue", name, Some value)
-let eq a b = Binary ("==", a, b)
+let eq a b = Binary (`Equal, a, b)
 
 let read path =
   let input = open_in_bin path in
@@ -105,7 +105,7 @@ let cases =
         copy "t0" (number 0);
         copy "t1" (number 1);
         While
-          ( Binary ("<", read_number "t0", int 7),
+          ( Binary (`Lt, read_number "t0", int 7),
             [
               Assign (Id "t1", add (Id "t1") (Id "t0")); Assign (Id "t0", add (Id "t0") (number 1));
             ] );
@@ -118,7 +118,7 @@ let cases =
         Label "again";
         Assign (Id "t1", add (Id "t1") (Id "t0"));
         Assign (Id "t0", add (Id "t0") (number 1));
-        If (Binary ("<", read_number "t0", int 5), [ Goto "again" ], []);
+        If (Binary (`Lt, read_number "t0", int 5), [ Goto "again" ], []);
       ]
       @ finish (Id "t1"),
       "13" );
@@ -193,7 +193,7 @@ let () =
             Syntax.Assert
               (expression
                  (Syntax.Binary
-                    ( "==",
+                    ( `Equal,
                       expression
                         (Syntax.Call
                            ( expression (Syntax.Name "sum"),

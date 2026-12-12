@@ -14,7 +14,7 @@ let prove source =
   if not (Prove.success report) then
     List.iter
       (fun (g : Prove.evidence) ->
-        if g.status <> "proved" then Printf.eprintf "%s: %s\n%!" g.subject g.goal)
+        if not (Prove.proved g) then Printf.eprintf "%s: %s\n%!" g.subject g.goal)
       report.goals;
   ensure (Prove.success report) source;
   Prove.admit program

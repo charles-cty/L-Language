@@ -1,5 +1,5 @@
 type dispatch = private
-  | External_file
+  | External_file of Operator.file
   | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
 
 type value = private { typ : Core.typ; form : value_form }
@@ -27,7 +27,7 @@ and operation = private
   | Case of value * computation * computation
   | MatchResult of value * Core.binding * computation * Core.binding * computation
   | MatchSum of value * (string * Core.binding option * computation) list
-  | Quantify of string * Core.binding * value * computation
+  | Quantify of Operator.quantifier * Core.binding * value * computation
   | Snapshot of computation
   | Handle of
       Core.binding
@@ -45,13 +45,13 @@ and instruction = private
   | Constructor of bool * value
   | Variant of string * value option
   | Projection of value * int
-  | Unary of string * value
-  | Binary of string * value * value
+  | Unary of Operator.unary * value
+  | Binary of Operator.eager * value * value
   | Index of value * value
-  | Primitive of string * value list
+  | Primitive of Operator.primitive * value list
   | Rank of int list * value * value list
-  | Call of string * Core.binding list * Core.typ list * value list
-  | Perform of Core.binding * string * dispatch * value list
+  | Call of Core.function_id * Core.binding list * Core.typ list * value list
+  | Perform of Core.binding * dispatch * value list
 
 type t
 

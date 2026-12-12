@@ -182,7 +182,7 @@ let () =
       if not (Prove.success report) then
         List.iter
           (fun (e : Prove.evidence) ->
-            if e.status <> "proved" then Printf.eprintf "%s: %s\n%!" e.subject e.goal)
+            if not (Prove.proved e) then Printf.eprintf "%s: %s\n%!" e.subject e.goal)
           report.goals;
       ensure (Prove.success report) source;
       ignore (Prove.admit p))
@@ -305,7 +305,7 @@ let () =
           let changed_report = Prove.run changed in
           ensure
             (List.exists
-               (fun (e : Prove.evidence) -> e.subject = "main" && e.status = "unproved")
+               (fun (e : Prove.evidence) -> e.subject = "main" && not (Prove.proved e))
                changed_report.goals)
             "unproved exported resource contract reached caller";
           ensure (not (Prove.replay changed record)) "changed module state contract replayed"));

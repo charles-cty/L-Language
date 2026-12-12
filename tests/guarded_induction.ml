@@ -166,7 +166,9 @@ let () =
   in
   ensure (not (Prove.replay example old)) "guarded induction old report accepted";
   ensure
-    (List.exists (fun (e : Prove.evidence) -> e.rule = "induction hypothesis") report.goals)
+    (List.exists
+       (fun (e : Prove.evidence) -> e.rule = Some Proof_rule.Induction_hypothesis)
+       report.goals)
     "guarded hypothesis not consumed";
   let program = Prove.admit example in
   ensure (native program = "10") "guarded induction sanitized native";

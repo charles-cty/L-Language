@@ -12,27 +12,54 @@ type typ =
   | Function of typ list * typ
   | Ranked of int list * typ
   | Slice of Syntax.scalar * int * (int * bool) list
-  | Capability of string * typ
+  | Capability of capability
   | Result of typ * typ
   | Bottom
   | Buffer of Syntax.scalar
 
+and capability =
+  | Reader of typ
+  | Fail of typ
+  | FileSystem
+  | RegionScope
+  | Declared of {
+      family : string;
+      arguments : typ list;
+      operations : (string * typ * resumption) list;
+    }
+
+and resumption = Abort | Tail_once of typ
+
 type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
-type resumption = Abort | Tail_once of typ
 
 (* The nominal family and ordered type arguments stay in the capability even
    when the operation types do not mention some arguments. *)
+let capability_types = function
+  | Reader t | Fail t -> [ t ]
+  | FileSystem | RegionScope -> []
+  | Declared { arguments; operations; _ } ->
+      arguments
+      @ List.concat_map
+          (function _, request, Abort -> [ request ] | _, request, Tail_once t -> [ request; t ])
+          operations
+
+let map_capability f = function
+  | Reader t -> Reader (f t)
+  | Fail t -> Fail (f t)
+  | FileSystem -> FileSystem
+  | RegionScope -> RegionScope
+  | Declared { family; arguments; operations } ->
+      let map_operation (name, request, protocol) =
+        let protocol = match protocol with Abort -> Abort | Tail_once t -> Tail_once (f t) in
+        (name, f request, protocol)
+      in
+      Declared
+        { family; arguments = List.map f arguments; operations = List.map map_operation operations }
+
 let effect_operations = function
-  | Capability ("Reader", payload) -> [ ("get", Scalar Syntax.Unit, Tail_once payload) ]
-  | Capability ("Fail", payload) -> [ ("fail", payload, Abort) ]
-  | Capability (kind, Product [ _; Record (_, _, _, operations) ])
-    when String.starts_with ~prefix:"$effect:" kind ->
-      List.map
-        (function
-          | name, Function ([ request ], response) ->
-              (name, request, if response = Bottom then Abort else Tail_once response)
-          | _ -> assert false)
-        operations
+  | Capability (Reader payload) -> [ ("get", Scalar Syntax.Unit, Tail_once payload) ]
+  | Capability (Fail payload) -> [ ("fail", payload, Abort) ]
+  | Capability (Declared { operations; _ }) -> operations
   | _ -> []
 
 let effect_signature typ operation =
@@ -48,6 +75,9 @@ let abortive_effect typ =
 let resumable_effect typ =
   List.exists (fun (_, _, response) -> response <> Abort) (effect_operations typ)
 
+type operation_ref = File of Operator.file | Scoped_operation of int
+type function_id = { slot : int; spelling : string }
+
 type term = { id : int; typ : typ; node : node; span : span }
 
 and node =
@@ -58,17 +88,18 @@ and node =
   | Vector of term list
   | Tuple of term list
   | RecordLiteral of string * (string * term) list
-  | Unary of string * term
-  | Binary of string * term * term
-  | Primitive of string * term list
+  | Unary of Operator.unary * term
+  | Binary of Operator.binary * term * term
+  | Primitive of Operator.primitive * term list
   | Rank of int list * term * term list
-  | Call of string * term list
+  | Call of function_id * term list
+  | ProofApply of string * term list
   | Index of term * term
   | Conditional of term * term * term
   | Lambda of binding list * term
-  | Quantify of string * binding * term * term
+  | Quantify of Operator.quantifier * binding * term * term
   | Old of term
-  | Perform of binding * string * term list
+  | Perform of binding * operation_ref * term list
   | Handle of binding * term * binding * term * (string * binding option * term) list
   | Constructor of bool * term
   | Projection of term * int
@@ -102,6 +133,7 @@ and proof_block = {
 }
 
 type function_decl = {
+  symbol : function_id;
   source : Syntax.function_decl;
   instances : binding list;
   parameters : binding list;
@@ -119,24 +151,24 @@ type guard = { at : span; reason : string }
 type call_obligation = {
   call_id : int;
   at : span;
-  caller : string;
-  callee : string;
+  caller : function_id;
+  callee : function_id;
   arguments : term list;
   context : term list;
 }
 
 type safety_obligation = {
   at : span;
-  caller : string;
+  caller : function_id;
   reason : string;
   proposition : term;
   context : term list;
 }
 
-type proof_obligation = { at : span; caller : string; claim : term }
+type proof_obligation = { at : span; caller : function_id; claim : term }
 
 type t = {
-  functions : function_decl list;
+  functions : function_decl array;
   syntax : Syntax.program;
   guards : guard list;
   calls : call_obligation list;
@@ -147,7 +179,8 @@ type t = {
   proof_applications : (int * (binding list * binding list * term list * term)) list;
 }
 
-let functions p = p.functions
+let functions p = Array.to_list p.functions
+let function_by_id p id = p.functions.(id.slot)
 let syntax p = p.syntax
 let guards p = p.guards
 let calls p = p.calls
@@ -197,7 +230,7 @@ let rec map_dimensions f = function
           List.map (map_dimensions f) args,
           List.map (fun (n, t) -> (n, Option.map (map_dimensions f) t)) variants )
   | Result (a, b) -> Result (map_dimensions f a, map_dimensions f b)
-  | Capability (kind, payload) -> Capability (kind, map_dimensions f payload)
+  | Capability c -> Capability (map_capability (map_dimensions f) c)
   | Function (ps, r) -> Function (List.map (map_dimensions f) ps, map_dimensions f r)
   | Ranked (rs, t) -> Ranked (rs, map_dimensions f t)
   | t -> t
@@ -269,12 +302,13 @@ let rec type_name = function
            (List.map
               (fun (split, left) -> Printf.sprintf "%d:%s" split (if left then "left" else "right"))
               path))
-  | Capability (kind, Product (Product arguments :: _))
-    when String.starts_with ~prefix:"$effect:" kind ->
-      let offset = 8 in
-      String.sub kind offset (String.length kind - offset)
+  | Capability (Declared { family; arguments; _ }) ->
+      family
       ^ if arguments = [] then "" else "[" ^ String.concat "," (List.map type_name arguments) ^ "]"
-  | Capability (kind, ty) -> kind ^ "[" ^ type_name ty ^ "]"
+  | Capability (Reader t) -> "Reader[" ^ type_name t ^ "]"
+  | Capability (Fail t) -> "Fail[" ^ type_name t ^ "]"
+  | Capability FileSystem -> "FileSystem"
+  | Capability RegionScope -> "Region"
   | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
   | Bottom -> "Never"
   | Buffer s -> "Buffer[" ^ scalar_name s ^ "]"
@@ -332,7 +366,7 @@ let rec map_type_parameters f = function
   | Function (ps, r) -> Function (List.map (map_type_parameters f) ps, map_type_parameters f r)
   | Ranked (rs, t) -> Ranked (rs, map_type_parameters f t)
   | Result (a, b) -> Result (map_type_parameters f a, map_type_parameters f b)
-  | Capability (kind, payload) -> Capability (kind, map_type_parameters f payload)
+  | Capability c -> Capability (map_capability (map_type_parameters f) c)
   | t -> t
 
 let rec map_term_types transform (t : term) =
@@ -351,6 +385,7 @@ let rec map_term_types transform (t : term) =
     | Binary (op, a, b) -> Binary (op, term a, term b)
     | Primitive (name, args) -> Primitive (name, List.map term args)
     | Call (name, args) -> Call (name, List.map term args)
+    | ProofApply (name, args) -> ProofApply (name, List.map term args)
     | Rank (ranks, f, args) -> Rank (ranks, term f, List.map term args)
     | Index (a, b) -> Index (term a, term b)
     | Conditional (c, a, b) -> Conditional (term c, term a, term b)
@@ -379,7 +414,9 @@ let children t =
   | Number _ | Boolean _ | StringLiteral _ | Variable _ -> []
   | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) -> [ x ]
   | Binary (_, a, b) | Index (a, b) | Quantify (_, _, a, b) -> [ a; b ]
-  | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) | Perform (_, _, xs) -> xs
+  | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) | ProofApply (_, xs) | Perform (_, _, xs)
+    ->
+      xs
   | Rank (_, f, args) -> f :: args
   | RecordLiteral (_, fields) -> List.map snd fields
   | Variant (_, payload) -> Option.to_list payload
@@ -391,8 +428,8 @@ let rec term_has_effects term =
   match term.node with
   | Perform _ | Handle _ | Call _
   | Primitive
-      ( ( "fill" | "viewAt" | "viewWrite" | "tryAppend" | "bufferReserve" | "bufferTruncate"
-        | "bufferValues" | "bufferLength" | "bufferCapacity" ),
+      ( ( `Fill | `ViewAt | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate
+        | `BufferValues | `BufferLength | `BufferCapacity ),
         _ ) ->
       true
   | _ -> List.exists term_has_effects (children term)
@@ -600,7 +637,7 @@ let check (syntax : Syntax.program) =
       "effect type arguments cannot contain resource permissions";
     if kind = "Reader" || kind = "Fail" then
       match arguments with
-      | [ payload ] -> Capability (kind, payload)
+      | [ payload ] -> Capability (if kind = "Reader" then Reader payload else Fail payload)
       | _ -> error at "standard effect requires one type argument"
     else
       let declaration =
@@ -625,12 +662,10 @@ let check (syntax : Syntax.program) =
               ((not (contains_permission request))
               && List.for_all (fun t -> not (contains_permission t)) (Option.to_list response))
               "effect types cannot contain resource permissions";
-            (op.operation, Function ([ request ], Option.value response ~default:Bottom)))
+            (op.operation, request, match response with None -> Abort | Some t -> Tail_once t))
           declaration.operations
       in
-      Capability
-        ( "$effect:" ^ kind,
-          Product [ Product arguments; Record ("$operations", [], [], operations) ] )
+      Capability (Declared { family = kind; arguments; operations })
   in
   List.iter
     (fun (d : Syntax.effect_decl) ->
@@ -857,7 +892,9 @@ let check (syntax : Syntax.program) =
   let proof_interfaces =
     List.map
       (fun (t : Syntax.theorem) ->
-        let name = "$theorem$" ^ t.theorem_name in
+        let name = t.theorem_name in
+        if Hashtbl.mem type_environments name then
+          error t.span "duplicate theorem or function name %s" name;
         let dims = List.map (fun name -> bind name (Scalar Syntax.Nat)) t.dimensions in
         let type_parameters =
           List.map
@@ -920,18 +957,20 @@ let check (syntax : Syntax.program) =
           }
         in
         (source, dims, parameters, result, None))
-      (List.filter
-         (fun (t : Syntax.theorem) ->
-           not
-             (List.exists
-                (fun (f : Syntax.function_decl) -> f.name = "$theorem$" ^ t.theorem_name)
-                syntax.functions))
-         syntax.theorems)
+      syntax.theorems
   in
   let runtime_interfaces = interfaces in
-  let interfaces = interfaces @ proof_interfaces in
+  let symbols = Hashtbl.create 16 in
+  List.iteri
+    (fun slot (f, _, _, _, _) -> Hashtbl.add symbols f.Syntax.name { slot; spelling = f.name })
+    runtime_interfaces;
+  let symbol = Hashtbl.find symbols in
+  let interfaces = Hashtbl.create 16 in
+  List.iter
+    (fun ((f, _, _, _, _) as signature) -> Hashtbl.add interfaces f.Syntax.name signature)
+    (runtime_interfaces @ proof_interfaces);
   let find_function at name =
-    match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces with
+    match Hashtbl.find_opt interfaces name with
     | Some f -> f
     | None -> error at "unknown function %s" name
   in
@@ -1003,8 +1042,11 @@ let check (syntax : Syntax.program) =
         List.iter2 (compatible at) ps qs;
         compatible at r s
     | Ranked (rs, t), Ranked (ss, u) when rs = ss -> compatible at t u
-    | Capability (kind, payload), Capability (other, value) when kind = other ->
+    | Capability (Reader payload), Capability (Reader value)
+    | Capability (Fail payload), Capability (Fail value) ->
         compatible at payload value
+    | Capability (Declared a), Capability (Declared b) when a.family = b.family ->
+        List.iter2 (compatible at) a.arguments b.arguments
     | Slice (s, _, _), Slice (t, _, _) when s = t -> ()
     | _ when expected = actual -> ()
     | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
@@ -1060,11 +1102,6 @@ let check (syntax : Syntax.program) =
     | _ -> true
   in
   let representation_access caller name =
-    let caller =
-      if String.starts_with ~prefix:"$theorem$" caller then
-        String.sub caller 9 (String.length caller - 9)
-      else caller
-    in
     let opaque =
       List.exists (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_) syntax.records
       || List.exists (fun (d : Syntax.sum_decl) -> d.sum_name = name && d.opaque_) syntax.sums
@@ -1248,20 +1285,20 @@ let check (syntax : Syntax.program) =
           (not (List.exists (fun x -> contains_permission x.typ) xs))
           "resource permissions cannot be stored in a product";
         make (Product (List.map (fun x -> x.typ) xs)) (Tuple xs)
-    | Syntax.Unary ("-", ({ node = Syntax.Number n; _ } as x)) ->
+    | Syntax.Unary (`Minus, ({ node = Syntax.Number n; _ } as x)) ->
         let negative = { x with Syntax.node = Syntax.Number (Z.neg n) } in
         recurse ?expected negative
     | Syntax.Unary (op, x) ->
         let x = recurse ?expected x in
-        if op = "not" then compatible e.span bool x.typ
+        if op = `Not then compatible e.span bool x.typ
         else
           require e.span
             (numeric_type x.typ && element x.typ <> Some Syntax.Nat)
             "negation requires signed numeric elements";
-        if op = "-" && element x.typ = Some Syntax.I64 then guard e.span "checked I64 negation";
+        if op = `Minus && element x.typ = Some Syntax.I64 then guard e.span "checked I64 negation";
         make x.typ (Unary (op, x))
     | Syntax.Binary (op, a, b) ->
-        if List.mem op [ "and"; "or"; "implies"; "iff" ] then (
+        if List.mem op [ `And; `Or; `Implies; `Iff ] then (
           let a = recurse ~expected:bool a in
           compatible a.span bool a.typ;
           let b = recurse ~expected:bool b in
@@ -1271,19 +1308,19 @@ let check (syntax : Syntax.program) =
           let prefer =
             match (a.node, b.node) with
             | Syntax.Number _, Syntax.Name name -> Some (lookup b.span env name).typ
-            | _ when List.mem op [ "=="; "!="; "<"; "<="; ">"; ">=" ] -> None
+            | _ when List.mem op [ `Equal; `NotEqual; `Lt; `Le; `Gt; `Ge ] -> None
             | _ -> expected
           in
           let a = recurse ?expected:prefer a in
           let expected_b =
             match (a.typ, b.Syntax.node) with
             | Array _, Syntax.Vector _ -> a.typ
-            | Array _, _ when op = "==" || op = "!=" -> a.typ
+            | Array _, _ when op = `Equal || op = `NotEqual -> a.typ
             | Array (s, _), _ -> s
             | t, _ -> t
           in
           let b = recurse ~expected:expected_b b in
-          if op = "==" || op = "!=" then (
+          if op = `Equal || op = `NotEqual then (
             let rec comparable = function
               | Scalar _ -> true
               | Array (t, _) -> comparable t
@@ -1311,7 +1348,7 @@ let check (syntax : Syntax.program) =
               (numeric_type a.typ && numeric_type b.typ)
               "operator requires numeric operands";
             let out = lifted e.span a.typ b.typ in
-            if List.mem op [ "<"; "<="; ">"; ">=" ] then
+            if List.mem op [ `Lt; `Le; `Gt; `Ge ] then
               make
                 (match out with Array (_, ds) -> Array (Scalar Syntax.Bool, ds) | _ -> bool)
                 (Binary (op, a, b))
@@ -1399,7 +1436,7 @@ let check (syntax : Syntax.program) =
         match (x.typ, i.typ) with
         | Slice (s, _, _), Scalar Syntax.Nat ->
             guard e.span "view index bounds before access";
-            make (Scalar s) (Primitive ("viewAt", [ x; i ]))
+            make (Scalar s) (Primitive (`ViewAt, [ x; i ]))
         | _ -> (
             match index_signature x.typ i.typ with
             | Some (kind, result) ->
@@ -1427,13 +1464,18 @@ let check (syntax : Syntax.program) =
           let source, _, _, _, _ = find_function e.span caller in
           require e.span (List.mem "files" source.effects)
             "file operation requires effects { files }";
+          let operation =
+            match Operator.file_of_name operation with
+            | Some op -> op
+            | None -> error e.span "unknown file operation %s" operation
+          in
           let args =
             match (operation, args) with
-            | ("read" | "tryRead"), [ path ] ->
+            | (`Read | `TryRead), [ path ] ->
                 let path = recurse ~expected:(Scalar Syntax.String) path in
                 compatible path.span (Scalar Syntax.String) path.typ;
                 [ path ]
-            | ("write" | "tryWrite"), [ path; bytes ] ->
+            | (`Write | `TryWrite), [ path; bytes ] ->
                 let path = recurse ~expected:(Scalar Syntax.String) path in
                 compatible path.span (Scalar Syntax.String) path.typ;
                 let bytes =
@@ -1447,20 +1489,19 @@ let check (syntax : Syntax.program) =
                 error e.span "file operations are read/tryRead(path) and write/tryWrite(path,bytes)"
           in
           let capability =
-            { uid = -1; name = "files"; typ = Capability ("FileSystem", unit); mutable_ = false }
+            { uid = -1; name = "files"; typ = Capability FileSystem; mutable_ = false }
           in
           guard e.span "file protocol, byte range, and allocation";
           let value_type =
-            if operation = "read" || operation = "tryRead" then
+            if operation = `Read || operation = `TryRead then
               Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
             else unit
           in
           let result_type =
-            if operation = "tryRead" || operation = "tryWrite" then
-              Result (value_type, Scalar Syntax.String)
+            if Operator.recoverable operation then Result (value_type, Scalar Syntax.String)
             else value_type
           in
-          make result_type (Perform (capability, operation, args)))
+          make result_type (Perform (capability, File operation, args)))
         else
           let instance = lookup e.span env name in
           let source, _, _, _, _ = find_function e.span caller in
@@ -1472,15 +1513,20 @@ let check (syntax : Syntax.program) =
             || List.mem name source.effects)
             "operation on an instance parameter requires its declared effect";
           match (instance.typ, operation, args) with
-          | Capability ("Reader", payload), "get", [] ->
-              make payload (Perform (instance, operation, []))
-          | Capability ("Fail", payload), "fail", [ argument ] ->
+          | Capability (Reader payload), "get", [] ->
+              make payload (Perform (instance, Scoped_operation 0, []))
+          | Capability (Fail payload), "fail", [ argument ] ->
               let argument = recurse ~expected:payload argument in
               compatible e.span payload argument.typ;
-              make Bottom (Perform (instance, operation, [ argument ]))
-          | Capability (kind, _), _, arguments when String.starts_with ~prefix:"$effect:" kind ->
-              let request, response =
-                match effect_signature instance.typ operation with
+              make Bottom (Perform (instance, Scoped_operation 0, [ argument ]))
+          | Capability (Declared _), _, arguments ->
+              let ordinal, request, response =
+                match
+                  List.find_mapi
+                    (fun ordinal (name, request, response) ->
+                      if name = operation then Some (ordinal, request, response) else None)
+                    (effect_operations instance.typ)
+                with
                 | Some signature -> signature
                 | None -> error e.span "operation does not match its effect instance"
               in
@@ -1495,7 +1541,7 @@ let check (syntax : Syntax.program) =
               in
               make
                 (match response with Abort -> Bottom | Tail_once t -> t)
-                (Perform (instance, operation, arguments))
+                (Perform (instance, Scoped_operation ordinal, arguments))
           | _ -> error e.span "operation does not match its effect instance")
     | Syntax.Handle (name, kind, arguments, body, result, returned, clauses) ->
         require e.span (not !specification) "handlers cannot occur in a specification";
@@ -1590,7 +1636,7 @@ let check (syntax : Syntax.program) =
           match t.node with
           | Variable b -> b.mutable_
           | Call (name, xs) ->
-              let source, _, _, _, _ = find_function e.span name in
+              let source, _, _, _, _ = find_function e.span name.spelling in
               source.effects <> [] || List.exists captures_mutable xs
           | Perform _ | Handle _ -> true
           | _ -> List.exists captures_mutable (children t)
@@ -1638,7 +1684,10 @@ let check (syntax : Syntax.program) =
           (Lambda (params, body))
     | Syntax.Call ({ node = Syntax.Name (("Ok" | "Err") as constructor); _ }, [ payload ])
       when (not (List.mem_assoc constructor env))
-           && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = constructor) interfaces) ->
+           && not
+                (List.exists
+                   (fun (f, _, _, _, _) -> f.Syntax.name = constructor)
+                   runtime_interfaces) ->
         let ok = constructor = "Ok" in
         let a, b =
           match expected with
@@ -1653,7 +1702,8 @@ let check (syntax : Syntax.program) =
         ( { node = Syntax.Call ({ node = Syntax.Name "rank"; _ }, [ callback; ranks ]); _ },
           arguments )
       when (not (List.mem_assoc "rank" env))
-           && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = "rank") interfaces) ->
+           && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = "rank") runtime_interfaces)
+      ->
         let cell_rank (r : Syntax.expr) =
           match r.node with
           | Syntax.Number n when Z.sign n >= 0 && Z.fits_int n -> Z.to_int n
@@ -1680,7 +1730,7 @@ let check (syntax : Syntax.program) =
                 (List.map (fun (_, typ) -> translate_local caller env callback.span typ) parameters)
           | None, Syntax.Name name ->
               Option.bind
-                (List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces)
+                (List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) runtime_interfaces)
                 (fun (source, _, ps, _, _) ->
                   if source.type_parameters = [] then
                     Some (List.map (fun (p : binding) -> p.typ) ps)
@@ -1754,200 +1804,14 @@ let check (syntax : Syntax.program) =
         ranked_application env e ranks callback arguments
     | Syntax.Call ({ node = Syntax.Name name; _ }, args)
       when (not (List.mem_assoc name env))
-           && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces) ->
+           && not (List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) runtime_interfaces) ->
         primitive env context caller e name args expected
+    | Syntax.TheoremApply (name, args) ->
+        named_application ~proof:true env context caller expected e name args
     | Syntax.Call
-        ( (( { node = Syntax.Name name; _ }
-           | { node = Syntax.Index ({ node = Syntax.Name name; _ }, _); _ } ) as target),
-          args )
+        ({ node = Syntax.Name name | Syntax.Index ({ node = Syntax.Name name; _ }, _); _ }, args)
       when not (List.mem_assoc name env) ->
-        let source, dims, parameters, result, witness = find_function e.span name in
-        let supplied_instances =
-          match target.node with
-          | Syntax.Name _ -> []
-          | Syntax.Index (_, arguments) ->
-              let arguments =
-                match arguments.node with Syntax.Tuple xs -> xs | _ -> [ arguments ]
-              in
-              List.map
-                (fun (a : Syntax.expr) ->
-                  match a.node with
-                  | Syntax.Name name ->
-                      let b = lookup a.span env name in
-                      require a.span
-                        (match b.typ with Capability _ -> true | _ -> false)
-                        "instance argument must name an effect instance";
-                      b
-                  | _ -> error a.span "instance argument must name an effect instance")
-                arguments
-          | _ -> assert false
-        in
-        let formal_instances = Hashtbl.find effect_environments name in
-        require e.span
-          (List.length formal_instances = List.length supplied_instances)
-          "function needs one explicit instance argument per instance parameter";
-        require e.span
-          ((not !specification) || supplied_instances = [])
-          "effect instances cannot be passed in specifications";
-        let instances =
-          List.map
-            (fun (_, typ) ->
-              match typ with
-              | TypeParameter (uid, n) ->
-                  let instance = fresh () in
-                  Hashtbl.add inference instance None;
-                  (uid, TypeParameter (instance, n))
-              | _ -> assert false)
-            (Hashtbl.find type_environments name)
-        in
-        let instantiate_types =
-          map_type_parameters (fun uid n ->
-              Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, n)))
-        in
-        let formal_types = List.map (fun (b : binding) -> instantiate_types b.typ) parameters in
-        require e.span
-          ((not !specification) || not (List.exists contains_permission formal_types))
-          "borrowed resources cannot be passed in specifications";
-        let result_type = instantiate_types result.typ in
-        List.iter2
-          (fun (formal : binding) (actual : binding) ->
-            compatible e.span (instantiate_types formal.typ) actual.typ)
-          formal_instances supplied_instances;
-        Option.iter (fun expected -> compatible e.span expected result_type) expected;
-        let caller_source, _, _, _, _ = find_function e.span caller in
-        require e.span
-          ((not !specification) || source.effects = [])
-          "effectful functions cannot occur in specifications";
-        require e.span
-          (List.for_all
-             (fun effect ->
-               if effect = "files" then List.mem "files" caller_source.effects
-               else
-                 let ordinal =
-                   List.find_index (fun (b : binding) -> b.name = effect) formal_instances
-                   |> Option.get
-                 in
-                 let actual = List.nth supplied_instances ordinal in
-                 (not
-                    (List.exists
-                       (fun (b : binding) -> b.uid = actual.uid)
-                       (Hashtbl.find effect_environments caller)))
-                 || List.mem actual.name caller_source.effects)
-             source.effects)
-          "callee effects must be declared by the caller";
-        require e.span
-          (List.length args = List.length parameters)
-          "function argument count mismatch";
-        let args =
-          List.map2
-            (fun expected a ->
-              let argument = infer env context caller ~expected a in
-              compatible a.span expected argument.typ;
-              argument)
-            formal_types args
-        in
-        let resources =
-          List.filter_map
-            (fun (typ, (argument : term)) ->
-              if contains_permission typ then
-                match argument.node with
-                | Variable b -> Some b
-                | _ -> error argument.span "borrowed argument must be a direct resource binding"
-              else None)
-            (List.combine formal_types args)
-        in
-        let rec distinct = function
-          | [] -> ()
-          | resource :: rest ->
-              List.iter
-                (fun other ->
-                  require e.span
-                    (disjoint_resources resource other)
-                    "borrowed arguments require distinct resources or disjoint view paths")
-                rest;
-              distinct rest
-        in
-        distinct resources;
-        resource_calls := (e.span, resources, supplied_instances) :: !resource_calls;
-        let substitutions = ref [] in
-        List.iter2
-          (fun typ (a : term) ->
-            compatible e.span typ a.typ;
-            match_dimensions e.span substitutions (resolve_type typ) a.typ)
-          formal_types args;
-        List.iter
-          (fun (_, t) ->
-            ignore
-              (map_type_parameters
-                 (fun uid n ->
-                   require e.span
-                     (not (Hashtbl.mem inference uid && Hashtbl.find inference uid = None))
-                     "cannot infer a function type argument; supply a type through context";
-                   TypeParameter (uid, n))
-                 (resolve_type t)))
-          instances;
-        List.iter
-          (fun (d : binding) ->
-            require e.span
-              (List.mem_assoc d.uid !substitutions)
-              "cannot infer an unused dimension parameter")
-          dims;
-        let rec instantiate = function
-          | Array (s, ds) ->
-              Array
-                ( instantiate s,
-                  List.map
-                    (function
-                      | Symbol (uid, _) as d -> (
-                          match witness with
-                          | Some w when w.uid = uid -> Dynamic (fresh ())
-                          | _ -> Option.value (List.assoc_opt uid !substitutions) ~default:d)
-                      | d -> d)
-                    ds )
-          | Result (a, b) -> Result (instantiate a, instantiate b)
-          | Product ts -> Product (List.map instantiate ts)
-          | Record (n, args, ds, fields) ->
-              let ds =
-                List.map
-                  (function
-                    | Symbol (uid, _) as d ->
-                        Option.value (List.assoc_opt uid !substitutions) ~default:d
-                    | d -> d)
-                  ds
-              in
-              Record
-                ( n,
-                  List.map instantiate args,
-                  ds,
-                  List.map (fun (n, t) -> (n, instantiate t)) fields )
-          | Sum (n, args, variants) ->
-              Sum
-                ( n,
-                  List.map instantiate args,
-                  List.map (fun (n, t) -> (n, Option.map instantiate t)) variants )
-          | Function (ps, r) -> Function (List.map instantiate ps, instantiate r)
-          | Ranked (rs, t) -> Ranked (rs, instantiate t)
-          | t -> t
-        in
-        let out = instantiate (resolve_type result_type) in
-        let call = make out (Call (name, args)) in
-        if (not !specification) || !entry_condition then
-          calls :=
-            {
-              call_id = call.id;
-              at = e.span;
-              caller;
-              callee = source.name;
-              arguments = args;
-              context;
-            }
-            :: !calls;
-        if String.starts_with ~prefix:"$theorem$" name then
-          theorem_calls := (call.id, (name, instances, args)) :: !theorem_calls;
-        typed_calls :=
-          (call.id, List.map (fun t -> instantiate (resolve_type t)) formal_types) :: !typed_calls;
-        instance_calls := (call.id, supplied_instances) :: !instance_calls;
-        call
+        named_application ~proof:false env context caller expected e name args
     | Syntax.Call (fn, args) -> (
         let fn = recurse fn in
         match (fn.node, fn.typ) with
@@ -1971,15 +1835,196 @@ let check (syntax : Syntax.program) =
                   recurse ~expected:(Array (element, [ Dynamic (fresh ()) ])) argument)
                 args
             in
-            let callback = term fn.span callback_type (Primitive ("rankCallback", [ fn ])) in
+            let callback = term fn.span callback_type (Primitive (`RankCallback, [ fn ])) in
             ranked_application env e ranks callback arguments
         | _, Function (ts, out) ->
             require e.span (List.length ts = List.length args) "lambda argument count mismatch";
             let args = List.map2 (fun expected argument -> recurse ~expected argument) ts args in
             List.iter2 (fun t (a : term) -> compatible e.span t a.typ) ts args;
-            make out (Primitive ("apply", fn :: args))
+            make out (Primitive (`Apply, fn :: args))
         | _ -> error e.span "only direct functions and explicit lambdas are callable in this subset"
         )
+  and named_application ~proof env context caller expected (e : Syntax.expr) name args =
+    let make = term e.span in
+    let source, dims, parameters, result, witness = find_function e.span name in
+    require e.span (Hashtbl.mem symbols name <> proof) "unknown function or theorem";
+    let supplied_instances =
+      match e.node with
+      | Syntax.TheoremApply _ | Syntax.Call ({ node = Syntax.Name _; _ }, _) -> []
+      | Syntax.Call ({ node = Syntax.Index (_, arguments); _ }, _) ->
+          let arguments = match arguments.node with Syntax.Tuple xs -> xs | _ -> [ arguments ] in
+          List.map
+            (fun (a : Syntax.expr) ->
+              match a.node with
+              | Syntax.Name name ->
+                  let b = lookup a.span env name in
+                  require a.span
+                    (match b.typ with Capability _ -> true | _ -> false)
+                    "instance argument must name an effect instance";
+                  b
+              | _ -> error a.span "instance argument must name an effect instance")
+            arguments
+      | _ -> assert false
+    in
+    let formal_instances = Hashtbl.find effect_environments name in
+    require e.span
+      (List.length formal_instances = List.length supplied_instances)
+      "function needs one explicit instance argument per instance parameter";
+    require e.span
+      ((not !specification) || supplied_instances = [])
+      "effect instances cannot be passed in specifications";
+    let instances =
+      List.map
+        (fun (_, typ) ->
+          match typ with
+          | TypeParameter (uid, n) ->
+              let instance = fresh () in
+              Hashtbl.add inference instance None;
+              (uid, TypeParameter (instance, n))
+          | _ -> assert false)
+        (Hashtbl.find type_environments name)
+    in
+    let instantiate_types =
+      map_type_parameters (fun uid n ->
+          Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, n)))
+    in
+    let formal_types = List.map (fun (b : binding) -> instantiate_types b.typ) parameters in
+    require e.span
+      ((not !specification) || not (List.exists contains_permission formal_types))
+      "borrowed resources cannot be passed in specifications";
+    let result_type = instantiate_types result.typ in
+    List.iter2
+      (fun (formal : binding) (actual : binding) ->
+        compatible e.span (instantiate_types formal.typ) actual.typ)
+      formal_instances supplied_instances;
+    Option.iter (fun expected -> compatible e.span expected result_type) expected;
+    let caller_source, _, _, _, _ = find_function e.span caller in
+    require e.span
+      ((not !specification) || source.effects = [])
+      "effectful functions cannot occur in specifications";
+    require e.span
+      (List.for_all
+         (fun effect ->
+           if effect = "files" then List.mem "files" caller_source.effects
+           else
+             let ordinal =
+               List.find_index (fun (b : binding) -> b.name = effect) formal_instances |> Option.get
+             in
+             let actual = List.nth supplied_instances ordinal in
+             (not
+                (List.exists
+                   (fun (b : binding) -> b.uid = actual.uid)
+                   (Hashtbl.find effect_environments caller)))
+             || List.mem actual.name caller_source.effects)
+         source.effects)
+      "callee effects must be declared by the caller";
+    require e.span (List.length args = List.length parameters) "function argument count mismatch";
+    let args =
+      List.map2
+        (fun expected a ->
+          let argument = infer env context caller ~expected a in
+          compatible a.span expected argument.typ;
+          argument)
+        formal_types args
+    in
+    let resources =
+      List.filter_map
+        (fun (typ, (argument : term)) ->
+          if contains_permission typ then
+            match argument.node with
+            | Variable b -> Some b
+            | _ -> error argument.span "borrowed argument must be a direct resource binding"
+          else None)
+        (List.combine formal_types args)
+    in
+    let rec distinct = function
+      | [] -> ()
+      | resource :: rest ->
+          List.iter
+            (fun other ->
+              require e.span
+                (disjoint_resources resource other)
+                "borrowed arguments require distinct resources or disjoint view paths")
+            rest;
+          distinct rest
+    in
+    distinct resources;
+    resource_calls := (e.span, resources, supplied_instances) :: !resource_calls;
+    let substitutions = ref [] in
+    List.iter2
+      (fun typ (a : term) ->
+        compatible e.span typ a.typ;
+        match_dimensions e.span substitutions (resolve_type typ) a.typ)
+      formal_types args;
+    List.iter
+      (fun (_, t) ->
+        ignore
+          (map_type_parameters
+             (fun uid n ->
+               require e.span
+                 (not (Hashtbl.mem inference uid && Hashtbl.find inference uid = None))
+                 "cannot infer a function type argument; supply a type through context";
+               TypeParameter (uid, n))
+             (resolve_type t)))
+      instances;
+    List.iter
+      (fun (d : binding) ->
+        require e.span
+          (List.mem_assoc d.uid !substitutions)
+          "cannot infer an unused dimension parameter")
+      dims;
+    let rec instantiate = function
+      | Array (s, ds) ->
+          Array
+            ( instantiate s,
+              List.map
+                (function
+                  | Symbol (uid, _) as d -> (
+                      match witness with
+                      | Some w when w.uid = uid -> Dynamic (fresh ())
+                      | _ -> Option.value (List.assoc_opt uid !substitutions) ~default:d)
+                  | d -> d)
+                ds )
+      | Result (a, b) -> Result (instantiate a, instantiate b)
+      | Product ts -> Product (List.map instantiate ts)
+      | Record (n, args, ds, fields) ->
+          let ds =
+            List.map
+              (function
+                | Symbol (uid, _) as d ->
+                    Option.value (List.assoc_opt uid !substitutions) ~default:d
+                | d -> d)
+              ds
+          in
+          Record
+            (n, List.map instantiate args, ds, List.map (fun (n, t) -> (n, instantiate t)) fields)
+      | Sum (n, args, variants) ->
+          Sum
+            ( n,
+              List.map instantiate args,
+              List.map (fun (n, t) -> (n, Option.map instantiate t)) variants )
+      | Function (ps, r) -> Function (List.map instantiate ps, instantiate r)
+      | Ranked (rs, t) -> Ranked (rs, instantiate t)
+      | t -> t
+    in
+    let out = instantiate (resolve_type result_type) in
+    let call = make out (if proof then ProofApply (name, args) else Call (symbol name, args)) in
+    if (not proof) && ((not !specification) || !entry_condition) then
+      calls :=
+        {
+          call_id = call.id;
+          at = e.span;
+          caller = symbol caller;
+          callee = symbol source.name;
+          arguments = args;
+          context;
+        }
+        :: !calls;
+    if proof then theorem_calls := (call.id, (name, instances, args)) :: !theorem_calls;
+    typed_calls :=
+      (call.id, List.map (fun t -> instantiate (resolve_type t)) formal_types) :: !typed_calls;
+    instance_calls := (call.id, supplied_instances) :: !instance_calls;
+    call
   and ranked_application env e ranks callback arguments =
     let make typ node = term e.Syntax.span typ node in
     let cells_and_frames =
@@ -2034,12 +2079,17 @@ let check (syntax : Syntax.program) =
     in
     guard e.span "rank frame agreement, cell shapes, callback domain, and result allocation";
     make result (Rank (ranks, callback, arguments))
-  and primitive env context caller e name args expected =
+  and primitive env context caller e spelling args expected =
+    let name =
+      match Operator.builtin_of_name spelling with
+      | Some op -> (op :> Operator.primitive)
+      | None -> error e.Syntax.span "unsupported primitive %s" spelling
+    in
     let make = term e.Syntax.span in
-    let arity n = if List.length args <> n then error e.span "%s expects %d arguments" name n in
+    let arity n = if List.length args <> n then error e.span "%s expects %d arguments" spelling n in
     let infer_arg ?expected x = infer env context caller ?expected x in
     let vector x =
-      match x.typ with Array (s, [ _ ]) -> s | _ -> error x.span "%s requires a vector" name
+      match x.typ with Array (s, [ _ ]) -> s | _ -> error x.span "%s requires a vector" spelling
     in
     let unary ?expected f =
       arity 1;
@@ -2065,7 +2115,7 @@ let check (syntax : Syntax.program) =
       | _ -> error shape.span "array construction needs an explicit shape vector"
     in
     match name with
-    | "rank" ->
+    | `Rank ->
         arity 2;
         let cell_rank (rank : Syntax.expr) =
           match rank.node with
@@ -2087,7 +2137,9 @@ let check (syntax : Syntax.program) =
               match callback_source.node with
               | Syntax.Name name when not (List.mem_assoc name env) -> (
                   match
-                    List.find_opt (fun (source, _, _, _, _) -> source.Syntax.name = name) interfaces
+                    List.find_opt
+                      (fun (source, _, _, _, _) -> source.Syntax.name = name)
+                      runtime_interfaces
                   with
                   | Some (source, _, parameters, _, _)
                     when source.type_parameters = [] && source.dimensions = [] ->
@@ -2109,12 +2161,12 @@ let check (syntax : Syntax.program) =
               ranks parameters
         | _ -> error e.span "rank needs a pure callback arrow and one rank per parameter");
         guard e.span "ranked callback value construction";
-        make (Ranked (ranks, callback.typ)) (Primitive ("rankValue", [ callback ]))
-    | "rankOf" ->
+        make (Ranked (ranks, callback.typ)) (Primitive (`RankValue, [ callback ]))
+    | `RankOf ->
         unary (fun x ->
             (match x.typ with Array _ -> () | _ -> error x.span "rankOf needs an array");
             make (Scalar Syntax.Nat) (Primitive (name, [ x ])))
-    | "update" ->
+    | `Update ->
         arity 3;
         let x = infer_arg ?expected (List.nth args 0) in
         let scalar, dimensions =
@@ -2135,7 +2187,7 @@ let check (syntax : Syntax.program) =
         compatible value.span scalar value.typ;
         guard e.span "update coordinate bounds and value allocation";
         make x.typ (Primitive (name, [ x; index; value ]))
-    | "scatter" ->
+    | `Scatter ->
         arity 3;
         let x = infer_arg ?expected (List.nth args 0) in
         let scalar, dimensions =
@@ -2160,7 +2212,7 @@ let check (syntax : Syntax.program) =
         compatible values.span (Array (scalar, index_shape)) values.typ;
         guard e.span "scatter shape, bounds, unique indices, and value allocation";
         make x.typ (Primitive (name, [ x; indices; values ]))
-    | "select" ->
+    | `Select ->
         arity 3;
         let mask =
           infer_arg ~expected:(Array (Scalar Syntax.Bool, [ Dynamic (fresh ()) ])) (List.nth args 0)
@@ -2185,7 +2237,7 @@ let check (syntax : Syntax.program) =
         in
         guard e.span "select shape and result allocation";
         make result (Primitive (name, [ mask; yes; no ]))
-    | "tabulate" ->
+    | `Tabulate ->
         arity 2;
         let shape =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 0)
@@ -2206,7 +2258,7 @@ let check (syntax : Syntax.program) =
         let scalar = match callback.typ with Function (_, s) -> s | _ -> assert false in
         guard e.span "tabulate shape product, initialized construction, and callback domain";
         make (Array (scalar, dimensions)) (Primitive (name, [ shape; callback ]))
-    | "transpose" ->
+    | `Transpose ->
         let input_expected =
           Option.map
             (function
@@ -2221,7 +2273,7 @@ let check (syntax : Syntax.program) =
             in
             guard e.span "transpose allocation";
             make (Array (scalar, List.rev dimensions)) (Primitive (name, [ x ])))
-    | "permuteAxes" ->
+    | `PermuteAxes ->
         arity 2;
         let order =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
@@ -2263,7 +2315,7 @@ let check (syntax : Syntax.program) =
           "axis order must be a permutation of the input axes";
         guard e.span "axis permutation allocation";
         make (Array (scalar, List.map (List.nth dimensions) axes)) (Primitive (name, [ order; x ]))
-    | "reshape" ->
+    | `Reshape ->
         arity 2;
         let shape =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
@@ -2290,7 +2342,7 @@ let check (syntax : Syntax.program) =
         let s = vector x in
         guard e.span "reshape element count and allocation";
         make (Array (s, dims)) (Primitive (name, [ shape; x ]))
-    | "shape" ->
+    | `Shape ->
         unary (fun x ->
             let ds =
               match x.typ with Array (_, ds) -> ds | _ -> error e.span "shape needs an array"
@@ -2299,13 +2351,12 @@ let check (syntax : Syntax.program) =
             make
               (Array (Scalar Syntax.Nat, [ Known (Z.of_int (List.length ds)) ]))
               (Primitive (name, [ x ])))
-    | "tryAppend" | "bufferReserve" | "bufferTruncate" | "bufferValues" | "bufferLength"
-    | "bufferCapacity" ->
+    | `TryAppend | `BufferReserve | `BufferTruncate | `BufferValues | `BufferLength
+    | `BufferCapacity ->
         require e.span
-          ((not !specification)
-          || List.mem name [ "bufferLength"; "bufferCapacity"; "bufferValues" ])
+          ((not !specification) || List.mem name [ `BufferLength; `BufferCapacity; `BufferValues ])
           "buffer mutation cannot occur in a specification";
-        arity (if List.mem name [ "tryAppend"; "bufferReserve"; "bufferTruncate" ] then 2 else 1);
+        arity (if List.mem name [ `TryAppend; `BufferReserve; `BufferTruncate ] then 2 else 1);
         let buffer = infer_arg (List.hd args) in
         let scalar =
           match (buffer.typ, buffer.node) with
@@ -2314,7 +2365,7 @@ let check (syntax : Syntax.program) =
         in
         let arguments =
           match name with
-          | "tryAppend" ->
+          | `TryAppend ->
               let values =
                 infer_arg
                   ~expected:(Array (Scalar scalar, [ Dynamic (fresh ()) ]))
@@ -2324,12 +2375,12 @@ let check (syntax : Syntax.program) =
               | Array (Scalar s, [ _ ]) when s = scalar -> ()
               | _ -> error e.span "tryAppend requires a vector with the buffer element type");
               [ buffer; values ]
-          | "bufferReserve" ->
+          | `BufferReserve ->
               let capacity = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 1) in
               compatible capacity.span (Scalar Syntax.Nat) capacity.typ;
               guard e.span "buffer reserve allocation and initialized-prefix copy";
               [ buffer; capacity ]
-          | "bufferTruncate" ->
+          | `BufferTruncate ->
               let length = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 1) in
               compatible length.span (Scalar Syntax.Nat) length.typ;
               guard e.span "buffer truncate initialized-prefix boundary";
@@ -2338,15 +2389,15 @@ let check (syntax : Syntax.program) =
         in
         let result =
           match name with
-          | "tryAppend" -> bool
-          | "bufferReserve" | "bufferTruncate" -> unit
-          | "bufferValues" ->
+          | `TryAppend -> bool
+          | `BufferReserve | `BufferTruncate -> unit
+          | `BufferValues ->
               guard e.span "buffer snapshot allocation";
               Array (Scalar scalar, [ Dynamic (fresh ()) ])
           | _ -> Scalar Syntax.Nat
         in
         make result (Primitive (name, arguments))
-    | "viewWrite" ->
+    | `ViewWrite ->
         require e.span (not !specification) "view writes need an execution state";
         arity 3;
         let view = infer_arg (List.hd args) in
@@ -2361,7 +2412,7 @@ let check (syntax : Syntax.program) =
         compatible value.span (Scalar scalar) value.typ;
         guard e.span "view index bounds before write";
         make unit (Primitive (name, [ view; index; value ]))
-    | "fill" ->
+    | `Fill ->
         require e.span (not !specification) "view writes need an execution state";
         arity 2;
         let view = infer_arg (List.hd args) in
@@ -2373,21 +2424,21 @@ let check (syntax : Syntax.program) =
         let value = infer_arg ~expected:(Scalar s) (List.nth args 1) in
         compatible value.span (Scalar s) value.typ;
         make unit (Primitive (name, [ view; value ]))
-    | "values" | "viewLength" ->
+    | `Values | `ViewLength ->
         unary (fun view ->
             let s =
               match view.typ with
               | Slice (s, _, _) -> s
-              | _ -> error e.span "%s needs a borrowed slice" name
+              | _ -> error e.span "%s needs a borrowed slice" spelling
             in
             let typ =
-              if name = "viewLength" then Scalar Syntax.Nat
+              if name = `ViewLength then Scalar Syntax.Nat
               else (
                 guard e.span "slice snapshot allocation";
                 Array (Scalar s, [ Dynamic (fresh ()) ]))
             in
             make typ (Primitive (name, [ view ])))
-    | "independent" -> (
+    | `Independent -> (
         arity 2;
         let xs = List.map infer_arg args in
         let rec separate a b =
@@ -2399,7 +2450,7 @@ let check (syntax : Syntax.program) =
         | Slice (_, a, left), Slice (_, b, right) when a = b && separate left right ->
             make bool (Primitive (name, xs))
         | _ -> error e.span "independence requires disjoint paths in one borrow tree")
-    | "sum" | "product" | "minimum" | "maximum" | "sums" ->
+    | `Sum | `Product | `Minimum | `Maximum | `Sums ->
         unary ?expected:arithmetic_context (fun x ->
             let s =
               match vector x with
@@ -2407,8 +2458,8 @@ let check (syntax : Syntax.program) =
               | _ -> error e.span "numeric reduction requires numeric elements"
             in
             guard e.span "reduction arithmetic, domain, and allocation";
-            make (if name = "sums" then x.typ else Scalar s) (Primitive (name, [ x ])))
-    | "all" | "any" ->
+            make (if name = `Sums then x.typ else Scalar s) (Primitive (name, [ x ])))
+    | `All | `Any ->
         unary
           ~expected:(Array (Scalar Syntax.Bool, [ Dynamic (fresh ()) ]))
           (fun x ->
@@ -2416,11 +2467,11 @@ let check (syntax : Syntax.program) =
               (vector x = Scalar Syntax.Bool)
               "boolean reduction requires Bool elements";
             make bool (Primitive (name, [ x ])))
-    | "size" | "length" ->
+    | `Size ->
         unary (fun x ->
             (match x.typ with Array _ -> () | _ -> error e.span "size needs an array");
-            make (Scalar Syntax.Nat) (Primitive ("size", [ x ])))
-    | "iota" ->
+            make (Scalar Syntax.Nat) (Primitive (`Size, [ x ])))
+    | `Iota ->
         unary ~expected:(Scalar Syntax.Nat) (fun x ->
             compatible x.span (Scalar Syntax.Nat) x.typ;
             guard e.span "iota allocation";
@@ -2432,18 +2483,18 @@ let check (syntax : Syntax.program) =
               | _ -> Dynamic (fresh ())
             in
             make (Array (Scalar Syntax.Nat, [ d ])) (Primitive (name, [ x ])))
-    | "grade" | "sort" | "reverse" ->
+    | `Grade | `Sort | `Reverse ->
         unary ?expected (fun x ->
             let s = vector x in
-            if name <> "reverse" then
+            if name <> `Reverse then
               require e.span
                 (match s with Scalar s -> numeric s | _ -> false)
                 "sort requires scalar integer ordering";
             guard e.span "array allocation";
             make
-              (if name = "grade" then Array (Scalar Syntax.Nat, dimensions_of x.typ) else x.typ)
+              (if name = `Grade then Array (Scalar Syntax.Nat, dimensions_of x.typ) else x.typ)
               (Primitive (name, [ x ])))
-    | "ancestorAt" | "ancestor" ->
+    | `AncestorAt | `Ancestor ->
         arity 3;
         let parent =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
@@ -2457,16 +2508,16 @@ let check (syntax : Syntax.program) =
         compatible last.span (Scalar Syntax.Nat) last.typ;
         guard e.span "parent vector and ancestry index bounds before traversal";
         make
-          (if name = "ancestorAt" then Scalar Syntax.Nat else bool)
+          (if name = `AncestorAt then Scalar Syntax.Nat else bool)
           (Primitive (name, [ parent; index; last ]))
-    | "sorted" ->
+    | `Sorted ->
         unary (fun x ->
             let s = vector x in
             require e.span
               (match s with Scalar s -> numeric s | _ -> false)
               "sorted requires scalar numeric elements";
             make bool (Primitive (name, [ x ])))
-    | "compress" ->
+    | `Compress ->
         arity 2;
         let mask = infer_arg (List.nth args 0) in
         let input_expected =
@@ -2480,20 +2531,20 @@ let check (syntax : Syntax.program) =
         compatible e.span (Array (Scalar Syntax.Bool, dimensions_of x.typ)) mask.typ;
         guard e.span "compress shape and allocation";
         make (Array (vector x, [ Dynamic (fresh ()) ])) (Primitive (name, [ mask; x ]))
-    | "max" | "min" | "add" | "sub" | "mul" | "eq" ->
+    | `Max | `Min | `Add | `Sub | `Mul | `Eq ->
         arity 2;
         let expected =
           match ((List.nth args 0).Syntax.node, (List.nth args 1).Syntax.node) with
           | Syntax.Number _, Syntax.Name name when List.mem_assoc name env ->
               Some (lookup e.span env name).typ
-          | _ when name = "eq" -> None
+          | _ when name = `Eq -> None
           | _ -> expected
         in
         let a = infer_arg ?expected (List.nth args 0) in
         let scalar =
           match element a.typ with
           | Some scalar -> scalar
-          | None -> error e.span "%s needs scalar or array operands" name
+          | None -> error e.span "%s needs scalar or array operands" spelling
         in
         let b = infer_arg ~expected:(Scalar scalar) (List.nth args 1) in
         let out = lifted e.span a.typ b.typ in
@@ -2510,19 +2561,19 @@ let check (syntax : Syntax.program) =
           | _ -> true
         in
         require e.span
-          (name <> "eq" || equality_visible out)
+          (name <> `Eq || equality_visible out)
           "opaque representation equality requires its defining module";
         require e.span
-          (numeric_type out || name = "eq")
+          (numeric_type out || name = `Eq)
           "numeric primitive requires numeric operands";
         let out =
-          if name = "eq" then
+          if name = `Eq then
             match out with Array (_, ds) -> Array (Scalar Syntax.Bool, ds) | _ -> bool
           else out
         in
         guard e.span "lifted operation domain and allocation";
         make out (Primitive (name, [ a; b ]))
-    | "take" | "drop" ->
+    | `Take | `Drop ->
         arity 2;
         let k = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 0) in
         compatible e.span (Scalar Syntax.Nat) k.typ;
@@ -2530,7 +2581,7 @@ let check (syntax : Syntax.program) =
         let s = vector x in
         guard e.span "slice bounds and allocation";
         make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ k; x ]))
-    | "concat" ->
+    | `Concat ->
         arity 2;
         let b = infer_arg ?expected (List.nth args 1) in
         let a = infer_arg ~expected:b.typ (List.nth args 0) in
@@ -2538,7 +2589,7 @@ let check (syntax : Syntax.program) =
         compatible e.span s (vector b);
         guard e.span "concat allocation";
         make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ a; b ]))
-    | "map" ->
+    | `Map ->
         arity 2;
         let input_expected =
           match (List.hd args).Syntax.node with
@@ -2557,11 +2608,11 @@ let check (syntax : Syntax.program) =
           match t.node with
           | Number _ | StringLiteral _ | Boolean _ -> true
           | Variable b -> ( match b.typ with Function _ | Ranked _ -> false | _ -> true)
-          | Unary ("not", x) -> total x
-          | Unary ("-", x) -> element t.typ = Some Syntax.Integer && total x
-          | Binary (("+" | "-" | "*"), a, b) ->
+          | Unary (`Not, x) -> total x
+          | Unary (`Minus, x) -> element t.typ = Some Syntax.Integer && total x
+          | Binary ((`Plus | `Minus | `Times), a, b) ->
               element t.typ = Some Syntax.Integer && total a && total b
-          | Binary ("/", a, b) -> (
+          | Binary (`Divide, a, b) -> (
               total a
               &&
               match b.node with
@@ -2569,8 +2620,8 @@ let check (syntax : Syntax.program) =
               | _ -> false)
           | Binary (_, a, b) -> total a && total b
           | Primitive
-              ( ( "max" | "min" | "eq" | "toInteger" | "boolNot" | "boolAnd" | "boolOr" | "size"
-                | "shape" | "rankOf" ),
+              ( ( `Max | `Min | `Eq | `ToInteger | `BoolNot | `BoolAnd | `BoolOr | `Size | `Shape
+                | `RankOf ),
                 xs ) ->
               List.for_all total xs
           | Conditional (c, a, b) -> total c && total a && total b
@@ -2613,10 +2664,10 @@ let check (syntax : Syntax.program) =
         let out = match f.typ with Function (_, s) -> s | _ -> assert false in
         guard e.span "map allocation";
         make (Array (out, dimensions_of x.typ)) (Primitive (name, [ f; x ]))
-    | "foldl" | "foldr" | "scanl" ->
+    | `Foldl | `Foldr | `Scanl ->
         arity 3;
         let seed_expected =
-          if name = "scanl" then Option.bind expected array_element else expected
+          if name = `Scanl then Option.bind expected array_element else expected
         in
         let seed = infer_arg ?expected:seed_expected (List.nth args 1) in
         let x =
@@ -2628,15 +2679,13 @@ let check (syntax : Syntax.program) =
           infer_arg ?expected (List.nth args 2)
         in
         let s = vector x in
-        let ts = if name = "foldr" then [ s; seed.typ ] else [ seed.typ; s ] in
+        let ts = if name = `Foldr then [ s; seed.typ ] else [ seed.typ; s ] in
         let f = function_argument env context caller e.span (List.hd args) ts in
         (match f.typ with Function (_, out) -> compatible e.span seed.typ out | _ -> assert false);
         guard e.span "fold arithmetic and allocation";
-        let result =
-          if name = "scanl" then Array (seed.typ, [ Dynamic (fresh ()) ]) else seed.typ
-        in
+        let result = if name = `Scanl then Array (seed.typ, [ Dynamic (fresh ()) ]) else seed.typ in
         make result (Primitive (name, [ f; seed; x ]))
-    | "toInteger" ->
+    | `ToInteger ->
         unary (fun x ->
             require e.span
               (match element x.typ with
@@ -2649,11 +2698,11 @@ let check (syntax : Syntax.program) =
               | Array (_, ds) -> Array (Scalar Syntax.Integer, ds)
               | _ -> Scalar Syntax.Integer)
               (Primitive (name, [ x ])))
-    | "boolNot" ->
+    | `BoolNot ->
         unary (fun x ->
             require e.span (element x.typ = Some Syntax.Bool) "boolNot requires Bool";
             make x.typ (Primitive (name, [ x ])))
-    | "boolAnd" | "boolOr" ->
+    | `BoolAnd | `BoolOr ->
         arity 2;
         let xs = List.map infer_arg args in
         let a = List.hd xs and b = List.nth xs 1 in
@@ -2661,7 +2710,7 @@ let check (syntax : Syntax.program) =
           (element a.typ = Some Syntax.Bool && element b.typ = Some Syntax.Bool)
           "boolean array operation requires Bool";
         make (lifted e.span a.typ b.typ) (Primitive (name, xs))
-    | _ -> error e.span "unsupported primitive %s" name
+    | `Apply | `ViewAt | `RankCallback | `RankValue -> assert false
   and variant env context caller e expected name payload =
     let declaration = Option.get (find_variant name) in
     require e.Syntax.span
@@ -2718,36 +2767,10 @@ let check (syntax : Syntax.program) =
   and function_argument ?result env context caller at e parameters =
     match e.Syntax.node with
     | Syntax.Name name
-      when (List.mem name
-              [
-                "add";
-                "sub";
-                "mul";
-                "max";
-                "min";
-                "toInteger";
-                "sum";
-                "product";
-                "all";
-                "any";
-                "minimum";
-                "maximum";
-                "size";
-                "shape";
-                "rankOf";
-                "sort";
-                "grade";
-                "sorted";
-                "reverse";
-                "transpose";
-                "boolNot";
-                "eq";
-                "boolAnd";
-                "boolOr";
-              ]
-           || List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces)
+      when (Operator.is_callback name
+           || List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) runtime_interfaces)
            && not (List.mem_assoc name env) ->
-        (match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) interfaces with
+        (match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) runtime_interfaces with
         | Some (source, _, _, _, _) ->
             require at (source.effects = []) "array callbacks cannot perform external effects";
             require at
@@ -2776,7 +2799,7 @@ let check (syntax : Syntax.program) =
   let proof_templates = Hashtbl.create 16 in
   List.iter
     (fun (t : Syntax.theorem) ->
-      let source, dims, parameters, _, _ = find_function t.span ("$theorem$" ^ t.theorem_name) in
+      let source, dims, parameters, _, _ = find_function t.span t.theorem_name in
       let env = List.map (fun b -> (b.name, b)) (parameters @ dims) in
       let formula =
         in_specification ~public:t.public_ (fun () ->
@@ -2786,8 +2809,7 @@ let check (syntax : Syntax.program) =
       Hashtbl.add proof_templates t.theorem_name (parameters, dims, formula))
     syntax.theorems;
   let proof_application id =
-    let name, instances, arguments = List.assoc id !theorem_calls in
-    let theorem_name = String.sub name 9 (String.length name - 9) in
+    let theorem_name, instances, arguments = List.assoc id !theorem_calls in
     let parameters, dimensions, formula = Hashtbl.find proof_templates theorem_name in
     let typ =
       map_type_parameters (fun uid name ->
@@ -2886,7 +2908,7 @@ let check (syntax : Syntax.program) =
                       if term_has_effects x then requires
                       else if mutable_ then context
                       else
-                        term s.span bool (Binary ("==", term s.span b.typ (Variable b), x))
+                        term s.span bool (Binary (`Equal, term s.span b.typ (Variable b), x))
                         :: context
                     in
                     (Bind (b, x), (name, b) :: env, context)
@@ -2932,9 +2954,7 @@ let check (syntax : Syntax.program) =
                         syntax.theorems
                     in
                     require reference.at
-                      (user
-                      || List.mem reference.lemma
-                           [ "arithmetic"; "reflexivity"; "maskSum"; "pointwiseMax"; "gradeSort" ])
+                      (user || Proof_rule.builtin reference.lemma = Some Automatic)
                       "unknown proof rule or theorem";
                     let claim, application =
                       in_specification (fun () ->
@@ -2946,10 +2966,7 @@ let check (syntax : Syntax.program) =
                                 Some
                                   (infer env context source.name ~expected:bool
                                      (Syntax.expr reference.at
-                                        (Syntax.Call
-                                           ( Syntax.expr reference.at
-                                               (Syntax.Name ("$theorem$" ^ reference.lemma)),
-                                             arguments ))))
+                                        (Syntax.TheoremApply (reference.lemma, arguments))))
                             | Some _ -> error reference.at "builtin proof rules take no arguments"
                             | None -> None
                           in
@@ -2959,7 +2976,7 @@ let check (syntax : Syntax.program) =
                       Option.map (fun application -> proof_application application.id) application
                     in
                     proof_obligations :=
-                      { at = s.span; caller = source.name; claim } :: !proof_obligations;
+                      { at = s.span; caller = symbol source.name; claim } :: !proof_obligations;
                     (Have (claim, reference, application), env, claim :: context)
                 | Syntax.HaveBlock (claim, commands) ->
                     let formulas = ref [] and applications = ref [] in
@@ -2973,25 +2990,13 @@ let check (syntax : Syntax.program) =
                     let reference context (r : Syntax.proof_reference) =
                       let user = Hashtbl.mem proof_templates r.lemma in
                       require r.at
-                        (user
-                        || List.mem r.lemma
-                             [
-                               "arithmetic";
-                               "reflexivity";
-                               "maskSum";
-                               "pointwiseMax";
-                               "gradeSort";
-                               "induction";
-                             ])
+                        (user || Option.is_some (Proof_rule.builtin r.lemma))
                         "unknown proof rule or theorem";
                       match r.arguments with
                       | Some arguments when user ->
                           let application =
                             infer env context source.name ~expected:bool
-                              (Syntax.expr r.at
-                                 (Syntax.Call
-                                    ( Syntax.expr r.at (Syntax.Name ("$theorem$" ^ r.lemma)),
-                                      arguments )))
+                              (Syntax.expr r.at (Syntax.TheoremApply (r.lemma, arguments)))
                           in
                           applications := (r, proof_application application.id) :: !applications
                       | Some _ -> error r.at "builtin proof rules take no arguments"
@@ -3005,7 +3010,7 @@ let check (syntax : Syntax.program) =
                               let claim = formula context claim in
                               let pending =
                                 match pending.node with
-                                | Binary ("implies", _, body) -> body
+                                | Binary (`Implies, _, body) -> body
                                 | _ -> pending
                               in
                               (claim :: context, pending)
@@ -3024,13 +3029,13 @@ let check (syntax : Syntax.program) =
                           | Syntax.Cases (condition, yes, no) ->
                               let condition = formula context condition in
                               ignore (check (condition :: context) pending yes);
-                              let negative = term condition.span bool (Unary ("not", condition)) in
+                              let negative = term condition.span bool (Unary (`Not, condition)) in
                               ignore (check (negative :: context) pending no);
                               (context, pending)
                           | Syntax.Witness value ->
                               let binder, body =
                                 match pending.node with
-                                | Quantify ("exists", binder, _, body) -> (binder, body)
+                                | Quantify (`Exists, binder, _, body) -> (binder, body)
                                 | _ -> error value.span "witness needs an existential goal"
                               in
                               ignore (typed ~expected:binder.typ context value);
@@ -3093,7 +3098,7 @@ let check (syntax : Syntax.program) =
                           claim)
                     in
                     proof_obligations :=
-                      { at = s.span; caller = source.name; claim } :: !proof_obligations;
+                      { at = s.span; caller = symbol source.name; claim } :: !proof_obligations;
                     let proof =
                       {
                         commands;
@@ -3139,7 +3144,7 @@ let check (syntax : Syntax.program) =
                     let yes, _ =
                       block env (if term_has_effects c then context else c :: context) yes
                     in
-                    let not_c = term c.span bool (Unary ("not", c)) in
+                    let not_c = term c.span bool (Unary (`Not, c)) in
                     let no, _ =
                       block env (if term_has_effects c then context else not_c :: context) no
                     in
@@ -3149,9 +3154,9 @@ let check (syntax : Syntax.program) =
                     let scalar, root, path, size =
                       match parent.typ with
                       | Array (Scalar scalar, [ _ ]) when parent.mutable_ ->
-                          (scalar, parent.uid, [], "size")
-                      | Slice (scalar, root, path) -> (scalar, root, path, "viewLength")
-                      | Buffer scalar when checked -> (scalar, parent.uid, [], "bufferLength")
+                          (scalar, parent.uid, [], `Size)
+                      | Slice (scalar, root, path) -> (scalar, root, path, `ViewLength)
+                      | Buffer scalar when checked -> (scalar, parent.uid, [], `BufferLength)
                       | _ ->
                           error s.span
                             "split borrow requires a mutable vector or view; buffers require \
@@ -3166,12 +3171,12 @@ let check (syntax : Syntax.program) =
                       term s.span (Scalar Syntax.Nat)
                         (Primitive (size, [ term s.span parent.typ (Variable parent) ]))
                     in
-                    let proposition = term s.span bool (Binary ("<=", cut, length)) in
+                    let proposition = term s.span bool (Binary (`Le, cut, length)) in
                     if not checked then
                       obligations :=
                         {
                           at = s.span;
-                          caller = source.name;
+                          caller = symbol source.name;
                           reason = "splitMut boundary";
                           proposition;
                           context;
@@ -3209,7 +3214,7 @@ let check (syntax : Syntax.program) =
                     in
                     (BufferView (parent, view, body), env, requires)
                 | Syntax.Region (name, body) ->
-                    let region = bind name (Capability ("Region", unit)) in
+                    let region = bind name (Capability RegionScope) in
                     let body, _ = block env context body in
                     (Region (region, body), env, requires)
                 | Syntax.Buffer (name, scalar, capacity, body) ->
@@ -3248,6 +3253,7 @@ let check (syntax : Syntax.program) =
         if result.typ <> unit && not (returns body) then
           error source.span "function %s may finish without a result" source.name;
         {
+          symbol = symbol source.name;
           source;
           instances;
           parameters = params;
@@ -3396,7 +3402,7 @@ let check (syntax : Syntax.program) =
       checked_functions
   in
   {
-    functions;
+    functions = Array.of_list functions;
     syntax;
     guards = List.rev !guards;
     calls =
@@ -3437,9 +3443,11 @@ let rec format_term fmt t =
   | Variable b -> fprintf fmt "%s#%d" b.name b.uid
   | Vector xs -> fprintf fmt "[%a]" terms xs
   | Tuple xs -> fprintf fmt "(%a)" terms xs
-  | Unary (op, x) -> fprintf fmt "%s(%a)" op format_term x
-  | Binary (op, a, b) -> fprintf fmt "(%a %s %a)" format_term a op format_term b
-  | Primitive (n, xs) | Call (n, xs) -> fprintf fmt "%s(%a)" n terms xs
+  | Unary (op, x) -> fprintf fmt "%s(%a)" (Operator.name op) format_term x
+  | Binary (op, a, b) -> fprintf fmt "(%a %s %a)" format_term a (Operator.name op) format_term b
+  | Primitive (n, xs) -> fprintf fmt "%s(%a)" (Operator.name n) terms xs
+  | Call (n, xs) -> fprintf fmt "%s(%a)" n.spelling terms xs
+  | ProofApply (n, xs) -> fprintf fmt "%s(%a)" n terms xs
   | Rank (ranks, f, args) ->
       fprintf fmt "rank[%s](%a;%a)"
         (String.concat "," (List.map string_of_int ranks))
@@ -3449,9 +3457,18 @@ let rec format_term fmt t =
       fprintf fmt "if %a then %a else %a" format_term c format_term a format_term b
   | Lambda (bs, b) ->
       fprintf fmt "fn(%s) => %a" (String.concat "," (List.map (fun b -> b.name) bs)) format_term b
-  | Quantify (q, b, d, p) -> fprintf fmt "%s %s in %a. %a" q b.name format_term d format_term p
+  | Quantify (q, b, d, p) ->
+      fprintf fmt "%s %s in %a. %a" (Operator.name q) b.name format_term d format_term p
   | Old x -> fprintf fmt "old(%a)" format_term x
-  | Perform (b, op, args) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op terms args
+  | Perform (b, op, args) ->
+      let name =
+        match op with
+        | File op -> Operator.file_name op
+        | Scoped_operation ordinal ->
+            let name, _, _ = List.nth (effect_operations b.typ) ordinal in
+            name
+      in
+      fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid name terms args
   | Handle (b, body, _, _, _) -> fprintf fmt "handle %s#%d in %a" b.name b.uid format_term body
   | Constructor (ok, x) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_term x
   | Projection (x, index) -> fprintf fmt "%a.%d" format_term x index

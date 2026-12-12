@@ -12,12 +12,13 @@ and expr_node =
   | Vector of expr list
   | Tuple of expr list
   | Call of expr * expr list
+  | TheoremApply of string * expr list  (** Internal elaboration of an explicit proof reference. *)
   | Index of expr * expr
-  | Unary of string * expr
-  | Binary of string * expr * expr
+  | Unary of Operator.unary * expr
+  | Binary of Operator.binary * expr * expr
   | If of expr * expr * expr
   | Lambda of (string * typ) list * expr
-  | Quantify of string * string * expr * expr
+  | Quantify of Operator.quantifier * string * expr * expr
   | Old of expr
   | Perform of string * string * expr list
   | Handle of
@@ -64,7 +65,13 @@ and stmt_node =
   | Eval of expr
 
 and proof_reference = { lemma : string; arguments : expr list option; at : span }
-and proof_step = { relation : string; term : expr; reference : proof_reference; span : span }
+
+and proof_step = {
+  relation : Operator.binary;
+  term : expr;
+  reference : proof_reference;
+  span : span;
+}
 
 and proof_command =
   | Calc of expr * proof_step list
@@ -190,7 +197,8 @@ let dimension_expression at = function
   | _ -> error at "record argument must be a dimension"
 
 module Lexer = struct
-  type token = { text : string; at : span }
+  type kind = Word | Digits | Quoted of string | Symbol | Eof
+  type token = { kind : kind; text : string; at : span }
 
   let scan ~file source =
     let length = String.length source in
@@ -198,7 +206,7 @@ module Lexer = struct
     let is_digit = function '0' .. '9' -> true | _ -> false in
     let rec loop pos line column acc =
       let at stop = { file; start = pos; stop; line; column } in
-      if pos = length then List.rev ({ text = "<eof>"; at = at pos } :: acc)
+      if pos = length then List.rev ({ kind = Eof; text = "<eof>"; at = at pos } :: acc)
       else
         match source.[pos] with
         | ' ' | '\t' | '\r' -> loop (pos + 1) line (column + 1) acc
@@ -229,7 +237,13 @@ module Lexer = struct
                   quoted (stop + 1)
             in
             let stop = quoted (pos + 1) in
-            let token = { text = "\000" ^ Buffer.contents buffer; at = at stop } in
+            let token =
+              {
+                kind = Quoted (Buffer.contents buffer);
+                text = String.sub source pos (stop - pos);
+                at = at stop;
+              }
+            in
             loop stop line (column + stop - pos) (token :: acc)
         | '/' when pos + 1 < length && source.[pos + 1] = '/' ->
             let stop = ref (pos + 2) in
@@ -247,7 +261,8 @@ module Lexer = struct
             do
               incr stop
             done;
-            let token = { text = String.sub source pos (!stop - pos); at = at !stop } in
+            let kind = if is_digit c then Digits else Word in
+            let token = { kind; text = String.sub source pos (!stop - pos); at = at !stop } in
             loop !stop line (column + !stop - pos) (token :: acc)
         | c ->
             let two = if pos + 1 < length then String.sub source pos 2 else "" in
@@ -279,7 +294,9 @@ module Lexer = struct
                         '|';
                       ])
             then error (at (pos + 1)) "unsupported source character (ASCII identifiers required)";
-            let token = { text = String.sub source pos width; at = at (pos + width) } in
+            let token =
+              { kind = Symbol; text = String.sub source pos width; at = at (pos + width) }
+            in
             loop (pos + width) line (column + width) (token :: acc)
     in
     Array.of_list (loop 0 1 1 [])
@@ -306,10 +323,7 @@ let expect p text =
 
 let identifier p =
   let token = take p in
-  if
-    String.length token.text = 0
-    || not (match token.text.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false)
-  then error token.at "expected identifier, found %s" token.text;
+  if token.kind <> Word then error token.at "expected identifier, found %s" token.text;
   if
     List.mem token.text
       [
@@ -382,16 +396,17 @@ let rec separated p close parse =
       [ item ])
 
 let binding_power = function
-  | "iff" -> Some (1, 2)
-  | "implies" -> Some (2, 2)
-  | "or" -> Some (3, 4)
-  | "and" -> Some (4, 5)
-  | "==" | "!=" | "<" | "<=" | ">" | ">=" -> Some (5, 6)
-  | "+" | "-" -> Some (6, 7)
-  | "*" | "/" -> Some (7, 8)
-  | _ -> None
+  | `Iff -> (1, 2)
+  | `Implies -> (2, 2)
+  | `Or -> (3, 4)
+  | `And -> (4, 5)
+  | `Equal | `NotEqual | `Lt | `Le | `Gt | `Ge -> (5, 6)
+  | `Plus | `Minus -> (6, 7)
+  | `Times | `Divide -> (7, 8)
 
-let is_comparison = function "==" | "!=" | "<" | "<=" | ">" | ">=" | "iff" -> true | _ -> false
+let is_comparison = function
+  | `Equal | `NotEqual | `Lt | `Le | `Gt | `Ge | `Iff -> true
+  | _ -> false
 
 let rec expression ?(fields = true) p minimum =
   let token = take p in
@@ -399,10 +414,8 @@ let rec expression ?(fields = true) p minimum =
   let left =
     match token.text with
     | "true" -> make (Boolean true)
-    | s when s <> "" && s.[0] = '\000' ->
-        make (StringLiteral (String.sub s 1 (String.length s - 1)))
     | "false" -> make (Boolean false)
-    | ("-" | "not") as op -> make (Unary (op, expression p 8))
+    | ("-" | "not") as op -> make (Unary ((if op = "-" then `Minus else `Not), expression p 8))
     | "(" -> (
         let xs = separated p ")" (fun p -> expression p 0) in
         match xs with [ x ] -> x | _ -> make (Tuple xs))
@@ -425,7 +438,7 @@ let rec expression ?(fields = true) p minimum =
         expect p "in";
         let domain = expression ~fields:false p 0 in
         expect p ".";
-        make (Quantify (q, name, domain, expression p 0))
+        make (Quantify ((if q = "forall" then `Forall else `Exists), name, domain, expression p 0))
     | "old" ->
         expect p "(";
         let x = expression p 0 in
@@ -501,9 +514,12 @@ let rec expression ?(fields = true) p minimum =
             clauses ((operation, argument, clause, abortive) :: acc)
         in
         make (Handle (instance, kind, arguments, body, result, returned, clauses []))
-    | s when s.[0] >= '0' && s.[0] <= '9' -> make (Number (Z.of_string s))
-    | s when match s.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false -> make (Name s)
-    | _ -> error token.at "expected expression, found %s" token.text
+    | _ -> (
+        match token.kind with
+        | Digits -> make (Number (Z.of_string token.text))
+        | Word -> make (Name token.text)
+        | Quoted value -> make (StringLiteral value)
+        | Symbol | Eof -> error token.at "expected expression, found %s" token.text)
   in
   suffix ~fields p minimum left
 
@@ -533,9 +549,7 @@ and suffix ?(fields = true) p minimum left =
     fields && minimum <= 9
     && peek p = "."
     && p.position + 1 < Array.length p.tokens
-    &&
-    let s = p.tokens.(p.position + 1).text in
-    s <> "" && s.[0] >= '0' && s.[0] <= '9'
+    && p.tokens.(p.position + 1).kind = Digits
   then (
     ignore (take p);
     let field = take p in
@@ -554,9 +568,10 @@ and suffix ?(fields = true) p minimum left =
     let i = match indices with [ i ] -> i | _ -> expr left.span (Tuple indices) in
     suffix ~fields p minimum (expr left.span (Index (left, i)))
   else
-    match binding_power (peek p) with
-    | Some (lbp, rbp) when lbp >= minimum ->
-        let op = (take p).text in
+    match Operator.binary_of_token (peek p) with
+    | Some op when fst (binding_power op) >= minimum ->
+        let _, rbp = binding_power op in
+        ignore (take p);
         (match left.node with
         | Binary (previous, _, _) when is_comparison op && is_comparison previous ->
             error left.span "comparison chains require explicit boolean connectives"
@@ -753,12 +768,15 @@ let rec proof_commands p stops acc =
         if accept p "end" then List.rev acc
         else
           let token = take p in
-          if not (List.mem token.text [ "=="; "iff"; "implies" ]) then
-            error token.at "expected calc relation";
-          let term = expression p (if token.text = "==" then 6 else 3) in
+          let relation =
+            match Operator.binary_of_token token.text with
+            | Some ((`Equal | `Iff | `Implies) as relation) -> relation
+            | _ -> error token.at "expected calc relation"
+          in
+          let term = expression p (if relation = `Equal then 6 else 3) in
           expect p "by";
           let reference = proof_reference p in
-          steps ({ relation = token.text; term; reference; span = token.at } :: acc)
+          steps ({ relation; term; reference; span = token.at } :: acc)
       in
       proof_commands p stops (Calc (first, steps []) :: acc)
   | _ -> error (current p).at "expected a proof command or its closing delimiter"
@@ -1125,9 +1143,9 @@ let parse_unit ~file source =
         let at = (take p).at in
         let token = take p in
         let path =
-          if String.length token.text > 0 && token.text.[0] = '\000' then
-            String.sub token.text 1 (String.length token.text - 1)
-          else error token.at "import needs a quoted relative file path"
+          match token.kind with
+          | Quoted path -> path
+          | _ -> error token.at "import needs a quoted relative file path"
         in
         expect p "as";
         let alias = identifier p in

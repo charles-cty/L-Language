@@ -171,7 +171,7 @@ let good_program source =
   if not (Prove.success report) then
     List.iter
       (fun (e : Prove.evidence) ->
-        if e.status <> "proved" then
+        if not (Prove.proved e) then
           Printf.eprintf "%s: %s under %s\n%!" e.goal
             (Yojson.Basic.to_string (Prove.expression_json e.proposition))
             (Yojson.Basic.to_string (`List (List.map Prove.expression_json e.assumptions))))
@@ -286,7 +286,8 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = "array induction" && List.mem "trusted vector induction" e.dependencies)
+         e.rule = Some Proof_rule.Array_induction
+         && List.mem "trusted vector induction" e.dependencies)
        report.goals)
     "array induction evidence";
   let admitted = Prove.admit program in

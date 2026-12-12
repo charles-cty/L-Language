@@ -228,7 +228,7 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = "single-element update frame"
+         e.rule = Some Proof_rule.Update_frame
          && List.mem "cvc5" e.dependencies
          && List.mem "VC encoder" e.dependencies)
        frame_report.goals)

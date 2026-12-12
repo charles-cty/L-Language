@@ -90,7 +90,7 @@ let () =
       let report = Prove.run program in
       if not (Prove.success report) then
         List.iter
-          (fun (e : Prove.evidence) -> if e.status <> "proved" then Printf.eprintf "%s\n%!" e.goal)
+          (fun (e : Prove.evidence) -> if not (Prove.proved e) then Printf.eprintf "%s\n%!" e.goal)
           report.goals;
       ensure (Prove.success report) source;
       ignore (Prove.admit program))

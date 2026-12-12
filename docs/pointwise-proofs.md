@@ -67,6 +67,28 @@ The binding cannot escape the quantifier. The parser distinguishes the dot
 that starts a quantified predicate from a numeric product projection; use
 parentheses for a projected domain, such as `((input,input).0)`.
 
+## Comparison masks
+
+For an array `x`, the expression `x<x` has the shape of `x`. Every element
+is false. Two such masks of different shapes are unequal, even when both
+have zero elements. The verifier records which operands are arrays when it
+translates each comparison from Core. It applies scalar comparison rules
+after it selects a coordinate or expands a literal vector.
+
+The proof engine normalizes `0<x` to `x>0` and `0<=x` to `x>=0` for masks.
+Execution and checks on the source operands keep their original order.
+For `x=[-2,0,3]`, the strict filter selects `[3]` and the inclusive filter
+selects `[0,3]`. Both sums equal `sum(max(0,x))` because zero contributes
+nothing. Only the strict filter guarantees that every selected value is
+positive. The sum rule requires the mask and the selected data to use the
+same array.
+
+The verifier also checks the operand type before it broadcasts a value
+over a literal vector. For `x=[3,5]`, the first element of `x+[0,1]` is
+`3` and the second element of `x+[1,0]` is `5`. Both operands contribute
+one element at the selected index. If the verifier cannot determine which
+operands to index, it leaves the read in the proof goal.
+
 ## Extensionality and scalar arithmetic
 
 For an equality between supported scalar-element arrays, the verifier first
@@ -131,6 +153,7 @@ _build/pointwise
 [pointwise.ml](../tests/pointwise.ml) checks quantified assumptions and goals,
 existential witnesses, empty and nested domains, alpha-renaming, entry
 snapshots, short-circuit domains, scalar and fixed-rank array equality,
+strict and inclusive masks, mixed literal and symbolic vector arithmetic,
 intermediate overflow, shape disagreement, recursive calls, admission through
 all CLI modes, replay, and sanitized native execution. Structured inputs
 compare doubling and quantifier results with independent host-language models.

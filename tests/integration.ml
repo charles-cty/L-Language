@@ -197,7 +197,7 @@ let () =
   result (read "../examples/result.l") "-1";
   let sorted = source (read "../examples/positive_sorted.l") in
   List.iter
-    (fun goal -> check (goal.Prove.status = "proved") ("unproved: " ^ goal.goal))
+    (fun goal -> check (Prove.proved goal) ("unproved: " ^ goal.goal))
     (Prove.run sorted).goals;
   let directory = Temp.file "l-facts-" "" in
   Sys.remove directory;

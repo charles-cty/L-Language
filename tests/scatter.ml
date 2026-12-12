@@ -252,7 +252,7 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = "scatter coordinate frame" && List.mem "cvc5" e.dependencies)
+         e.rule = Some Proof_rule.Scatter_frame && List.mem "cvc5" e.dependencies)
        symbolic_report.goals)
     "symbolic coordinate frame lost solver dependencies";
   let separated_domain =
@@ -265,7 +265,8 @@ let () =
   ensure (Prove.success separated_report) "symbolic scatter specification domain";
   ensure
     (List.exists
-       (fun (e : Prove.evidence) -> e.rule = "disjunction" && List.mem "cvc5" e.dependencies)
+       (fun (e : Prove.evidence) ->
+         e.rule = Some Proof_rule.Disjunction && List.mem "cvc5" e.dependencies)
        separated_report.goals)
     "symbolic separation lost solver dependencies";
   let unsafe_index =

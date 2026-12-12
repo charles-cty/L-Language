@@ -159,7 +159,7 @@ let good_program source =
   if not (Prove.success report) then
     List.iter
       (fun (e : Prove.evidence) ->
-        if e.status <> "proved" then Printf.eprintf "%s: %s\n%!" e.subject e.goal)
+        if not (Prove.proved e) then Printf.eprintf "%s: %s\n%!" e.subject e.goal)
       report.goals;
   ensure (Prove.success report) source;
   ignore (Prove.admit p);
@@ -175,7 +175,7 @@ let () =
   let fixed name value =
     Syntax.expr declaration.span
       (Syntax.Binary
-         ( "==",
+         ( `Equal,
            Syntax.expr declaration.span (Syntax.Name name),
            Syntax.expr declaration.span (Syntax.Number (Z.of_int value)) ))
   in
@@ -239,7 +239,7 @@ let () =
        (fun (e : Prove.evidence) ->
          List.mem "trusted bounded existential elimination" e.dependencies
          && List.exists
-              (function Prove.Op ("existential-evidence", _) -> true | _ -> false)
+              (function Prove.Op (`ExistentialEvidence, _) -> true | _ -> false)
               e.assumptions)
        report.goals)
     "existential witness evidence omitted";

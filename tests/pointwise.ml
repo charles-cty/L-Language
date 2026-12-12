@@ -50,6 +50,45 @@ let execute ?(arguments = []) executable =
 
 let good =
   [
+    {|fn compare[n:Nat](xs:Integer[n]) returns(mask:Bool[n])
+        ensures size(mask)==n
+        ensures forall i in iota(n). not mask[i]
+      do return xs<xs end|};
+    {|fn compare[a:Nat,b:Nat](xs:Nat[a,b]) returns(mask:Bool[a,b])
+        ensures shape(mask)==shape(xs)
+        ensures forall i in iota(a). forall j in iota(b). mask[i,j]
+      do return xs>=xs end|};
+    "fn zero(x:Nat[]) returns(r:Bool[]) ensures size(r)==1 do return x<=x end";
+    {|fn masks[n:Nat](x:Integer[n],y:Integer[n],k:Integer) returns(r:(Bool[n],Bool[n],Bool[n]))
+        ensures forall i in iota(n). r.0[i]==(x[i]<y[i])
+        ensures forall i in iota(n). r.1[i]==(x[i]<=k)
+        ensures forall i in iota(n). r.2[i]==(k<x[i])
+      do return (x<y,x<=k,k<x) end|};
+    {|fn mixed(x:Integer[2]) returns(r:(Integer[2],Bool[2]))
+        ensures r.0[0]==x[0]+1
+        ensures r.0[1]==x[1]+2
+        ensures r.1[0]==(x[0]+1>1)
+        ensures r.1[1]==(x[1]+2>1)
+      do
+        let offsets:Integer[2]=[1,2]
+        return (x+offsets,(offsets+x)>1)
+      end|};
+    {|fn positives[n:Nat](xs:Integer[n]) returns(s:Integer)
+        ensures s==sum(compress(xs>0,xs))
+        ensures s==sum(compress(0<xs,xs))
+        ensures s==sum(compress(xs>=0,xs))
+        ensures s==sum(compress(0<=xs,xs))
+        ensures s==sum(map(toInteger,0<xs)*xs)
+        ensures s==sum(map(toInteger,xs>=0)*xs)
+        ensures all(compress(0<xs,xs)>0)
+      do
+        let p=0<xs
+        have p==(xs>0) by arithmetic
+        return sum(max(0,xs))
+      end|};
+    {|fn selectBy[n:Nat](xs:Integer[n],low:Integer) returns exists k:Nat.(r:Integer[k])
+        ensures r==compress(xs>low,xs)
+      do return compress(low<xs,xs) end|};
     "fn range(n:Nat) ensures forall i in iota(n). i<n do end";
     "fn values[n:Nat](input:I64[n]) ensures forall value in input. value==value do end";
     "fn bits[n:Nat](input:Bool[n]) ensures forall bit in input. bit or not bit do end";
@@ -108,6 +147,25 @@ let good =
 
 let bad =
   [
+    {|fn wrong(x:Integer[2]) returns(r:Bool) ensures r do
+        let a=x+[0,1]
+        let b=x+[1,0]
+        return a[0]==b[1]
+      end|};
+    {|fn wrong(x:Integer[2]) returns(r:Bool) ensures r do
+        let offsets:Integer[2]=[0,0]
+        let a=offsets+x
+        return a[0]==a[1]
+      end|};
+    "fn wrong(x:Nat[0,2],y:Nat[0,3]) returns(r:Bool[0,2]) ensures r==(y>y) do return x>x end";
+    "fn wrong(x:Nat[1],y:Nat[2]) returns(r:Bool[1]) ensures r==(y<=y) do return x<=x end";
+    "fn wrong(x:Nat[1],y:Nat[2]) returns(r:Bool[1]) ensures r==(y>=y) do return x>=x end";
+    "fn wrong[n:Nat](xs:Integer[n]) ensures all(compress(xs>=0,xs)>0) do end";
+    "fn wrong[n:Nat](xs:Integer[n]) ensures compress(xs>=0,xs)==compress(xs>0,xs) do end";
+    "fn wrong[n:Nat](x:Integer[n],y:Integer[n]) ensures sum(map(toInteger,x>=0)*y)==sum(max(0,x)) \
+     do end";
+    "fn wrong[n:Nat](xs:Integer[n],ys:Integer[n]) ensures sum(compress(xs>=0,ys))==sum(max(0,xs)) \
+     do end";
     "theorem wrong(x:I64): x==x proof calc x == (x+1)-(x+1)+x by arithmetic == x by arithmetic end \
      end";
     "theorem wrong(n:Nat): n==n proof calc n == n+(1/0)-(1/0) by arithmetic == n by arithmetic end \
@@ -137,6 +195,12 @@ let bad =
 
 let rejected_calls =
   [
+    {|fn requireEqual(b:Bool) requires b do end
+      fn wrong[n:Nat,m:Nat](x:Nat[n],y:Nat[m]) requires n!=m do
+        let a=x<x
+        let b=y<y
+        requireEqual(a==b)
+      end|};
     "fn read[n:Nat](x:I64[n],i:Nat) requires x[i]>=-9223372036854775808 do end fn main() do \
      read([7],1) end";
     "fn read[n:Nat](x:I64[n]) requires forall i in iota(n+1). x[i]==x[i] do end fn main() do \
@@ -151,13 +215,39 @@ let check_report source =
   if not (Prove.success report) then
     List.iter
       (fun (e : Prove.evidence) ->
-        if e.status <> "proved" then Printf.eprintf "%s: %s\n%!" e.subject e.goal)
+        if not (Prove.proved e) then Printf.eprintf "%s: %s\n%!" e.subject e.goal)
       report.goals;
   ensure (Prove.success report) source;
   ignore (Prove.admit p);
   p
 
 let () =
+  let comparison =
+    checked
+      {|fn compare[n:Nat,m:Nat](x:Integer[n],y:Integer[m]) returns(r:Bool)
+        requires n!=m
+        ensures r==true
+      do
+        let a=x<x
+        let b=y<y
+        return a==b
+      end
+      fn main() returns(r:Bool) ensures r==true do return compare([5,6],[3]) end|}
+  in
+  let report = Prove.run comparison in
+  List.iter
+    (fun subject ->
+      ensure
+        (List.exists
+           (fun (e : Prove.evidence) -> e.subject = subject && not (Prove.proved e))
+           report.goals)
+        ("false comparison contract accepted in " ^ subject))
+    [ "compare"; "main" ];
+  ensure
+    (match Interpret.run (Prove.admit comparison) ~entry:"main" [] with
+    | Ok (Interpret.Bool false) -> true
+    | _ -> false)
+    "comparison of different length masks";
   List.iter (fun source -> ignore (check_report source)) good;
   List.iter (fun source -> ensure (not (Prove.success (Prove.run (checked source)))) source) bad;
   List.iter
@@ -212,7 +302,7 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = "array extensionality" && List.mem "cvc5" e.dependencies)
+         e.rule = Some Proof_rule.Array_extensionality && List.mem "cvc5" e.dependencies)
        report.goals)
     "extensional proof dependencies";
   let program = Prove.admit example in
@@ -235,15 +325,38 @@ let () =
         (match Interpret.run p ~entry:"main" [] with
         | Ok value -> Interpret.display value = expected
         | _ -> false)
-        "quantifier prefix interpreter";
+        "pointwise interpreter";
       with_file "" (fun executable ->
           Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output:executable ~sanitize:true p
             ~entry:"main";
           let status, output, errors = execute executable in
           ensure
             (status = Unix.WEXITED 0 && String.trim output = expected && errors = "")
-            "quantifier prefix native"))
+            "pointwise native"))
     [
+      ( {|fn main() returns(r:(Bool[3],Bool[3],Bool))
+           ensures r.0==[false,false,true]
+           ensures r.1==[false,true,true]
+           ensures not r.2
+         do
+           let a=[0,1,2]
+           let p=1<a
+           let q=a>=1
+           return (p,q,compress(p,a)==compress(q,a))
+         end|},
+        "([false,false,true],[false,true,true],false)" );
+      ( {|fn main() returns (r:(Bool[2],Bool[2],Bool))
+           ensures r.0==[false,false]
+           ensures r.1==[true,true]
+           ensures not r.2
+         do
+           let x=[3,7]
+           let y=[9]
+           let a=x<x
+           let b=y<y
+           return (a,x>=x,a==b)
+         end|},
+        "([false,false],[true,true],false)" );
       ( "fn main() returns (r:Bool) ensures r do return exists i in [0,1]. i==0 or 1/(i-1)>0 end",
         "true" );
       ( "fn main() returns (r:Bool) ensures not r do return forall i in [0,1]. i!=0 and 1/(i-1)>0 \

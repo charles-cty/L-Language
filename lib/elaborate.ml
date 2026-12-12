@@ -1,11 +1,6 @@
-let builtin_proof_rules =
-  [ "maskSum"; "pointwiseMax"; "arithmetic"; "reflexivity"; "gradeSort"; "induction" ]
-
-let theorem_function_name name = "$theorem$" ^ name
-
 let theorem_declaration (theorem : Syntax.theorem) =
   {
-    Syntax.name = theorem_function_name theorem.theorem_name;
+    Syntax.name = theorem.theorem_name;
     type_parameters = theorem.type_parameters;
     instances = [];
     dimensions = theorem.dimensions;
@@ -25,11 +20,11 @@ let theorem_declaration (theorem : Syntax.theorem) =
 let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
     ?(result_type = Syntax.Scalar Syntax.Bool) ?(discard = false) functions
     (theorem : Syntax.theorem) proposition =
-  let declarations = List.map theorem_declaration theorems in
   let rec unused_name suffix =
     let name = "proof_subject_" ^ string_of_int suffix in
     if
-      List.exists (fun f -> f.Syntax.name = name) (functions @ declarations)
+      List.exists (fun f -> f.Syntax.name = name) functions
+      || List.exists (fun (t : Syntax.theorem) -> t.theorem_name = name) theorems
       || List.exists (fun (r : Syntax.record_decl) -> r.record_name = name) records
       || List.exists
            (fun (d : Syntax.sum_decl) -> d.sum_name = name || List.mem_assoc name d.variants)
@@ -66,9 +61,7 @@ let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
       ~some:(fun (context : Syntax.program) -> context.effect_declarations)
       context
   in
-  let program =
-    Syntax.program ~effects ~records ~sums (functions @ declarations @ [ formula ]) theorems
-  in
+  let program = Syntax.program ~effects ~records ~sums (functions @ [ formula ]) theorems in
   let program =
     match context with
     | None -> program
@@ -97,34 +90,17 @@ let theorem_formula ?context ?records ?sums ?theorems functions theorem proposit
   snd (theorem_environment ?context ?records ?sums ?theorems functions theorem proposition)
 
 let theorem_application ?context ?records ?sums ~theorems functions theorem target arguments =
-  let application =
-    Syntax.expr theorem.Syntax.span
-      (Syntax.Call (Syntax.expr theorem.span (Syntax.Name (theorem_function_name target)), arguments))
-  in
+  let application = Syntax.expr theorem.Syntax.span (Syntax.TheoremApply (target, arguments)) in
   let checked, term =
     theorem_environment ?context ?records ?sums ~theorems functions theorem application
   in
-  let fn =
-    List.find
-      (fun fn -> fn.Core.source.name = theorem_function_name target)
-      (Core.functions checked)
-  in
-  match (term.node, fn.body) with
-  | Core.Call _, [ { operation = Core.Return _; _ } ] ->
-      let parameters, dimensions, arguments, proposition = Core.proof_application checked term in
-      (parameters, dimensions, arguments, proposition)
-  | _ -> assert false
+  Core.proof_application checked term
 
 let check (syntax : Syntax.program) =
   let checked = Core.check syntax in
   let names = Hashtbl.create 16 in
   List.iter
-    (fun (theorem : Syntax.theorem) ->
-      if Hashtbl.mem names theorem.theorem_name then
-        Diagnostic.error theorem.span "duplicate theorem %s" theorem.theorem_name;
-      if List.exists (fun fn -> fn.Syntax.name = theorem.theorem_name) syntax.functions then
-        Diagnostic.error theorem.span "theorem %s conflicts with a function" theorem.theorem_name;
-      Hashtbl.add names theorem.theorem_name ())
+    (fun (theorem : Syntax.theorem) -> Hashtbl.add names theorem.theorem_name ())
     syntax.theorems;
   List.iter
     (fun (theorem : Syntax.theorem) ->
@@ -138,9 +114,9 @@ let check (syntax : Syntax.program) =
           Diagnostic.error expression.Syntax.span "proof claim must be Bool"
       in
       let reference (r : Syntax.proof_reference) =
-        if not (List.mem r.lemma builtin_proof_rules || Hashtbl.mem names r.lemma) then
+        if not (Option.is_some (Proof_rule.builtin r.lemma) || Hashtbl.mem names r.lemma) then
           Diagnostic.error r.at "unknown proof rule or theorem %s" r.lemma;
-        if List.mem r.lemma builtin_proof_rules && not (Hashtbl.mem names r.lemma) then (
+        if Option.is_some (Proof_rule.builtin r.lemma) && not (Hashtbl.mem names r.lemma) then (
           if r.arguments <> None then
             Diagnostic.error r.at "builtin proof rule %s takes no arguments" r.lemma)
         else

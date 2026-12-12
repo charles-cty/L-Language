@@ -77,38 +77,107 @@ let compiler_fingerprint () =
   let files = List.map (fun path -> path ^ ":" ^ Digest.to_hex (Digest.file path)) sources in
   Digest.to_hex (Digest.string (String.concat "\n" files))
 
+let rec expression_json (e : Syntax.expr) =
+  let recurse = expression_json in
+  match e.node with
+  | Number n -> `List [ `String "number"; `String (Z.to_string n) ]
+  | StringLiteral s -> `List [ `String "string"; `String s ]
+  | Boolean b -> `Bool b
+  | Name n -> `String n
+  | Vector xs -> `List (`String "vector" :: List.map recurse xs)
+  | Tuple xs -> `List (`String "tuple" :: List.map recurse xs)
+  | TheoremApply _ -> invalid_arg "theorem application in benchmark signature"
+  | Call (f, args) -> `List (`String "call" :: recurse f :: List.map recurse args)
+  | Index (x, i) -> `List [ `String "index"; recurse x; recurse i ]
+  | Unary (op, x) -> `List [ `String (Operator.name op); recurse x ]
+  | Binary (op, a, b) -> `List [ `String (Operator.name op); recurse a; recurse b ]
+  | If (c, a, b) -> `List [ `String "if"; recurse c; recurse a; recurse b ]
+  | Old x -> `List [ `String "old"; recurse x ]
+  | Projection (x, i) -> `List [ `String "projection"; recurse x; `Int i ]
+  | Field (x, name) -> `List [ `String "field"; recurse x; `String name ]
+  | RecordLiteral (name, members) ->
+      `List
+        [
+          `String "record";
+          `String name;
+          `List (List.map (fun (n, x) -> `List [ `String n; recurse x ]) members);
+        ]
+  | Lambda (ps, body) ->
+      `List
+        [
+          `String "lambda";
+          `List (List.map (fun (n, t) -> `List [ `String n; type_json t ]) ps);
+          recurse body;
+        ]
+  | Quantify (q, n, d, p) -> `List [ `String (Operator.name q); `String n; recurse d; recurse p ]
+  | Match (x, arms) ->
+      `List
+        [
+          `String "match";
+          recurse x;
+          `List
+            (List.map
+               (fun (n, b, t) ->
+                 `List
+                   [ `String n; (match b with None -> `Null | Some n -> `String n); recurse t ])
+               arms);
+        ]
+  | Perform _ | Handle _ ->
+      Diagnostic.error e.span "effectful expressions cannot occur in module interfaces"
+
+and type_json (ty : Syntax.typ) =
+  match ty with
+  | Borrowed (family, scalar) ->
+      `List [ `String "borrowed"; `String family; type_json (Scalar scalar) ]
+  | Named (name, ds) ->
+      `List
+        (`String ("named:" ^ name)
+        :: List.map
+             (function
+               | Syntax.TypeArgument t -> type_json t | DimensionArgument e -> expression_json e)
+             ds)
+  | Scalar s ->
+      `List
+        [
+          `String "scalar";
+          `Int
+            (match s with
+            | Bool -> 0
+            | Nat -> 1
+            | I64 -> 2
+            | Integer -> 3
+            | Unit -> 4
+            | String -> 5);
+        ]
+  | Bytes -> `List [ `String "bytes" ]
+  | Array (s, ds) -> `List (type_json s :: List.map expression_json ds)
+  | Product ts -> `List (`String "product" :: List.map type_json ts)
+  | Result (a, b) -> `List [ `String "result"; type_json a; type_json b ]
+  | Function (ps, r) -> `List [ `String "function"; `List (List.map type_json ps); type_json r ]
+  | Ranked (callback, ranks) ->
+      `List [ `String "ranked"; type_json callback; `List (List.map expression_json ranks) ]
+
 let signature (fn : Syntax.function_decl) =
   `Assoc
     [
       ("type_parameters", json_strings fn.type_parameters);
       ("dimensions", json_strings fn.dimensions);
       ( "instances",
-        `List
-          (List.map
-             (fun (name, typ) -> `List [ `String name; L_language.Modules.type_key typ ])
-             fn.instances) );
+        `List (List.map (fun (name, typ) -> `List [ `String name; type_json typ ]) fn.instances) );
       ( "parameters",
-        `List
-          (List.map
-             (fun (name, typ) -> `List [ `String name; L_language.Modules.type_key typ ])
-             fn.parameters) );
+        `List (List.map (fun (name, typ) -> `List [ `String name; type_json typ ]) fn.parameters) );
       ("result", `String fn.result);
-      ("result_type", L_language.Modules.type_key fn.result_type);
+      ("result_type", type_json fn.result_type);
       ("witness", match fn.witness with None -> `Null | Some name -> `String name);
       ("total", `Bool fn.total);
       ("effects", json_strings fn.effects);
-      ("requires", `List (List.map L_language.Modules.expression_key fn.requires));
-      ("ensures", `List (List.map L_language.Modules.expression_key fn.ensures));
+      ("requires", `List (List.map expression_json fn.requires));
+      ("ensures", `List (List.map expression_json fn.ensures));
       ( "fails",
         `List
           (List.map
              (fun (name, typ, condition) ->
-               `List
-                 [
-                   `String name;
-                   L_language.Modules.type_key typ;
-                   L_language.Modules.expression_key condition;
-                 ])
+               `List [ `String name; type_json typ; expression_json condition ])
              fn.failures) );
     ]
 
@@ -139,8 +208,7 @@ let rec annotations body =
     (0, 0, 0) body
 
 let rec quantifiers = function
-  | Prove.Op (("forall" | "exists"), args) ->
-      1 + List.fold_left (fun n x -> n + quantifiers x) 0 args
+  | Prove.Op ((`Forall | `Exists), args) -> 1 + List.fold_left (fun n x -> n + quantifiers x) 0 args
   | Prove.Op (_, args) -> List.fold_left (fun n x -> n + quantifiers x) 0 args
   | _ -> 0
 
@@ -238,7 +306,7 @@ let evaluate ~comparison ~trials ~time_tool path =
   let without_smt =
     List.filter (fun (e : Prove.evidence) -> not (List.mem "cvc5" e.dependencies)) goals
   in
-  let residual = List.filter (fun (e : Prove.evidence) -> e.status <> "proved") report.goals in
+  let residual = List.filter (fun (e : Prove.evidence) -> not (Prove.proved e)) report.goals in
   let invariants, measures, claims = annotations selected.body in
   `Assoc
     [

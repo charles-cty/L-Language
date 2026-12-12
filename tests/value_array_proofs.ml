@@ -13,7 +13,7 @@ let successful program =
   if not (Prove.success report) then
     List.iter
       (fun (goal : Prove.evidence) ->
-        if goal.status <> "proved" then Printf.eprintf "%s: %s\n%!" goal.subject goal.goal)
+        if not (Prove.proved goal) then Printf.eprintf "%s: %s\n%!" goal.subject goal.goal)
       report.goals;
   ensure (Prove.success report) "value-array proof failed";
   Prove.admit program

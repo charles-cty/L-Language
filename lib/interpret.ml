@@ -166,31 +166,31 @@ let rec display = function
   | Slice _ -> "<borrowed slice>"
   | Buffer _ -> "<scoped buffer>"
 
-let scalar_binary at op a b =
+let scalar_binary at (op : Operator.lifted) a b =
   match (a, b) with
-  | Unit, Unit when op = "eq" -> Bool true
-  | Text a, Text b when op = "eq" -> Bool (a = b)
+  | Unit, Unit when op = `Eq -> Bool true
+  | Text a, Text b when op = `Eq -> Bool (a = b)
   | Num (s, x), Num (t, y) when s = t -> (
       match op with
-      | "+" | "add" -> checked at s (Z.add x y)
-      | "-" | "sub" -> checked at s (Z.sub x y)
-      | "*" | "mul" -> checked at s (Z.mul x y)
-      | "/" ->
+      | `Plus | `Add -> checked at s (Z.add x y)
+      | `Minus | `Sub -> checked at s (Z.sub x y)
+      | `Times | `Mul -> checked at s (Z.mul x y)
+      | `Divide ->
           if Z.equal y Z.zero then fail at "DivisionByZero";
           checked at s (Z.div x y)
-      | "max" -> checked at s (Z.max x y)
-      | "min" -> checked at s (Z.min x y)
-      | "<" -> Bool (Z.lt x y)
-      | "<=" -> Bool (Z.leq x y)
-      | ">" -> Bool (Z.gt x y)
-      | ">=" -> Bool (Z.geq x y)
-      | "eq" -> Bool (Z.equal x y)
-      | _ -> fail at ("unsupported numeric operator " ^ op))
+      | `Max -> checked at s (Z.max x y)
+      | `Min -> checked at s (Z.min x y)
+      | `Lt -> Bool (Z.lt x y)
+      | `Le -> Bool (Z.leq x y)
+      | `Gt -> Bool (Z.gt x y)
+      | `Ge -> Bool (Z.geq x y)
+      | `Eq -> Bool (Z.equal x y)
+      | _ -> fail at ("unsupported numeric operator " ^ Operator.name op))
   | Bool x, Bool y -> (
       match op with
-      | "boolAnd" -> Bool (x && y)
-      | "boolOr" -> Bool (x || y)
-      | "eq" -> Bool (x = y)
+      | `BoolAnd -> Bool (x && y)
+      | `BoolOr -> Bool (x || y)
+      | `Eq -> Bool (x = y)
       | _ -> fail at "invalid Bool operator")
   | _ -> fail at "operand type mismatch"
 
@@ -311,7 +311,7 @@ exception Io_error
 let file_operation state at operation args =
   let action () =
     match (operation, args) with
-    | ("read" | "tryRead"), [ path ] ->
+    | (`Read | `TryRead), [ path ] ->
         let channel = open_in_bin (path_value at path) in
         Fun.protect
           ~finally:(fun () -> close_in_noerr channel)
@@ -326,7 +326,7 @@ let file_operation state at operation args =
             in
             close_in channel;
             result)
-    | ("write" | "tryWrite"), [ path; bytes ] ->
+    | (`Write | `TryWrite), [ path; bytes ] ->
         let path = path_value at path in
         let bytes = vector at bytes in
         Array.iter
@@ -415,14 +415,14 @@ and compute state env old (c : Cbpv.computation) continuation =
           let rec loop i =
             More
               (fun () ->
-                if i = Array.length xs then k (Bool (q = "forall"))
+                if i = Array.length xs then k (Bool (q = `Forall))
                 else
                   compute state
                     (bind env b xs.(i))
                     old body
                     (fun v ->
                       let yes = boolean at v in
-                      if (q = "forall" && not yes) || (q = "exists" && yes) then k (Bool yes)
+                      if (q = `Forall && not yes) || (q = `Exists && yes) then k (Bool yes)
                       else loop (i + 1)))
           in
           loop 0
@@ -485,10 +485,10 @@ and execute state env (c : Cbpv.computation) instruction k =
       | (Record (_, fields) | OpaqueRecord (_, fields)) when index < List.length fields ->
           k (snd (List.nth fields index))
       | _ -> fail at "invalid product projection")
-  | Perform (_, operation, External_file, args) -> (
+  | Perform (_, External_file operation, args) -> (
       let args = values args in
       let outcome = file_operation state at operation args in
-      let recoverable = operation = "tryRead" || operation = "tryWrite" in
+      let recoverable = Operator.recoverable operation in
       match (outcome, recoverable) with
       | Ok v, false -> k v
       | Error (), false -> fail at "IoError"
@@ -500,7 +500,7 @@ and execute state env (c : Cbpv.computation) instruction k =
           let error = Text "IoError" in
           allocate state at 1;
           k (ResultValue (false, error)))
-  | Perform (instance, operation, Scoped { ordinal; request; protocol }, args) -> (
+  | Perform (instance, Scoped { ordinal; request; protocol }, args) -> (
       let args = values args in
       let identity =
         match lookup env at instance with
@@ -515,8 +515,7 @@ and execute state env (c : Cbpv.computation) instruction k =
       let suspended = state.handlers in
       state.handlers <- handler.outer;
       let name, handler_request, handler_response = List.nth handler.operations ordinal in
-      if name <> operation then fail at "effect operation mismatch";
-      let _, argument, clause = List.find (fun (op, _, _) -> op = operation) handler.clauses in
+      let _, argument, clause = List.find (fun (op, _, _) -> op = name) handler.clauses in
       let payload = match args with [] -> Unit | [ v ] -> v | _ -> assert false in
       validate_local env at request payload;
       let clause_env =
@@ -540,8 +539,8 @@ and execute state env (c : Cbpv.computation) instruction k =
   | Unary (op, x) -> (
       let value = value x in
       let one = function
-        | Num (s, n) when op = "-" -> checked at s (Z.neg n)
-        | Bool b when op = "not" || op = "boolNot" -> Bool (not b)
+        | Num (s, n) when op = `Minus -> checked at s (Z.neg n)
+        | Bool b when op = `Not -> Bool (not b)
         | _ -> fail at "invalid unary operation"
       in
       match value with
@@ -555,10 +554,11 @@ and execute state env (c : Cbpv.computation) instruction k =
   | Binary (op, a, b) ->
       let a = value a and b = value b in
       k
-        (if op = "==" then Bool (equal a b)
-         else if op = "!=" then Bool (not (equal a b))
-         else if op = "iff" then Bool (boolean at a = boolean at b)
-         else lift state at op a b)
+        (match op with
+        | `Equal -> Bool (equal a b)
+        | `NotEqual -> Bool (not (equal a b))
+        | `Iff -> Bool (boolean at a = boolean at b)
+        | #Operator.numeric as op -> lift state at (op :> Operator.lifted) a b)
   | Index (x, i) -> (
       let x = value x and i = value i in
       match (x, i) with
@@ -591,7 +591,7 @@ and execute state env (c : Cbpv.computation) instruction k =
         match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
       in
       rank_apply state env at ranks parameters result (value callback) (values arguments) k
-  | Primitive ("apply", callback :: arguments) ->
+  | Primitive (`Apply, callback :: arguments) ->
       let fn = value callback and arguments = values arguments in
       let parameters, result =
         match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
@@ -600,14 +600,16 @@ and execute state env (c : Cbpv.computation) instruction k =
       apply state at fn arguments (fun v ->
           validate_local env at result v;
           k v)
-  | Primitive (("rankValue" | "rankCallback"), [ callback ]) -> k (value callback)
+  | Primitive ((`RankValue | `RankCallback), [ callback ]) -> k (value callback)
   | Primitive (name, args) -> primitive state env at c.typ name (values args) k
   | Call (name, instances, types, args) ->
       let args = values args in
       List.iter2 (validate_local env at) types args;
       invoke
         ~instances:(List.map (lookup env at) instances)
-        state at name args
+        state at
+        (Core.function_by_id state.program name)
+        args
         (fun v ->
           validate_local env at c.typ v;
           k v)
@@ -727,10 +729,10 @@ and primitive state env at typ name args k =
     !acc
   in
   match (name, args) with
-  | "rankOf", [ x ] ->
+  | `RankOf, [ x ] ->
       let shape, _ = array_parts at x in
       k (Num (Syntax.Nat, Z.of_int (List.length shape)))
-  | "update", [ x; index; value ] ->
+  | `Update, [ x; index; value ] ->
       validate_local env at (Option.get (Core.array_element typ)) value;
       let shape, elements = array_parts at x in
       let offset = index_offset at shape index in
@@ -738,7 +740,7 @@ and primitive state env at typ name args k =
       let output = Array.copy elements in
       output.(offset) <- value;
       k (array_value shape output)
-  | "scatter", [ original; coordinates; replacements ] ->
+  | `Scatter, [ original; coordinates; replacements ] ->
       let shape, xs = array_parts at original in
       let index_shape, indices = array_parts at coordinates in
       let value_shape, values = array_parts at replacements in
@@ -755,7 +757,7 @@ and primitive state env at typ name args k =
       let output = Array.copy xs in
       Array.iteri (fun i offset -> output.(offset) <- values.(i)) offsets;
       k (array_value shape output)
-  | "select", [ mask; yes; no ] -> (
+  | `Select, [ mask; yes; no ] -> (
       let shape =
         List.fold_left
           (fun shape value ->
@@ -784,7 +786,7 @@ and primitive state env at typ name args k =
             (array_value shape
                (Array.init (Array.length elements) (fun i ->
                     if boolean at (get mask i) then get yes i else get no i))))
-  | "tabulate", [ Vector dimensions; callback ] ->
+  | `Tabulate, [ Vector dimensions; callback ] ->
       let shape = Array.to_list (Array.map (fun n -> count at (number at n)) dimensions) in
       let size = count at (List.fold_left (fun n d -> Z.mul n (Z.of_int d)) Z.one shape) in
       allocate state at size;
@@ -820,14 +822,14 @@ and primitive state env at typ name args k =
                   loop (i + 1)))
       in
       loop 0
-  | "tryAppend", [ owned; Vector values ] ->
+  | `TryAppend, [ owned; Vector values ] ->
       let b = buffer at owned in
       if Array.length values > Array.length b.data - b.used then k (Bool false)
       else (
         Array.blit values 0 b.data b.used (Array.length values);
         b.used <- b.used + Array.length values;
         k (Bool true))
-  | "bufferReserve", [ owned; amount ] ->
+  | `BufferReserve, [ owned; amount ] ->
       let b = buffer at owned in
       let capacity = count at (number at amount) in
       if capacity > Array.length b.data then (
@@ -836,27 +838,27 @@ and primitive state env at typ name args k =
         Array.blit b.data 0 data 0 b.used;
         b.data <- data);
       k Unit
-  | "bufferTruncate", [ owned; amount ] ->
+  | `BufferTruncate, [ owned; amount ] ->
       let b = buffer at owned in
       let length = number at amount in
       if Z.sign length < 0 || Z.gt length (Z.of_int b.used) then fail at "BoundsError";
       let length = Z.to_int length in
       b.used <- length;
       k Unit
-  | "bufferLength", [ owned ] -> k (Num (Syntax.Nat, Z.of_int (buffer at owned).used))
-  | "bufferCapacity", [ owned ] ->
+  | `BufferLength, [ owned ] -> k (Num (Syntax.Nat, Z.of_int (buffer at owned).used))
+  | `BufferCapacity, [ owned ] ->
       k (Num (Syntax.Nat, Z.of_int (Array.length (buffer at owned).data)))
-  | "bufferValues", [ owned ] ->
+  | `BufferValues, [ owned ] ->
       let b = buffer at owned in
       array_result (Array.sub b.data 0 b.used)
-  | "transpose", [ value ] ->
+  | `Transpose, [ value ] ->
       let shape, _ = array_parts at value in
       let order = List.rev (List.init (List.length shape) Fun.id) in
       permute_array state at value order k
-  | "permuteAxes", [ Vector axes; value ] ->
+  | `PermuteAxes, [ Vector axes; value ] ->
       let order = Array.to_list (Array.map (fun axis -> count at (number at axis)) axes) in
       permute_array state at value order k
-  | "reshape", [ Vector dimensions; value ] ->
+  | `Reshape, [ Vector dimensions; value ] ->
       let xs = vector at value in
       let shape = Array.to_list (Array.map (fun n -> count at (number at n)) dimensions) in
       let size =
@@ -865,43 +867,43 @@ and primitive state env at typ name args k =
       if not (Z.equal size (Z.of_int (Array.length xs))) then fail at "ShapeMismatch";
       allocate state at (Array.length xs);
       k (array_value shape (Array.copy xs))
-  | "shape", [ value ] ->
+  | `Shape, [ value ] ->
       let shape, _ = array_parts at value in
       array_result (Array.of_list (List.map (fun n -> Num (Syntax.Nat, Z.of_int n)) shape))
-  | "fill", [ Slice view; value ] ->
+  | `Fill, [ Slice view; value ] ->
       if not view.active then fail at "expired borrowed permission";
       for i = view.lo to view.hi - 1 do
         view.storage.(i) <- value
       done;
       k Unit
-  | ("viewAt" | "viewWrite"), Slice view :: index :: rest ->
+  | (`ViewAt | `ViewWrite), Slice view :: index :: rest ->
       if not view.active then fail at "expired borrowed permission";
       let n = number at index in
       if Z.sign n < 0 || Z.geq n (Z.of_int (view.hi - view.lo)) then fail at "BoundsError";
       let index = view.lo + Z.to_int n in
-      if name = "viewAt" then k view.storage.(index)
+      if name = `ViewAt then k view.storage.(index)
       else (
         view.storage.(index) <- List.hd rest;
         k Unit)
-  | "values", [ Slice view ] ->
+  | `Values, [ Slice view ] ->
       if not view.active then fail at "expired borrowed permission";
       array_result (Array.sub view.storage view.lo (view.hi - view.lo))
-  | "viewLength", [ Slice view ] ->
+  | `ViewLength, [ Slice view ] ->
       if not view.active then fail at "expired borrowed permission";
       k (Num (Syntax.Nat, Z.of_int (view.hi - view.lo)))
-  | "independent", [ Slice a; Slice b ] ->
+  | `Independent, [ Slice a; Slice b ] ->
       k (Bool (a.active && b.active && a.resource = b.resource && (a.hi <= b.lo || b.hi <= a.lo)))
-  | "apply", f :: args -> apply state at f args k
-  | ("max" | "min" | "add" | "sub" | "mul" | "eq" | "boolAnd" | "boolOr"), [ a; b ] ->
-      k (lift state at name a b)
-  | ("size" | "length"), [ value ] ->
+  | `Apply, f :: args -> apply state at f args k
+  | (#Operator.pointwise_builtin as name), [ a; b ] ->
+      k (lift state at (name :> Operator.lifted) a b)
+  | `Size, [ value ] ->
       let _, xs = array_parts at value in
       k (Num (Syntax.Nat, Z.of_int (Array.length xs)))
-  | "iota", [ Num (_, n) ] ->
+  | `Iota, [ Num (_, n) ] ->
       let n = count at n in
       allocate state at n;
       k (Vector (Array.init n (fun i -> Num (Syntax.Nat, Z.of_int i))))
-  | "toInteger", [ x ] -> (
+  | `ToInteger, [ x ] -> (
       let convert = function
         | Num (_, n) -> Num (Syntax.Integer, n)
         | Bool b -> Num (Syntax.Integer, if b then Z.one else Z.zero)
@@ -913,80 +915,78 @@ and primitive state env at typ name args k =
           allocate state at (Array.length xs);
           k (Matrix (shape, Array.map convert xs))
       | _ -> k (convert x))
-  | "boolNot", [ x ] -> (
+  | `BoolNot, [ x ] -> (
       match x with
       | Matrix (shape, xs) ->
           allocate state at (Array.length xs);
           k (Matrix (shape, Array.map (fun x -> Bool (not (boolean at x))) xs))
       | Vector xs -> array_result (Array.map (fun x -> Bool (not (boolean at x))) xs)
       | _ -> k (Bool (not (boolean at x))))
-  | ("sum" | "product"), [ Vector xs ] ->
+  | (`Sum | `Product), [ Vector xs ] ->
       let s = Option.get (element typ) in
       k
         (reduction
-           (if name = "sum" then "+" else "*")
-           (Num (s, if name = "sum" then Z.zero else Z.one))
+           (if name = `Sum then `Plus else `Times)
+           (Num (s, if name = `Sum then Z.zero else Z.one))
            xs true)
-  | ("all" | "any"), [ Vector xs ] ->
-      k
-        (Bool (if name = "all" then Array.for_all (boolean at) xs else Array.exists (boolean at) xs))
-  | ("minimum" | "maximum"), [ Vector xs ] ->
+  | (`All | `Any), [ Vector xs ] ->
+      k (Bool (if name = `All then Array.for_all (boolean at) xs else Array.exists (boolean at) xs))
+  | (`Minimum | `Maximum), [ Vector xs ] ->
       if Array.length xs = 0 then fail at "DomainError: empty extremum";
-      k (Array.fold_left (scalar_binary at (if name = "minimum" then "min" else "max")) xs.(0) xs)
-  | "reverse", [ Vector xs ] ->
+      k (Array.fold_left (scalar_binary at (if name = `Minimum then `Min else `Max)) xs.(0) xs)
+  | `Reverse, [ Vector xs ] ->
       array_result (Array.init (Array.length xs) (fun i -> xs.(Array.length xs - 1 - i)))
-  | ("grade" | "sort"), [ Vector xs ] ->
+  | (`Grade | `Sort), [ Vector xs ] ->
       allocate state at (Array.length xs);
       let pairs = Array.mapi (fun i x -> (i, x)) xs in
       Array.stable_sort (fun (_, a) (_, b) -> Z.compare (number at a) (number at b)) pairs;
       k
         (Vector
            (Array.map
-              (fun (i, x) -> if name = "grade" then Num (Syntax.Nat, Z.of_int i) else x)
+              (fun (i, x) -> if name = `Grade then Num (Syntax.Nat, Z.of_int i) else x)
               pairs))
-  | ("ancestorAt" | "ancestor"), [ Vector parent; Num (_, start); Num (_, last) ] ->
+  | (`AncestorAt | `Ancestor), [ Vector parent; Num (_, start); Num (_, last) ] ->
       let length = Z.of_int (Array.length parent) in
       let valid index = Z.sign index >= 0 && Z.lt index length in
       let rec validate i =
         More
           (fun () ->
             if i = Array.length parent then
-              traverse start (if name = "ancestor" then length else last)
+              traverse start (if name = `Ancestor then length else last)
             else if valid (number at parent.(i)) then validate (i + 1)
             else fail at "BoundsError")
       and traverse current remaining =
         More
           (fun () ->
-            if name = "ancestor" && Z.equal current last then k (Bool true)
+            if name = `Ancestor && Z.equal current last then k (Bool true)
             else if Z.equal remaining Z.zero then
-              k (if name = "ancestor" then Bool false else Num (Syntax.Nat, current))
+              k (if name = `Ancestor then Bool false else Num (Syntax.Nat, current))
             else traverse (number at parent.(Z.to_int current)) (Z.pred remaining))
       in
-      if (not (valid start)) || Z.sign last < 0 || (name = "ancestor" && not (valid last)) then
+      if (not (valid start)) || Z.sign last < 0 || (name = `Ancestor && not (valid last)) then
         fail at "BoundsError";
       validate 0
-  | "sorted", [ Vector xs ] ->
+  | `Sorted, [ Vector xs ] ->
       let good = ref true in
       for i = 1 to Array.length xs - 1 do
         if Z.gt (number at xs.(i - 1)) (number at xs.(i)) then good := false
       done;
       k (Bool !good)
-  | "compress", [ Vector mask; Vector xs ] ->
+  | `Compress, [ Vector mask; Vector xs ] ->
       if Array.length mask <> Array.length xs then fail at "ShapeMismatch";
       let selected = ref [] in
       Array.iteri (fun i m -> if boolean at m then selected := xs.(i) :: !selected) mask;
       array_result (Array.of_list (List.rev !selected))
-  | ("take" | "drop"), [ Num (_, n); Vector xs ] ->
+  | (`Take | `Drop), [ Num (_, n); Vector xs ] ->
       if Z.sign n < 0 || Z.gt n (Z.of_int (Array.length xs)) then fail at "BoundsError";
       let n = Z.to_int n in
-      array_result
-        (if name = "take" then Array.sub xs 0 n else Array.sub xs n (Array.length xs - n))
-  | "concat", [ Vector xs; Vector ys ] ->
+      array_result (if name = `Take then Array.sub xs 0 n else Array.sub xs n (Array.length xs - n))
+  | `Concat, [ Vector xs; Vector ys ] ->
       if Array.length xs > state.limits.elements - Array.length ys then
         fail at "ResourceExhausted: concat size";
       allocate state at (Array.length xs + Array.length ys);
       k (Vector (Array.append xs ys))
-  | "map", [ fn; Vector xs ] ->
+  | `Map, [ fn; Vector xs ] ->
       allocate state at (Array.length xs);
       let output = Array.make (Array.length xs) Unit in
       let rec loop i =
@@ -1002,32 +1002,32 @@ and primitive state env at typ name args k =
                   loop (i + 1)))
       in
       loop 0
-  | ("foldl" | "foldr" | "scanl"), [ fn; seed; Vector xs ] ->
+  | (`Foldl | `Foldr | `Scanl), [ fn; seed; Vector xs ] ->
       let n = Array.length xs in
-      if name = "scanl" then allocate state at (n + 1);
-      let output = if name = "scanl" then Array.make (n + 1) seed else [||] in
+      if name = `Scanl then allocate state at (n + 1);
+      let output = if name = `Scanl then Array.make (n + 1) seed else [||] in
       let rec loop i acc =
         More
           (fun () ->
-            if i = n then k (if name = "scanl" then Vector output else acc)
+            if i = n then k (if name = `Scanl then Vector output else acc)
             else
-              let args = if name = "foldr" then [ xs.(n - 1 - i); acc ] else [ acc; xs.(i) ] in
+              let args = if name = `Foldr then [ xs.(n - 1 - i); acc ] else [ acc; xs.(i) ] in
               apply state at fn args (fun value ->
                   validate_local env at
-                    (if name = "scanl" then Option.get (Core.array_element typ) else typ)
+                    (if name = `Scanl then Option.get (Core.array_element typ) else typ)
                     value;
-                  if name = "scanl" then output.(i + 1) <- value;
+                  if name = `Scanl then output.(i + 1) <- value;
                   loop (i + 1) value))
       in
       loop 0 seed
-  | "sums", [ Vector xs ] ->
+  | `Sums, [ Vector xs ] ->
       allocate state at (Array.length xs);
       let s = Option.get (element typ) in
       k
         (Vector
            (Array.init (Array.length xs) (fun i ->
-                reduction "+" (Num (s, Z.zero)) (Array.sub xs 0 (i + 1)) true)))
-  | _ -> fail at ("unsupported runtime primitive " ^ name)
+                reduction `Plus (Num (s, Z.zero)) (Array.sub xs 0 (i + 1)) true)))
+  | _ -> fail at ("unsupported runtime primitive " ^ Operator.name name)
 
 and permute_array state at value order k =
   let shape, elements = array_parts at value in
@@ -1204,14 +1204,9 @@ and block state env old stmts k finish =
                       unwind state outer;
                       next env))))
 
-and invoke ?(instances = []) ?(external_entry = false) state at name args k =
+and invoke ?(instances = []) ?(external_entry = false) state at (fn : Core.function_decl) args k =
   More
     (fun () ->
-      let fn =
-        match List.find_opt (fun f -> f.source.name = name) (Core.functions state.program) with
-        | Some f -> f
-        | None -> fail at ("unknown entry " ^ name)
-      in
       if List.length args <> List.length fn.parameters then fail at "entry argument count mismatch";
       if List.length instances <> List.length fn.instances then
         fail at "entry requires effect instances";
@@ -1321,8 +1316,15 @@ let run ?(limits = default_limits) admitted ~entry arguments =
       (Fun.protect
          ~finally:(fun () -> unwind state [])
          (fun () ->
+           let fn =
+             match
+               List.find_opt (fun f -> f.source.name = entry) (Core.functions state.program)
+             with
+             | Some fn -> fn
+             | None -> fail Diagnostic.nowhere ("unknown entry " ^ entry)
+           in
            drive state
-             (invoke ~external_entry:true state Diagnostic.nowhere entry arguments (fun value ->
+             (invoke ~external_entry:true state Diagnostic.nowhere fn arguments (fun value ->
                   Done value))))
   with
   | Failure failure -> Error failure

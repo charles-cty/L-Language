@@ -11,12 +11,27 @@ type typ =
   | Function of typ list * typ
   | Ranked of int list * typ
   | Slice of Syntax.scalar * int * (int * bool) list
-  | Capability of string * typ
+  | Capability of capability
   | Result of typ * typ
   | Bottom
   | Buffer of Syntax.scalar
 
+and capability =
+  | Reader of typ
+  | Fail of typ
+  | FileSystem
+  | RegionScope
+  | Declared of {
+      family : string;
+      arguments : typ list;
+      operations : (string * typ * resumption) list;
+    }
+
+and resumption = Abort | Tail_once of typ
+
 type binding = private { uid : int; name : string; typ : typ; mutable_ : bool }
+type operation_ref = File of Operator.file | Scoped_operation of int
+type function_id = private { slot : int; spelling : string }
 
 type term = private { id : int; typ : typ; node : node; span : Diagnostic.span }
 
@@ -28,17 +43,18 @@ and node = private
   | Vector of term list
   | Tuple of term list
   | RecordLiteral of string * (string * term) list
-  | Unary of string * term
-  | Binary of string * term * term
-  | Primitive of string * term list
+  | Unary of Operator.unary * term
+  | Binary of Operator.binary * term * term
+  | Primitive of Operator.primitive * term list
   | Rank of int list * term * term list
-  | Call of string * term list
+  | Call of function_id * term list
+  | ProofApply of string * term list
   | Index of term * term
   | Conditional of term * term * term
   | Lambda of binding list * term
-  | Quantify of string * binding * term * term
+  | Quantify of Operator.quantifier * binding * term * term
   | Old of term
-  | Perform of binding * string * term list
+  | Perform of binding * operation_ref * term list
   | Handle of binding * term * binding * term * (string * binding option * term) list
   | Constructor of bool * term
   | Projection of term * int
@@ -72,6 +88,7 @@ and proof_block = private {
 }
 
 type function_decl = private {
+  symbol : function_id;
   source : Syntax.function_decl;
   instances : binding list;
   parameters : binding list;
@@ -89,22 +106,22 @@ type guard = private { at : Diagnostic.span; reason : string }
 type call_obligation = private {
   call_id : int;
   at : Diagnostic.span;
-  caller : string;
-  callee : string;
+  caller : function_id;
+  callee : function_id;
   arguments : term list;
   context : term list;
 }
 
 type safety_obligation = private {
   at : Diagnostic.span;
-  caller : string;
+  caller : function_id;
   reason : string;
   proposition : term;
   context : term list;
 }
 
 type t
-type proof_obligation = private { at : Diagnostic.span; caller : string; claim : term }
+type proof_obligation = private { at : Diagnostic.span; caller : function_id; claim : term }
 
 val proofs : t -> proof_obligation list
 val dimension_path : int -> typ -> (int list * int) option
@@ -112,6 +129,7 @@ val array_element : typ -> typ option
 val source_type : Diagnostic.span -> typ -> Syntax.typ
 val check : Syntax.program -> t
 val functions : t -> function_decl list
+val function_by_id : t -> function_id -> function_decl
 val syntax : t -> Syntax.program
 val guards : t -> guard list
 val calls : t -> call_obligation list
@@ -137,9 +155,7 @@ val numeric_type : typ -> bool
 val same_type : typ -> typ -> bool
 val same_failure_type : typ -> typ -> bool
 val term_has_effects : term -> bool
-
-type resumption = Abort | Tail_once of typ
-
+val capability_types : capability -> typ list
 val effect_operations : typ -> (string * typ * resumption) list
 val effect_signature : typ -> string -> (typ * resumption) option
 val abortive_effect : typ -> bool

@@ -236,7 +236,7 @@ let () =
                   {
                     Syntax.statement =
                       Syntax.While
-                        ( expr (Syntax.Binary ("<", expr (Syntax.Name "attempt"), number 80)),
+                        ( expr (Syntax.Binary (`Lt, expr (Syntax.Name "attempt"), number 80)),
                           [],
                           None,
                           [
@@ -246,7 +246,7 @@ let () =
                                 Syntax.Assign
                                   ( "attempt",
                                     expr
-                                      (Syntax.Binary ("+", expr (Syntax.Name "attempt"), number 1))
+                                      (Syntax.Binary (`Plus, expr (Syntax.Name "attempt"), number 1))
                                   );
                               span = Diagnostic.nowhere;
                             };

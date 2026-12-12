@@ -21,6 +21,7 @@ let rec expression resolve bound (e : expr) =
     | Number _ | StringLiteral _ | Boolean _ -> e.node
     | Vector xs -> Vector (List.map recurse xs)
     | Tuple xs -> Tuple (List.map recurse xs)
+    | TheoremApply _ -> invalid_arg "theorem application before resolution"
     | Call (f, args) -> Call (recurse f, List.map recurse args)
     | Index (x, i) -> Index (recurse x, recurse i)
     | Unary (op, x) -> Unary (op, recurse x)
@@ -248,81 +249,46 @@ let function_decl resolve rename name (fn : function_decl) =
         fn.effects;
   }
 
+(* Compare resolved syntax modulo source locations. Keep type arguments
+   distinct from dimension arguments and preserve every operator tag. *)
 let rec expression_key (e : expr) =
   let recurse = expression_key in
-  match e.node with
-  | Number n -> `List [ `String "number"; `String (Z.to_string n) ]
-  | StringLiteral s -> `List [ `String "string"; `String s ]
-  | Boolean b -> `Bool b
-  | Name n -> `String n
-  | Vector xs -> `List (`String "vector" :: List.map recurse xs)
-  | Tuple xs -> `List (`String "tuple" :: List.map recurse xs)
-  | Call (f, args) -> `List (`String "call" :: recurse f :: List.map recurse args)
-  | Index (x, i) -> `List [ `String "index"; recurse x; recurse i ]
-  | Unary (op, x) -> `List [ `String op; recurse x ]
-  | Binary (op, a, b) -> `List [ `String op; recurse a; recurse b ]
-  | If (c, a, b) -> `List [ `String "if"; recurse c; recurse a; recurse b ]
-  | Old x -> `List [ `String "old"; recurse x ]
-  | Projection (x, i) -> `List [ `String "projection"; recurse x; `Int i ]
-  | Field (x, name) -> `List [ `String "field"; recurse x; `String name ]
-  | RecordLiteral (name, members) ->
-      `List
-        [
-          `String "record";
-          `String name;
-          `List (List.map (fun (n, x) -> `List [ `String n; recurse x ]) members);
-        ]
-  | Lambda (ps, body) ->
-      `List
-        [
-          `String "lambda";
-          `List (List.map (fun (n, t) -> `List [ `String n; type_key t ]) ps);
-          recurse body;
-        ]
-  | Quantify (q, n, d, p) -> `List [ `String q; `String n; recurse d; recurse p ]
-  | Match (x, arms) ->
-      `List
-        [
-          `String "match";
-          recurse x;
-          `List
-            (List.map
-               (fun (n, b, t) ->
-                 `List
-                   [ `String n; (match b with None -> `Null | Some n -> `String n); recurse t ])
-               arms);
-        ]
-  | Perform _ | Handle _ -> error e.span "effectful expressions cannot occur in module interfaces"
+  let node =
+    match e.node with
+    | Number _ | StringLiteral _ | Boolean _ | Name _ -> e.node
+    | Vector xs -> Vector (List.map recurse xs)
+    | Tuple xs -> Tuple (List.map recurse xs)
+    | TheoremApply _ -> invalid_arg "theorem application in source signature"
+    | Call (f, args) -> Call (recurse f, List.map recurse args)
+    | Index (x, i) -> Index (recurse x, recurse i)
+    | Unary (op, x) -> Unary (op, recurse x)
+    | Binary (op, a, b) -> Binary (op, recurse a, recurse b)
+    | If (c, a, b) -> If (recurse c, recurse a, recurse b)
+    | Old x -> Old (recurse x)
+    | Projection (x, i) -> Projection (recurse x, i)
+    | Field (x, name) -> Field (recurse x, name)
+    | RecordLiteral (name, members) ->
+        RecordLiteral (name, List.map (fun (n, x) -> (n, recurse x)) members)
+    | Lambda (ps, body) -> Lambda (List.map (fun (n, t) -> (n, type_key t)) ps, recurse body)
+    | Quantify (q, n, d, p) -> Quantify (q, n, recurse d, recurse p)
+    | Match (x, arms) -> Match (recurse x, List.map (fun (n, b, t) -> (n, b, recurse t)) arms)
+    | Perform _ | Handle _ -> error e.span "effectful expressions cannot occur in module interfaces"
+  in
+  expr nowhere node
 
 and type_key = function
-  | Borrowed (family, scalar) ->
-      `List [ `String "borrowed"; `String family; type_key (Scalar scalar) ]
+  | (Borrowed _ | Scalar _ | Bytes) as t -> t
   | Named (name, ds) ->
-      `List
-        (`String ("named:" ^ name)
-        :: List.map
-             (function TypeArgument t -> type_key t | DimensionArgument e -> expression_key e)
-             ds)
-  | Scalar s ->
-      `List
-        [
-          `String "scalar";
-          `Int
-            (match s with
-            | Bool -> 0
-            | Nat -> 1
-            | I64 -> 2
-            | Integer -> 3
-            | Unit -> 4
-            | String -> 5);
-        ]
-  | Bytes -> `List [ `String "bytes" ]
-  | Array (s, ds) -> `List (type_key s :: List.map expression_key ds)
-  | Product ts -> `List (`String "product" :: List.map type_key ts)
-  | Result (a, b) -> `List [ `String "result"; type_key a; type_key b ]
-  | Function (ps, r) -> `List [ `String "function"; `List (List.map type_key ps); type_key r ]
-  | Ranked (callback, ranks) ->
-      `List [ `String "ranked"; type_key callback; `List (List.map expression_key ranks) ]
+      let argument = function
+        | TypeArgument t -> TypeArgument (type_key t)
+        | DimensionArgument e -> DimensionArgument (expression_key e)
+      in
+      Named (name, List.map argument ds)
+  | Array (s, ds) -> Array (type_key s, List.map expression_key ds)
+  | Product ts -> Product (List.map type_key ts)
+  | Result (a, b) -> Result (type_key a, type_key b)
+  | Function (ps, r) -> Function (List.map type_key ps, type_key r)
+  | Ranked (callback, ranks) -> Ranked (type_key callback, List.map expression_key ranks)
 
 let interface resolve (signature : function_decl) (definition : function_decl) =
   if

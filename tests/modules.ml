@@ -271,7 +271,7 @@ let () =
       ensure (not (Prove.success wrong_report)) "unproved exported contract was accepted";
       ensure
         (List.exists
-           (fun (goal : Prove.evidence) -> goal.subject = "main" && goal.status = "unproved")
+           (fun (goal : Prove.evidence) -> goal.subject = "main" && not (Prove.proved goal))
            wrong_report.goals)
         "caller used an unproved exported postcondition";
       ignore (put "numbers.l" library);

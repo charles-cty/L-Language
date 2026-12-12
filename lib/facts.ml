@@ -49,7 +49,7 @@ let project program =
         (fn, { owner; region }))
       (Core.functions program)
   in
-  let find_function name = snd (List.find (fun (fn, _) -> fn.source.name = name) functions) in
+  let function_regions = Array.of_list (List.map snd functions) in
   let resource kind base region id =
     add "Resource" [ id; kind ];
     add "ResourceBase" [ id; base ];
@@ -88,6 +88,7 @@ let project program =
     | Number _ | StringLiteral _ | Boolean _ | Variable _ -> []
     | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) -> [ x ]
     | Binary (_, a, b) | Index (a, b) -> [ a; b ]
+    | ProofApply _ -> invalid_arg "theorem in executable code"
     | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) -> xs
     | Rank (_, f, args) -> f :: args
     | RecordLiteral (_, fields) -> List.map snd fields
@@ -207,6 +208,7 @@ let project program =
     | Unary _ -> 6
     | Binary _ -> 7
     | Primitive _ -> 8
+    | ProofApply _ -> invalid_arg "theorem in executable code"
     | Call _ -> 9
     | Index _ -> 10
     | Conditional _ -> 11
@@ -347,16 +349,16 @@ let project program =
     | _ ->
         let values = List.map visit_child (children term) in
         (match (term.node, values) with
-        | Primitive (("rankValue" | "rankCallback"), _), [ callback ] ->
+        | Primitive ((`RankValue | `RankCallback), _), [ callback ] ->
             add "ValueFlow" [ term.id; callback ]
-        | Primitive ("grade", _), [ x ] -> add "Grade" [ term.id; x ]
-        | Primitive ("sort", _), [ x ] -> add "Sort" [ term.id; x ]
-        | Primitive ("compress", _), [ mask; x ] -> add "Filter" [ term.id; x; mask ]
-        | Primitive ("map", _), [ fn; x ] ->
+        | Primitive (`Grade, _), [ x ] -> add "Grade" [ term.id; x ]
+        | Primitive (`Sort, _), [ x ] -> add "Sort" [ term.id; x ]
+        | Primitive (`Compress, _), [ mask; x ] -> add "Filter" [ term.id; x; mask ]
+        | Primitive (`Map, _), [ fn; x ] ->
             add "Map" [ term.id; x; fn ];
             add "IndirectCall" [ term.id; scope.owner; fn ];
             add "Actual" [ term.id; 0; fresh "element" "map element" term.span ]
-        | Primitive ("tabulate", _), [ _; fn ] ->
+        | Primitive (`Tabulate, _), [ _; fn ] ->
             add "IndirectCall" [ term.id; scope.owner; fn ];
             add "Actual" [ term.id; 0; fresh "element" "tabulate index" term.span ]
         | Rank _, fn :: arguments ->
@@ -365,14 +367,14 @@ let project program =
               (fun ordinal _ ->
                 add "Actual" [ term.id; ordinal; fresh "element" "rank cell" term.span ])
               arguments
-        | Primitive (("apply" | "foldl" | "foldr" | "scanl"), _), fn :: args -> (
+        | Primitive ((`Apply | `Foldl | `Foldr | `Scanl), _), fn :: args -> (
             add "IndirectCall" [ term.id; scope.owner; fn ];
             match (term.node, args) with
-            | Primitive ("apply", _), _ ->
+            | Primitive (`Apply, _), _ ->
                 List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
             | _ -> add "UnknownActuals" [ term.id ])
         | Call (name, _), args ->
-            let callee = find_function name in
+            let callee = function_regions.(name.slot) in
             add "DirectCall" [ term.id; scope.owner; callee.owner ];
             List.iteri
               (fun ordinal (b : binding) ->
@@ -382,19 +384,17 @@ let project program =
             List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
         | Index (_, index), [ x; i ] when match index.typ with Array _ -> true | _ -> false ->
             add "Gather" [ term.id; x; i ]
-        | Primitive (("fill" | "viewWrite"), _), view :: _ -> add "WriteValue" [ scope.owner; view ]
-        | Primitive ("viewAt", _), view :: _ -> add "ReadValue" [ scope.owner; view ]
-        | Primitive (("values" | "viewLength"), _), [ view ] ->
-            add "ReadValue" [ scope.owner; view ]
-        | Primitive (("tryAppend" | "bufferReserve" | "bufferTruncate"), _), buffer :: _ ->
+        | Primitive ((`Fill | `ViewWrite), _), view :: _ -> add "WriteValue" [ scope.owner; view ]
+        | Primitive (`ViewAt, _), view :: _ -> add "ReadValue" [ scope.owner; view ]
+        | Primitive ((`Values | `ViewLength), _), [ view ] -> add "ReadValue" [ scope.owner; view ]
+        | Primitive ((`TryAppend | `BufferReserve | `BufferTruncate), _), buffer :: _ ->
             add "WriteValue" [ scope.owner; buffer ]
-        | Primitive (("bufferValues" | "bufferLength" | "bufferCapacity"), _), [ buffer ] ->
+        | Primitive ((`BufferValues | `BufferLength | `BufferCapacity), _), [ buffer ] ->
             add "ReadValue" [ scope.owner; buffer ]
-        | Perform (instance, operation, _), _ ->
-            if instance.uid = -1 then
-              if operation = "read" || operation = "tryRead" then read scope (-1)
-              else write scope (-1)
-            else add "EffectRequest" [ scope.owner; instance.uid ]
+        | Perform (_, File (`Read | `TryRead), _), _ -> read scope (-1)
+        | Perform (_, File (`Write | `TryWrite), _), _ -> write scope (-1)
+        | Perform (instance, Scoped_operation _, _), _ ->
+            add "EffectRequest" [ scope.owner; instance.uid ]
         | Conditional _, [ _; a; b ] ->
             add "ValueFlow" [ term.id; a ];
             add "ValueFlow" [ term.id; b ]
@@ -405,7 +405,7 @@ let project program =
         | _ -> ());
         (match term.node with
         | Call _ | Rank _
-        | Primitive (("apply" | "map" | "foldl" | "foldr" | "scanl" | "tabulate" | "rank"), _) ->
+        | Primitive ((`Apply | `Map | `Foldl | `Foldr | `Scanl | `Tabulate | `Rank), _) ->
             add "CallResult" [ term.id; term.id ]
         | _ -> ());
         term.id

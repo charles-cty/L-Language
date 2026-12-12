@@ -24,22 +24,20 @@ let rec exact_term term =
   match term.node with
   | Number _ | Boolean _ -> true
   | Variable { typ = Scalar (Syntax.Bool | Nat | I64 | Integer); _ } -> true
-  | Unary (("-" | "not"), operand) -> exact_term operand
+  | Unary ((`Minus | `Not), operand) -> exact_term operand
   | Binary
-      ( ("+" | "-" | "*" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or" | "implies" | "iff"),
+      ( ( `Plus | `Minus | `Times | `Equal | `NotEqual | `Lt | `Le | `Gt | `Ge | `And | `Or
+        | `Implies | `Iff ),
         a,
         b ) ->
       exact_term a && exact_term b
   | Conditional (guard, yes, no) -> List.for_all exact_term [ guard; yes; no ]
-  | Primitive (("toInteger" | "min" | "max"), args) -> List.for_all exact_term args
+  | Primitive ((`ToInteger | `Min | `Max), args) -> List.for_all exact_term args
   | _ -> false
 
 let function_entry (fn : function_decl) =
   let dimensions =
-    List.map
-      (fun (b : binding) ->
-        Prove.Op ("dimension", [ Prove.V (b.uid, b.typ); Prove.Op (b.name, []) ]))
-      fn.dimensions
+    List.map (fun (b : binding) -> Prove.Op (`Dimension, [ Prove.V (b.uid, b.typ) ])) fn.dimensions
   in
   let requirements = List.map Prove.expression fn.requires in
   let domains =

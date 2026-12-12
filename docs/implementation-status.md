@@ -32,7 +32,7 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-60`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-61`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
 - `Prove.Admission.check` issues an abstract execution token for the checked
@@ -46,10 +46,18 @@ The following checks apply to both execution modes.
   entry and native zero-argument entry check their own requirements. An L
   adapter that supplies CLI arguments must prove the target preconditions.
   Calls inside entry requirements have their own admission obligations.
+- `Operator` defines the operator families for syntax, Core, and execution.
+  Core resolves direct calls to program-local function IDs. The interpreter,
+  native lowering, analysis, and proof engine use the same IDs.
 - The proof input preserves Core types and dimension identities in
   `source_sorts`. [Indexing](array-operations.md#point-reads-and-gather) retains
-  the access kind through domain generation. The symbolic calculus still
-  contains untyped auxiliary operators. Its rewrites remain trusted.
+  the access kind through domain generation. `Proof_symbol` distinguishes
+  [array comparisons](pointwise-proofs.md#comparison-masks) from scalar tests.
+  Auxiliary applications still use argument lists. Their arity and operand
+  types depend on the translation and rewrite rules.
+- Each proved obligation carries a `Proof_rule.t`. The report printer derives
+  the status and rule name from that value. The scalar encoder builds
+  `Smt_term` expressions before the printer writes SMT-LIB.
 - [CBPV requests](cbpv.md) carry the scoped operation ordinal, request type,
   and resumption protocol. Both backends consume this descriptor.
 
