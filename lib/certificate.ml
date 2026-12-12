@@ -1,5 +1,6 @@
 (* These rewrite schemas are part of the trusted certificate interface.
    Carcara checks their instances, not the validity of the schemas themselves. *)
+let solver () = Option.value (Sys.getenv_opt "L_CVC5") ~default:"cvc5"
 let rewrite_rules_version = "l-smt-rewrites-3"
 
 let rewrites =
@@ -172,7 +173,7 @@ let export ~directory report scripts =
         (fun () ->
           write input (script ^ "\n(get-proof)\n");
           let status, output, errors =
-            execute (Smt.executable ())
+            execute (solver ())
               [
                 "--lang=smt2";
                 "--tlimit=2000";

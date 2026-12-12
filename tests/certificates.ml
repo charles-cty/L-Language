@@ -195,9 +195,8 @@ let () =
     with_directory (fun directory ->
         ensure (Certificate.export ~directory report [ linear ] = 1) "real linear Alethe proof";
         replay directory [ linear ];
-        let scripts = Certificate.load ~directory in
         Smt.begin_capture ();
-        Smt.use_certificates scripts;
+        Smt.use_certificates ~directory;
         Fun.protect
           ~finally:(fun () ->
             Smt.use_solver ();

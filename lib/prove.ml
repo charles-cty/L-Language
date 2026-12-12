@@ -5803,8 +5803,9 @@ let run_with_calls p =
   ({ goals = goals @ theorem_goals }, !calls, !proofs)
 
 let run p =
-  let report, _, _ = run_with_calls p in
-  report
+  Smt.with_cache (fun () ->
+      let report, _, _ = run_with_calls p in
+      report)
 
 let admit p =
   let calls, proofs =

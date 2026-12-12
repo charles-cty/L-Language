@@ -48,9 +48,7 @@ let () =
       failwith "--certificates requires prove or replay";
     Option.iter (fun _ -> Smt.begin_capture ()) !certificates;
     if command = "replay" then
-      Option.iter
-        (fun directory -> Smt.use_certificates (Certificate.load ~directory))
-        !certificates;
+      Option.iter (fun directory -> Smt.use_certificates ~directory) !certificates;
     if !steps < 1 || !elements < 0 then
       failwith "budgets must be nonnegative; steps must be positive";
     let syntax = Modules.load ~file in

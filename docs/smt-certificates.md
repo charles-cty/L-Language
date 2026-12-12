@@ -2,8 +2,11 @@
 
 The compiler can export residual unsatisfiable SMT queries with cvc5 Alethe
 proofs and check them with [Carcara](https://github.com/ufmg-smite/carcara).
-The tested combination is cvc5 1.4.2 and Carcara 1.1.0. Carcara is an optional
-external tool. Set `L_CARCARA` to its executable, or put `carcara` on PATH.
+The tested combination is cvc5 1.4.2 and
+[Carcara revision 7043482](https://github.com/ufmg-smite/carcara/tree/7043482ea0335e4146a13449e264299fbb904e8b).
+The 1.1.0 release lacks the required `--rare-file` option. Install the tested
+revision with `cargo install --git https://github.com/ufmg-smite/carcara --rev 7043482ea0335e4146a13449e264299fbb904e8b --locked carcara`.
+Carcara is optional. Set `L_CARCARA` to its executable, or put `carcara` on PATH.
 `L_CVC5` selects cvc5 as for ordinary proof runs.
 
 ```sh
