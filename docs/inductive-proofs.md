@@ -98,8 +98,8 @@ Dependency traversal includes all nested proof branches. Referenced user
 theorems must be established before use; circular references remain
 unproved. Imported `export theorem` declarations can contain these commands.
 Reports include base/successor obligations, branch completion, witness
-membership, instantiated claims, and trusted dependencies. Rule version is
-`l-rules-59`; replay rejects earlier reports and reruns the trusted verifier.
+membership, instantiated claims, and trusted dependencies. Reports use
+[the current rules](implementation-status.md#proof-rules). Replay rejects earlier reports and reruns the trusted verifier.
 Reports retain `certificate_checked: false`. The proof rules, substitution,
 domain translation, solver, frontend, and execution backends remain trusted.
 Lean/Rocq semantics remain deferred.

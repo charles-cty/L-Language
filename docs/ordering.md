@@ -59,7 +59,7 @@ Index domains and shape checks remain mandatory. A source function named
 
 ## Reports and validation
 
-Reports use `l-rules-59`. Ordering evidence records bounded comparison premises
+Reports use [the current rules](implementation-status.md#proof-rules). Ordering evidence records bounded comparison premises
 when available and declares `trusted finite ordering rules`, primitive
 contracts, the VC encoder, and cvc5. Dependencies survive imported theorem
 applications. Replay rejects older versions and reruns the trusted verifier;

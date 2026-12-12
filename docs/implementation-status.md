@@ -1,6 +1,6 @@
 # Implementation status
 
-Updated 2026-12-11. This file maps the implementation plan to working code and
+Updated 2026-12-12. This file maps the implementation plan to working code and
 remaining requirements. [README](../README.md) contains build and use commands.
 
 ## Working paths
@@ -29,6 +29,34 @@ The complete L report keeps `certificate_checked: false`.
 The frontend, rule implementation, VC translation, solver in ordinary mode, primitive
 implementations, code generator, allocator, cleanup machinery, and platform
 remain trusted as applicable.
+
+## Proof rules
+
+The current version is `l-rules-60`. Regenerate older reports and SMT bundles.
+The following checks apply to both execution modes.
+
+- `Prove.Admission.check` issues an abstract execution token for the checked
+  program. It joins call and erased-claim evidence by Core node ID. Each
+  visited path must pass. Calls without a symbolic path need a direct proof
+  from the lexical premises or a trivial domain.
+- A call or erased claim that uses a loop context depends on initialization
+  and preservation at all normal back edges, including nested inductions.
+  [Loop frames](content-loops.md) keep untouched buffer fields.
+- An internal L call uses its admitted preconditions. The interpreter host
+  entry and native zero-argument entry check their own requirements. An L
+  adapter that supplies CLI arguments must prove the target preconditions.
+  Calls inside entry requirements have their own admission obligations.
+- The proof input preserves Core types and dimension identities in
+  `source_sorts`. [Indexing](array-operations.md#point-reads-and-gather) retains
+  the access kind through domain generation. The symbolic calculus still
+  contains untyped auxiliary operators. Its rewrites remain trusted.
+- [CBPV requests](cbpv.md) carry the scoped operation ordinal, request type,
+  and resumption protocol. Both backends consume this descriptor.
+
+The solver cache lasts for one verification. It uses exact query text and
+excludes unknown results. Offline replay uses only the queries validated
+by the certificate checker. The compiler still trusts source translation,
+the frame analysis, symbolic execution, and the L proof rules.
 
 ## Remaining implementation requirements
 

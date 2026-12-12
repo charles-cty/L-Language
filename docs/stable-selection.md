@@ -65,7 +65,7 @@ the ordinary return guard checks the actual output extent.
 
 ## Evidence and execution
 
-Reports use `l-rules-59`. Replay rejects older rule versions and reruns the
+Reports use [the current rules](implementation-status.md#proof-rules). Replay rejects older rule versions and reruns the
 trusted verifier.
 
 ```sh

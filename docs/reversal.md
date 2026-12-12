@@ -55,7 +55,7 @@ _build/reversal
 
 ## Evidence and validation
 
-Reports use `l-rules-59` and name `trusted vector reversal rules`. Source and
+Reports use [the current rules](implementation-status.md#proof-rules) and name `trusted vector reversal rules`. Source and
 rule-version changes invalidate replay. L array normalization, the index rule,
 and VC generation remain trusted. Optional SMT certificates check the residual
 arithmetic queries and replay them without cvc5. The whole L proof report keeps

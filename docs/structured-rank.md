@@ -70,7 +70,7 @@ These value proofs add no callback fusion or allocation optimization.
 
 ## Evidence and tests
 
-Reports use `l-rules-59`, `trusted rank cell rules`, and the applicable value
+Reports use [the current rules](implementation-status.md#proof-rules), `trusted rank cell rules`, and the applicable value
 structure, constructor, theorem, and solver dependencies. Replay checks source
 and rule identity and reruns the trusted verifier. `certificate_checked` remains
 false.

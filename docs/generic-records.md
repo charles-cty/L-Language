@@ -95,7 +95,7 @@ The earlier field-based dimension reconstruction is no longer needed.
 
 Existing record field and equality rules apply after instantiation. Contract
 expressions retain field evaluation and shape obligations. Structured proof
-records include argument-aware type names. Reports use `l-rules-59`, and
+records include argument-aware type names. Reports use [the current rules](implementation-status.md#proof-rules), and
 replay rejects earlier rule versions and changed declarations.
 
 Recursive value storage, abstract exported representations,

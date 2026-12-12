@@ -62,7 +62,7 @@ value. Ordinary arrow types still supply no general termination evidence.
 
 ## Evidence and validation
 
-Reports use `l-rules-59`, `trusted pure callback rules`, and the applicable
+Reports use [the current rules](implementation-status.md#proof-rules), `trusted pure callback rules`, and the applicable
 fixed-rank tabulation and structural dependencies. Module calls retain their
 established contract dependencies. Replay checks source and rule versions and
 reruns the trusted verifier. `certificate_checked` remains false. Lean/Rocq

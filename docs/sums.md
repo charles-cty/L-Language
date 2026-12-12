@@ -115,7 +115,7 @@ obligations remain visible in specifications, including when an arm discards
 the payload. [Symbolic match proofs](match-proofs.md) now split every constructor
 case, retain active payload domains, and carry branch-local state and failure
 exits. Function postconditions describe successful
-execution. Reports use rule version `l-rules-59` and replay through the trusted
+execution. Reports use [the current rules](implementation-status.md#proof-rules) and replay through the trusted
 verifier. Semantic mechanization remains deferred.
 
 The normalized Core has sum construction instructions and sum elimination

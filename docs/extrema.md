@@ -81,7 +81,7 @@ erased `Integer` theorems for specification.
 
 ## Evidence and validation
 
-Reports use `l-rules-59` and declare `trusted finite extrema rules` when their
+Reports use [the current rules](implementation-status.md#proof-rules) and declare `trusted finite extrema rules` when their
 source formulas contain extrema. Imported theorem applications retain this
 dependency. Replay checks source identity and the rule version and reruns the
 trusted verifier. Reports retain `certificate_checked: false`.

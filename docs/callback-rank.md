@@ -64,7 +64,7 @@ reject admission in every CLI mode.
 
 ## Evidence and validation
 
-Reports use `l-rules-59`, `trusted rank cell rules`, and
+Reports use [the current rules](implementation-status.md#proof-rules), `trusted rank cell rules`, and
 `trusted pure callback rules`. Imported uses retain established module contract
 dependencies. Replay checks source and rule versions and reruns the trusted
 verifier. `certificate_checked` remains false. Lean/Rocq semantics remain

@@ -69,7 +69,7 @@ dune exec lc -- build examples/generic_theorems.l --sanitize -o _build/generic-t
 _build/generic-theorems
 ```
 
-Reports use `l-rules-59` and include `theorem_interfaces` with type and dimension
+Reports use [the current rules](implementation-status.md#proof-rules) and include `theorem_interfaces` with type and dimension
 binders. Source fingerprints and imported digests invalidate changed statements
 or proofs. Reports from earlier rule versions fail replay. The complete report
 keeps `certificate_checked: false`. Optional SMT bundles independently check
