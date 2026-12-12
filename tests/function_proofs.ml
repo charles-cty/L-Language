@@ -50,8 +50,19 @@ let execute executable arguments =
 
 let good =
   [
+    "fn reserve(b:borrow Buffer[Nat])ensures bufferValues(b)==old(bufferValues(b)) do var i:Nat=0 \
+     while i<2 do bufferReserve(b,i) i:=i+1 end end";
+    "fn sizeAfterAppend(b:borrow Buffer[Nat])ensures bufferCapacity(b)==old(bufferCapacity(b)) do \
+     var i:Nat=0 while i<2 do let ok=tryAppend(b,[i]) i:=i+1 end end";
+    "fn frame(b:borrow Buffer[Nat], other:borrow Buffer[Nat]) ensures \
+     bufferValues(b)==old(bufferValues(b)) and bufferCapacity(b)==old(bufferCapacity(b)) do var \
+     i:Nat=0 while i<3 do bufferReserve(other, i) i:=i+1 end end";
+    "fn frame(s:borrow MutSlice[Nat]) ensures values(s)==old(values(s)) do var i:Nat=0 while i<2 \
+     do i:=i+1 end end";
     "fn select[n:Nat,m:Nat](x:I64[n], ids:Nat[m])returns(r:I64[m])ensures size(r)==m do return \
      x[ids] end";
+    "fn need(i:Nat)requires i==1 do end fn main()do var i:Nat=0 while i<1 invariant i<=1 do i:=i+1 \
+     end need(i) end";
     "fn checkOld(b:borrow Buffer[Nat])requires bufferLength(b)==0 do have \
      bufferLength(b)==old(bufferLength(b))by arithmetic end";
     "fn clear(xs:borrow MutSlice[Nat])ensures forall i in iota(viewLength(xs)). xs[i]==0 do \
@@ -92,10 +103,29 @@ let good =
 
 let bad =
   [
+    {|fn wrong(b:borrow Buffer[Nat]) ensures bufferCapacity(b)==old(bufferCapacity(b)) do
+    var i:Nat=0
+    while i<1 do
+        let value:Unit=handle s:Reader[Unit] in perform s.get() with
+            return x=>x
+            get() resume k=>resume k(bufferReserve(b,10))
+        end
+        i:=i+1
+    end
+end
+|};
     "fn wrong[n:Nat,m:Nat,k:Nat](x:I64[n],ids:Nat[m,k])returns(r:I64[m,k])ensures \
      shape(r)==[k,m]do return x[ids] end";
+    "fn wrong(s:borrow MutSlice[Nat])ensures values(s)==old(values(s))do borrow \
+     splitMutChecked(s,1)as(a,b)do var i:Nat=0 while i<1 do fill(a,1) i:=i+1 end end end";
+    "fn wrong()returns(r:Nat[3])ensures r==[2,3,5]do var xs:Nat[3]=[2,3,5] borrow \
+     splitMut(xs,1)as(a,b)do var i:Nat=0 while i<1 do fill(a,1) i:=i+1 end end return xs end";
     "fn wrong()returns(r:Bool)ensures r do let xs:I64[2]=[3,7] let a=map(fn(v:I64)=>true,xs) \
      return a[[0]]==a[[0,1]] end";
+    "fn wrong(b:borrow Buffer[Nat])ensures bufferCapacity(b)==old(bufferCapacity(b)) do var \
+     i:Nat=0 while i<1 do bufferReserve(b,10) i:=i+1 end end";
+    "fn wrong(s:borrow MutSlice[Nat]) ensures values(s)==old(values(s)) do var i:Nat=0 while i<1 \
+     do fill(s,3) i:=i+1 end end";
     "theorem wrong(x:Nat):x>0 proof show x>0 by arithmetic end fn use(x:Nat) do have x>0 by \
      wrong(x) end";
     "theorem wrong(x:Nat):x==x proof show x==x by reflexivity end fn use(x:Nat) ensures false do \
@@ -116,6 +146,8 @@ let bad =
 
 let unsafe_proofs =
   [
+    "fn need(i:Nat)returns(ok:Bool)requires i==0 do return true end fn main()requires need(1)do end";
+    "fn main()do var i:Nat=0 while i<1 invariant i==0 do i:=i+1 end have i==0 by arithmetic end";
     "fn main() do have false by arithmetic end";
     "fn main() do var n:Nat=0 have n==0 by arithmetic n:=1 have n==0 by arithmetic end";
     "fn main() do var n:Nat=0 while n<1 invariant false do have false by arithmetic n:=1 end end";
@@ -213,6 +245,12 @@ fn dynamic(x:Bytes,ids:Bytes) returns(r:Bytes) do return x[ids] end
   ensure
     (Prove.replay program record && not (Prove.replay program modified))
     "replay ignored source types";
+  let independent =
+    checked
+      "fn main()do have true by arithmetic var i:Nat=0 while i<1 invariant i==0 do i:=1 end end"
+  in
+  ignore (Prove.admit independent);
+  ensure (not (Prove.success (Prove.run independent))) "invalid invariant exported a proof";
   List.iter (fun source -> ignore (check_good source)) good;
   List.iter (fun source -> ensure (not (Prove.success (Prove.run (checked source)))) source) bad;
   List.iter

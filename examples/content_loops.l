@@ -7,7 +7,6 @@ do
         while i<n
             invariant i<=n
             invariant bufferValues(output)==iota(i)
-            invariant bufferCapacity(output)==n
             decreases n-i
         do
             assert tryAppend(output,[i])
@@ -25,7 +24,6 @@ do
         while i<n
             invariant i<=n
             invariant bufferValues(output)==take(i,input)
-            invariant bufferCapacity(output)==n
             decreases n-i
         do
             assert tryAppend(output,[input[i]])

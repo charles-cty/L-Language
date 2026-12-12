@@ -326,7 +326,7 @@ let () =
        then 3 else 7 end end end"
     |> Prove.admit
   in
-  let facts = Facts.project (Core.checked model) in
+  let facts = Facts.project (Prove.Admission.checked model) in
   ensure
     (List.exists
        (fun (f : Facts.fact) ->

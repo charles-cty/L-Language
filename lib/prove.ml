@@ -1,5 +1,6 @@
 open Core
 module IntMap = Map.Make (Int)
+module IntSet = Set.Make (Int)
 
 type expression =
   | N of Z.t
@@ -2905,24 +2906,6 @@ let call_substitution p call =
   in
   (callee, env)
 
-let admit_with_calls p ~resource_call ~value_call ~proof =
-  Core.admit p ~establish_proof:proof
-    ~establish:(fun call ->
-      let callee = find_function p call.callee in
-      if
-        List.exists
-          (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
-          callee.parameters
-      then resource_call call
-      else value_call call)
-    ~establish_safety:(fun goal ->
-      let fn = find_function p goal.caller in
-      let dimensions =
-        List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
-      in
-      Option.is_some
-        (establish (dimensions @ List.map expression goal.context) (expression goal.proposition)))
-
 let inline_calls p ~caller subject =
   let origins = (Core.syntax p).module_origins in
   let same_module name =
@@ -3099,6 +3082,7 @@ let make_evidence subject goal assumptions proposition solved =
          else [])
       @ List.filter_map
           (function
+            | Op ("loop-frame", []) -> Some "trusted SCI loop frame"
             | Op ("buffer-state-rules", []) -> Some "trusted buffer state rules"
             | Op ("array-equality-rules", []) -> Some "trusted array equality rules"
             | Op ("selection-rules", []) -> Some "trusted stable selection rules"
@@ -4723,7 +4707,23 @@ let prove_theorems p =
 let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ -> ())
     ?(on_proof = fun _ _ -> ()) ?(theorems = []) p (fn : Core.function_decl) =
   let goals = ref [] and fresh = ref (-1) in
-  let proof_results = ref [] and invariant_checks = ref [] in
+  let proof_results = ref [] and call_results = ref [] in
+  let loop_checks = Hashtbl.create 8 in
+  let induction_dependencies context =
+    List.filter_map
+      (function Op ("loop-induction", [ N id ]) -> Some (Z.to_int id) | _ -> None)
+      context
+  in
+  let rec valid_inductions visited =
+    List.for_all (fun id ->
+        if List.mem id visited then true
+        else
+          let valid, dependencies = Hashtbl.find loop_checks id in
+          valid && valid_inductions (id :: visited) dependencies)
+  in
+  let record_call term context valid =
+    call_results := (term, induction_dependencies context, valid) :: !call_results
+  in
   let fresh_value typ =
     let id = !fresh in
     decr fresh;
@@ -4809,11 +4809,13 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
       fn.requires
     @ initial_context
   in
-  let emit label context proposition =
+  let emit_result label context proposition =
     let proposition = inline_calls p ~caller:fn.source.name proposition in
     let solved = establish context proposition in
-    goals := make_evidence fn.source.name label context proposition solved :: !goals
+    goals := make_evidence fn.source.name label context proposition solved :: !goals;
+    Option.is_some solved
   in
+  let emit label context proposition = ignore (emit_result label context proposition) in
   let emit_term ?(prefix = "") env context goal =
     let translate t = logical_raw env (expression t) in
     let entry_translate t = logical_raw initial_env (expression t) in
@@ -4823,20 +4825,78 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     emit (prefix ^ Core.term_string goal) context (logical env (expression goal))
   in
   let check_invariants env context invariants =
-    let before = List.length !goals in
+    let before = !goals in
     List.iter (emit_term env context) invariants;
-    invariant_checks :=
-      List.for_all
-        (fun (e : evidence) -> e.status = "proved")
-        (List.filteri (fun index _ -> index < List.length !goals - before) !goals)
-      :: !invariant_checks
+    let rec valid entries =
+      entries == before
+      ||
+      match entries with goal :: rest -> goal.status = "proved" && valid rest | [] -> assert false
+    in
+    valid !goals
+  in
+  (* The checked borrow paths identify the writable root of a view.
+     An unmodelled handler may modify a root that is absent from its operands. *)
+  let union_writes left right =
+    match (left, right) with Some left, Some right -> Some (IntSet.union left right) | _ -> None
+  in
+  let no_writes = Some IntSet.empty in
+  let resource_root (b : binding) =
+    match b.typ with Buffer _ -> Some b.uid | Slice (_, root, _) -> Some root | _ -> None
+  in
+  let writes_arguments arguments =
+    Some
+      (IntSet.of_list
+         (List.filter_map
+            (fun t -> match t.node with Variable b -> resource_root b | _ -> None)
+            arguments))
+  in
+  let rec term_writes field t =
+    let descendants ts =
+      List.fold_left (fun roots term -> union_writes roots (term_writes field term)) no_writes ts
+    in
+    match t.node with
+    | Call (name, args) ->
+        let callee = find_function p name in
+        if
+          List.exists
+            (fun b -> List.mem b.name callee.source.effects && Core.resumable_effect b.typ)
+            callee.instances
+        then None
+        else union_writes (writes_arguments args) (descendants args)
+    | Perform _ -> None
+    | Primitive (("fill" | "viewWrite" | "tryAppend" | "bufferTruncate"), args)
+      when field = `Contents ->
+        union_writes (writes_arguments args) (descendants args)
+    | Primitive ("bufferReserve", args) when field = `Capacity ->
+        union_writes (writes_arguments args) (descendants args)
+    | Lambda _ | Old _ -> no_writes
+    | _ -> descendants (Core.children t)
+  in
+  let rec block_writes field body =
+    let term_writes = term_writes field and block_writes = block_writes field in
+    List.fold_left
+      (fun roots s ->
+        let writes =
+          match s.operation with
+          | Have _ | HaveBlock _ -> no_writes
+          | Bind (_, x) | Set (_, x) | Assert x | Return x | Eval x | Unpack (_, _, x) ->
+              term_writes x
+          | Branch (c, a, b) ->
+              union_writes (term_writes c) (union_writes (block_writes a) (block_writes b))
+          | Loop (c, _, _, b) | BufferScope (_, c, b) | Borrow (_, c, _, _, b) ->
+              union_writes (term_writes c) (block_writes b)
+          | BufferView (_, _, b) | Region (_, b) -> block_writes b
+        in
+        union_writes roots writes)
+      no_writes body
   in
   let rec assigned body =
     List.concat_map
       (fun s ->
         match s.operation with
         | Set (b, _) -> [ b ]
-        | Borrow (b, _, _, _, body) | BufferView (b, _, body) -> b :: assigned body
+        | Borrow (({ typ = Array _; _ } as b), _, _, _, body) -> b :: assigned body
+        | Borrow (_, _, _, _, body) | BufferView (_, _, body) -> assigned body
         | Branch (_, a, b) -> assigned a @ assigned b
         | Loop (_, _, _, b) | Region (_, b) | BufferScope (_, _, b) -> assigned b
         | _ -> [])
@@ -4850,24 +4910,33 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         IntMap.add b.uid (V (id, b.typ)) env)
       env bindings
   in
-  let forget_buffers env =
-    IntMap.map
-      (fun value ->
+  let forget_buffers ?contents_written ?capacity_written env =
+    IntMap.mapi
+      (fun key value ->
         let is_buffer =
           match value with Op ("buffer-state", _) | V (_, Buffer _) -> true | _ -> false
         in
-        if is_buffer then (
-          let id = !fresh in
-          decr fresh;
-          let scalar =
+        let written = Option.fold ~none:true ~some:(IntSet.mem key) in
+        if (not is_buffer) || not (written contents_written || written capacity_written) then value
+        else
+          let capacity, contents, scalar =
             match value with
-            | V (_, Buffer scalar) -> scalar
-            | Op ("buffer-state", [ _; contents ]) ->
-                Option.value (scalar_element contents) ~default:Syntax.Unit
-            | _ -> Syntax.Unit
+            | V (_, Buffer scalar) ->
+                (Op ("bufferCapacity", [ value ]), Op ("bufferValues", [ value ]), scalar)
+            | Op ("buffer-state", [ capacity; contents ]) ->
+                (capacity, contents, Option.value (scalar_element contents) ~default:Syntax.Unit)
+            | _ -> assert false
           in
-          V (id, Buffer scalar))
-        else value)
+          let unknown = fresh_value (Buffer scalar) in
+          if written contents_written && written capacity_written then unknown
+          else
+            let capacity =
+              if written capacity_written then Op ("bufferCapacity", [ unknown ]) else capacity
+            in
+            let contents =
+              if written contents_written then Op ("bufferValues", [ unknown ]) else contents
+            in
+            Op ("buffer-state", [ capacity; contents ]))
       env
   in
   let buffer_facts env =
@@ -4897,6 +4966,26 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                 length )
         | None -> None)
     | _ -> None
+  in
+  let root_aliases = Hashtbl.create 8 in
+  let forget_loop_buffers env condition body =
+    let roots field =
+      let roots = union_writes (term_writes field condition) (block_writes field body) in
+      Option.map
+        (fun roots ->
+          IntSet.fold
+            (fun key roots ->
+              match IntMap.find_opt key env with
+              | Some (Op ("view-state", [ N root; _; _ ])) -> IntSet.add (Z.to_int root) roots
+              | _ ->
+                  let aliases = Option.value (Hashtbl.find_opt root_aliases key) ~default:[] in
+                  List.fold_left
+                    (fun roots alias -> IntSet.add alias roots)
+                    (IntSet.add key roots) aliases)
+            roots IntSet.empty)
+        roots
+    in
+    forget_buffers ?contents_written:(roots `Contents) ?capacity_written:(roots `Capacity) env
   in
   let snapshot env (argument : term) value =
     match (argument.node, argument.typ) with
@@ -4931,25 +5020,9 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
             context condition)
       fn.failures
   in
-  let rec unreachable (term : term) =
-    let children =
-      match term.node with
-      | Call (_, arguments) ->
-          on_call term true;
-          arguments
-      | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) | Lambda (_, x) -> [ x ]
-      | Binary (_, a, b) | Index (a, b) -> [ a; b ]
-      | Vector xs | Tuple xs | Primitive (_, xs) | Perform (_, _, xs) -> xs
-      | Rank (_, f, args) -> f :: args
-      | RecordLiteral (_, fields) -> List.map snd fields
-      | Variant (_, payload) -> Option.to_list payload
-      | Handle (_, c, _, a, clauses) -> c :: a :: List.map (fun (_, _, b) -> b) clauses
-      | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
-      | Quantify (_, _, d, p) -> [ d; p ]
-      | MatchSum (x, arms) -> x :: List.map (fun (_, _, body) -> body) arms
-      | Number _ | Boolean _ | StringLiteral _ | Variable _ -> []
-    in
-    List.iter unreachable children
+  let rec unreachable context (term : term) =
+    (match term.node with Call _ -> record_call term context true | _ -> ());
+    List.iter (unreachable context) (Core.children term)
   in
   let call ~request env context (t : term) name arguments values finish =
     let callee = find_function p name in
@@ -4966,9 +5039,8 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
         callee.parameters
     in
-    let valid = List.for_all (fun goal -> Option.is_some (establish context goal)) preconditions in
-    on_call t valid;
-    List.iter (emit ("call precondition: " ^ name) context) preconditions;
+    let results = List.map (emit_result ("call precondition: " ^ name) context) preconditions in
+    record_call t (if preconditions = [] then [] else context) (List.for_all Fun.id results);
     let first_post_id = !fresh in
     let abortive_effect name =
       List.exists
@@ -5353,7 +5425,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
             in
             match known_constructor context nominal value with
             | Some (tag, payload) ->
-                List.iter (fun (name, _, body) -> if name <> tag then unreachable body) arms;
+                List.iter (fun (name, _, body) -> if name <> tag then unreachable context body) arms;
                 enter (List.find (fun (n, _, _) -> n = tag) arms) payload
             | None ->
                 List.iter
@@ -5453,7 +5525,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
               Option.is_some solved
               && List.for_all (fun goal -> Option.is_some (establish context goal)) domain_goals
             in
-            proof_results := (s, valid) :: !proof_results;
+            proof_results := (claim, induction_dependencies context, valid) :: !proof_results;
             let context = if valid then normalize goal :: assumptions else context in
             walk env context rest finish
         | HaveBlock (claim, proof) ->
@@ -5481,7 +5553,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
             in
             let valid = List.for_all (fun (e : evidence) -> e.status = "proved") evidence in
             goals := List.rev_append evidence !goals;
-            proof_results := (s, valid) :: !proof_results;
+            proof_results := (claim, induction_dependencies context, valid) :: !proof_results;
             let context =
               if valid then
                 let dependencies =
@@ -5549,27 +5621,47 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                 walk env initial_context body (fun after _ ->
                     walk (havoc after [ parent ]) initial_context rest finish))
         | Loop (condition, invariants, decrease, body) ->
-            check_invariants env context invariants;
-            let env = forget_buffers (havoc env (assigned body)) in
+            let established = ref (check_invariants env context invariants) in
+            let dependencies = ref (induction_dependencies context) in
+            let induction =
+              match invariants with
+              | [] -> []
+              | _ ->
+                  let id = !fresh in
+                  decr fresh;
+                  [ Op ("loop-induction", [ N (Z.of_int id) ]) ]
+            in
+            let env = forget_loop_buffers (havoc env (assigned body)) condition body in
             let invs = List.map (fun inv -> logical_raw env (expression inv)) invariants in
-            let condition = logical_raw env (expression condition) in
-            let loop_context = invs @ initial_context in
+            let frame = if IntMap.is_empty env then [] else [ Op ("loop-frame", []) ] in
+            let loop_context = induction @ invs @ frame @ context in
             let old_decrease = Option.map (fun d -> logical_raw env (expression d)) decrease in
-            (if fn.source.total || termination then
-               match old_decrease with
-               | Some d ->
-                   emit "nonnegative loop measure" (condition :: loop_context)
-                     (Op (">=", [ d; N Z.zero ]))
-               | None -> emit "loop needs a decreasing measure" [] (B false));
-            walk env (condition :: loop_context) body (fun after body_context ->
-                check_invariants after body_context invariants;
-                if fn.source.total || termination then
-                  Option.iter
-                    (fun old ->
-                      let next = logical_raw after (expression (Option.get decrease)) in
-                      emit "strictly decreasing loop measure" body_context (Op ("<", [ next; old ])))
-                    old_decrease);
-            walk env (Op ("not", [ condition ]) :: loop_context) rest finish
+            evaluate ~verify:(fn.source.total || termination) env loop_context condition
+              (fun env loop_context condition ->
+                let active = condition :: loop_context in
+                (if fn.source.total || termination then
+                   match old_decrease with
+                   | Some d -> emit "nonnegative loop measure" active (Op (">=", [ d; N Z.zero ]))
+                   | None -> emit "loop needs a decreasing measure" [] (B false));
+                walk env active body (fun after body_context ->
+                    let preserved = check_invariants after body_context invariants in
+                    established := !established && preserved;
+                    dependencies := induction_dependencies body_context @ !dependencies;
+                    if fn.source.total || termination then
+                      Option.iter
+                        (fun old ->
+                          let next = logical_raw after (expression (Option.get decrease)) in
+                          emit "strictly decreasing loop measure" body_context
+                            (Op ("<", [ next; old ])))
+                        old_decrease);
+                walk env (Op ("not", [ condition ]) :: loop_context) rest finish);
+            List.iter
+              (function
+                | Op ("loop-induction", [ N id ]) ->
+                    Hashtbl.add loop_checks (Z.to_int id)
+                      (!established, List.sort_uniq Int.compare !dependencies)
+                | _ -> assert false)
+              induction
         | Borrow (parent, cut, left, right, body)
           when match parent.typ with Array _ -> true | _ -> false ->
             evaluate env context cut (fun env context cut ->
@@ -5577,6 +5669,8 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                 let length = normalize (Op ("size", [ contents ])) in
                 let root = !fresh in
                 decr fresh;
+                let aliases = Option.value (Hashtbl.find_opt root_aliases parent.uid) ~default:[] in
+                Hashtbl.replace root_aliases parent.uid (root :: aliases);
                 let view offset length = Op ("view-state", [ N (Z.of_int root); offset; length ]) in
                 let env =
                   IntMap.add root (Op ("buffer-state", [ length; contents ])) env
@@ -5629,8 +5723,11 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         let env = IntMap.add fn.result.uid (Op ("tuple", [])) env in
         List.iter (emit_term env context) fn.ensures);
   List.iter
-    (fun (statement, valid) -> on_proof statement (valid && List.for_all Fun.id !invariant_checks))
+    (fun (claim, dependencies, valid) -> on_proof claim (valid && valid_inductions [] dependencies))
     !proof_results;
+  List.iter
+    (fun (term, dependencies, valid) -> on_call term (valid && valid_inductions [] dependencies))
+    !call_results;
   List.rev !goals
 
 let run_with_calls p =
@@ -5702,9 +5799,8 @@ let run_with_calls p =
       let goals =
         prove_function
           ~termination:(List.mem fn.source.name total_dependencies)
-          ~on_call:(fun (term : term) valid -> calls := (term.span, valid) :: !calls)
-          ~on_proof:(fun (statement : statement) valid ->
-            proofs := (statement.span, valid) :: !proofs)
+          ~on_call:(fun (term : term) valid -> calls := (term.id, valid) :: !calls)
+          ~on_proof:(fun (claim : term) valid -> proofs := (claim.id, valid) :: !proofs)
           ~theorems ~contracts:!contracts p fn
       in
       let goals =
@@ -5733,35 +5829,78 @@ let run p =
       let report, _, _ = run_with_calls p in
       report)
 
-let admit p =
-  let calls, proofs =
-    if Core.proofs p <> [] || Core.calls p <> [] then
-      let _, calls, proofs = run_with_calls p in
-      (calls, proofs)
-    else ([], [])
-  in
-  admit_with_calls p
-    ~proof:(fun (proof : Core.proof_obligation) ->
-      let results = List.filter (fun (at, _) -> at = proof.at) proofs in
-      results <> [] && List.for_all snd results)
-    ~value_call:(fun call ->
-      match List.filter (fun (at, _) -> at = call.Core.at) calls with
-      | _ :: _ as outcomes -> List.for_all snd outcomes
-      | [] ->
-          let callee, env = call_substitution p call in
-          let context = List.map expression call.context in
-          let translate term = contract_expression ~reduce:false ~entry:env env (expression term) in
-          List.for_all
-            (fun goal -> Option.is_some (establish context goal))
-            (List.concat_map
-               (fun term -> domain_goals ~translate IntMap.empty context term @ [ translate term ])
-               callee.requires))
-    ~resource_call:(fun call ->
-      let outcomes = List.filter (fun (at, _) -> at = call.at) calls in
-      if outcomes = [] then
-        (find_function p call.callee).requires = []
-        || List.exists (fun term -> normalize (expression term) = B false) call.context
-      else List.for_all snd outcomes)
+(* The admission token has no public constructor. Only this module can join
+   path evidence to a checked program. Source positions are diagnostic data. *)
+module Admission : sig
+  type t
+
+  val check : Core.t -> t * report Lazy.t
+  val checked : t -> Core.t
+end = struct
+  type t = Admitted of Core.t
+
+  let checked (Admitted p) = p
+
+  let check p =
+    let verification = lazy (Smt.with_cache (fun () -> run_with_calls p)) in
+    let results id outcomes =
+      List.filter_map (fun (site, valid) -> if site = id then Some valid else None) outcomes
+    in
+    let proof (obligation : Core.proof_obligation) =
+      let _, _, proofs = Lazy.force verification in
+      match results obligation.claim.id proofs with
+      | first :: rest when first && List.for_all Fun.id rest -> ()
+      | _ -> Diagnostic.error obligation.at "have claim is unproved; execution rejected"
+    in
+    let call (obligation : Core.call_obligation) =
+      let _, calls, _ = Lazy.force verification in
+      let established =
+        match results obligation.call_id calls with
+        | first :: rest -> first && List.for_all Fun.id rest
+        | [] ->
+            (* Calls inside closures and quantifiers may have no symbolic execution
+               path. Require a direct proof in the lexical context in that case. *)
+            let callee, env = call_substitution p obligation in
+            let context = List.map expression obligation.context in
+            if
+              List.exists
+                (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
+                callee.parameters
+            then callee.requires = [] || List.exists (fun fact -> normalize fact = B false) context
+            else
+              let translate term =
+                contract_expression ~reduce:false ~entry:env env (expression term)
+              in
+              List.for_all
+                (fun term ->
+                  List.for_all
+                    (fun goal -> Option.is_some (establish context goal))
+                    (domain_goals ~translate IntMap.empty context term @ [ translate term ]))
+                callee.requires
+      in
+      if not established then
+        Diagnostic.error obligation.at "call to %s has an unproved precondition; execution rejected"
+          obligation.callee
+    in
+    let safety (goal : Core.safety_obligation) =
+      let fn = find_function p goal.caller in
+      let dimensions =
+        List.map (fun b -> Op ("dimension", [ V (b.uid, b.typ); Op (b.name, []) ])) fn.dimensions
+      in
+      let context = dimensions @ List.map expression goal.context in
+      if Option.is_none (establish context (expression goal.proposition)) then
+        Diagnostic.error goal.at "%s is unproved; execution rejected" goal.reason
+    in
+    List.iter proof (Core.proofs p);
+    List.iter call (Core.calls p);
+    List.iter safety (Core.obligations p);
+    ( Admitted p,
+      lazy
+        (let report, _, _ = Lazy.force verification in
+         report) )
+end
+
+let admit p = fst (Admission.check p)
 
 let rec expression_json = function
   | Closure (source, value) ->
@@ -5801,8 +5940,8 @@ let sort_json (id, sort) =
       ("index", access);
     ]
 
-let json p report =
-  ignore (admit p);
+let admitted_json admitted report =
+  let p = Admission.checked admitted in
   let open Yojson.Basic.Util in
   ignore (fun x -> to_string x);
   `Assoc
@@ -5947,6 +6086,11 @@ let json p report =
              report.goals) );
     ]
 
+let json p report = admitted_json (admit p) report
+
 let replay p recorded =
-  let current = run p in
-  success current && json p current = recorded
+  match Admission.check p with
+  | admitted, report ->
+      let current = Lazy.force report in
+      success current && admitted_json admitted current = recorded
+  | exception Diagnostic.Error _ -> false

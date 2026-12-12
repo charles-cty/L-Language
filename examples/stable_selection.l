@@ -7,7 +7,6 @@ do
         var i:Nat=0
         while i<n
             invariant i<=n
-            invariant bufferCapacity(output)==n
             invariant bufferValues(output)==compress(take(i,mask),take(i,input))
             decreases n-i
         do

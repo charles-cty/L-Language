@@ -18,7 +18,6 @@ The loop stores its exact initialized prefix:
 
 ```text
 invariant i<=n
-invariant bufferCapacity(output)==n
 invariant bufferValues(output)==compress(take(i,mask),take(i,input))
 ```
 
@@ -47,8 +46,8 @@ instantiate their scoped variables before they use the rules.
 These rules extend the [buffer content rules](content-loops.md). Established
 array equalities supply the current buffer contents and their length. The
 selection bound then proves that a selected append fits in capacity `n`.
-Normal branch assumptions supply the current mask decision. Loop havoc keeps
-the input arrays and creates fresh mutable buffer states.
+Normal branch assumptions supply the current mask decision. The loop frame keeps
+the input arrays and capacity. Only the buffer contents need a fresh value.
 
 The verifier preserves source domains and required runtime guards. It reports
 `trusted stable selection rules` as a dependency when a proved goal or its

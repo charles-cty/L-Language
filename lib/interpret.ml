@@ -1204,7 +1204,7 @@ and block state env old stmts k finish =
                       unwind state outer;
                       next env))))
 
-and invoke ?(instances = []) state at name args k =
+and invoke ?(instances = []) ?(external_entry = false) state at name args k =
   More
     (fun () ->
       let fn =
@@ -1290,7 +1290,7 @@ and invoke ?(instances = []) state at name args k =
                 if not (boolean at v) then fail at "PreconditionFailed";
                 preconditions rest)
       in
-      preconditions fn.requires)
+      preconditions (if external_entry then fn.requires else []))
 
 let drive state step =
   let rec loop = function
@@ -1306,8 +1306,8 @@ let drive state step =
 let run ?(limits = default_limits) admitted ~entry arguments =
   let state =
     {
-      program = Core.checked admitted;
-      normalized = Cbpv.normalize (Core.checked admitted);
+      program = Prove.Admission.checked admitted;
+      normalized = Cbpv.normalize (Prove.Admission.checked admitted);
       limits;
       steps = 0;
       allocated = 0;
@@ -1321,7 +1321,9 @@ let run ?(limits = default_limits) admitted ~entry arguments =
       (Fun.protect
          ~finally:(fun () -> unwind state [])
          (fun () ->
-           drive state (invoke state Diagnostic.nowhere entry arguments (fun value -> Done value))))
+           drive state
+             (invoke ~external_entry:true state Diagnostic.nowhere entry arguments (fun value ->
+                  Done value))))
   with
   | Failure failure -> Error failure
   | Out_of_memory ->
@@ -1330,8 +1332,8 @@ let run ?(limits = default_limits) admitted ~entry arguments =
 let eval_closed ?(limits = default_limits) admitted term =
   let state =
     {
-      program = Core.checked admitted;
-      normalized = Cbpv.normalize (Core.checked admitted);
+      program = Prove.Admission.checked admitted;
+      normalized = Cbpv.normalize (Prove.Admission.checked admitted);
       limits;
       steps = 0;
       allocated = 0;

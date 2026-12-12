@@ -2,7 +2,7 @@
 
 The verifier can prove loops that construct a Nat sequence or copy a scalar
 vector one element at a time. The invariant records complete initialized
-contents, along with a loop bound and buffer capacity:
+contents and a loop bound. The verifier preserves the capacity automatically.
 
 ```text
 buffer output:Nat capacity n do
@@ -10,7 +10,6 @@ buffer output:Nat capacity n do
     while i<n
         invariant i<=n
         invariant bufferValues(output)==iota(i)
-        invariant bufferCapacity(output)==n
         decreases n-i
     do
         assert tryAppend(output,[i])
@@ -46,10 +45,21 @@ guard. This connects a borrowed slice's current reads to an established
 unchanged-contents invariant without restoring the old resource state.
 Fresh indices remain separate from source and existing proof binders.
 
-Loop havoc still creates new symbolic content and capacity states. It now
-retains available scalar element type information. A source invariant must
-relate the new state to the loop's mathematical values. Old snapshots and
-callee-entry `old(...)` expressions retain their separate states.
+## Loop frames
+
+At a loop head the verifier gives a fresh identity to each assigned local.
+It follows each checked slice to its resource root. It computes the possible
+writes to contents and capacity separately, including nested statements and
+operand evaluation. Append, truncate, fill, and view writes preserve capacity.
+Reserve preserves contents. A call can change both fields of any borrowed
+root. An unknown resumable handler can affect resources outside its arguments,
+so the analysis forgets both fields for all roots in that case.
+
+Unchanged fields retain their entry values. A content invariant still relates
+a changed prefix to the loop counter. Entry snapshots keep separate identities.
+The verifier checks initialization and each normal back edge before it admits
+a call or erased claim under the invariant. An abort abandons that continuation.
+A failed invariant can still leave an earlier, independent claim admissible.
 
 ## Empty and successor rules
 

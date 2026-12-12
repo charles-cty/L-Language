@@ -373,7 +373,7 @@ let () =
             (Sys.readdir directory);
           Unix.rmdir directory)
         (fun () ->
-          let program = Core.checked model in
+          let program = Prove.Admission.checked model in
           let projection = Facts.project program in
           Facts.run ~rules:"../analysis/analysis.dl" ~directory program;
           let owner name =

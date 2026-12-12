@@ -181,13 +181,13 @@ let () =
         (fun path -> write path (Yojson.Basic.pretty_to_string (Audit.json p entries) ^ "\n"))
         !json;
       exit (if Audit.success entries then 0 else 1));
-    let admitted = Prove.admit p in
+    let admitted, report = Prove.Admission.check p in
     let limits = { Interpret.steps = !steps; elements = !elements } in
-    let report = lazy (Prove.run p) in
     let save_report () =
       Option.iter
         (fun path ->
-          write path (Yojson.Basic.pretty_to_string (Prove.json p (Lazy.force report)) ^ "\n"))
+          write path
+            (Yojson.Basic.pretty_to_string (Prove.admitted_json admitted (Lazy.force report)) ^ "\n"))
         !json
     in
     (match command with
@@ -205,7 +205,7 @@ let () =
         if not (Prove.success report) then exit 1;
         Option.iter
           (fun directory ->
-            let recorded = Prove.json p report in
+            let recorded = Prove.admitted_json admitted report in
             let count = Certificate.export ~directory recorded (Smt.captured_unsat ()) in
             Printf.printf "%d distinct unsat SMT certificates checked; L rules remain trusted\n"
               count)
@@ -219,7 +219,7 @@ let () =
         | Some directory ->
             let report = Lazy.force report in
             if not (Prove.success report) then failwith "source proof remains unresolved";
-            let recorded = Prove.json p report in
+            let recorded = Prove.admitted_json admitted report in
             let count = Certificate.validate ~directory recorded (Smt.captured_unsat ()) in
             Printf.printf "%d distinct unsat SMT certificates rechecked; L rules remain trusted\n"
               count)

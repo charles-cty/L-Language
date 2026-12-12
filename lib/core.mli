@@ -87,6 +87,7 @@ type function_decl = private {
 type guard = private { at : Diagnostic.span; reason : string }
 
 type call_obligation = private {
+  call_id : int;
   at : Diagnostic.span;
   caller : string;
   callee : string;
@@ -103,7 +104,6 @@ type safety_obligation = private {
 }
 
 type t
-type admitted
 type proof_obligation = private { at : Diagnostic.span; caller : string; claim : term }
 
 val proofs : t -> proof_obligation list
@@ -121,16 +121,6 @@ val proof_application : t -> term -> binding list * binding list * term list * t
 val map_dimensions : (dim -> dim) -> typ -> typ
 val map_type_parameters : (int -> string -> typ) -> typ -> typ
 val obligations : t -> safety_obligation list
-val checked : admitted -> t
-
-(* Trusted admission boundary: the predicate must establish each call's preconditions. *)
-val admit :
-  t ->
-  establish:(call_obligation -> bool) ->
-  establish_safety:(safety_obligation -> bool) ->
-  establish_proof:(proof_obligation -> bool) ->
-  admitted
-
 val scalar_name : Syntax.scalar -> string
 val type_name : typ -> string
 val numeric : Syntax.scalar -> bool

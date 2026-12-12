@@ -70,7 +70,7 @@ let unit = call "l_unit" []
 let fail message = Eval (call "l_fail" [ Text message ])
 
 let lower admitted ~entry =
-  let p = Core.checked admitted in
+  let p = Prove.Admission.checked admitted in
   let normalized = Cbpv.normalize p in
   let arena = ref function_arena in
   let function_cleanup = Eval (call "l_arena_clear" [ function_arena ]) in
@@ -1346,13 +1346,6 @@ let lower admitted ~entry =
                   Some (call "l_number" [ id "L_NAT"; call "l_axis" [ source; int axis ] ]) ))
             fn.dimensions
         in
-        let requirements =
-          List.concat_map
-            (fun condition ->
-              let code, c = term condition in
-              code @ [ If (Not (truth c), [ fail "PreconditionFailed" ], []) ])
-            fn.requires
-        in
         let argument_checks =
           List.concat_map
             (fun (b : binding) -> shape_check b.typ (Id (binding_name b)))
@@ -1367,10 +1360,35 @@ let lower admitted ~entry =
               Declare ("LArena", "scratch", None);
               Eval (call "l_arena_open" [ !arena ]);
             ]
-            @ dimension_decls @ argument_checks @ requirements @ statements fn.body
+            @ dimension_decls @ argument_checks @ statements fn.body
             @ [ Eval (call "l_arena_clear" [ !arena ]); Eval (call "l_leave" [ ctx ]); Return unit ];
         })
       functions
+  in
+  let entry =
+    let fn = List.find (fun f -> f.source.name = entry) functions in
+    let target = find entry in
+    match fn.requires with
+    | [] -> (target, [])
+    | requirements ->
+        let guards =
+          List.concat_map
+            (fun condition ->
+              let code, value = term condition in
+              code @ [ If (Not (truth value), [ fail "PreconditionFailed" ], []) ])
+            requirements
+        in
+        ( "l_checked_entry",
+          [
+            {
+              name = "l_checked_entry";
+              parameters = [];
+              body =
+                [ Declare ("LArena", "scratch", None); Eval (call "l_arena_open" [ !arena ]) ]
+                @ guards
+                @ [ Eval (call "l_arena_clear" [ !arena ]); Return (call target [ ctx; id "dst" ]) ];
+            };
+          ] )
   in
   let dispatches =
     List.init !closure_count (fun code ->
@@ -1429,7 +1447,7 @@ let lower admitted ~entry =
     }
   in
   {
-    functions = lowered @ List.rev !lifted @ [ dispatcher; effect_dispatcher ];
-    entry = find entry;
+    functions = lowered @ snd entry @ List.rev !lifted @ [ dispatcher; effect_dispatcher ];
+    entry = fst entry;
     stack_required = ((128 + 64) * 8192) + 524288;
   }

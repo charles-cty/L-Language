@@ -45,6 +45,35 @@ let execute executable arguments =
 let lc arguments = execute "../bin/main.exe" arguments
 
 let () =
+  List.iter
+    (fun program ->
+      with_file ".l" (fun path ->
+          write path program;
+          with_file ".exe" (fun output ->
+              List.iter
+                (fun args ->
+                  let status, _, message = lc (args @ [ "-o"; output ]) in
+                  ensure
+                    (status <> Unix.WEXITED 0
+                    && String.ends_with ~suffix:"execution rejected" (String.trim message))
+                    ("admission did not reject an invalid call: " ^ message))
+                [
+                  [ "check"; path ];
+                  [ "run"; path ];
+                  [ "build"; path; "--development"; "--runtime"; "../runtime/l_runtime.h" ];
+                ])))
+    [
+      "fn need(ok:Bool) requires ok do end fn main() do let a=map(fn(v:I64)=>true,[3,7]) \
+       need(a[[0]]==a[[0,1]]) end";
+      "fn need(i:Nat) requires i==0 do end fn main() do var i:Nat=0 while i<1 invariant i==0 do \
+       i:=i+1 end need(i) end";
+      "fn need(i:Nat) requires i==0 do end fn main() do var i:Nat=0 while i<2 invariant i==0 do \
+       need(i) i:=i+1 end end";
+      "fn need(i:Nat) requires i==0 do end fn main() do var i:Nat=1 while i<1 invariant i==0 do \
+       i:=i+1 end need(i) end";
+      "fn need(i:Nat) requires i==0 do end fn main() do var i:Nat=0 while i<1 invariant i==0 do \
+       while false invariant false do i:=9 end i:=1 end need(i) end";
+    ];
   let status, output, _ =
     lc [ "run"; "../examples/positive_sorted.l"; "--entry"; "positiveSorted"; "--arg"; "[]" ]
   in

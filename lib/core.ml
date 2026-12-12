@@ -117,6 +117,7 @@ type function_decl = {
 type guard = { at : span; reason : string }
 
 type call_obligation = {
+  call_id : int;
   at : span;
   caller : string;
   callee : string;
@@ -146,8 +147,6 @@ type t = {
   proof_applications : (int * (binding list * binding list * term list * term)) list;
 }
 
-type admitted = Admitted of t
-
 let functions p = p.functions
 let syntax p = p.syntax
 let guards p = p.guards
@@ -157,25 +156,6 @@ let obligations p = p.obligations
 let call_types p term = List.assoc term.id p.call_types
 let call_instances p term = List.assoc term.id p.call_instances
 let proof_application p term = List.assoc term.id p.proof_applications
-let checked (Admitted p) = p
-
-let admit p ~establish ~establish_safety ~establish_proof =
-  List.iter
-    (fun proof ->
-      if not (establish_proof proof) then
-        error proof.at "have claim is unproved; execution rejected")
-    p.proof_obligations;
-  List.iter
-    (fun (call : call_obligation) ->
-      if not (establish call) then
-        error call.at "call to %s has an unproved precondition; execution rejected" call.callee)
-    p.calls;
-  List.iter
-    (fun (goal : safety_obligation) ->
-      if not (establish_safety goal) then
-        error goal.at "%s is unproved; execution rejected" goal.reason)
-    p.obligations;
-  Admitted p
 
 let scalar_name = function
   | Syntax.Bool -> "Bool"
@@ -433,6 +413,7 @@ let check (syntax : Syntax.program) =
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let proof_obligations = ref [] in
   let specification = ref false in
+  let entry_condition = ref false in
   let public_specification = ref false in
   let specification_binders = ref [] in
   let in_specification ?(public = false) action =
@@ -1949,10 +1930,18 @@ let check (syntax : Syntax.program) =
           | t -> t
         in
         let out = instantiate (resolve_type result_type) in
-        if not !specification then
-          calls :=
-            { at = e.span; caller; callee = source.name; arguments = args; context } :: !calls;
         let call = make out (Call (name, args)) in
+        if (not !specification) || !entry_condition then
+          calls :=
+            {
+              call_id = call.id;
+              at = e.span;
+              caller;
+              callee = source.name;
+              arguments = args;
+              context;
+            }
+            :: !calls;
         if String.starts_with ~prefix:"$theorem$" name then
           theorem_calls := (call.id, (name, instances, args)) :: !theorem_calls;
         typed_calls :=
@@ -2813,13 +2802,19 @@ let check (syntax : Syntax.program) =
         let instances = Hashtbl.find effect_environments source.Syntax.name in
         let env = List.map (fun b -> (b.name, b)) (instances @ params @ dims) in
         let requires =
-          in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
-              List.map
-                (fun e ->
-                  let t = infer env [] source.Syntax.name ~expected:bool e in
-                  compatible e.span bool t.typ;
-                  t)
-                source.requires)
+          (* A host entry may evaluate these expressions. Calls in them must
+             establish their own domains without assuming the entry condition. *)
+          entry_condition := true;
+          Fun.protect
+            ~finally:(fun () -> entry_condition := false)
+            (fun () ->
+              in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
+                  List.map
+                    (fun e ->
+                      let t = infer env [] source.Syntax.name ~expected:bool e in
+                      compatible e.span bool t.typ;
+                      t)
+                    source.requires))
         in
         let post_env = List.map (fun b -> (b.name, b)) (result :: Option.to_list witness) @ env in
         let ensures =

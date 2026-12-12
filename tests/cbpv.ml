@@ -5,6 +5,11 @@ open L_language
    the selected branch from result copying in the native arena. *)
 let cases =
   [
+    ( "fn need(n:Nat) returns(r:Nat) requires size(iota(n))==n do return n end fn main() \
+       returns(r:Nat) do return need(3) end",
+      Ok "3",
+      0 );
+    ("fn main() returns(r:Nat) requires false do return 7 end", Error "PreconditionFailed", 0);
     ("fn main() returns (r:Bool) do return false and (1/0==0) end", Ok "false", 0);
     ("fn main() returns (r:Bool) do return true and (1/0==0) end", Error "DivisionByZero", 0);
     ("fn main() returns (r:Bool) do return true or (1/0==0) end", Ok "true", 0);
