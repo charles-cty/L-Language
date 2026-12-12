@@ -1,3 +1,7 @@
+type dispatch = private
+  | External_file
+  | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
+
 type value = private { typ : Core.typ; form : value_form }
 (** Normalized execution view of checked Core. Constructors are read-only. *)
 
@@ -47,7 +51,7 @@ and instruction = private
   | Primitive of string * value list
   | Rank of int list * value * value list
   | Call of string * Core.binding list * Core.typ list * value list
-  | Perform of Core.binding * string * value list
+  | Perform of Core.binding * string * dispatch * value list
 
 type t
 

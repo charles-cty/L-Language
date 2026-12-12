@@ -310,8 +310,8 @@ let lower admitted ~entry =
   and effect_evidence (instance : binding) operation descriptor argument (clause : Cbpv.computation)
       =
     let request, response = Option.get (Core.effect_signature instance.typ operation) in
-    let abortive = Option.is_none response in
-    let payload = Option.value response ~default:request in
+    let abortive = response = Abort in
+    let payload = match response with Abort -> request | Tail_once t -> t in
     let captures =
       if abortive then []
       else Cbpv.captures ~types:[ payload; request ] (Option.to_list argument) clause
@@ -458,7 +458,7 @@ let lower admitted ~entry =
           handlers :=
             List.filter_map
               (fun (ordinal, _, response, _, _, label) ->
-                if Option.is_some response then None
+                if response <> Abort then None
                 else Some { instance = instance.uid; ordinal; label; cleanups = !scope_cleanups })
               ordered
             @ outer;
@@ -468,7 +468,7 @@ let lower admitted ~entry =
           let failure_code =
             List.concat_map
               (fun (ordinal, _, response, argument, clause, label) ->
-                if Option.is_some response then []
+                if response <> Abort then []
                 else
                   let evidence =
                     call "l_effect_operation" [ id (binding_name instance); int ordinal ]
@@ -608,39 +608,34 @@ let lower admitted ~entry =
         (before @ checks @ allocation, out)
     | Read b -> value (id (binding_name b))
     | Text text -> value (call "l_string" [ ctx; !arena; Text text; int (String.length text) ])
-    | Perform (instance, operation, args) ->
-        if instance.uid = -1 then
-          let before, args = operands args in
-          let after, out =
-            value
-              (call
-                 (match operation with
-                 | "read" -> "l_read_file"
-                 | "write" -> "l_write_file"
-                 | "tryRead" -> "l_try_read_file"
-                 | "tryWrite" -> "l_try_write_file"
-                 | _ -> assert false)
-                 (ctx :: !arena :: args))
-          in
-          (before @ after, out)
-        else
-          let ordinal =
-            List.find_index (fun (op, _, _) -> op = operation) (Core.effect_operations instance.typ)
-            |> Option.get
-          in
-          let evidence = call "l_effect_operation" [ id (binding_name instance); int ordinal ] in
-          let before, values = operands args in
-          let request, response = Option.get (Core.effect_signature instance.typ operation) in
-          let payload = match values with [] -> unit | [ value ] -> value | _ -> assert false in
-          if Option.is_some response then
+    | Perform (_, operation, External_file, args) ->
+        let before, args = operands args in
+        let after, out =
+          value
+            (call
+               (match operation with
+               | "read" -> "l_read_file"
+               | "write" -> "l_write_file"
+               | "tryRead" -> "l_try_read_file"
+               | "tryWrite" -> "l_try_write_file"
+               | _ -> assert false)
+               (ctx :: !arena :: args))
+        in
+        (before @ after, out)
+    | Perform (instance, _, Scoped { ordinal; request; protocol }, args) -> (
+        let evidence = call "l_effect_operation" [ id (binding_name instance); int ordinal ] in
+        let before, values = operands args in
+        let payload = match values with [] -> unit | [ value ] -> value | _ -> assert false in
+        match protocol with
+        | Tail_once _ ->
             let code, result = value (call "l_effect_apply" [ ctx; !arena; evidence; payload ]) in
             ( before @ shape_check request payload @ code @ propagate () @ shape_check t.typ result,
               result )
-          else
+        | Abort ->
             ( before @ shape_check request payload
               @ [ Eval (call "l_effect_fail" [ ctx; evidence; payload ]) ]
               @ propagate (),
-              unit )
+              unit ))
     | Vector xs ->
         let before, values = operands xs in
         let element = Option.get (Core.array_element t.typ) in

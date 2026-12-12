@@ -321,7 +321,7 @@ let project program =
                   { state with values = IntMap.add b.uid b.uid state.values }
             in
             let clause_value = visit scope clause_state clause in
-            if Option.is_none (snd (Option.get (Core.effect_signature instance.typ operation))) then
+            if snd (Option.get (Core.effect_signature instance.typ operation)) = Core.Abort then
               add "ValueFlow" [ term.id; clause_value ])
           clauses;
         add "Handler" [ term.id; instance.uid ];

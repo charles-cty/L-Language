@@ -63,6 +63,28 @@ let interpreted program =
 
 let good =
   [
+    ( {|effect Mix[A] do ask:A -> A resume tail_once stop:A -> Never resume never end
+fn forward[e:Mix[Nat]](s:borrow MutSlice[Nat]) returns(r:Nat) effects {e} do
+    region tmp do
+        fill(s,perform e.ask(6))
+        return perform e.stop(11)
+    end
+end
+fn main() returns(r:(Nat,Bytes)) do
+    var xs:Nat[3]=[2,3,5]
+    var result:Nat=0
+    borrow splitMut(xs,2) as (left,right) do
+        result:=handle e:Mix[Nat] in forward[e](left)+100 with
+            return v=>v+1000
+            ask(x) resume k=>resume k(x+1)
+            stop(v)=>v+1
+        end
+        fill(right,19)
+    end
+    return (result,xs)
+end
+|},
+      "(12,[7,7,19])" );
     ( "effect Exit[A] do numeric:A -> Never resume never textual:String -> Never resume never end \
        fn choose[e:Exit[Nat]](flag:Bool) returns(r:Nat) effects {e} ensures false fails number:Nat \
        ensures number==19 fails text:String ensures text==\"bad\" do return if flag then perform \

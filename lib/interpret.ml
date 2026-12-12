@@ -43,7 +43,7 @@ type step = Done of value | More of (unit -> step)
 
 type handler = {
   instance : int;
-  operations : (string * typ * typ option) list;
+  operations : (string * typ * resumption) list;
   env : environment;
   old : environment;
   clauses : (string * binding option * Cbpv.computation) list;
@@ -485,69 +485,58 @@ and execute state env (c : Cbpv.computation) instruction k =
       | (Record (_, fields) | OpaqueRecord (_, fields)) when index < List.length fields ->
           k (snd (List.nth fields index))
       | _ -> fail at "invalid product projection")
-  | Perform (instance, operation, args) ->
+  | Perform (_, operation, External_file, args) -> (
       let args = values args in
-      if instance.uid = -1 then (
-        let outcome = file_operation state at operation args in
-        let recoverable = operation = "tryRead" || operation = "tryWrite" in
-        match (outcome, recoverable) with
-        | Ok v, false -> k v
-        | Error (), false -> fail at "IoError"
-        | Ok v, true ->
-            allocate state at 1;
-            k (ResultValue (true, v))
-        | Error (), true ->
-            allocate state at 7;
-            let error = Text "IoError" in
-            allocate state at 1;
-            k (ResultValue (false, error)))
-      else
-        let identity =
-          match lookup env at instance with
-          | Instance id -> id
-          | _ -> fail at "invalid effect instance"
-        in
-        let handler =
-          match List.find_opt (fun h -> h.instance = identity) state.handlers with
-          | Some h -> h
-          | None -> fail at "UnhandledEffect"
-        in
-        let suspended = state.handlers in
-        state.handlers <- handler.outer;
-        let request, response = Option.get (Core.effect_signature instance.typ operation) in
-        let _, handler_request, handler_response =
-          List.find (fun (op, _, _) -> op = operation) handler.operations
-        in
-        let _, argument, clause = List.find (fun (op, _, _) -> op = operation) handler.clauses in
-        if Option.is_some response then (
-          List.iter (validate_local env at request) args;
-          let clause_env =
-            match (argument, args) with
-            | None, [] -> handler.env
-            | None, [ Unit ] when request = Core.unit -> handler.env
-            | Some b, [ value ] -> bind handler.env b value
-            | Some b, [] when request = Core.unit -> bind handler.env b Unit
-            | _ -> fail at "invalid request payload"
-          in
-          List.iter (validate_local handler.env at handler_request) args;
-          compute state clause_env handler.old clause (fun value ->
-              validate_local handler.env at (Option.get handler_response) value;
+      let outcome = file_operation state at operation args in
+      let recoverable = operation = "tryRead" || operation = "tryWrite" in
+      match (outcome, recoverable) with
+      | Ok v, false -> k v
+      | Error (), false -> fail at "IoError"
+      | Ok v, true ->
+          allocate state at 1;
+          k (ResultValue (true, v))
+      | Error (), true ->
+          allocate state at 7;
+          let error = Text "IoError" in
+          allocate state at 1;
+          k (ResultValue (false, error)))
+  | Perform (instance, operation, Scoped { ordinal; request; protocol }, args) -> (
+      let args = values args in
+      let identity =
+        match lookup env at instance with
+        | Instance id -> id
+        | _ -> fail at "invalid effect instance"
+      in
+      let handler =
+        match List.find_opt (fun h -> h.instance = identity) state.handlers with
+        | Some h -> h
+        | None -> fail at "UnhandledEffect"
+      in
+      let suspended = state.handlers in
+      state.handlers <- handler.outer;
+      let name, handler_request, handler_response = List.nth handler.operations ordinal in
+      if name <> operation then fail at "effect operation mismatch";
+      let _, argument, clause = List.find (fun (op, _, _) -> op = operation) handler.clauses in
+      let payload = match args with [] -> Unit | [ v ] -> v | _ -> assert false in
+      validate_local env at request payload;
+      let clause_env =
+        match argument with None -> handler.env | Some b -> bind handler.env b payload
+      in
+      let run_clause finish =
+        validate_local handler.env at handler_request payload;
+        compute state clause_env handler.old clause finish
+      in
+      match (protocol, handler_response) with
+      | Tail_once _, Tail_once handler_response ->
+          run_clause (fun value ->
+              validate_local handler.env at handler_response value;
               validate_local env at c.typ value;
               state.handlers <- suspended;
-              k value))
-        else
-          let () = List.iter (validate_local env at request) args in
-          let () = unwind state handler.cleanups in
-          let clause_env =
-            match (argument, args) with
-            | Some b, [ value ] -> bind handler.env b value
-            | None, [] -> handler.env
-            | None, [ Unit ] -> handler.env
-            | Some b, [] -> bind handler.env b Unit
-            | _ -> fail at "invalid failure payload"
-          in
-          List.iter (validate_local handler.env at handler_request) args;
-          compute state clause_env handler.old clause handler.finish
+              k value)
+      | Abort, Abort ->
+          unwind state handler.cleanups;
+          run_clause handler.finish
+      | _ -> fail at "effect resumption protocol mismatch")
   | Unary (op, x) -> (
       let value = value x in
       let one = function

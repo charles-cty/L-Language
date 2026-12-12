@@ -26,6 +26,15 @@ that metadata. No runtime array allocation is needed to retain it.
 String, vector, product, record, Result, and sum construction remain computations because
 they can fail during allocation. Source mutable bindings occur through `Read`.
 
+Scoped requests carry their operation ordinal, request type, and either
+`Abort` or `Tail_once response`. Validation checks the descriptor against the
+instance declaration, the payload, and the computation result. The interpreter
+and C lowering both use the checked ordinal. The runtime instance identifies
+the installation. Aborting unwinds to that installation. Tail resumption
+restores the suspended handlers after the response passes its shape checks.
+An external file request has a separate dispatch case. Continuations still
+cannot escape or resume more than once.
+
 Normalization sequences operand computations from left to right with `Bind`.
 It associates nested producer binds to the right. Each produced value is bound
 before the next operand executes. Numbers and immutable references can occur

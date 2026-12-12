@@ -18,18 +18,19 @@ type typ =
   | Buffer of Syntax.scalar
 
 type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
+type resumption = Abort | Tail_once of typ
 
 (* The nominal family and ordered type arguments stay in the capability even
    when the operation types do not mention some arguments. *)
 let effect_operations = function
-  | Capability ("Reader", payload) -> [ ("get", Scalar Syntax.Unit, Some payload) ]
-  | Capability ("Fail", payload) -> [ ("fail", payload, None) ]
+  | Capability ("Reader", payload) -> [ ("get", Scalar Syntax.Unit, Tail_once payload) ]
+  | Capability ("Fail", payload) -> [ ("fail", payload, Abort) ]
   | Capability (kind, Product [ _; Record (_, _, _, operations) ])
     when String.starts_with ~prefix:"$effect:" kind ->
       List.map
         (function
           | name, Function ([ request ], response) ->
-              (name, request, if response = Bottom then None else Some response)
+              (name, request, if response = Bottom then Abort else Tail_once response)
           | _ -> assert false)
         operations
   | _ -> []
@@ -42,10 +43,10 @@ let effect_signature typ operation =
 let abortive_effect typ =
   match effect_operations typ with
   | [] -> false
-  | operations -> List.for_all (fun (_, _, response) -> Option.is_none response) operations
+  | operations -> List.for_all (fun (_, _, response) -> response = Abort) operations
 
 let resumable_effect typ =
-  List.exists (fun (_, _, response) -> Option.is_some response) (effect_operations typ)
+  List.exists (fun (_, _, response) -> response <> Abort) (effect_operations typ)
 
 type term = { id : int; typ : typ; node : node; span : span }
 
@@ -1493,7 +1494,7 @@ let check (syntax : Syntax.program) =
                 | _ -> error e.span "operation expects one request value (Unit may be omitted)"
               in
               make
-                (Option.value response ~default:Bottom)
+                (match response with Abort -> Bottom | Tail_once t -> t)
                 (Perform (instance, operation, arguments))
           | _ -> error e.span "operation does not match its effect instance")
     | Syntax.Handle (name, kind, arguments, body, result, returned, clauses) ->
@@ -1519,7 +1520,7 @@ let check (syntax : Syntax.program) =
             (fun (operation, argument, clause, abortive) ->
               let request, response = Option.get (effect_signature typ operation) in
               require e.span
-                (abortive = Option.is_none response)
+                (abortive = (response = Abort))
                 "handler resumption protocol does not match its operation";
               require e.span
                 (Option.is_some argument || request = unit)
@@ -1527,21 +1528,20 @@ let check (syntax : Syntax.program) =
               let argument = Option.map (fun name -> bind name request) argument in
               let clause_env = List.map (fun b -> (b.name, b)) (Option.to_list argument) @ env in
               let clause_expected =
-                if Option.is_some response then response
-                else if !result_type = Bottom then expected
-                else Some !result_type
+                match response with
+                | Tail_once typ -> Some typ
+                | Abort -> if !result_type = Bottom then expected else Some !result_type
               in
               let clause = infer clause_env context caller ?expected:clause_expected clause in
               Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
-              if Option.is_none response && !result_type = Bottom then result_type := clause.typ;
+              if response = Abort && !result_type = Bottom then result_type := clause.typ;
               (operation, argument, clause))
             clauses
         in
         Hashtbl.add handler_clauses instance.uid
           (List.filter_map
              (fun (op, _, clause) ->
-               if Option.is_some (snd (Option.get (effect_signature typ op))) then Some clause
-               else None)
+               if snd (Option.get (effect_signature typ op)) <> Abort then Some clause else None)
              clauses);
         make !result_type (Handle (instance, body, result, returned, clauses))
     | Syntax.Quantify (q, name, domain, body) ->
@@ -2839,7 +2839,7 @@ let check (syntax : Syntax.program) =
                      | typ ->
                          List.exists
                            (fun (_, request, response) ->
-                             Option.is_none response && same_failure_type payload request)
+                             response = Abort && same_failure_type payload request)
                            (effect_operations typ))
                    instances)
                 "fails requires a matching Fail instance parameter";

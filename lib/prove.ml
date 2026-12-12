@@ -4971,19 +4971,14 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
         | None -> env)
       env callee.dimensions
   in
-  let failure_exit env context (instance : binding) operation payload =
+  let failure_exit env context payload_type payload =
     List.iter
       (fun ((error : binding), condition) ->
-        match instance.typ with
-        | typ
-          when Option.is_none (snd (Option.get (Core.effect_signature typ operation)))
-               && Core.same_failure_type error.typ
-                    (fst (Option.get (Core.effect_signature typ operation))) ->
-            emit_term
-              ~prefix:("fails " ^ error.name ^ ": ")
-              (IntMap.add error.uid payload env)
-              context condition
-        | _ -> ())
+        if Core.same_failure_type error.typ payload_type then
+          emit_term
+            ~prefix:("fails " ^ error.name ^ ": ")
+            (IntMap.add error.uid payload env)
+            context condition)
       fn.failures
   in
   let rec unreachable (term : term) =
@@ -5127,7 +5122,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
           List.iter
             (fun (operation, payload_type, response) ->
               match response with
-              | None ->
+              | Abort ->
                   let actual_payload =
                     fst (Option.get (Core.effect_signature actual.typ operation))
                   in
@@ -5177,7 +5172,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                     request (IntMap.map resolve after) failure_context actual operation
                       [ resolve payload ]
                       (fun _ _ _ -> assert false)
-              | Some _ ->
+              | Tail_once _ ->
                   let request_type =
                     fst (Option.get (Core.effect_signature actual.typ operation))
                   in
@@ -5203,10 +5198,11 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
       | Some handler -> handler env context arguments finish
       | None -> (
           match Core.effect_signature instance.typ operation with
-          | Some (_, None) ->
-              failure_exit env context instance operation
+          | Some (payload_type, Abort) ->
+              failure_exit env context payload_type
                 (match arguments with [] -> Op ("tuple", []) | [ p ] -> p | _ -> assert false)
-          | Some (_, Some response) -> finish (forget_buffers env) context (fresh_value response)
+          | Some (_, Tail_once response) ->
+              finish (forget_buffers env) context (fresh_value response)
           | _ -> finish (forget_buffers env) context (Unknown t.id))
     in
     match t.node with
@@ -5366,10 +5362,8 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                   | _ -> assert false
                 in
                 evaluate ~verify ~handlers env context clause (fun env context value ->
-                    if
-                      Option.is_none
-                        (snd (Option.get (Core.effect_signature instance.typ operation)))
-                    then done_ env context value
+                    if snd (Option.get (Core.effect_signature instance.typ operation)) = Abort then
+                      done_ env context value
                     else resume env context value)
               in
               ((instance.uid, operation), handler))

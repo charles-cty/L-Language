@@ -1,3 +1,7 @@
+type dispatch =
+  | External_file
+  | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
+
 type value = { typ : Core.typ; form : value_form }
 
 and value_form =
@@ -41,7 +45,7 @@ and instruction =
   | Primitive of string * value list
   | Rank of int list * value * value list
   | Call of string * Core.binding list * Core.typ list * value list
-  | Perform of Core.binding * string * value list
+  | Perform of Core.binding * string * dispatch * value list
 
 type t = (int, computation) Hashtbl.t
 
@@ -177,7 +181,10 @@ let validate root =
                   (match argument with
                   | None -> request = Core.unit
                   | Some (b : Core.binding) -> compatible request b.typ);
-                require (compatible (Option.value response ~default:c.typ) clause.typ)
+                require
+                  (compatible
+                     (match response with Core.Abort -> c.typ | Core.Tail_once t -> t)
+                     clause.typ)
             | None -> require false)
           clauses
     | Execute instruction -> (
@@ -243,7 +250,24 @@ let validate root =
                 value scope v;
                 require (compatible (guarded t) (guarded v.typ)))
               types vs
-        | Primitive (_, vs) | Perform (_, _, vs) -> List.iter (value scope) vs
+        | Perform (instance, operation, dispatch, vs) -> (
+            List.iter (value scope) vs;
+            match dispatch with
+            | External_file -> require (instance.typ = Core.Capability ("FileSystem", Core.unit))
+            | Scoped { ordinal; request; protocol } ->
+                require
+                  (List.nth_opt (Core.effect_operations instance.typ) ordinal
+                  = Some (operation, request, protocol));
+                require
+                  (match vs with
+                  | [] -> request = Core.unit
+                  | [ arg ] -> compatible request arg.typ
+                  | _ -> false);
+                require
+                  (match protocol with
+                  | Core.Abort -> c.typ = Core.Bottom
+                  | Core.Tail_once result -> compatible result c.typ))
+        | Primitive (_, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
             value scope v;
             require (compatible c.typ v.typ)
@@ -325,7 +349,17 @@ let normalize program =
                   execute
                     (Call (name, Core.call_instances program t, Core.call_types program t, vs)))
           | Core.Perform (instance, op, args) ->
-              operands args (fun vs -> execute (Perform (instance, op, vs)))
+              let dispatch =
+                match instance.typ with
+                | Core.Capability ("FileSystem", _) -> External_file
+                | _ ->
+                    List.find_mapi
+                      (fun ordinal (name, request, protocol) ->
+                        if name = op then Some (Scoped { ordinal; request; protocol }) else None)
+                      (Core.effect_operations instance.typ)
+                    |> Option.get
+              in
+              operands args (fun vs -> execute (Perform (instance, op, dispatch, vs)))
           | Core.Conditional (c, a, b) -> unary c (fun v -> make (Case (v, term a, term b)))
           | Core.MatchResult (x, ok, yes, err, no) ->
               unary x (fun v -> make (MatchResult (v, ok, term yes, err, term no)))
@@ -480,7 +514,7 @@ let captures ?(types = []) parameters body =
         | Vector vs | Tuple vs | Primitive (_, vs) -> List.iter (value bound) vs
         | Rank (_, f, args) -> List.iter (value bound) (f :: args)
         | Record (_, fields) -> List.iter (fun (_, v) -> value bound v) fields
-        | Perform (b, _, vs) ->
+        | Perform (b, _, _, vs) ->
             binding bound b;
             List.iter (value bound) vs
         | Constructor (_, v) | Projection (v, _) | Unary (_, v) -> value bound v
@@ -562,4 +596,4 @@ and format fmt (c : computation) =
           fprintf fmt "call %s[%s](%a)" name
             (String.concat "," (List.map (fun (b : Core.binding) -> b.name) instances))
             values vs
-      | Perform (b, op, vs) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op values vs)
+      | Perform (b, op, _, vs) -> fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op values vs)

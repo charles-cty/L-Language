@@ -142,8 +142,11 @@ val numeric_type : typ -> bool
 val same_type : typ -> typ -> bool
 val same_failure_type : typ -> typ -> bool
 val term_has_effects : term -> bool
-val effect_operations : typ -> (string * typ * typ option) list
-val effect_signature : typ -> string -> (typ * typ option) option
+
+type resumption = Abort | Tail_once of typ
+
+val effect_operations : typ -> (string * typ * resumption) list
+val effect_signature : typ -> string -> (typ * resumption) option
 val abortive_effect : typ -> bool
 val resumable_effect : typ -> bool
 val format_term : Format.formatter -> term -> unit
