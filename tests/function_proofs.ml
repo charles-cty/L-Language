@@ -50,6 +50,8 @@ let execute executable arguments =
 
 let good =
   [
+    "fn select[n:Nat,m:Nat](x:I64[n], ids:Nat[m])returns(r:I64[m])ensures size(r)==m do return \
+     x[ids] end";
     "fn checkOld(b:borrow Buffer[Nat])requires bufferLength(b)==0 do have \
      bufferLength(b)==old(bufferLength(b))by arithmetic end";
     "fn clear(xs:borrow MutSlice[Nat])ensures forall i in iota(viewLength(xs)). xs[i]==0 do \
@@ -90,6 +92,10 @@ let good =
 
 let bad =
   [
+    "fn wrong[n:Nat,m:Nat,k:Nat](x:I64[n],ids:Nat[m,k])returns(r:I64[m,k])ensures \
+     shape(r)==[k,m]do return x[ids] end";
+    "fn wrong()returns(r:Bool)ensures r do let xs:I64[2]=[3,7] let a=map(fn(v:I64)=>true,xs) \
+     return a[[0]]==a[[0,1]] end";
     "theorem wrong(x:Nat):x>0 proof show x>0 by arithmetic end fn use(x:Nat) do have x>0 by \
      wrong(x) end";
     "theorem wrong(x:Nat):x==x proof show x==x by reflexivity end fn use(x:Nat) ensures false do \
@@ -128,6 +134,7 @@ let rejected =
   [
     "theorem same[n:Nat](x:Nat[n]):x==x proof show x==x by reflexivity end fn main()do have true \
      by same([true])end";
+    "fn bad(a:Nat[2,2])returns(r:Nat)do return a[[0],1]end";
     "fn main()do have true by absent end";
     "fn main()do have true by arithmetic() end";
     "fn main()do have 7 by arithmetic end";
@@ -146,6 +153,66 @@ let check_good source =
   p
 
 let () =
+  let () =
+    let open Prove in
+    let outer = V (-1, Core.Scalar Syntax.Nat) in
+    let singleton = Op ("vector", [ N Z.zero ]) in
+    let claim =
+      quantify_shape ~reserved:[ outer ] "forall" singleton [ N Z.one ] (fun i ->
+          Op ("==", [ i; outer ]))
+    in
+    let holds n = Option.is_some (establish [] (substitute (IntMap.singleton (-1) (N n)) claim)) in
+    ensure (holds Z.zero && not (holds Z.one)) "coordinate binder captured the outer value"
+  in
+  let program =
+    check_good
+      {|fn select[n:Nat,m:Nat,k:Nat](x:I64[n],ids:Nat[m,k]) returns(r:I64[m,k])
+    ensures shape(r)==[m,k]
+do
+    return x[ids]
+end
+fn read(x:I64[2,3]) returns(r:I64) do return x[1,2] end
+fn scalar(x:I64[2]) returns(r:I64) do return x[0] end
+fn dynamic(x:Bytes,ids:Bytes) returns(r:Bytes) do return x[ids] end
+|}
+  in
+  let report = Prove.run program in
+  let accesses =
+    Prove.IntMap.bindings report.sorts
+    |> List.filter_map (fun (_, (sort : Prove.source_sort)) ->
+           Option.map (fun access -> (access, sort.result_type)) sort.access)
+  in
+  ensure
+    (List.exists
+       (function
+         | ( Core.Index_array ([ Symbol (m, "m"); Symbol (k, "k") ] as ds),
+             Core.Array (Scalar I64, shape) ) ->
+             m <> k && ds = shape
+         | _ -> false)
+       accesses)
+    "gather lost dependent shape";
+  ensure
+    (List.exists
+       (function
+         | Core.Index_array [ Dynamic i ], Core.Array (Scalar Nat, [ Dynamic j ]) -> i = j
+         | _ -> false)
+       accesses)
+    "gather lost the existential dimension identity";
+  ensure (List.mem (Core.Scalar_index, Core.Scalar Syntax.I64) accesses) "missing scalar index";
+  ensure (List.mem (Core.Coordinate 2, Core.Scalar Syntax.I64) accesses) "missing coordinate";
+  let record = Prove.json program report in
+  let modified =
+    match record with
+    | `Assoc fields ->
+        `Assoc
+          (List.map
+             (function "source_sorts", _ -> ("source_sorts", `List []) | pair -> pair)
+             fields)
+    | _ -> assert false
+  in
+  ensure
+    (Prove.replay program record && not (Prove.replay program modified))
+    "replay ignored source types";
   List.iter (fun source -> ignore (check_good source)) good;
   List.iter (fun source -> ensure (not (Prove.success (Prove.run (checked source)))) source) bad;
   List.iter

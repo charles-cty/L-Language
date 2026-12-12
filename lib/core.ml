@@ -308,6 +308,22 @@ let unit = Scalar Syntax.Unit
 let numeric_type ty = match element ty with Some s -> numeric s | None -> false
 let same_type a b = a = b
 
+type index_kind = Scalar_index | Coordinate of int | Index_array of dim list
+
+(* A rank-zero index array selects one cell and keeps its empty shape.
+   The Unit coordinate reads the cell of a rank-zero source. *)
+let index_signature source indices =
+  let scalar = function Scalar s -> numeric s | _ -> false in
+  match (source, indices) with
+  | Array (element, [ _ ]), Scalar s when numeric s -> Some (Scalar_index, element)
+  | Array (element, [ _ ]), Array (Scalar s, ds) when numeric s ->
+      Some (Index_array ds, Array (element, ds))
+  | Array (element, ds), Product ts
+    when List.length ds >= 2 && List.length ds = List.length ts && List.for_all scalar ts ->
+      Some (Coordinate (List.length ds), element)
+  | Array (element, []), Scalar Syntax.Unit -> Some (Coordinate 0, element)
+  | _ -> None
+
 let disjoint_resources (a : binding) (b : binding) =
   let root (b : binding) = match b.typ with Slice (_, root, _) -> root | _ -> b.uid in
   let rec separate xs ys =
@@ -378,6 +394,19 @@ let rec map_term_types transform (t : term) =
   in
   { t with typ = transform t.typ; node }
 
+let children t =
+  match t.node with
+  | Number _ | Boolean _ | StringLiteral _ | Variable _ -> []
+  | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) -> [ x ]
+  | Binary (_, a, b) | Index (a, b) | Quantify (_, _, a, b) -> [ a; b ]
+  | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) | Perform (_, _, xs) -> xs
+  | Rank (_, f, args) -> f :: args
+  | RecordLiteral (_, fields) -> List.map snd fields
+  | Variant (_, payload) -> Option.to_list payload
+  | Handle (_, c, _, a, clauses) -> c :: a :: List.map (fun (_, _, b) -> b) clauses
+  | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
+  | MatchSum (x, arms) -> x :: List.map (fun (_, _, body) -> body) arms
+
 let rec term_has_effects term =
   match term.node with
   | Perform _ | Handle _ | Call _
@@ -386,18 +415,7 @@ let rec term_has_effects term =
         | "bufferValues" | "bufferLength" | "bufferCapacity" ),
         _ ) ->
       true
-  | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) ->
-      term_has_effects x
-  | Binary (_, a, b) | Index (a, b) -> term_has_effects a || term_has_effects b
-  | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists term_has_effects xs
-  | Rank (_, f, args) -> List.exists term_has_effects (f :: args)
-  | RecordLiteral (_, members) -> List.exists (fun (_, x) -> term_has_effects x) members
-  | Variant (_, payload) -> List.exists term_has_effects (Option.to_list payload)
-  | MatchSum (x, arms) ->
-      term_has_effects x || List.exists (fun (_, _, t) -> term_has_effects t) arms
-  | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> List.exists term_has_effects [ c; a; b ]
-  | Quantify (_, _, d, p) -> term_has_effects d || term_has_effects p
-  | Number _ | StringLiteral _ | Boolean _ | Variable _ -> false
+  | _ -> List.exists term_has_effects (children term)
 
 let check (syntax : Syntax.program) =
   let next = ref 0 in
@@ -1401,18 +1419,19 @@ let check (syntax : Syntax.program) =
         | Slice (s, _, _), Scalar Syntax.Nat ->
             guard e.span "view index bounds before access";
             make (Scalar s) (Primitive ("viewAt", [ x; i ]))
-        | Array (s, [ _ ]), Scalar t when numeric t ->
-            guard e.span "index bounds";
-            make s (Index (x, i))
-        | Array (s, [ _ ]), Array (Scalar t, ds) when numeric t ->
-            guard e.span "gather bounds and allocation";
-            make (Array (s, ds)) (Index (x, i))
-        | Array (s, ds), Product ts
-          when List.length ds = List.length ts && List.for_all numeric_type ts ->
-            guard e.span "multidimensional index bounds";
-            make s (Index (x, i))
-        | Array (s, []), Scalar Syntax.Unit -> make s (Index (x, i))
-        | _ -> error e.span "indexing currently requires a vector and integer scalar/vector index")
+        | _ -> (
+            match index_signature x.typ i.typ with
+            | Some (kind, result) ->
+                (match kind with
+                | Scalar_index -> guard e.span "index bounds"
+                | Index_array _ -> guard e.span "gather bounds and allocation"
+                | Coordinate 0 -> ()
+                | Coordinate _ -> guard e.span "multidimensional index bounds");
+                make result (Index (x, i))
+            | None ->
+                error e.span
+                  "indexing needs a scalar, matching scalar coordinates, or a vector source and \
+                   numeric index array"))
     | Syntax.Old x ->
         require e.span !specification "old is available only in specifications";
         let _, dims, parameters, _, _ = find_function e.span caller in
@@ -1589,23 +1608,11 @@ let check (syntax : Syntax.program) =
         let rec captures_mutable t =
           match t.node with
           | Variable b -> b.mutable_
-          | Unary (_, x) | Old x | Lambda (_, x) -> captures_mutable x
-          | Binary (_, a, b) | Index (a, b) -> captures_mutable a || captures_mutable b
           | Call (name, xs) ->
               let source, _, _, _, _ = find_function e.span name in
               source.effects <> [] || List.exists captures_mutable xs
-          | Primitive (_, xs) | Vector xs | Tuple xs -> List.exists captures_mutable xs
-          | Rank (_, f, args) -> List.exists captures_mutable (f :: args)
-          | RecordLiteral (_, members) -> List.exists (fun (_, x) -> captures_mutable x) members
-          | Variant (_, x) -> List.exists captures_mutable (Option.to_list x)
-          | MatchSum (x, arms) ->
-              captures_mutable x || List.exists (fun (_, _, t) -> captures_mutable t) arms
-          | Conditional (c, a, b) -> List.exists captures_mutable [ c; a; b ]
-          | Quantify (_, _, d, p) -> captures_mutable d || captures_mutable p
-          | Constructor (_, x) | Projection (x, _) -> captures_mutable x
-          | MatchResult (x, _, a, _, b) -> List.exists captures_mutable [ x; a; b ]
           | Perform _ | Handle _ -> true
-          | Number _ | StringLiteral _ | Boolean _ -> false
+          | _ -> List.exists captures_mutable (children t)
         in
         if captures_mutable body then
           error e.span
@@ -3290,18 +3297,7 @@ let check (syntax : Syntax.program) =
         match b.typ with
         | typ when resumable_effect typ -> combine [ descend args; reader_captures visiting b ]
         | _ -> descend args)
-    | Unary (_, x) | Old x | Projection (x, _) | Constructor (_, x) | Lambda (_, x) ->
-        captures visiting x
-    | Binary (_, a, b) | Index (a, b) -> descend [ a; b ]
-    | Vector xs | Tuple xs | Primitive (_, xs) -> descend xs
-    | Rank (_, f, args) -> descend (f :: args)
-    | RecordLiteral (_, fields) -> descend (List.map snd fields)
-    | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> descend [ c; a; b ]
-    | Handle (_, a, _, b, clauses) -> descend (a :: b :: List.map (fun (_, _, c) -> c) clauses)
-    | MatchSum (x, arms) -> descend (x :: List.map (fun (_, _, x) -> x) arms)
-    | Variant (_, x) -> descend (Option.to_list x)
-    | Quantify (_, _, a, b) -> descend [ a; b ]
-    | Number _ | Boolean _ | StringLiteral _ -> Some []
+    | _ -> descend (children t)
   in
   List.iter
     (fun (at, resources, instances) ->
@@ -3338,42 +3334,8 @@ let check (syntax : Syntax.program) =
     typ
   in
   let binding (b : binding) = { b with typ = checked_type b.typ } in
-  let rec term (t : term) =
-    let node =
-      match t.node with
-      | Number _ | StringLiteral _ | Boolean _ -> t.node
-      | Variable b -> Variable (binding b)
-      | Vector xs -> Vector (List.map term xs)
-      | Tuple xs -> Tuple (List.map term xs)
-      | RecordLiteral (n, fields) -> RecordLiteral (n, List.map (fun (n, t) -> (n, term t)) fields)
-      | Unary (op, x) -> Unary (op, term x)
-      | Old x -> Old (term x)
-      | Binary (op, a, b) -> Binary (op, term a, term b)
-      | Index (a, b) -> Index (term a, term b)
-      | Primitive (n, args) -> Primitive (n, List.map term args)
-      | Call (n, args) -> Call (n, List.map term args)
-      | Rank (rs, f, args) -> Rank (rs, term f, List.map term args)
-      | Conditional (c, a, b) -> Conditional (term c, term a, term b)
-      | Lambda (ps, body) -> Lambda (List.map binding ps, term body)
-      | Quantify (q, b, d, p) -> Quantify (q, binding b, term d, term p)
-      | Perform (b, n, args) -> Perform (binding b, n, List.map term args)
-      | Handle (b, x, r, ret, clauses) ->
-          Handle
-            ( binding b,
-              term x,
-              binding r,
-              term ret,
-              List.map (fun (op, a, c) -> (op, Option.map binding a, term c)) clauses )
-      | Constructor (ok, x) -> Constructor (ok, term x)
-      | Projection (x, i) -> Projection (term x, i)
-      | MatchResult (x, a, yes, b, no) ->
-          MatchResult (term x, binding a, term yes, binding b, term no)
-      | Variant (n, x) -> Variant (n, Option.map term x)
-      | MatchSum (x, arms) ->
-          MatchSum (term x, List.map (fun (n, b, t) -> (n, Option.map binding b, term t)) arms)
-    in
-    { t with typ = checked_type t.typ; node }
-  and block statements =
+  let term = map_term_types checked_type in
+  let rec block statements =
     List.map
       (fun (s : statement) ->
         let operation =

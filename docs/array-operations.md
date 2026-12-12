@@ -4,6 +4,30 @@ These operations retain their standard primitive identity in checked Core and
 the normalized execution view. The interpreter and C backend execute them with
 runtime checks. Ordinary lexical bindings can shadow the primitive names.
 
+## Point reads and gather
+
+Core, the proof translator, and CBPV validation share `index_signature`.
+
+| Source | Index | Result |
+|---|---|---|
+| Vector of T | Numeric scalar | T |
+| Array of T with rank at least two | One numeric scalar per axis | T |
+| Rank-zero array of T | Unit | T |
+| Vector of T | Numeric array of shape S | Array of T with shape S |
+
+A gather checks each selected position. The index shape determines the
+result rank and all extents. Empty dimensions, repetitions, and order are
+preserved. A rank-zero index array still produces a rank-zero array.
+A point read from a gather satisfies `xs[ids][p] == xs[ids[p]]` on its
+domain. The point rules for map, update, and reshape apply only after this
+projection. They cannot discard the gather shape.
+
+The proof report distinguishes known extents, named Nat binders by unique
+identity, and dynamic dimensions by witness ID. The size discipline follows
+the distinction between named and existential sizes in
+[Futhark's account of size types](https://futhark-lang.org/blog/2023-05-12-size-type-challenges.html).
+L keeps arithmetic side conditions in the verifier and runtime shape guards.
+
 ## Tabulation
 
 `tabulate(shape,callback)` constructs a fixed-rank array in row-major order.

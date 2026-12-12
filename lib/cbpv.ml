@@ -271,7 +271,13 @@ let validate root =
         | Unary (_, v) ->
             value scope v;
             require (compatible c.typ v.typ)
-        | Binary (_, a, b) | Index (a, b) ->
+        | Index (array, index) -> (
+            value scope array;
+            value scope index;
+            match Core.index_signature array.typ index.typ with
+            | Some (_, result) -> require (result = c.typ)
+            | None -> require false)
+        | Binary (_, a, b) ->
             value scope a;
             value scope b)
   in

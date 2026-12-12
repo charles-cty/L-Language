@@ -138,6 +138,11 @@ val element : typ -> Syntax.scalar option
 val dimensions_of : typ -> dim list
 val bool : typ
 val unit : typ
+
+type index_kind = Scalar_index | Coordinate of int | Index_array of dim list
+
+val index_signature : typ -> typ -> (index_kind * typ) option
+val children : term -> term list
 val numeric_type : typ -> bool
 val same_type : typ -> typ -> bool
 val same_failure_type : typ -> typ -> bool

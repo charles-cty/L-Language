@@ -542,8 +542,9 @@ static LValue l_index(LContext *ctx, LArena *arena, LValue x, LValue index) {
     }
     return x.items[offset];
   }
-  if (index.tag != L_VECTOR) return l_index_one(x,index);
+  if (!l_is_array(index)) return l_index_one(x,index);
   LValue result=l_array(ctx,arena,index.length,true);
+  result.tag=index.tag;result.rank=index.rank;result.shape=index.shape;
   for (size_t i=0;i<index.length;i++) result.items[i]=l_index_one(x,index.items[i]);
   return result;
 }

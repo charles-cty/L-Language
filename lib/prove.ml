@@ -5,6 +5,9 @@ type expression =
   | N of Z.t
   | B of bool
   | V of int * typ
+  (* Only a collection of indices constructs a new array with the index shape.
+     The named "index" operation reads one element at a scalar or tuple coordinate. *)
+  | Gather of expression * expression
   | Op of string * expression list
   (* Keep the checked body for source-domain checks after value normalization. *)
   | Closure of term * expression
@@ -20,7 +23,23 @@ type evidence = {
   proposition : expression;
 }
 
-type report = { goals : evidence list }
+(* This layer retains source types even when symbolic evaluation eliminates
+   a term, for example a constant map or an empty gather. Dimension identities
+   belong to the checked source, independently of fresh logical variables. *)
+type source_sort = { result_type : typ; access : index_kind option }
+
+let source_sort (term : term) =
+  let access =
+    match term.node with
+    | Index (a, i) -> (
+        match Core.index_signature a.typ i.typ with
+        | Some (kind, result) when result = term.typ -> Some kind
+        | _ -> invalid_arg "inconsistent checked index signature")
+    | _ -> None
+  in
+  { result_type = term.typ; access }
+
+type report = { goals : evidence list; sorts : source_sort IntMap.t }
 type match_arm = { tag : string; binder : (int * typ) option; arm_body : expression }
 
 let match_expression = function
@@ -96,14 +115,11 @@ let rec expression_type = function
         | _ -> []
       in
       List.nth_opt fields (Z.to_int index)
-  | Op ("gather", [ value; index ]) -> (
-      match (expression_type value, expression_type index, index) with
-      | Some (Array (element, _)), Some (Scalar (Syntax.Nat | I64 | Integer)), _ -> Some element
-      | Some (Array (element, dimensions)), _, Op ("tuple", coordinates)
-        when List.length dimensions = List.length coordinates ->
-          Some element
-      | Some (Array (element, [])), Some (Scalar Syntax.Unit), _ -> Some element
-      | Some (Array (element, [ _ ])), Some (Array (_, shape)), _ -> Some (Array (element, shape))
+  | Op ("index", [ value; _ ]) -> (
+      match expression_type value with Some (Array (element, _)) -> Some element | _ -> None)
+  | Gather (value, indices) -> (
+      match (expression_type value, expression_type indices) with
+      | Some (Array (element, [ _ ])), Some (Array (_, shape)) -> Some (Array (element, shape))
       | _ -> None)
   | Op (("+" | "-" | "*" | "/" | "max" | "min"), args) -> List.find_map expression_type args
   | _ -> None
@@ -120,26 +136,11 @@ let axis_permutation rank = function
   | _ -> None
 
 let rec array_shape = function
-  | Op ("gather", [ Op ("vector", first :: rest); index ])
-    when array_shape index = None
-         && Option.is_some (array_shape first)
+  | Op ("index", [ Op ("vector", first :: rest); _ ])
+    when Option.is_some (array_shape first)
          && List.for_all (fun value -> array_shape value = array_shape first) rest ->
       array_shape first
-  | Op (("gather" | "apply"), _) as array
-    when match expression_type array with Some (Array _) -> true | _ -> false -> (
-      match expression_type array with
-      | Some (Array (_, dimensions)) ->
-          Some
-            (List.mapi
-               (fun axis -> function
-                 | Known n -> N n
-                 | Symbol (id, _) -> V (id, Scalar Syntax.Nat)
-                 | Dynamic _ ->
-                     if List.length dimensions = 1 then Op ("size", [ array ])
-                     else Op ("axis", [ array; N (Z.of_int axis) ]))
-               dimensions)
-      | _ -> assert false)
-  | Op ("projection", _) as array -> (
+  | (Op (("index" | "apply" | "projection"), _) | V _) as array -> (
       match expression_type array with
       | Some (Array (_, dimensions)) ->
           Some
@@ -152,16 +153,6 @@ let rec array_shape = function
                      else Op ("axis", [ array; N (Z.of_int axis) ]))
                dimensions)
       | _ -> None)
-  | V (_, Array (_, dimensions)) as array ->
-      Some
-        (List.mapi
-           (fun axis -> function
-             | Known n -> N n
-             | Symbol (id, _) -> V (id, Scalar Syntax.Nat)
-             | Dynamic _ ->
-                 if List.length dimensions = 1 then Op ("size", [ array ])
-                 else Op ("axis", [ array; N (Z.of_int axis) ]))
-           dimensions)
   | Op ("vector", values) -> Some [ N (Z.of_int (List.length values)) ]
   | Op ("iota", [ length ]) -> Some [ length ]
   | Op ("reshape", [ Op ("vector", dimensions); _ ]) -> Some dimensions
@@ -189,9 +180,7 @@ let rec array_shape = function
   | Op (("grade" | "sort"), [ array ]) -> array_shape array
   | Op ("scanl", [ _; _; array ]) ->
       Option.map (function [ n ] -> [ Op ("+", [ n; N Z.one ]) ] | ds -> ds) (array_shape array)
-  | Op ("gather", [ array; indices ])
-    when array_shape array |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
-      array_shape indices
+  | Gather (_, indices) -> array_shape indices
   | Op
       ( ( "+" | "-" | "*" | "/" | "max" | "min" | ">" | ">=" | "<" | "<=" | "eq" | "boolAnd"
         | "boolOr" ),
@@ -234,7 +223,7 @@ let rec scalar_element = function
   | Op (("minimum" | "maximum"), [ array ]) -> scalar_element array
   | Op ("scanl", [ Op ("lambda", [ V (_, Scalar scalar); _; _ ]); _; _ ]) -> Some scalar
   | Op ("if", [ _; yes; _ ]) -> scalar_element yes
-  | Op ("gather", [ array; _ ]) -> (
+  | Gather (array, _) | Op ("index", [ array; _ ]) -> (
       match expression_type array with
       | Some (Array (Scalar scalar, _)) -> Some scalar
       | _ -> if Option.is_some (array_shape array) then scalar_element array else None)
@@ -249,6 +238,7 @@ let fresh_symbol context goal typ =
   let rec smallest minimum = function
     | Closure (_, value) -> smallest minimum value
     | V (id, _) -> min minimum id
+    | Gather (a, i) -> List.fold_left smallest minimum [ a; i ]
     | Op (_, args) -> List.fold_left smallest minimum args
     | _ -> minimum
   in
@@ -264,22 +254,33 @@ let valid_parents parent =
       [
         index;
         Op ("iota", [ Op ("size", [ parent ]) ]);
-        range_condition (Op ("gather", [ parent; index ])) (Op ("size", [ parent ]));
+        range_condition (Op ("index", [ parent; index ])) (Op ("size", [ parent ]));
       ] )
+
+let coordinate_value = function [ index ] -> index | indices -> Op ("tuple", indices)
+
+(* Coordinates must be fresh for the extents and the entire predicate,
+   including values that do not occur in the array being enumerated. *)
+let fresh_coordinates reserved value dimensions =
+  let reserved = dimensions @ reserved in
+  List.fold_left
+    (fun indices _ -> fresh_symbol (indices @ reserved) value (Scalar Syntax.Nat) :: indices)
+    [] dimensions
+  |> List.rev
+
+let bind_coordinates quantifier coordinates dimensions body =
+  List.fold_right2
+    (fun binder length body -> Op (quantifier, [ binder; Op ("iota", [ length ]); body ]))
+    coordinates dimensions body
+
+let quantify_shape ?(reserved = []) quantifier array dimensions predicate =
+  let coordinates = fresh_coordinates reserved array dimensions in
+  bind_coordinates quantifier coordinates dimensions (predicate (coordinate_value coordinates))
 
 let quantify_cells quantifier array predicate =
   match array_shape array with
-  | None -> Op ("defined", [ array ])
-  | Some dimensions ->
-      let coordinates =
-        List.fold_left
-          (fun indices _ -> indices @ [ fresh_symbol indices array (Scalar Syntax.Nat) ])
-          [] dimensions
-      in
-      let index = match coordinates with [ index ] -> index | indices -> Op ("tuple", indices) in
-      List.fold_right2
-        (fun binder length body -> Op (quantifier, [ binder; Op ("iota", [ length ]); body ]))
-        coordinates dimensions (predicate index)
+  | Some dimensions -> quantify_shape quantifier array dimensions predicate
+  | None -> Unknown (-1)
 
 let forall_cells = quantify_cells "forall"
 
@@ -338,7 +339,12 @@ let rec expression_with override t =
           Unknown t.id
       | Primitive ("independent", _) -> B true
       | Primitive (name, args) -> Op (name, List.map expression args)
-      | Index (x, i) -> Op ("gather", [ expression x; expression i ])
+      | Index (array, index) -> (
+          let array_value = expression array and index_value = expression index in
+          match (source_sort t).access with
+          | Some (Index_array _) -> Gather (array_value, index_value)
+          | Some (Scalar_index | Coordinate _) -> Op ("index", [ array_value; index_value ])
+          | None -> assert false)
       | Vector xs -> Op ("vector", List.map expression xs)
       | Conditional (c, a, b) -> Op ("if", List.map expression [ c; a; b ])
       | Old x -> Op ("old", [ expression x ])
@@ -367,76 +373,80 @@ let rec expression_with override t =
 
 let expression = expression_with (fun _ -> None)
 
-let rec has_rank = function
-  | Closure (_, value) -> has_rank value
-  | Op ("rank", _) -> true
-  | Op (_, args) -> List.exists has_rank args
+let rec exists_expression predicate value =
+  predicate value
+  ||
+  match value with
+  | Closure (_, value) -> exists_expression predicate value
+  | Gather (a, i) -> exists_expression predicate a || exists_expression predicate i
+  | Op (_, args) -> List.exists (exists_expression predicate) args
   | _ -> false
 
-let rec has_axis_permutation = function
-  | Closure (_, value) -> has_axis_permutation value
-  | Op (("permuteAxes" | "transpose"), _) -> true
-  | Op (_, args) -> List.exists has_axis_permutation args
-  | _ -> false
+let has_rank = exists_expression (function Op ("rank", _) -> true | _ -> false)
 
-let rec has_reshape = function
-  | Closure (_, value) -> has_reshape value
-  | Op ("reshape", _) -> true
-  | Op (_, args) -> List.exists has_reshape args
-  | _ -> false
+let has_axis_permutation =
+  exists_expression (function Op (("permuteAxes" | "transpose"), _) -> true | _ -> false)
 
-let rec has_reverse = function
-  | Closure (_, value) -> has_reverse value
-  | Op ("reverse", _) -> true
-  | Op (_, args) -> List.exists has_reverse args
-  | _ -> false
+let has_reshape = exists_expression (function Op ("reshape", _) -> true | _ -> false)
+let has_reverse = exists_expression (function Op ("reverse", _) -> true | _ -> false)
 
-let rec has_callback = function
-  | Closure _ | Op (("apply" | "foldl" | "foldr" | "scanl" | "tabulate" | "rank"), _) -> true
-  | Op (_, arguments) -> List.exists has_callback arguments
-  | _ -> false
-
-let rec has_application = function
+let application = function
   | Op (("apply" | "foldl" | "foldr" | "scanl" | "tabulate" | "rank"), _) -> true
-  | Op (_, arguments) -> List.exists has_application arguments
   | _ -> false
+
+let has_callback = exists_expression (function Closure _ -> true | x -> application x)
+let has_application = exists_expression application
 
 let rec rank_callback = function
   | Closure (_, callback) -> rank_callback callback
   | Op (("rankValue" | "rankCallback"), [ callback ]) -> rank_callback callback
   | callback -> callback
 
-let rec block_has_expression predicate body =
+let rec block_exists term body =
   List.exists
     (fun statement ->
-      let term value = predicate (expression value) in
       match statement.operation with
       | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) | Have (x, _, _)
         ->
           term x
       | HaveBlock (x, proof) -> term x || List.exists (fun (_, value) -> term value) proof.formulas
-      | Branch (c, a, b) ->
-          term c || block_has_expression predicate a || block_has_expression predicate b
+      | Branch (c, a, b) -> term c || block_exists term a || block_exists term b
       | Loop (c, invariants, measure, body) ->
-          List.exists term ((c :: invariants) @ Option.to_list measure)
-          || block_has_expression predicate body
+          List.exists term ((c :: invariants) @ Option.to_list measure) || block_exists term body
       | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) ->
-          term cut || block_has_expression predicate body
-      | Region (_, body) | BufferView (_, _, body) -> block_has_expression predicate body)
+          term cut || block_exists term body
+      | Region (_, body) | BufferView (_, _, body) -> block_exists term body)
     body
 
+let block_has_expression predicate = block_exists (fun t -> predicate (expression t))
 let block_has_rank = block_has_expression has_rank
+
+let source_sorts program =
+  let sorts = ref IntMap.empty in
+  let rec collect t =
+    sorts := IntMap.add t.id (source_sort t) !sorts;
+    List.iter collect (Core.children t)
+  in
+  List.iter
+    (fun fn ->
+      List.iter collect (fn.requires @ fn.ensures @ List.map snd fn.failures);
+      ignore
+        (block_exists
+           (fun t ->
+             collect t;
+             false)
+           fn.body))
+    (Core.functions program);
+  !sorts
 
 let rec substitute env = function
   | Closure (source, value) -> Closure (source, substitute env value)
   | V (id, _) as x -> Option.value (IntMap.find_opt id env) ~default:x
+  | Gather (a, i) -> Gather (substitute env a, substitute env i)
   | Op (name, args) -> Op (name, List.map (substitute env) args)
   | x -> x
 
-let rec has_closure = function
-  | Closure _ -> true
-  | Op (_, arguments) -> List.exists has_closure arguments
-  | _ -> false
+let has_closure = exists_expression (function Closure _ -> true | _ -> false)
 
 let rec stores_callable = function
   | Function _ | Ranked _ -> true
@@ -459,7 +469,7 @@ let rec callable_value = function
              && Z.sign index >= 0 ->
           Option.fold ~none:value ~some:callable_value (List.nth_opt fields (Z.to_int index))
       | _ -> value)
-  | Op ("gather", [ aggregate; N index ]) as value -> (
+  | Op ("index", [ aggregate; N index ]) as value -> (
       match callable_value aggregate with
       | Op ("vector", fields) when Z.fits_int index && Z.sign index >= 0 ->
           Option.fold ~none:value ~some:callable_value (List.nth_opt fields (Z.to_int index))
@@ -490,7 +500,6 @@ let coordinate_components rank = function
   | _ -> None
 
 let coordinate_rank = function Op ("tuple", xs) -> List.length xs | _ -> 1
-let coordinate_value = function [ index ] -> index | indices -> Op ("tuple", indices)
 
 let coordinate_type = function
   | 0 -> Core.unit
@@ -529,7 +538,7 @@ let unary_rank_cell ~context ~goal rank array =
       let frame_coordinates = coordinate_fields (List.length frame) frame_index in
       let contents =
         if frame = [] && rank > 0 then array
-        else if rank = 0 then Op ("gather", [ array; coordinate_value frame_coordinates ])
+        else if rank = 0 then Op ("index", [ array; coordinate_value frame_coordinates ])
         else
           let cell_index = fresh_symbol (frame_index :: context) goal (coordinate_type rank) in
           Op
@@ -541,7 +550,7 @@ let unary_rank_cell ~context ~goal rank array =
                     [
                       cell_index;
                       Op
-                        ( "gather",
+                        ( "index",
                           [
                             array;
                             coordinate_value (frame_coordinates @ coordinate_fields rank cell_index);
@@ -617,7 +626,7 @@ let rank_array_result ~goal frame frame_index result result_shape =
     ( "tabulate",
       [
         Op ("vector", frame @ result_shape);
-        Op ("lambda", [ index; Op ("gather", [ result; coordinate_value cell_coordinates ]) ]);
+        Op ("lambda", [ index; Op ("index", [ result; coordinate_value cell_coordinates ]) ]);
       ] )
 
 let coordinate_separation rank a b =
@@ -656,6 +665,11 @@ let fold_unroll_limit operation callback =
 
 let rec normalize = function
   | Closure (_, value) -> normalize value
+  | Gather (array, indices) -> (
+      let array = normalize array and indices = normalize indices in
+      match array with
+      | Gather (source, outer) -> normalize (Gather (source, Gather (outer, indices)))
+      | _ -> Gather (array, indices))
   | Op (name, args) -> (
       let args = List.map normalize args in
       match (name, args) with
@@ -688,7 +702,7 @@ let rec normalize = function
       | "viewLength", [ Op ("view-state", [ _; _; length ]) ] -> length
       | "values", [ Op ("view-value", [ contents ]) ] -> contents
       | "viewAt", [ Op ("view-value", [ contents ]); index ] ->
-          normalize (Op ("gather", [ contents; index ]))
+          normalize (Op ("index", [ contents; index ]))
       | "+", [ N zero; x ] when Z.equal zero Z.zero -> x
       | "+", [ x; N zero ] when Z.equal zero Z.zero -> x
       | "-", [ Op ("+", [ x; N a ]); N b ] -> normalize (Op ("+", [ x; N (Z.sub a b) ]))
@@ -763,7 +777,7 @@ let rec normalize = function
           normalize (Op ("writeRange", [ contents; length; B true; value ]))
       | "segmentWrite", [ contents; index; value ] ->
           normalize (Op ("update", [ contents; index; value ]))
-      | "gather", [ Op ("scatter", [ original; indices; replacements ]); coordinate ] -> (
+      | "index", [ Op ("scatter", [ original; indices; replacements ]); coordinate ] -> (
           match (explicit_elements indices, explicit_elements replacements) with
           | Some positions, Some values when List.length positions = List.length values -> (
               match List.find_index (( = ) coordinate) positions with
@@ -777,7 +791,7 @@ let rec normalize = function
                         | Some condition -> normalize condition = B true
                         | _ -> false)
                       positions
-                  then normalize (Op ("gather", [ original; coordinate ]))
+                  then normalize (Op ("index", [ original; coordinate ]))
                   else Op (name, args))
           | _ -> Op (name, args))
       | (("match-sum" | "match-result") as kind), arguments
@@ -810,24 +824,24 @@ let rec normalize = function
              && Z.sign index >= 0
              && Z.lt index (Z.of_int (List.length fields)) ->
           List.nth fields (Z.to_int index)
-      | "projection", [ Op ("gather", [ Op ("vector", values); index ]); field ] ->
+      | "projection", [ Op ("index", [ Op ("vector", values); index ]); field ] ->
           normalize
             (Op
-               ( "gather",
+               ( "index",
                  [
                    Op ("vector", List.map (fun value -> Op ("projection", [ value; field ])) values);
                    index;
                  ] ))
-      | "gather", [ Op ("gather", [ Op ("vector", values); outer ]); inner ]
+      | "index", [ Op ("index", [ Op ("vector", values); outer ]); inner ]
         when array_shape outer = None ->
           normalize
             (Op
-               ( "gather",
+               ( "index",
                  [
-                   Op ("vector", List.map (fun value -> Op ("gather", [ value; inner ])) values);
+                   Op ("vector", List.map (fun value -> Op ("index", [ value; inner ])) values);
                    outer;
                  ] ))
-      | "sort", [ x ] -> normalize (Op ("gather", [ x; Op ("grade", [ x ]) ]))
+      | "sort", [ x ] -> normalize (Gather (x, Op ("grade", [ x ])))
       | "reverse", [ Op ("reverse", [ array ]) ] -> array
       | "reverse", [ Op ("vector", values) ] -> Op ("vector", List.rev values)
       | "transpose", [ Op ("transpose", [ x ]) ] -> x
@@ -887,52 +901,50 @@ let rec normalize = function
       | "size", [ Op ("reverse", [ array ]) ] -> normalize (Op ("size", [ array ]))
       | "size", [ Op (("update" | "scatter"), [ x; _; _ ]) ] -> normalize (Op ("size", [ x ]))
       | "shape", [ Op (("update" | "scatter"), [ x; _; _ ]) ] -> normalize (Op ("shape", [ x ]))
-      | "gather", [ Op ("update", [ _; i; v ]); j ] when i = j -> v
-      | "gather", [ Op ("update", [ x; N i; _ ]); N j ] when not (Z.equal i j) ->
-          normalize (Op ("gather", [ x; N j ]))
+      | "index", [ Op ("update", [ _; i; v ]); j ] when i = j -> v
+      | "index", [ Op ("update", [ x; N i; _ ]); N j ] when not (Z.equal i j) ->
+          normalize (Op ("index", [ x; N j ]))
       | "update", [ Op ("vector", xs); N i; v ]
         when Z.fits_int i && Z.sign i >= 0 && Z.lt i (Z.of_int (List.length xs)) ->
           Op ("vector", List.mapi (fun index old -> if index = Z.to_int i then v else old) xs)
-      | "gather", [ Op ("vector", xs); N i ]
+      | "index", [ Op ("vector", xs); N i ]
         when Z.fits_int i && Z.sign i >= 0 && Z.lt i (Z.of_int (List.length xs)) ->
           List.nth xs (Z.to_int i)
-      | "gather", [ Op ("gather", [ array; indices ]); index ]
-        when array_shape indices |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
-          normalize (Op ("gather", [ array; Op ("gather", [ indices; index ]) ]))
+      | "index", [ Gather (array, indices); index ] ->
+          normalize (Op ("index", [ array; Op ("index", [ indices; index ]) ]))
       | "ancestorAt", [ _; index; N steps ] when Z.equal steps Z.zero -> index
       | "ancestorAt", [ parent; index; N steps ] when Z.equal steps Z.one ->
-          normalize (Op ("gather", [ parent; index ]))
-      | "gather", [ Op ("iota", [ _ ]); index ] -> index
-      | "gather", [ Op ("reverse", [ array ]); index ] when array_shape index = None ->
+          normalize (Op ("index", [ parent; index ]))
+      | "index", [ Op ("iota", [ _ ]); index ] -> index
+      | "index", [ Op ("reverse", [ array ]); index ] when array_shape index = None ->
           normalize
             (Op
-               ( "gather",
+               ( "index",
                  [ array; Op ("-", [ Op ("-", [ Op ("size", [ array ]); N Z.one ]); index ]) ] ))
-      | "gather", [ Op ("concat", [ a; b ]); index ] ->
+      | "index", [ Op ("concat", [ a; b ]); index ] ->
           normalize
             (Op
                ( "if",
                  [
                    Op ("<", [ index; Op ("size", [ a ]) ]);
-                   Op ("gather", [ a; index ]);
-                   Op ("gather", [ b; Op ("-", [ index; Op ("size", [ a ]) ]) ]);
+                   Op ("index", [ a; index ]);
+                   Op ("index", [ b; Op ("-", [ index; Op ("size", [ a ]) ]) ]);
                  ] ))
-      | "gather", [ Op ("take", [ _; array ]); index ] ->
-          normalize (Op ("gather", [ array; index ]))
-      | "gather", [ Op ("drop", [ count; array ]); index ] ->
-          normalize (Op ("gather", [ array; Op ("+", [ count; index ]) ]))
-      | "gather", [ Op ("segment", [ contents; offset; _ ]); index ] ->
-          normalize (Op ("gather", [ contents; Op ("+", [ offset; index ]) ]))
-      | "gather", [ Op ("writeRange", [ contents; boundary; B left; value ]); index ] ->
+      | "index", [ Op ("take", [ _; array ]); index ] -> normalize (Op ("index", [ array; index ]))
+      | "index", [ Op ("drop", [ count; array ]); index ] ->
+          normalize (Op ("index", [ array; Op ("+", [ count; index ]) ]))
+      | "index", [ Op ("segment", [ contents; offset; _ ]); index ] ->
+          normalize (Op ("index", [ contents; Op ("+", [ offset; index ]) ]))
+      | "index", [ Op ("writeRange", [ contents; boundary; B left; value ]); index ] ->
           normalize
             (Op
                ( "if",
                  [
                    Op ((if left then "<" else ">="), [ index; boundary ]);
                    value;
-                   Op ("gather", [ contents; index ]);
+                   Op ("index", [ contents; index ]);
                  ] ))
-      | "gather", [ Op ("segmentReplace", [ contents; offset; length; replacement ]); index ] ->
+      | "index", [ Op ("segmentReplace", [ contents; offset; length; replacement ]); index ] ->
           normalize
             (Op
                ( "if",
@@ -943,15 +955,15 @@ let rec normalize = function
                          Op (">=", [ index; offset ]);
                          Op ("<", [ index; Op ("+", [ offset; length ]) ]);
                        ] );
-                   Op ("gather", [ replacement; Op ("-", [ index; offset ]) ]);
-                   Op ("gather", [ contents; index ]);
+                   Op ("index", [ replacement; Op ("-", [ index; offset ]) ]);
+                   Op ("index", [ contents; index ]);
                  ] ))
-      | "gather", [ Op ("update", [ contents; changed; value ]); index ] ->
+      | "index", [ Op ("update", [ contents; changed; value ]); index ] ->
           normalize
-            (Op ("if", [ Op ("==", [ index; changed ]); value; Op ("gather", [ contents; index ]) ]))
-      | "gather", [ Op ("map", [ Op ("lambda", [ V (id, _); body ]); contents ]); index ] ->
-          normalize (substitute (IntMap.singleton id (Op ("gather", [ contents; index ]))) body)
-      | ( "gather",
+            (Op ("if", [ Op ("==", [ index; changed ]); value; Op ("index", [ contents; index ]) ]))
+      | "index", [ Op ("map", [ Op ("lambda", [ V (id, _); body ]); contents ]); index ] ->
+          normalize (substitute (IntMap.singleton id (Op ("index", [ contents; index ]))) body)
+      | ( "index",
           [
             Op ("tabulate", [ Op ("vector", dimensions); Op ("lambda", [ V (id, _); body ]) ]);
             index;
@@ -959,15 +971,15 @@ let rec normalize = function
         when array_shape index = None
              && Option.is_some (coordinate_components (List.length dimensions) index) ->
           normalize (substitute (IntMap.singleton id index) body)
-      | "gather", [ Op ("tabulate", [ Op ("vector", dimensions); callback ]); index ]
+      | "index", [ Op ("tabulate", [ Op ("vector", dimensions); callback ]); index ]
         when array_shape index = None
              && Option.is_some (coordinate_components (List.length dimensions) index)
              &&
              match expression_type callback with Some (Function ([ _ ], _)) -> true | _ -> false ->
           normalize (Op ("apply", [ callback; index ]))
-      | "gather", [ Op ("transpose", [ contents ]); Op ("tuple", coordinates) ] ->
-          normalize (Op ("gather", [ contents; Op ("tuple", List.rev coordinates) ]))
-      | "gather", [ Op ("reshape", [ Op ("vector", dimensions); contents ]); index ]
+      | "index", [ Op ("transpose", [ contents ]); Op ("tuple", coordinates) ] ->
+          normalize (Op ("index", [ contents; Op ("tuple", List.rev coordinates) ]))
+      | "index", [ Op ("reshape", [ Op ("vector", dimensions); contents ]); index ]
         when array_shape index = None -> (
           match coordinate_components (List.length dimensions) index with
           | Some coordinates ->
@@ -977,9 +989,9 @@ let rec normalize = function
                     Op ("+", [ Op ("*", [ offset; dimension ]); coordinate ]))
                   (N Z.zero) dimensions coordinates
               in
-              normalize (Op ("gather", [ contents; offset ]))
+              normalize (Op ("index", [ contents; offset ]))
           | None -> Op (name, args))
-      | "gather", [ Op ("permuteAxes", [ order; contents ]); index ] -> (
+      | "index", [ Op ("permuteAxes", [ order; contents ]); index ] -> (
           match array_shape contents with
           | Some shape -> (
               match
@@ -991,13 +1003,13 @@ let rec normalize = function
                     List.init (List.length axes) (fun source_axis ->
                         List.combine axes coordinates |> List.assoc source_axis)
                   in
-                  normalize (Op ("gather", [ contents; coordinate_value original ]))
+                  normalize (Op ("index", [ contents; coordinate_value original ]))
               | _ -> Op (name, args))
           | _ -> Op (name, args))
-      | "gather", [ Op ("transpose", [ contents ]); index ]
+      | "index", [ Op ("transpose", [ contents ]); index ]
         when array_shape contents |> Option.fold ~none:false ~some:(fun ds -> List.length ds = 1) ->
-          normalize (Op ("gather", [ contents; index ]))
-      | ( "gather",
+          normalize (Op ("index", [ contents; index ]))
+      | ( "index",
           [
             Op
               ( (( "+" | "-" | "*" | "/" | "max" | "min" | ">" | ">=" | "<" | "<=" | "eq"
@@ -1018,7 +1030,7 @@ let rec normalize = function
                ( operation,
                  List.map
                    (fun value ->
-                     if Option.is_some (array_shape value) then Op ("gather", [ value; index ])
+                     if Option.is_some (array_shape value) then Op ("index", [ value; index ])
                      else value)
                    operands ))
       | "select", [ B mask; yes; no ]
@@ -1093,11 +1105,7 @@ let rec normalize = function
                           (rank_array_result ~goal:(Op (name, args)) frame index result cell))
               | None -> Op (name, args))
           | _ -> Op (name, args))
-      | "size", [ Op ("gather", [ _; i ]) ]
-        when match (expression_type i, i) with
-             | Some (Array _), _ | _, Op ("vector", _) -> true
-             | _ -> false ->
-          normalize (Op ("size", [ i ]))
+      | "size", [ Gather (_, indices) ] -> normalize (Op ("size", [ indices ]))
       | "size", [ V (_, Array (_, [ Known n ])) ] -> N n
       | "size", [ x ]
         when match expression_type x with Some (Array (_, [ Known _ ])) -> true | _ -> false -> (
@@ -1203,10 +1211,10 @@ let rec normalize = function
                (IntMap.of_list
                   [
                     (left, Op ("foldl", [ callback; seed; Op ("take", [ index; array ]) ]));
-                    (right, Op ("gather", [ array; index ]));
+                    (right, Op ("index", [ array; index ]));
                   ])
                body)
-      | "gather", [ Op ("scanl", [ callback; seed; array ]); index ] ->
+      | "index", [ Op ("scanl", [ callback; seed; array ]); index ] ->
           normalize (Op ("foldl", [ callback; seed; Op ("take", [ index; array ]) ]))
       | "foldl", [ callback; seed; Op ("concat", [ prefix; Op ("vector", [ last ]) ]) ]
         when match expression_type callback with
@@ -1230,9 +1238,9 @@ let rec normalize = function
                  [
                    callback;
                    Op ("foldl", [ callback; seed; Op ("take", [ index; array ]) ]);
-                   Op ("gather", [ array; index ]);
+                   Op ("index", [ array; index ]);
                  ] ))
-      | "gather", [ Op ("sums", [ array ]); index ] ->
+      | "index", [ Op ("sums", [ array ]); index ] ->
           normalize (Op ("sum", [ Op ("take", [ Op ("+", [ index; N Z.one ]); array ]) ]))
       | "take", [ cut; Op ("concat", [ prefix; _ ]) ]
         when array_shape prefix
@@ -1255,7 +1263,7 @@ let rec normalize = function
       | "sum", [ Op ("take", [ Op ("+", [ k; N one ]); array ]) ]
         when Z.equal one Z.one && scalar_element array = Some Syntax.Integer ->
           normalize
-            (Op ("+", [ Op ("sum", [ Op ("take", [ k; array ]) ]); Op ("gather", [ array; k ]) ]))
+            (Op ("+", [ Op ("sum", [ Op ("take", [ k; array ]) ]); Op ("index", [ array; k ]) ]))
       | "sum", [ Op ("vector", xs) ] when List.for_all (function N _ -> true | _ -> false) xs ->
           N
             (List.fold_left
@@ -1372,6 +1380,7 @@ let alpha_normalize value =
         Op
           ( "match-result",
             rewrite bound subject :: List.sort compare (List.map (rewrite bound) arms) )
+    | Gather (a, i) -> Gather (rewrite bound a, rewrite bound i)
     | Op (name, args) -> Op (name, List.map (rewrite bound) args)
     | value -> value
   in
@@ -1382,6 +1391,7 @@ let rec rewrite_value before after value =
   else
     match value with
     | Closure (source, body) -> Closure (source, rewrite_value before after body)
+    | Gather (a, i) -> Gather (rewrite_value before after a, rewrite_value before after i)
     | Op (name, args) -> Op (name, List.map (rewrite_value before after) args)
     | value -> value
 
@@ -1391,6 +1401,7 @@ let rec first_match value =
   | None -> (
       match value with
       | Op (("forall" | "exists" | "lambda" | "sum-arm"), _) -> None
+      | Gather (a, i) -> List.find_map first_match [ a; i ]
       | Op (_, args) -> List.find_map first_match args
       | _ -> None)
 
@@ -1429,13 +1440,13 @@ let rec conjunction_facts = function
   | Op ("and", [ a; b ]) -> conjunction_facts a @ conjunction_facts b
   | value -> [ value ]
 
-let rec observes_resource = function
-  | Closure (_, value) -> observes_resource value
-  | Op (("bufferValues" | "bufferLength" | "bufferCapacity" | "values" | "viewLength" | "viewAt"), _)
-    ->
-      true
-  | Op (_, args) -> List.exists observes_resource args
-  | _ -> false
+let observes_resource =
+  exists_expression (function
+    | Op
+        ( ("bufferValues" | "bufferLength" | "bufferCapacity" | "values" | "viewLength" | "viewAt"),
+          _ ) ->
+        true
+    | _ -> false)
 
 let array_reference value =
   match value with
@@ -1444,13 +1455,7 @@ let array_reference value =
       observes_resource value
       || match expression_type value with Some (Array _) -> true | _ -> false)
 
-let rec contains_expression needle value =
-  value = needle
-  ||
-  match value with
-  | Closure (_, body) -> contains_expression needle body
-  | Op (_, args) -> List.exists (contains_expression needle) args
-  | _ -> false
+let contains_expression needle = exists_expression (( = ) needle)
 
 let array_context context goal =
   let original = normalize goal in
@@ -1467,7 +1472,7 @@ let array_context context goal =
       facts
   in
   let rec has_read = function
-    | Op ("gather", _) -> true
+    | Gather _ | Op ("index", _) -> true
     | Op (_, args) -> List.exists has_read args
     | _ -> false
   in
@@ -1480,25 +1485,12 @@ let array_context context goal =
           | Op ("==", [ a; b ]) as equality -> (
               match (array_shape a, array_shape b) with
               | Some dimensions, Some other when List.length dimensions = List.length other ->
-                  let coordinates =
-                    List.fold_left
-                      (fun indices _ ->
-                        indices
-                        @ [
-                            fresh_symbol ((goal :: indices) @ context) equality (Scalar Syntax.Nat);
-                          ])
-                      [] dimensions
-                  in
-                  let coordinate = match coordinates with [ i ] -> i | is -> Op ("tuple", is) in
-                  let body =
-                    Op ("==", [ Op ("gather", [ a; coordinate ]); Op ("gather", [ b; coordinate ]) ])
+                  let body coordinate =
+                    Op ("==", [ Op ("index", [ a; coordinate ]); Op ("index", [ b; coordinate ]) ])
                   in
                   [
                     Op ("array-cell-evidence", [ equality ]);
-                    List.fold_right2
-                      (fun index length body ->
-                        Op ("forall", [ index; Op ("iota", [ length ]); body ]))
-                      coordinates dimensions body
+                    quantify_shape ~reserved:(goal :: context) "forall" equality dimensions body
                     |> normalize;
                   ]
               | _ -> [])
@@ -1562,6 +1554,7 @@ let rec logical_expression ?(reduce = true) ~entry env value =
       | Some replacement when replacement <> value -> recurse replacement
       | _ -> value)
   | Op ("old", [ value ]) -> logical_expression ~reduce ~entry entry value
+  | Gather (a, i) -> simplify (Gather (recurse a, recurse i))
   | Op (name, args) -> (
       let args = List.map recurse args in
       match (name, args) with
@@ -1579,7 +1572,7 @@ let rec logical_expression ?(reduce = true) ~entry env value =
                 let contents = recurse contents in
                 simplify
                   (if name = "values" then Op ("segment", [ contents; offset; length ])
-                   else Op ("gather", [ contents; Op ("+", [ offset; List.hd rest ]) ]))
+                   else Op ("index", [ contents; Op ("+", [ offset; List.hd rest ]) ]))
             | _ -> Op (name, args))
       | _ -> simplify (Op (name, args)))
   | _ -> value
@@ -1587,6 +1580,11 @@ let rec logical_expression ?(reduce = true) ~entry env value =
 let rec contract_expression ?(reduce = true) ~entry env = function
   | Closure (source, body) -> Closure (source, contract_expression ~reduce:false ~entry env body)
   | V (id, _) as value -> Option.value (IntMap.find_opt id env) ~default:value
+  | Gather (a, i) ->
+      let value =
+        Gather (contract_expression ~reduce ~entry env a, contract_expression ~reduce ~entry env i)
+      in
+      if reduce then normalize value else value
   | Op ("old", [ value ]) -> contract_expression ~reduce ~entry entry value
   | Op (name, args) ->
       let value = Op (name, List.map (contract_expression ~reduce ~entry env) args) in
@@ -1607,7 +1605,7 @@ let dimension_argument uid parameters arguments =
               match List.nth ds axis with
               | Known n -> N n
               | Symbol (id, _) -> V (id, Scalar Syntax.Nat)
-              | Dynamic _ -> Op ("gather", [ Op ("shape", [ projected ]); N (Z.of_int axis) ]))
+              | Dynamic _ -> Op ("index", [ Op ("shape", [ projected ]); N (Z.of_int axis) ]))
           | _ -> (
               let leaf =
                 List.fold_left
@@ -1620,12 +1618,12 @@ let dimension_argument uid parameters arguments =
               in
               match leaf with
               | Array (_, [ _ ]) -> Op ("size", [ projected ])
-              | _ -> Op ("gather", [ Op ("shape", [ projected ]); N (Z.of_int axis) ])))
+              | _ -> Op ("index", [ Op ("shape", [ projected ]); N (Z.of_int axis) ])))
         (Core.dimension_path uid parameter.typ))
     (List.combine parameters arguments)
 
 let rec sorted = function
-  | Op ("gather", [ x; Op ("grade", [ y ]) ]) when x = y -> true
+  | Gather (x, Op ("grade", [ y ])) when x = y -> true
   | Op ("compress", [ _; x ]) -> sorted x
   | _ -> false
 
@@ -1636,7 +1634,7 @@ let positive = function
 
 let rec length_of = function
   | V (_, Array (_, [ d ])) -> Some d
-  | Op ("gather", [ _; i ]) | Op ("grade", [ i ]) -> length_of i
+  | Gather (_, i) | Op ("grade", [ i ]) -> length_of i
   | Op ("vector", xs) -> Some (Known (Z.of_int (List.length xs)))
   | Op (("update" | "scatter"), [ x; _; _ ]) -> length_of x
   | _ -> None
@@ -1694,7 +1692,7 @@ let scalar_query context goal =
         match expression_type value with
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> raise Unsupported)
-    | Op ("gather", [ Op ("vector", first :: rest); index ]) ->
+    | Op ("index", [ Op ("vector", first :: rest); index ]) ->
         let index = encode index in
         let rec select ordinal value = function
           | [] -> encode value
@@ -1704,7 +1702,7 @@ let scalar_query context goal =
               ^ ")"
         in
         select 0 first rest
-    | Op ("gather", _) as value -> (
+    | Op ("index", _) as value -> (
         match expression_type value with
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> (
@@ -1838,17 +1836,14 @@ let smt context goal =
   | Some { answer = Smt.Unsat; _ } -> Some "trusted cvc5/QF_LIA"
   | _ -> None
 
-let rec contains_unknown = function
-  | Closure (_, body) -> contains_unknown body
-  | Unknown _ -> true
-  | Op (_, xs) -> List.exists contains_unknown xs
-  | _ -> false
+let contains_unknown = exists_expression (function Unknown _ -> true | _ -> false)
 
 let scalar_candidates goal =
   let rec collect value =
     let children =
       match value with
       | Op (("forall" | "exists" | "lambda"), _) -> []
+      | Gather (a, i) -> List.concat_map collect [ a; i ]
       | Op (_, args) -> List.concat_map collect args
       | _ -> []
     in
@@ -1889,7 +1884,7 @@ let existential_context context goal =
               Op ("exists", [ binder; domain; Op ("not", [ body ]) ])
           | Op ("any", [ array ])
             when Option.is_some (array_shape array) && scalar_element array = Some Syntax.Bool ->
-              quantify_cells "exists" array (fun index -> Op ("gather", [ array; index ]))
+              quantify_cells "exists" array (fun index -> Op ("index", [ array; index ]))
           | value -> value
         in
         match existential with
@@ -1900,7 +1895,7 @@ let existential_context context goal =
                 let value =
                   match domain with
                   | Op ("iota", _) -> index
-                  | _ -> normalize (Op ("gather", [ domain; index ]))
+                  | _ -> normalize (Op ("index", [ domain; index ]))
                 in
                 let predicate = normalize (substitute (IntMap.singleton id value) body) in
                 decr remaining;
@@ -1922,6 +1917,7 @@ let instantiate_universals context goal =
     | value -> children value
   and children = function
     | Op (("forall" | "exists" | "lambda" | "sum-arm"), _) | Closure _ -> []
+    | Gather (a, i) -> List.concat_map observations [ a; i ]
     | Op (_, args) -> List.concat_map observations args
     | _ -> []
   in
@@ -1965,6 +1961,8 @@ let instantiate_universals context goal =
                       env
                       (List.hd (List.rev pattern))
                       (substitute renamed (List.hd (List.rev actual))))
+            | Gather (a, i), Gather (b, j) ->
+                Option.bind (matching locals env a b) (fun env -> matching locals env i j)
             | Op (name, args), Op (other, values)
               when name = other && List.length args = List.length values ->
                 List.fold_left2
@@ -2009,7 +2007,7 @@ let instantiate_universals context goal =
     | Op ("implies", [ condition; body ]) -> visit (condition :: guards) body
     | Op ("all", [ array ])
       when Option.is_some (array_shape array) && scalar_element array = Some Syntax.Bool ->
-        visit guards (forall_cells array (fun index -> Op ("gather", [ array; index ])))
+        visit guards (forall_cells array (fun index -> Op ("index", [ array; index ])))
     | Op ("forall", [ V (id, _); domain; body ]) when !remaining > 0 ->
         let instances =
           match normalize domain with
@@ -2021,7 +2019,7 @@ let instantiate_universals context goal =
             ->
               List.map
                 (fun index ->
-                  (Op ("gather", [ domain; index ]), range_condition index (Op ("size", [ domain ]))))
+                  (Op ("index", [ domain; index ]), range_condition index (Op ("size", [ domain ]))))
                 candidates
           | _ -> []
         in
@@ -2056,6 +2054,7 @@ let quantified_context context goal =
 let extrema_context context goal =
   let rec depends_on bound = function
     | V (id, _) -> List.mem id bound
+    | Gather (a, i) -> List.exists (depends_on bound) [ a; i ]
     | Op (_, args) -> List.exists (depends_on bound) args
     | _ -> false
   in
@@ -2065,6 +2064,7 @@ let extrema_context context goal =
         collect bound domain @ collect (id :: bound) body
     | Op (("minimum" | "maximum"), [ array ]) as extremum ->
         (if depends_on bound extremum then [] else [ extremum ]) @ collect bound array
+    | Gather (a, i) -> List.concat_map (collect bound) [ a; i ]
     | Op (_, args) -> List.concat_map (collect bound) args
     | _ -> []
   in
@@ -2086,7 +2086,7 @@ let extrema_context context goal =
               let index =
                 fresh_symbol context (Op ("extremum-goal", [ goal; extremum ])) (Scalar Syntax.Nat)
               in
-              let selected = Op ("gather", [ array; index ]) in
+              let selected = Op ("index", [ array; index ]) in
               marker
               :: Op
                    ( "forall",
@@ -2104,7 +2104,7 @@ let ordering_formula context goal array =
   let left = fresh_symbol context goal (Scalar Syntax.Nat) in
   let right = fresh_symbol (left :: context) goal (Scalar Syntax.Nat) in
   let length = Op ("size", [ array ]) in
-  let comparison = Op ("<=", [ Op ("gather", [ array; left ]); Op ("gather", [ array; right ]) ]) in
+  let comparison = Op ("<=", [ Op ("index", [ array; left ]); Op ("index", [ array; right ]) ]) in
   let body = Op ("implies", [ Op ("<", [ left; right ]); comparison ]) in
   Op
     ( "forall",
@@ -2160,6 +2160,7 @@ let parent_vector_rule context goal =
     let rec collect = function
       | Op ("ancestorAt", parent :: args) | Op ("ancestor", parent :: args) ->
           parent :: List.concat_map collect args
+      | Gather (a, i) -> List.concat_map collect [ a; i ]
       | Op (_, args) -> List.concat_map collect args
       | _ -> []
     in
@@ -2168,7 +2169,7 @@ let parent_vector_rule context goal =
   let valid parent =
     let index = fresh_symbol context goal (Scalar Syntax.Nat) in
     let context = range_condition index (size parent) :: context in
-    let goal = range_condition (Op ("gather", [ parent; index ])) (size parent) in
+    let goal = range_condition (Op ("index", [ parent; index ])) (size parent) in
     let rec prove = function
       | Op ("and", [ a; b ]) -> prove a && prove b
       | goal ->
@@ -2190,7 +2191,7 @@ let parent_vector_rule context goal =
                   Op
                     ( "==",
                       [
-                        Op ("gather", [ array; V (index, _) ]);
+                        Op ("index", [ array; V (index, _) ]);
                         Op ("ancestorAt", [ source; V (start, _); steps ]);
                       ] );
                 ] )
@@ -2209,7 +2210,8 @@ let parent_vector_rule context goal =
       | Op ("ancestorAt", [ source; index; steps ]) when source = parent && nonnegative steps ->
           let start, previous, _ = path index in
           (start, normalize (Op ("+", [ previous; steps ])), true)
-      | Op ("gather", [ array; index ]) when array = parent || List.mem_assoc array summaries ->
+      | (Gather (array, index) | Op ("index", [ array; index ]))
+        when array = parent || List.mem_assoc array summaries ->
           let steps = if array = parent then N Z.one else List.assoc array summaries in
           let start, previous, _ = path index in
           (start, normalize (Op ("+", [ previous; steps ])), true)
@@ -2227,12 +2229,12 @@ let parent_vector_rule context goal =
                   Op
                     ( "or",
                       [
-                        Op ("==", [ Op ("gather", [ source; same ]); other ]);
+                        Op ("==", [ Op ("index", [ source; same ]); other ]);
                         Op
                           ( "<",
                             [
-                              Op ("gather", [ depth; Op ("gather", [ source2; same2 ]) ]);
-                              Op ("gather", [ depth2; same3 ]);
+                              Op ("index", [ depth; Op ("index", [ source2; same2 ]) ]);
+                              Op ("index", [ depth2; same3 ]);
                             ] );
                       ] );
                 ] ) ->
@@ -2258,12 +2260,12 @@ let parent_vector_rule context goal =
              || forest_depths () <> []
                 && scalar (Op (">=", [ steps; Op ("-", [ size parent; N Z.one ]) ]))
                 && scalar (Op (">=", [ count; Op ("-", [ size parent; N Z.one ]) ])))
-      | Op ("<", [ Op ("gather", [ depth; endpoint ]); Op ("gather", [ same; index ]) ])
+      | Op ("<", [ Op ("index", [ depth; endpoint ]); Op ("index", [ same; index ]) ])
         when depth = same && List.mem depth (forest_depths ()) ->
           let start, steps, _ = path endpoint in
           equal start index && in_range index
           && scalar (Op (">", [ steps; N Z.zero ]))
-          && scalar (Op ("!=", [ Op ("gather", [ parent; index ]); index ]))
+          && scalar (Op ("!=", [ Op ("index", [ parent; index ]); index ]))
       | Op ("<", [ endpoint; bound ]) ->
           let start, _, advanced = path endpoint in
           advanced && in_range start && scalar (Op ("<=", [ size parent; bound ]))
@@ -2279,8 +2281,8 @@ let parent_vector_rule context goal =
   in
   let commutes left right =
     match (left, right) with
-    | ( Op ("gather", [ rename; Op ("ancestorAt", [ parent; start; steps ]) ]),
-        Op ("ancestorAt", [ renamed; Op ("gather", [ same; other ]); count ]) )
+    | ( Op ("index", [ rename; Op ("ancestorAt", [ parent; start; steps ]) ]),
+        Op ("ancestorAt", [ renamed; Op ("index", [ same; other ]); count ]) )
       when rename = same && equal start other && equal steps count && nonnegative steps
            && vector rename
            && equal (size rename) (size parent)
@@ -2288,7 +2290,7 @@ let parent_vector_rule context goal =
            && scalar (Op ("<", [ start; size parent ])) ->
         let point = fresh_symbol context goal (Scalar Syntax.Nat) in
         let assumptions = range_condition point (size parent) :: context in
-        let target_bound = Op ("<", [ Op ("gather", [ rename; point ]); size renamed ]) in
+        let target_bound = Op ("<", [ Op ("index", [ rename; point ]); size renamed ]) in
         let bounded =
           let target_bound = normalize target_bound in
           let assumptions = instantiate_universals assumptions target_bound in
@@ -2306,8 +2308,8 @@ let parent_vector_rule context goal =
                       Op
                         ( "==",
                           [
-                            Op ("gather", [ next; Op ("gather", [ mapping; same ]) ]);
-                            Op ("gather", [ mapping2; Op ("gather", [ previous; same2 ]) ]);
+                            Op ("index", [ next; Op ("index", [ mapping; same ]) ]);
+                            Op ("index", [ mapping2; Op ("index", [ previous; same2 ]) ]);
                           ] );
                     ] ) ->
                   next = renamed && mapping = rename && mapping2 = rename && previous = parent
@@ -2348,6 +2350,7 @@ let selection_context context goal =
           | _ -> []
         in
         bounds @ collect mask @ collect data
+    | Gather (a, i) -> List.concat_map collect [ a; i ]
     | Op (_, args) -> List.concat_map collect args
     | _ -> []
   in
@@ -2377,9 +2380,9 @@ let selection_prefix_rule context goal =
     | Some (i, mask, data), Some (next, other, source)
       when mask = other && data = source && valid i mask data
            && equal next (Op ("+", [ i; N Z.one ])) -> (
-        let decision = normalize (Op ("gather", [ mask; i ])) in
+        let decision = normalize (Op ("index", [ mask; i ])) in
         match value with
-        | Some value -> scalar decision && equal value (Op ("gather", [ data; i ]))
+        | Some value -> scalar decision && equal value (Op ("index", [ data; i ]))
         | None -> scalar (Op ("not", [ decision ])))
     | _ -> false
   in
@@ -2416,6 +2419,7 @@ let selection_prefix_rule context goal =
 let fold_boundary_context context goal =
   let rec has_fold = function
     | Op (("foldl" | "foldr" | "scanl" | "sum"), _) -> true
+    | Gather (a, i) -> List.exists has_fold [ a; i ]
     | Op (_, args) -> List.exists has_fold args
     | _ -> false
   in
@@ -2431,6 +2435,7 @@ let fold_boundary_context context goal =
   in
   let rec rewrite = function
     | Op (("forall" | "exists" | "lambda" | "sum-arm"), _) as value -> value
+    | Gather (a, i) -> normalize (Gather (rewrite a, rewrite i))
     | Op (name, args) -> (
         let args = List.map rewrite args in
         match (name, args) with
@@ -2448,6 +2453,7 @@ let callback_context context goal =
   let rec applications = function
     | Op ("apply", _ :: arguments) as value -> List.concat_map applications arguments @ [ value ]
     | Op (("forall" | "exists" | "lambda"), _) | Closure _ -> []
+    | Gather (a, i) -> List.concat_map applications [ a; i ]
     | Op (_, arguments) -> List.concat_map applications arguments
     | _ -> []
   in
@@ -2459,6 +2465,7 @@ let callback_context context goal =
   let equalities = Hashtbl.create 32 in
   let rec has_application = function
     | Op ("apply", _) -> true
+    | Gather (a, i) -> List.exists has_application [ a; i ]
     | Op (_, args) -> List.exists has_application args
     | _ -> false
   in
@@ -2682,13 +2689,13 @@ let rec establish context goal =
                       if quantifier = "forall" then
                         let index = fresh_symbol context goal (Scalar Syntax.Nat) in
                         prove
-                          (normalize (Op ("gather", [ domain; index ])))
+                          (normalize (Op ("index", [ domain; index ])))
                           [ range_condition index length ]
                       else
                         List.exists
                           (fun index ->
                             Option.is_some (establish context (range_condition index length))
-                            && prove (normalize (Op ("gather", [ domain; index ]))) [])
+                            && prove (normalize (Op ("index", [ domain; index ]))) [])
                           (witness_candidates context goal)
                   | _ -> false
                 in
@@ -2706,7 +2713,7 @@ let rec establish context goal =
                       (quantify_cells
                          (if quantifier = "all" then "forall" else "exists")
                          array
-                         (fun index -> Op ("gather", [ array; index ])))
+                         (fun index -> Op ("index", [ array; index ])))
                 | _ -> None)
             | Op ("and", [ a; b ])
               when Option.is_some (establish context a) && Option.is_some (establish context b) ->
@@ -2731,7 +2738,7 @@ let rec establish context goal =
                             left right ->
                     Some "array shape equality"
                 | _ -> None)
-            | Op ("==", [ Op ("gather", [ a; i ]); Op ("gather", [ b; j ]) ])
+            | Op ("==", [ Op ("index", [ a; i ]); Op ("index", [ b; j ]) ])
               when a = b
                    && Option.is_some (array_shape a)
                    && array_shape i = None
@@ -2742,8 +2749,8 @@ let rec establish context goal =
             | Op
                 ( "==",
                   [
-                    Op ("if", [ Op ("==", [ i; j ]); _; Op ("gather", [ x; k ]) ]);
-                    Op ("gather", [ y; l ]);
+                    Op ("if", [ Op ("==", [ i; j ]); _; Op ("index", [ x; k ]) ]);
+                    Op ("index", [ y; l ]);
                   ] )
               when x = y && k = l && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
                 Some "single-element update frame"
@@ -2769,15 +2776,14 @@ let rec establish context goal =
                                   Op ("<=", [ Op ("+", [ offset; extent ]); start ]);
                                 ] ))) ->
                 Some "borrowed interval frame"
-            | Op
-                ("==", [ Op ("gather", [ Op ("update", [ x; i; _ ]); j ]); Op ("gather", [ y; k ]) ])
+            | Op ("==", [ Op ("index", [ Op ("update", [ x; i; _ ]); j ]); Op ("index", [ y; k ]) ])
               when x = y && j = k && Option.is_some (smt context (Op ("!=", [ i; j ]))) ->
                 Some "single-element update frame"
             | Op
                 ( "==",
                   [
-                    Op ("gather", [ Op ("scatter", [ x; indices; _ ]); coordinate ]);
-                    Op ("gather", [ y; same ]);
+                    Op ("index", [ Op ("scatter", [ x; indices; _ ]); coordinate ]);
+                    Op ("index", [ y; same ]);
                   ] )
               when x = y && coordinate = same -> (
                 match explicit_elements indices with
@@ -2795,7 +2801,7 @@ let rec establish context goal =
             | Op
                 ( "==",
                   [
-                    Op ("+", [ s; Op ("max", [ N z; Op ("gather", [ x; i ]) ]) ]);
+                    Op ("+", [ s; Op ("max", [ N z; Op ("index", [ x; i ]) ]) ]);
                     Op
                       ("sum", [ Op ("max", [ N zero; Op ("take", [ Op ("+", [ j; N one ]); y ]) ]) ]);
                   ] )
@@ -2839,7 +2845,7 @@ let rec establish context goal =
                 if
                   Option.is_some (establish context (range_condition k (Op ("size", [ xs ]))))
                   && Option.is_some
-                       (establish context (Op ("==", [ element; Op ("gather", [ xs; k ]) ])))
+                       (establish context (Op ("==", [ element; Op ("index", [ xs; k ]) ])))
                 then Some "array prefix extension"
                 else None
             | Op ("==", [ a; b ]) when Option.is_some (structural_field_count a b) ->
@@ -2869,24 +2875,13 @@ let rec establish context goal =
                           left right)
                 then None
                 else
-                  let coordinates, assumptions =
-                    List.fold_left
-                      (fun (indices, assumptions) length ->
-                        let index =
-                          fresh_symbol (indices @ assumptions @ context) goal (Scalar Syntax.Nat)
-                        in
-                        (indices @ [ index ], range_condition index length :: assumptions))
-                      ([], []) left
-                  in
-                  let index =
-                    match coordinates with
-                    | [ index ] -> index
-                    | coordinates -> Op ("tuple", coordinates)
-                  in
+                  let coordinates = fresh_coordinates context goal left in
+                  let assumptions = List.rev_map2 range_condition coordinates left in
+                  let index = coordinate_value coordinates in
                   if
                     Option.is_some
                       (establish (assumptions @ context)
-                         (Op ("==", [ Op ("gather", [ a; index ]); Op ("gather", [ b; index ]) ])))
+                         (Op ("==", [ Op ("index", [ a; index ]); Op ("index", [ b; index ]) ])))
                   then Some "array extensionality"
                   else None
             | _ -> smt context goal))
@@ -2969,22 +2964,24 @@ let inline_calls p ~caller subject =
           | Some body when not (contains_unknown body) -> expand (name :: path) body
           | Some _ -> Unknown (-1)
           | None -> residual)
+    | Gather (a, i) -> Gather (expand path a, expand path i)
     | Op (name, args) -> Op (name, List.map (expand path) args)
     | value -> value
   in
   expand [] subject
 
 let make_evidence subject goal assumptions proposition solved =
-  let rec structural = function
-    | V (_, (Record _ | Product _ | Array ((Record _ | Product _ | Array _ | Sum _ | Result _), _)))
-      ->
-        true
-    | Closure (_, body) -> structural body
-    | Op (name, arguments) ->
-        name = "tuple" || name = "value-structure-rules"
-        || String.starts_with ~prefix:"record:" name
-        || List.exists structural arguments
-    | _ -> false
+  let structural =
+    exists_expression (function
+      | V
+          ( _,
+            (Record _ | Product _ | Array ((Record _ | Product _ | Array _ | Sum _ | Result _), _))
+          ) ->
+          true
+      | Op (name, _) ->
+          name = "tuple" || name = "value-structure-rules"
+          || String.starts_with ~prefix:"record:" name
+      | _ -> false)
   in
   let structural_dependencies =
     if Option.is_some solved && List.exists structural (proposition :: assumptions) then
@@ -2992,10 +2989,8 @@ let make_evidence subject goal assumptions proposition solved =
     else []
   in
   let extrema_assumptions = extrema_context assumptions proposition in
-  let rec extremum = function
-    | Op (("minimum" | "maximum"), _) -> true
-    | Op (_, args) -> List.exists extremum args
-    | _ -> false
+  let extremum =
+    exists_expression (function Op (("minimum" | "maximum"), _) -> true | _ -> false)
   in
   let extrema_dependencies =
     if Option.is_some solved && List.exists extremum (proposition :: assumptions) then
@@ -3004,20 +2999,18 @@ let make_evidence subject goal assumptions proposition solved =
   in
   let assumptions = extrema_assumptions in
   let assumptions = ordering_context assumptions proposition in
-  let rec fold = function
-    | Op (("foldl" | "foldr" | "scanl"), _) -> true
-    | Op (_, args) -> List.exists fold args
-    | _ -> false
+  let fold =
+    exists_expression (function Op (("foldl" | "foldr" | "scanl"), _) -> true | _ -> false)
   in
   let fold_dependencies =
     if Option.is_some solved && List.exists fold (proposition :: assumptions) then
       [ "trusted ordered fold and scan rules" ]
     else []
   in
-  let rec existential = function
-    | Op (("exists" | "any"), _) | Op ("not", [ Op ("forall", _) ]) -> true
-    | Op (_, arguments) -> List.exists existential arguments
-    | _ -> false
+  let existential =
+    exists_expression (function
+      | Op (("exists" | "any"), _) | Op ("not", [ Op ("forall", _) ]) -> true
+      | _ -> false)
   in
   let existential_assumptions =
     if List.exists existential assumptions then
@@ -3049,21 +3042,15 @@ let make_evidence subject goal assumptions proposition solved =
       else []
     else []
   in
-  let rec ancestry = function
-    | Op (("ancestorAt" | "ancestor"), _) -> true
-    | Op (_, args) -> List.exists ancestry args
-    | _ -> false
+  let ancestry =
+    exists_expression (function Op (("ancestorAt" | "ancestor"), _) -> true | _ -> false)
   in
-  let rec selection = function
-    | Op ("compress", _) -> true
-    | Op (_, args) -> List.exists selection args
-    | _ -> false
-  in
+  let selection = exists_expression (function Op ("compress", _) -> true | _ -> false) in
   let ordering_dependencies =
-    let rec ordering = function
-      | Op (("sorted" | "grade" | "ordering-evidence"), _) -> true
-      | Op (_, args) -> List.exists ordering args
-      | _ -> false
+    let ordering =
+      exists_expression (function
+        | Op (("sorted" | "grade" | "ordering-evidence"), _) -> true
+        | _ -> false)
     in
     if Option.is_some solved then
       let enriched = ordering_context assumptions proposition in
@@ -3078,11 +3065,7 @@ let make_evidence subject goal assumptions proposition solved =
       else []
     else []
   in
-  let rec tabulation = function
-    | Op ("tabulate", _) -> true
-    | Op (_, args) -> List.exists tabulation args
-    | _ -> false
-  in
+  let tabulation = exists_expression (function Op ("tabulate", _) -> true | _ -> false) in
   let tabulation_dependencies =
     if Option.is_some solved && List.exists tabulation (proposition :: assumptions) then
       [
@@ -3188,6 +3171,7 @@ let closure_environment pattern actual =
     | V (id, typ), value -> Option.bind (add env id value) (fun env -> dimensions env typ value)
     | Closure (source, body), Closure (other, actual) when source = other ->
         matching env body actual
+    | Gather (a, i), Gather (b, j) -> Option.bind (matching env a b) (fun env -> matching env i j)
     | Op (name, args), Op (other, values) when name = other && List.length args = List.length values
       ->
         List.fold_left2
@@ -3219,22 +3203,10 @@ let rec value_shape_goals env expected actual value =
             in
             if needs_shape_check wanted element then
               let reserved = IntMap.bindings env |> List.map snd in
-              let indices =
-                List.fold_left
-                  (fun indices _ ->
-                    indices @ [ fresh_symbol (indices @ reserved) value (Scalar Syntax.Nat) ])
-                  [] shape
-              in
-              let contents = normalize (Op ("gather", [ value; coordinate_value indices ])) in
+              let indices = fresh_coordinates reserved value shape in
+              let contents = normalize (Op ("index", [ value; coordinate_value indices ])) in
               let domains = value_shape_goals env wanted element contents in
-              extents
-              @ List.map
-                  (fun domain ->
-                    List.fold_right2
-                      (fun index extent body ->
-                        Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
-                      indices shape domain)
-                  domains
+              extents @ List.map (bind_coordinates "forall" indices shape) domains
             else extents
         | _ -> if List.length axes <> List.length dimensions then [ B false ] else pending ())
     | Product wanted, Product fields ->
@@ -3289,7 +3261,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           | _ ->
               [
                 forall_cells value (fun index ->
-                    let element = Op ("gather", [ value; index ]) in
+                    let element = Op ("index", [ value; index ]) in
                     Op
                       ( "and",
                         [
@@ -3303,7 +3275,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           | _ ->
               [
                 forall_cells value (fun index ->
-                    Op (">=", [ Op ("gather", [ value; index ]); N Z.zero ]));
+                    Op (">=", [ Op ("index", [ value; index ]); N Z.zero ]));
               ])
       | _ -> []
     in
@@ -3342,7 +3314,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
             let index = fresh_symbol context value (Scalar Syntax.Nat) in
             let index_id = match index with V (id, _) -> id | _ -> assert false in
             let earlier = fresh_symbol (index :: context) value (Scalar Syntax.Nat) in
-            let item at = normalize (Op ("gather", [ domain_value; at ])) in
+            let item at = normalize (Op ("index", [ domain_value; at ])) in
             let earlier_env = IntMap.add binder.uid (item earlier) env in
             let prefix =
               Op ("forall", [ earlier; Op ("iota", [ index ]); continue (body_value earlier_env) ])
@@ -3489,44 +3461,38 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
     | Index (x, i) -> (
         domains x @ domains i
         @
-        match i.typ with
-        | Scalar _ when i.typ <> Core.unit ->
-            [
-              Op (">=", [ substitute env (expression i); N Z.zero ]);
-              Op
-                ( "<",
-                  [ substitute env (expression i); Op ("size", [ substitute env (expression x) ]) ]
-                );
-            ]
-        | Product _ | Scalar Syntax.Unit -> (
-            let ds = Core.dimensions_of x.typ in
-            match
-              coordinate_components (List.length ds) (normalize (substitute env (expression i)))
-            with
+        let array = substitute env (expression x) and index = substitute env (expression i) in
+        let bound n = range_condition n (Op ("size", [ array ])) in
+        let extents value dimensions =
+          match array_shape value with
+          | Some shape when List.length shape = List.length dimensions -> shape
+          | _ ->
+              List.mapi
+                (fun axis -> function
+                  | Known n -> N n
+                  | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
+                  | Dynamic _ -> Op ("axis", [ value; N (Z.of_int axis) ]))
+                dimensions
+        in
+        match (source_sort t).access with
+        | Some Scalar_index ->
+            [ Op (">=", [ index; N Z.zero ]); Op ("<", [ index; Op ("size", [ array ]) ]) ]
+        | Some (Coordinate rank) -> (
+            match coordinate_components rank (normalize index) with
             | Some coordinates ->
                 List.concat
                   (List.map2
-                     (fun coordinate d ->
-                       let extent =
-                         match d with
-                         | Known n -> N n
-                         | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
-                         | Dynamic id -> Unknown id
-                       in
+                     (fun coordinate extent ->
                        [ Op (">=", [ coordinate; N Z.zero ]); Op ("<", [ coordinate; extent ]) ])
-                     coordinates ds)
+                     coordinates
+                     (extents array (Core.dimensions_of x.typ)))
             | None -> [ Op ("defined", [ value ]) ])
-        | Array (Scalar (Syntax.Nat | I64 | Integer), _)
-          when List.length (Core.dimensions_of x.typ) = 1 ->
+        | Some (Index_array dimensions) ->
             [
-              forall_cells
-                (substitute env (expression i))
-                (fun coordinate ->
-                  range_condition
-                    (Op ("gather", [ substitute env (expression i); coordinate ]))
-                    (Op ("size", [ substitute env (expression x) ])));
+              quantify_shape ~reserved:(array :: context) "forall" index (extents index dimensions)
+                (fun coordinate -> bound (Op ("index", [ index; coordinate ])));
             ]
-        | _ -> [ Op ("defined", [ value ]) ])
+        | None -> assert false)
     | Primitive (("ancestorAt" | "ancestor"), [ parent; index; last ]) ->
         let parent_value = substitute env (expression parent) in
         domains parent @ domains index @ domains last
@@ -3614,12 +3580,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                   @ List.map (fun (_, _, index, _) -> index) cells
                   @ context
                 in
-                let indices =
-                  List.fold_left
-                    (fun indices _ ->
-                      indices @ [ fresh_symbol (indices @ reserved) value (Scalar Syntax.Nat) ])
-                    [] frame
-                in
+                let indices = fresh_coordinates reserved value frame in
                 let index_id = match frame_index with V (id, _) -> id | _ -> assert false in
                 let contents =
                   List.map
@@ -3679,13 +3640,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                     (List.combine actuals contents) result
                 in
                 domains callback @ List.concat_map domains arguments @ shape_domains
-                @ List.map
-                    (fun goal ->
-                      List.fold_right2
-                        (fun index extent body ->
-                          Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
-                        indices frame goal)
-                    callback_domains)
+                @ List.map (bind_coordinates "forall" indices frame) callback_domains)
         | _ -> [ Op ("defined", [ value ]) ])
     | Primitive ("update", [ x; i; v ]) -> (
         domains x @ domains i @ domains v
@@ -3714,8 +3669,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
               | Dynamic _ ->
                   Op
-                    ( "gather",
-                      [ Op ("shape", [ substitute env (expression x) ]); N (Z.of_int axis) ] ))
+                    ("index", [ Op ("shape", [ substitute env (expression x) ]); N (Z.of_int axis) ]))
             (Core.dimensions_of x.typ)
         in
         let shape_goal =
@@ -3771,22 +3725,12 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         @ shape_domains mask no
     | Primitive ("tabulate", [ ({ node = Vector lengths; _ } as shape); callback ]) ->
         let extents = List.map (fun length -> substitute env (expression length)) lengths in
-        let indices =
-          List.fold_left
-            (fun indices _ ->
-              indices @ [ fresh_symbol (indices @ context) value (Scalar Syntax.Nat) ])
-            [] extents
-        in
-        let coordinate =
-          match indices with [ index ] -> index | indices -> Op ("tuple", indices)
-        in
+        let indices = fresh_coordinates context value extents in
+        let coordinate = coordinate_value indices in
         let assumptions = List.map2 range_condition indices extents in
         domains shape @ domains callback
         @ List.map
-            (fun goal ->
-              List.fold_right2
-                (fun index extent body -> Op ("forall", [ index; Op ("iota", [ extent ]); body ]))
-                indices extents goal)
+            (bind_coordinates "forall" indices extents)
             (callback_domain_goals ~entry_translate env (assumptions @ context)
                (substitute env (expression callback))
                [ (coordinate_type (List.length extents), coordinate) ]
@@ -3833,7 +3777,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               in
               let goals, _ =
                 step acc
-                  (Op ("gather", [ array_value; index ]))
+                  (Op ("index", [ array_value; index ]))
                   (range_condition index length :: context)
               in
               List.map (fun goal -> Op ("forall", [ index; Op ("iota", [ length ]); goal ])) goals
@@ -3842,7 +3786,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
     | Primitive ("map", [ { node = Lambda ([ binder ], body); _ }; array ]) ->
         let index = fresh_symbol context value (Scalar Syntax.Nat) in
         let length = Op ("size", [ substitute env (expression array) ]) in
-        let element = Op ("gather", [ substitute env (expression array); index ]) in
+        let element = Op ("index", [ substitute env (expression array); index ]) in
         let body_env = IntMap.add binder.uid element env in
         domains array
         @ List.map
@@ -3927,6 +3871,7 @@ let same_formula a b = alpha_normalize a = alpha_normalize b
 let rec map_expression_types typ = function
   | V (id, t) -> V (id, typ t)
   | Closure (source, body) -> Closure (source, map_expression_types typ body)
+  | Gather (a, i) -> Gather (map_expression_types typ a, map_expression_types typ i)
   | Op (name, args) -> Op (name, List.map (map_expression_types typ) args)
   | value -> value
 
@@ -3936,6 +3881,7 @@ let rec canonical_match_order = function
       Op ("match-sum", nominal :: canonical_match_order subject :: ordered_arms arms)
   | Op ("match-result", subject :: arms) ->
       Op ("match-result", canonical_match_order subject :: ordered_arms arms)
+  | Gather (a, i) -> Gather (canonical_match_order a, canonical_match_order i)
   | Op (name, args) -> Op (name, List.map canonical_match_order args)
   | value -> value
 
@@ -3970,6 +3916,7 @@ let freshen_proof_binders context goal formula =
         let binder = V (!next, typ) in
         decr next;
         Op ("sum-arm", [ tag; binder; rewrite (IntMap.add id binder env) body ])
+    | Gather (a, i) -> Gather (rewrite env a, rewrite env i)
     | Op (name, args) -> Op (name, List.map (rewrite env) args)
     | value -> value
   in
@@ -4029,11 +3976,11 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
                       | Known n -> N n
                       | Symbol (id, _) ->
                           Option.value (IntMap.find_opt id env) ~default:(V (id, Scalar Syntax.Nat))
-                      | Dynamic _ -> Op ("gather", [ Op ("shape", [ value ]); N (Z.of_int axis) ])
+                      | Dynamic _ -> Op ("index", [ Op ("shape", [ value ]); N (Z.of_int axis) ])
                     in
                     Op
                       ( "==",
-                        [ expected; Op ("gather", [ Op ("shape", [ value ]); N (Z.of_int axis) ]) ]
+                        [ expected; Op ("index", [ Op ("shape", [ value ]); N (Z.of_int axis) ]) ]
                       ))
                   dimensions
             | Product wanted, Product actual when List.length wanted = List.length actual ->
@@ -4126,6 +4073,8 @@ let apply_theorem ~established ~context ~value ~domains ~application (r : Syntax
                 Op ("sum-arm", [ other; V (uid, actual_typ); actual_body ]) )
               when tag = other && matching_type typ actual_typ ->
                 matching ((id, uid) :: bound) env body actual_body
+            | Gather (a, i), Gather (b, j) ->
+                Option.bind (matching bound env a b) (fun env -> matching bound env i j)
             | Op (name, args), Op (other, values)
               when name = other && List.length args = List.length values ->
                 List.fold_left2
@@ -4424,7 +4373,7 @@ let structured_goals ~(syntax : Syntax.program) ~established ~subject ~span ~typ
                           [
                             index;
                             Op ("iota", [ Op ("size", [ range ]) ]);
-                            Op ("==", [ Op ("gather", [ range; index ]); witness ]);
+                            Op ("==", [ Op ("index", [ range; index ]); witness ]);
                           ] )
                 in
                 let valid =
@@ -4588,6 +4537,7 @@ let structured_goals ~(syntax : Syntax.program) ~established ~subject ~span ~typ
       base_commands step_commands =
     let rec contains_variables = function
       | V (id, _) -> List.mem id variables
+      | Gather (a, i) -> List.exists contains_variables [ a; i ]
       | Op (_, args) -> List.exists contains_variables args
       | _ -> false
     in
@@ -5086,11 +5036,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
     (* Eliminate fresh post-state variables only with established equalities.
        This allows the array rules to consume an exact contents contract. *)
     let resolve_post postconditions =
-      let rec contains id = function
-        | V (other, _) -> id = other
-        | Op (_, xs) -> List.exists (contains id) xs
-        | _ -> false
-      in
+      let contains id = exists_expression (function V (other, _) -> id = other | _ -> false) in
       let rec equalities = function
         | Op ("and", [ a; b ]) -> equalities a @ equalities b
         | Op ("==", [ a; b ]) -> [ (a, b) ]
@@ -5309,7 +5255,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
                       if verify then (
                         emit "view index nonnegative" context (Op (">=", [ index; N Z.zero ]));
                         emit "view index upper bound" context (Op ("<", [ index; length ])));
-                      done_ env context (Op ("gather", [ contents; Op ("+", [ offset; index ]) ]))
+                      done_ env context (Op ("index", [ contents; Op ("+", [ offset; index ]) ]))
                   | "fill", [ value ] ->
                       update (Op ("segmentFill", [ contents; offset; length; value ]))
                   | "viewWrite", [ index; value ] ->
@@ -5420,17 +5366,7 @@ let prove_function ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ 
           emit "failure paths through this expression require a protocol" context (B false);
         done_ (forget_buffers env) context (Unknown t.id)
     | _ ->
-        let children =
-          match t.node with
-          | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) -> xs
-          | RecordLiteral (_, fields) -> List.map snd fields
-          | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) -> [ x ]
-          | Binary (_, a, b) | Index (a, b) -> [ a; b ]
-          | Rank (_, f, args) -> f :: args
-          | Variant (_, payload) -> Option.to_list payload
-          | MatchSum _ | MatchResult _ | Quantify _ -> []
-          | _ -> assert false
-        in
+        let children = match t.node with Quantify _ -> [] | _ -> Core.children t in
         let rec operands env context replacements = function
           | [] ->
               let translated = expression_with (fun t -> List.assoc_opt t.id replacements) t in
@@ -5730,23 +5666,13 @@ let run_with_calls p =
   and finite_term path term =
     let finite = finite_term path in
     match term.node with
-    | Lambda _ | Number _ | StringLiteral _ | Boolean _ | Variable _ -> true
-    | Variant (_, x) -> List.for_all finite (Option.to_list x)
-    | MatchSum (x, arms) -> finite x && List.for_all (fun (_, _, t) -> finite t) arms
+    | Lambda _ -> true
     | Call (name, args) -> List.for_all finite args && terminating path name
     | Rank (_, f, args) -> List.for_all finite args && finite_callback path f
     | Primitive (("apply" | "rank" | "map" | "foldl" | "foldr" | "scanl"), callback :: args) ->
         List.for_all finite args && finite_callback path callback
     | Primitive ("tabulate", [ shape; callback ]) -> finite shape && finite_callback path callback
-    | Primitive (_, args) | Vector args | Tuple args | Perform (_, _, args) ->
-        List.for_all finite args
-    | RecordLiteral (_, fields) -> List.for_all (fun (_, x) -> finite x) fields
-    | Unary (_, x) | Old x | Constructor (_, x) | Projection (x, _) -> finite x
-    | Binary (_, a, b) | Index (a, b) -> finite a && finite b
-    | Handle (_, a, _, b, clauses) ->
-        List.for_all finite (a :: b :: List.map (fun (_, _, c) -> c) clauses)
-    | Conditional (a, b, c) | MatchResult (a, _, b, _, c) -> List.for_all finite [ a; b; c ]
-    | Quantify (_, _, domain, body) -> finite domain && finite body
+    | _ -> List.for_all finite (Core.children term)
   and finite_block path body =
     List.for_all
       (fun statement ->
@@ -5800,7 +5726,7 @@ let run_with_calls p =
       dependencies @ goals)
   in
   let goals = List.concat_map verify functions in
-  ({ goals = goals @ theorem_goals }, !calls, !proofs)
+  ({ goals = goals @ theorem_goals; sorts = source_sorts p }, !calls, !proofs)
 
 let run p =
   Smt.with_cache (fun () ->
@@ -5844,10 +5770,36 @@ let rec expression_json = function
   | B b -> `List [ `String "bool"; `Bool b ]
   | V (id, typ) -> `List [ `String "variable"; `Int id; `String (Core.type_name typ) ]
   | Unknown id -> `List [ `String "unknown"; `Int id ]
+  | Gather (a, i) -> `List [ `String "gather"; expression_json a; expression_json i ]
   | Op (name, args) -> `List (`String name :: List.map expression_json args)
 
 let success report = List.for_all (fun goal -> goal.status = "proved") report.goals
-let rules_version = "l-rules-59"
+let rules_version = "l-rules-60"
+
+let sort_json (id, sort) =
+  let dimension = function
+    | Known n -> `List [ `String "known"; `String (Z.to_string n) ]
+    | Symbol (uid, name) -> `List [ `String "symbol"; `Int uid; `String name ]
+    | Dynamic uid -> `List [ `String "dynamic"; `Int uid ]
+  in
+  let shape = function
+    | Array (_, dimensions) -> `List (List.map dimension dimensions)
+    | _ -> `Null
+  in
+  let access =
+    match sort.access with
+    | None -> `Null
+    | Some Scalar_index -> `String "scalar"
+    | Some (Coordinate rank) -> `List [ `String "coordinate"; `Int rank ]
+    | Some (Index_array ds) -> `List [ `String "gather"; `List (List.map dimension ds) ]
+  in
+  `Assoc
+    [
+      ("id", `Int id);
+      ("type", `String (Core.type_name sort.result_type));
+      ("shape", shape sort.result_type);
+      ("index", access);
+    ]
 
 let json p report =
   ignore (admit p);
@@ -5857,6 +5809,7 @@ let json p report =
     [
       ("schema_version", `Int 1);
       ("rules_version", `String rules_version);
+      ("source_sorts", `List (List.map sort_json (IntMap.bindings report.sorts)));
       ( "theorem_interfaces",
         `List
           (List.map

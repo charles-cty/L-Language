@@ -8,6 +8,23 @@ let read path =
 
 let cases =
   [
+    ( "fn select() returns (r:I64[2,3]) do region local do let xs:I64[3]=[5,17,31] return \
+       xs[reshape([2,3],[2,0,2,1,1,0])] end end fn main() returns(r:I64[2,3]) do return select() \
+       end",
+      Ok "reshape([2,3],[31,5,31,17,17,5])" );
+    ( "fn main() returns (r:I64[2,0]) do let xs:I64[0]=[] let ids:Nat[2,0]=reshape([2,0],[]) \
+       return xs[ids] end",
+      Ok "reshape([2,0],[])" );
+    ( "fn main() returns (r:I64[]) do let xs:I64[2]=[7,11] return xs[reshape([],[1])] end",
+      Ok "reshape([],[11])" );
+    ( "fn main() returns (r:I64[1,2]) do let xs:I64[2]=[7,11] return xs[reshape([1,2],[1,2])] end",
+      Error "BoundsError" );
+    ( "fn main() returns (r:I64[1,2]) do let xs:I64[2]=[7,11] let \
+       ids:I64[1,2]=reshape([1,2],[0,-1]) return xs[ids] end",
+      Error "BoundsError" );
+    ( "fn main() returns (r:Bool) ensures r do let x:I64[2]=[3,7] let a=map(fn(v:I64)=>true,x) \
+       return a[[0]]==a[[0,1]] end",
+      Ok "false" );
     ( "fn rows[m:Nat,n:Nat](x:I64[m,n]) returns (r:I64[m]) do return rank(sum,1)(x) end fn main() \
        returns (r:I64[2]) do return rows(reshape([2,3],[2,-1,4,0,3,-3])) end",
       Ok "[5,0]" );

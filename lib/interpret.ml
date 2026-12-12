@@ -581,9 +581,10 @@ and execute state env (c : Cbpv.computation) instruction k =
             xs.(Z.to_int n)
           in
           match i with
-          | Vector indices ->
+          | Vector indices | Matrix (_, indices) ->
+              let shape, _ = array_parts at i in
               allocate state at (Array.length indices);
-              k (Vector (Array.map get indices))
+              k (array_value shape (Array.map get indices))
           | _ -> k (get i)))
   | Rank (ranks, callback, arguments) ->
       let parameters, result =

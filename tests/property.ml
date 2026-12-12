@@ -25,6 +25,27 @@ let assert_value actual expected =
 
 let () =
   let state = Random.State.make [| 0x4c; 2026; 12; 9 |] in
+  let gather =
+    Prove.admit
+      (checked "gather.l"
+         "fn gather[n:Nat,m:Nat,k:Nat](x:I64[n],ids:Nat[m,k])returns(r:I64[m,k])do return x[ids] \
+          end")
+  in
+  for height = 0 to 5 do
+    for width = 0 to 5 do
+      for count = 1 to 6 do
+        let xs = Array.init count (fun i -> Interpret.Num (Syntax.I64, Z.of_int ((17 * i) - 7))) in
+        let ids = Array.init (height * width) (fun _ -> Random.State.int state count) in
+        let shape = [ height; width ] in
+        let matrix =
+          Interpret.Matrix (shape, Array.map (fun i -> Interpret.Num (Syntax.Nat, Z.of_int i)) ids)
+        in
+        assert_value
+          (run gather "gather" [ Interpret.Vector xs; matrix ])
+          (Interpret.Matrix (shape, Array.map (Array.get xs) ids))
+      done
+    done
+  done;
   let layout =
     Prove.admit
       (checked "layout.l"
@@ -148,6 +169,6 @@ let () =
     (run (Prove.admit recursive) "descend" [ Interpret.Num (Syntax.Nat, Z.of_int 5000) ])
     (Interpret.Num (Syntax.Nat, Z.zero));
   Printf.printf
-    "36 independent matrix models, %d structured array cases, %d split borrows, 800 checked folds, \
-     allocation budget, and 5000 recursive calls passed\n"
+    "216 gather models, 36 independent matrix models, %d structured array cases, %d split borrows, \
+     800 checked folds, allocation budget, and 5000 recursive calls passed\n"
     !cases !splits
