@@ -23,7 +23,8 @@ type 'term t =
   | Chain of 'term t list
   | Assumption
   | Grade_order
-  | Linear_arithmetic
+  | Linear_arithmetic of string
+  | Interval
   | Forest_bound
   | Empty_forall
   | Bounded_forall
@@ -63,7 +64,8 @@ let rec name = function
   | Theorem name -> "theorem application: " ^ name
   | Assumption -> "local equality/assumption"
   | Grade_order -> "grade ordering"
-  | Linear_arithmetic -> "trusted cvc5/QF_LIA"
+  | Interval -> "linear simplification and integer bounds"
+  | Linear_arithmetic _ -> "trusted cvc5/QF_LIA"
   | Forest_bound -> "parent vector powers and finite forest bound"
   | Empty_forall -> "empty bounded forall"
   | Bounded_forall -> "bounded forall"
@@ -90,7 +92,7 @@ let rec name = function
   | Case_elimination -> "case elimination"
   | Natural_induction -> "natural induction"
   | Array_induction -> "array induction"
-  | Inconsistent_premises -> "inconsistent induction premises"
+  | Inconsistent_premises -> "inconsistent premises"
   | Structured_completion -> "structured proof completion"
   | Termination -> "finite primitives, loop measures, established callback termination"
 
@@ -101,13 +103,13 @@ let rec dependencies = function
   | Subgoals (rule, children) -> dependencies rule @ List.concat_map dependencies children
   | Contextual _ -> [ "proof rules" ]
   | Chain steps | Congruence steps -> "proof rules" :: List.concat_map dependencies steps
-  | Linear_arithmetic -> [ "VC encoder"; "cvc5" ]
+  | Interval -> [ "VC encoder"; "integer bounds" ]
+  | Linear_arithmetic _ -> [ "VC encoder"; "cvc5" ]
   | Update_frame | Scatter_frame | Borrowed_frame | Empty_prefix_frame | Disjunction | Equivalence
   | Array_extensionality | Bounded_forall | Bounded_exists | Natural_induction | Array_induction
   | Induction_hypothesis | Exhaustive_match | Inconsistent_premises | Forest_bound
-  | Coordinate_congruence | Vacuous_implication | Callback_domain | Value_extensionality ->
-      [ "proof rules"; "primitive contracts"; "VC encoder"; "cvc5" ]
-  | Theorem _ | Assumption | Grade_order | Empty_forall | Conjunction | Shape_equality
+  | Coordinate_congruence | Vacuous_implication | Callback_domain | Value_extensionality | Theorem _
+  | Assumption | Grade_order | Empty_forall | Conjunction | Shape_equality
   | Implication_introduction | Scoped_completion | Goal_identity | Chain_endpoints
   | Case_elimination | Structured_completion | Termination ->
       [ "proof rules"; "primitive contracts" ]

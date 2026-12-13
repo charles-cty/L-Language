@@ -142,6 +142,13 @@ let modules () =
 
 let () =
   let library = program (L_language.Modules.read "../stdlib/rewrite.l") in
+  let report = Prove.run library in
+  check
+    (Prove.success report
+    && List.for_all
+         (fun (e : Prove.evidence) -> not (List.mem "theorem:maskedSum" e.dependencies))
+         report.goals)
+    "standard theorem cited itself";
   let obligations, _ = Prove.prove_theorems ~base:Prove.no_rules library in
   check (obligations <> [] && List.for_all Prove.proved obligations) "standard theory needs itself";
   let syntax = Syntax.parse ~file:"guarded.l" guarded in

@@ -302,7 +302,9 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = Some Proof_rule.Array_extensionality && List.mem "cvc5" e.dependencies)
+         e.subject = "double"
+         && List.mem "integer bounds" e.dependencies
+         && not (List.mem "cvc5" e.dependencies))
        report.goals)
     "extensional proof dependencies";
   let program = Prove.admit example in

@@ -32,7 +32,7 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-62`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-63`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
 - `Prove.Admission.check` issues an abstract execution token for the checked
@@ -55,8 +55,11 @@ The following checks apply to both execution modes.
   [array comparisons](pointwise-proofs.md#comparison-masks) from scalar tests.
   Auxiliary applications still use argument lists. Their arity and operand
   types depend on the translation and rewrite rules.
-- [Conditional rewriting](rewriting.md) uses checked equalities and
-  equivalences. Reports retain instantiated steps and premise proofs.
+- [Conditional rewriting](rewriting.md) applies checked equalities and
+  equivalences before residual arithmetic. The local arithmetic procedure
+  collects affine terms and propagates integer bounds. The QF_LIA encoder
+  filters assumptions by symbol dependency. Reports retain instantiated
+  steps, premise proofs and the purpose of each arithmetic request.
 - Each proved obligation carries an `expression Proof_rule.t`. The report printer derives
   the status and rule name from that value. The scalar encoder builds
   `Smt_term` expressions before the printer writes SMT-LIB.

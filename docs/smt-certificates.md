@@ -14,11 +14,34 @@ dune exec lc -- prove examples/local_sum.l --certificates _build/sum-certificate
 dune exec lc -- replay examples/local_sum.l --certificates _build/sum-certificates
 ```
 
+## Query construction
+
+After rewriting, the verifier can decide affine identities, constant
+comparisons and simple integer bounds locally. It uses exact integers,
+including the nonnegative lower bound for Nat and both limits of I64.
+It propagates bounds across asserted variable equalities. Only unconditional
+comparisons can narrow a bound. Source domain and overflow checks remain
+separate obligations.
+
+The scalar encoder checks Boolean and integer sorts and admits only
+quantifier-free linear integer arithmetic with Boolean structure and
+conditionals. Each multiplication needs a constant factor after lowering.
+An unsupported goal stays open. Dropping an unsupported assumption weakens
+the context and can leave a valid goal open.
+
+The encoder collects coefficients, orders abstract reads by their logical
+terms and normalizes comparison direction. It splits top-level conjunctions,
+keeps implications and disjunctions intact and follows shared symbols
+transitively from the goal. It keeps closed facts. Closed goals and
+entry-feasibility audits use the full encodable context. For an open goal,
+an inconsistency in an unrelated component can go unused. The encoder
+renumbers the surviving symbols and sorts and deduplicates the facts.
+
 Each `smt_requests` entry records the purpose path, the number of selected
 facts before type bounds, the query digest and whether the query discharged
 the obligation. The trace includes repeated requests served by the cache.
 A failed search probe and an unavailable offline query both have
-`discharged: false`. The digest links the trace and manifest.
+`discharged: false`. The digest links the trace, proof steps and manifest.
 Replay checks the exact problem text and proof files.
 
 ## Export and replay

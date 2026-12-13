@@ -228,11 +228,12 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = Some Proof_rule.Update_frame
-         && List.mem "cvc5" e.dependencies
+         (not (String.starts_with ~prefix:"domain of" e.goal))
+         && List.mem "integer bounds" e.dependencies
+         && (not (List.mem "cvc5" e.dependencies))
          && List.mem "VC encoder" e.dependencies)
        frame_report.goals)
-    "update frame report lost its solver dependencies";
+    "distinct indices did not discharge the update frame locally";
   let missing_frame =
     Elaborate.parse_and_check ~file:"update-frame-missing.l"
       "fn replace[n:Nat](x:I64[n],i:Nat,j:Nat,value:I64) returns (r:I64[n]) requires i<n requires \

@@ -252,9 +252,11 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = Some Proof_rule.Scatter_frame && List.mem "cvc5" e.dependencies)
+         e.subject = "frame"
+         && (not (String.starts_with ~prefix:"domain of" e.goal))
+         && not (List.mem "cvc5" e.dependencies))
        symbolic_report.goals)
-    "symbolic coordinate frame lost solver dependencies";
+    "explicit coordinate separation should establish the frame locally";
   let separated_domain =
     checked
       "fn check[m:Nat,n:Nat](x:I64[m,n],i:Nat,j:Nat,p:Nat,q:Nat) returns (r:Nat) requires i<m \
@@ -266,9 +268,10 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = Some Proof_rule.Disjunction && List.mem "cvc5" e.dependencies)
+         (match e.proposition with Prove.Op (`Or, _) -> true | _ -> false)
+         && not (List.mem "cvc5" e.dependencies))
        separated_report.goals)
-    "symbolic separation lost solver dependencies";
+    "explicit separation should discharge the disjunction locally";
   let unsafe_index =
     checked
       "fn changed(x:I64[2,3]) returns (r:I64) ensures scatter(x,[(0,1)],[7])[2,0]==x[2,0] do \

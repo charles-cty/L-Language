@@ -102,8 +102,9 @@ make the element obligation vacuous, while shape equality remains required.
 Selection rules cover scalar lifting, explicit lambda maps, updates,
 transpose coordinates, initialized buffer segments, interval replacement,
 prefix fills, concatenation, take, and drop. They reduce pointwise goals to
-scalar expressions. cvc5 receives scalar linear arithmetic, scalar Booleans,
-and separate symbolic scalar reads. It receives no recursive array functions
+scalar expressions. Local simplification uses affine identities and integer
+bounds. For residual [arithmetic queries](smt-certificates.md#query-construction),
+cvc5 receives linear arithmetic, scalar Booleans and symbolic scalar reads. It receives no recursive array functions
 or general quantified axioms. Unsupported fragments remain unproved.
 
 `Integer` equations use exact arithmetic. `Nat` expressions retain

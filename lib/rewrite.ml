@@ -112,6 +112,14 @@ let rec collect f = function
   | [] -> Some []
   | x :: xs -> Option.bind (f x) (fun y -> Option.map (List.cons y) (collect f xs))
 
+let relieve ~prove label terms =
+  let check (usage, term) =
+    match prove usage term with
+    | None -> None
+    | Some proof -> Some (term, proof)
+  in
+  collect check (List.mapi (fun i term -> (Printf.sprintf "%s %d" label (i + 1), term)) terms)
+
 (* Shape constraints from matching are ordinary subgoals. In particular a
    repeated dimension cannot silently acquire the last argument's extent. *)
 let apply ~limit ~instantiate ~normalize ~prove ~branch term rule =
@@ -129,8 +137,9 @@ let apply ~limit ~instantiate ~normalize ~prove ~branch term rule =
       || substitute env rule.lhs <> term
     then None
     else
-      let conditions = shapes @ List.map replace rule.guards in
-      let* proofs = collect prove conditions in
+      let label kind = Printf.sprintf "rewrite %s %s" rule.name kind in
+      let* shapes = relieve ~prove (label "shape") shapes in
+      let* guards = relieve ~prove (label "premise") (List.map replace rule.guards) in
       Some
         ( result,
           Proof_rule.Rewrite
@@ -140,7 +149,7 @@ let apply ~limit ~instantiate ~normalize ~prove ~branch term rule =
               before = term;
               after = result;
               branch;
-              premises = List.combine conditions proofs;
+              premises = shapes @ guards;
             } )
 
 let assumptions facts =
@@ -156,43 +165,47 @@ let assumptions facts =
 
 (* The active chain stops inverse rules. The bounded number of successful
    replacements and the size limit also bound expanding rules. *)
-let simplify ~fuel ~limit ~normalize ~instantiate ~prove ~rules ~facts goal =
+let simplify ~decide ~fuel ~limit ~normalize ~instantiate ~prove ~rules ~facts goal =
   let steps = ref [] in
   let rec visit local known active term =
     if !fuel <= 0 || List.mem term active then term
     else
       let descend = visit local known active in
+      (* Use an exact fact before reducing its arguments. A substitution
+         in an argument can otherwise hide the whole left-hand side. *)
       let reduced =
-        match term with
-        | Op (`If, [ test; yes; no ]) -> (
-            let test = descend test in
-            let branch condition body =
-              visit (condition :: local) (assumptions [ condition ] @ known) active body
-            in
-            let choose reason body =
-              decr fuel;
-              steps := reason :: !steps;
-              descend body
-            in
-            let negative = Op (`Not, [ test ]) in
-            match test with
-            | B true -> descend yes
-            | B false -> descend no
-            | _ -> (
-                match prove local test with
-                | Some proof -> choose proof yes
-                | None -> (
-                    match prove local negative with
-                    | Some proof -> choose proof no
-                    | None ->
-                        let yes = branch test yes in
-                        let no = branch negative no in
-                        normalize (Op (`If, [ test; yes; no ])))))
-        | Op (`Apply, callback :: args) ->
-            normalize (Op (`Apply, callback :: List.map descend args))
-        | Op (op, args) when value_head op -> normalize (Op (op, List.map descend args))
-        | Gather (a, b) -> normalize (Gather (descend a, descend b))
-        | _ -> term
+        if List.mem_assoc term known then term
+        else
+          match term with
+          | Op (`If, [ test; yes; no ]) -> (
+              let test = descend test in
+              let branch condition body =
+                visit (condition :: local) (assumptions [ condition ] @ known) active body
+              in
+              let choose reason body =
+                decr fuel;
+                steps := reason :: !steps;
+                descend body
+              in
+              let negative = Op (`Not, [ test ]) in
+              match test with
+              | B true -> descend yes
+              | B false -> descend no
+              | _ -> (
+                  match decide local test with
+                  | Some proof -> choose proof yes
+                  | None -> (
+                      match decide local negative with
+                      | Some proof -> choose proof no
+                      | None ->
+                          let yes = branch test yes in
+                          let no = branch negative no in
+                          normalize (Op (`If, [ test; yes; no ])))))
+          | Op (`Apply, callback :: args) ->
+              normalize (Op (`Apply, callback :: List.map descend args))
+          | Op (op, args) when value_head op -> normalize (Op (op, List.map descend args))
+          | Gather (a, b) -> normalize (Gather (descend a, descend b))
+          | _ -> term
       in
       let candidate =
         match List.assoc_opt reduced known with
@@ -201,8 +214,9 @@ let simplify ~fuel ~limit ~normalize ~instantiate ~prove ~rules ~facts goal =
             match reduced with
             | Op (head, args) when value_head head ->
                 List.find_map
-                  (apply ~limit ~normalize ~instantiate ~prove:(prove local) ~branch:local reduced)
-                  (rules (head, List.length args))
+                  (apply ~limit ~normalize ~instantiate ~prove:(prove local) ~branch:local
+                     reduced)
+                  (rules (head, List.length args) reduced)
             | _ -> None)
       in
       match candidate with

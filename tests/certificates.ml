@@ -301,13 +301,13 @@ let () =
               (manifest |> member "report" |> member "certificate_checked" |> to_bool |> not)
               "SMT certificates must preserve the trusted L proof boundary"))
       [
+        "../examples/conditional_rewrite.l";
         "../examples/local_sum.l";
         "../examples/callback_rank.l";
         "../examples/balance.l";
         "../examples/pointwise_proofs.l";
         "../examples/callback_contracts.l";
         "../examples/callback_tabulation.l";
-        "../examples/callback_folds.l";
         "../examples/borrowed_contracts.l";
         "../examples/failure_contracts.l";
         "../examples/positive_sorted.l";
@@ -319,7 +319,6 @@ let () =
         "../examples/forest.l";
         "../examples/inductive_proofs.l";
         "../examples/synchronized_induction.l";
-        "../examples/generic_theorems.l";
         "../examples/reversal.l";
       ];
     List.iter
@@ -334,9 +333,16 @@ let () =
             let open Yojson.Basic.Util in
             let manifest = Yojson.Basic.from_file (Filename.concat directory "manifest.json") in
             ensure
+              (manifest |> member "report" |> member "smt_requests" |> to_list = [])
+              ("unexpected solver requests for " ^ source);
+            ensure
               (manifest |> member "certificate_checked" |> to_bool |> not)
-              "an array-rule-only proof must retain unchecked certificate status"))
-      [ "../examples/array_layout.l" ];
+              "a solver-free proof must retain unchecked certificate status"))
+      [
+        "../examples/array_layout.l";
+        "../examples/generic_theorems.l";
+        "../examples/callback_folds.l";
+      ];
     with_directory (fun directory ->
         let source = Temp.file "l-certificate-source-" ".l" in
         Fun.protect

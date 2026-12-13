@@ -175,9 +175,14 @@ let () =
   ensure
     (List.exists
        (fun (e : Prove.evidence) ->
-         e.rule = Some Proof_rule.Natural_induction && List.mem "cvc5" e.dependencies)
+         e.rule = Some Proof_rule.Natural_induction && not (List.mem "cvc5" e.dependencies))
        report.goals)
-    "induction trusted dependencies";
+    "induction step inherited an unconditional solver dependency";
+  ensure
+    (List.exists
+       (fun (e : Prove.evidence) -> e.subject = "prefixTotal" && List.mem "cvc5" e.dependencies)
+       report.goals)
+    "arithmetic induction subgoal lost its solver dependency";
   ensure
     (List.exists
        (fun (e : Prove.evidence) -> e.rule = Some Proof_rule.Induction_hypothesis)

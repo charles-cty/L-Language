@@ -186,7 +186,8 @@ let () =
        (fun (e : Prove.evidence) ->
          e.subject = "positivePair"
          && List.mem "theorem:positiveStep" e.dependencies
-         && List.mem "cvc5" e.dependencies)
+         && List.mem "integer bounds" e.dependencies
+         && not (List.mem "cvc5" e.dependencies))
        report.goals)
     "transitive theorem dependencies";
   let admitted = Prove.admit p in

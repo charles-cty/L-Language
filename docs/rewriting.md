@@ -43,19 +43,25 @@ available for explicit use with `by`.
 ## Proof search and replay
 
 The simplifier follows the ACL2 approach of directed replacement and recursive
-proof of hypotheses. It works on the current goal when the existing proof
-procedures leave it open. It simplifies arguments first, uses local equalities
-in a stable direction and tries indexed rules from left to right. On a
-conditional expression the test can select a branch. Otherwise each branch
-gets its own assumption. For applications with the same head, congruence
-reduces equality to equalities between the differing arguments. Two callback
-applications require the same callback. Array extensionality compares shapes
-and then cells at fresh, in-range coordinates.
+proof of hypotheses. Each obligation enters the same procedure.
+
+1. Compute primitive operations and check direct assumptions. Normalize
+   arguments, use local equalities in a stable direction and try indexed
+   rules. On a conditional expression the test can select a branch.
+   Otherwise each branch gets its own assumption.
+2. Prove shape conditions and theorem premises recursively. Apply the
+   replacement only after all of them pass. If the simplified goal stays
+   open, the verifier can still try the original goal.
+3. Check affine identities, integer bounds and congruence.
+4. Solve residual obligations with primitive semantics, array extensionality, bounded
+   quantifier rules and [local arithmetic queries](smt-certificates.md#query-construction).
+   Only a complete theorem can add a global rule.
 
 A permutation must decrease the term order. This order uses node count,
 then structural order. The verifier detects repeated goals and inverse
-steps. Each obligation has a budget of 96 fallback attempts and 64 replacement
-steps. The size limit is 256 plus four times the original goal size. A failed
+steps. Each obligation shares a budget of 96 simplification attempts and
+64 replacements across its search tree.
+The size limit is 256 plus four times the original goal size. A failed
 attempt leaves the remaining proof obligation open. The procedure can miss
 valid equalities. It maintains no equivalence classes or saturation worklist.
 
@@ -64,6 +70,21 @@ replacement, premise proofs and dependencies. Replay runs the trusted L
 verifier again. [SMT certificates](smt-certificates.md) cover the residual
 solver queries. The source domain checks still apply to expressions that
 disappear during simplification.
+
+## Trace a premise
+
+In [conditional_rewrite.l](../examples/conditional_rewrite.l), the goal is
+`max(x,0)==0`. The rule `cut` requires `x<=0`. The assumptions `x<=y`,
+`y<=z` and `z<=0` supply this bound. The assumption `irrelevant>=42`
+has no shared symbol with that chain.
+
+```sh
+dune exec lc -- prove examples/conditional_rewrite.l --json _build/cut.json
+```
+
+The `client` entry in `smt_requests` names `rewrite cut premise 1` and lists
+three assumptions. Its `query` identifier also appears under the premise's
+`proof` in the goal derivation. The proof of `cut` has a separate entry.
 
 ## Standard theory
 

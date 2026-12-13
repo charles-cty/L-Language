@@ -41,6 +41,7 @@
   borrowed_contracts
   pointwise
   rewriting
+  arithmetic
   structured_proofs
   inductive_proofs
   function_proofs

@@ -129,8 +129,10 @@ scalar arithmetic, and borrowed slice postconditions while retaining source
 domain and intermediate overflow obligations.
 
 [Conditional rewriting](docs/rewriting.md) uses proved `rewrite theorem`
-declarations. It checks each premise in the current context. The standard
-library proves the masked sum identity by vector induction.
+declarations before residual arithmetic. The verifier checks premises in
+the current context, propagates integer bounds and limits cvc5 to QF_LIA.
+The [worked example](examples/conditional_rewrite.l) shows how to trace
+a solver request to the premise that required it.
 
 [Structured proofs](docs/structured-proofs.md) add checked `assume`, `have`, and
 `show` commands to theorem declarations. `calc` and local claims can apply
