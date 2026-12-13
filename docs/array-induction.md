@@ -4,6 +4,8 @@
 finite vectors in a declared family. It is available in theorem proofs and
 function-body proof blocks.
 Use `induct (left,right)` to generalize several equal-length vectors together.
+The examples below show the explicit steps. The executable examples use
+[`by auto`](inductive-proofs.md#automatic-branches) to solve both branches.
 
 ```text
 theorem sumLower[n:Nat](input:Integer[n]):

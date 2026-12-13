@@ -151,7 +151,8 @@ original suffixes. Source domains and runtime allocation checks remain enabled.
 branches, Boolean cases, and explicit existential witnesses. Each branch
 retains its local assumptions and expression-domain obligations. Use
 `induct n by auto` to let L prove both branches. The same command accepts
-one vector or a group of vectors.
+one vector or a group of vectors, as in
+[`induct (left,right) by auto`](examples/synchronized_induction.l).
 
 [Function proof claims](docs/function-proofs.md) use `have P by lemma(args)` or
 `have P proof ... end` to establish facts at a source location. Nested blocks

@@ -102,10 +102,15 @@ three assumptions. Its `query` identifier also appears under the premise's
 ## Standard theory
 
 [rewrite.l](../stdlib/rewrite.l) proves the following rule by simultaneous
-vector induction and a case split on the last Boolean.
+vector induction. The simplifier splits on the last Boolean and uses
+the prefix hypothesis in both branches.
 
 ```text
-sum(compress(mask,x)) == sum(select(mask,x,0))
+rewrite theorem maskedSum[n:Nat](mask:Bool[n],x:Integer[n]):
+    sum(compress(mask,x))==sum(select(mask,x,0))
+proof
+    induct (mask,x) by auto
+end
 ```
 
 The rule accepts an arbitrary Boolean mask and an integer vector of equal

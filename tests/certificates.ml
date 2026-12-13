@@ -339,6 +339,7 @@ let () =
               (manifest |> member "certificate_checked" |> to_bool |> not)
               "a solver-free proof must retain unchecked certificate status"))
       [
+        "../stdlib/rewrite.l";
         "../examples/array_layout.l";
         "../examples/generic_theorems.l";
         "../examples/callback_folds.l";
