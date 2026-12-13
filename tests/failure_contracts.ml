@@ -321,14 +321,14 @@ let () =
         (fun arguments ->
           let status, _, _ = execute "../bin/main.exe" (arguments @ [ path ]) in
           ensure (status <> Unix.WEXITED 0) "false failure contract accepted by CLI proof/build")
-        [ [ "prove" ]; [ "build" ] ];
+        [ [ "prove" ]; [ "run" ]; [ "build" ] ];
       List.iter
         (fun arguments ->
           let status, output, errors = execute "../bin/main.exe" ("run" :: path :: arguments) in
           ensure
             (status = Unix.WEXITED 0 && output = "9" && errors = "")
             "development/runtime retained actual failure behavior")
-        [ []; [ "--development" ] ]);
+        [ [ "--development" ] ]);
   with_file ".l" (fun path ->
       with_file "" (fun executable ->
           write path

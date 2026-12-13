@@ -88,8 +88,8 @@ lc dump-facts file.l          # Inspect analysis facts
 `check` establishes the structural rules and checks whether every safety
 obligation is discharged or covered by a specified runtime guard. It reports
 which guards remain. `prove` returns nonzero for required unproved contracts.
-`run` and `build` both require execution admission. `build` also requires the
-selected functional verification policy. An explicit development configuration
+`run` and `build` both require execution admission and functional proofs.
+An explicit `--development` option
 may defer functional goals, but cannot defer safety admission, trust an unproved
 contract, or remove required guards. Diagnostics expose mathematical obligations
 and their dependencies without requiring users to tune the solver.

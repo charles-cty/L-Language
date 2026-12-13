@@ -190,6 +190,14 @@ let () =
             (Yojson.Basic.pretty_to_string (Prove.admitted_json admitted (Lazy.force report)) ^ "\n"))
         !json
     in
+    if
+      (command = "run" || command = "build")
+      && (not !development)
+      && not (Prove.success (Lazy.force report))
+    then (
+      save_report ();
+      failwith
+        "functional proofs remain; use --development to retain guards and run with unproved goals");
     (match command with
     | "check" ->
         Printf.printf "checked: %d functions; %d runtime guard sites retained\n"
@@ -231,11 +239,6 @@ let () =
             prerr_endline (Diagnostic.render (f.at, f.message));
             exit 2)
     | "build" ->
-        if (not !development) && not (Prove.success (Lazy.force report)) then (
-          save_report ();
-          failwith
-            "functional proofs remain; use --development to retain guards and run with unproved \
-             goals");
         Emit_c.build ~runtime:!runtime ~output:!output ~sanitize:!sanitize ~limits admitted
           ~entry:!entry
     | "dump-core" ->

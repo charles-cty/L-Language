@@ -114,6 +114,14 @@ let () =
           write source "fn main() returns (r:I64) ensures r==2 do return 1 end";
           let status, _, _ = lc [ "prove"; source ] in
           ensure (status = Unix.WEXITED 1) "false contract should remain unproved";
+          let status, value, _ = lc [ "run"; source ] in
+          ensure
+            (status = Unix.WEXITED 1 && value = "")
+            "normal run should reject an unproved contract";
+          let status, value, _ = lc [ "run"; source; "--development" ] in
+          ensure
+            (status = Unix.WEXITED 0 && String.trim value = "1")
+            "development run should allow an unproved functional contract";
           let status, _, _ =
             lc [ "build"; source; "--runtime"; "../runtime/l_runtime.h"; "-o"; output ]
           in

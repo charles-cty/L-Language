@@ -49,9 +49,9 @@ dune exec lc -- dump-core examples/local_sum.l
 dune exec lc -- run examples/recoverable_copy.l --entry tryCopy --arg '"input.bin"' --arg '"output.bin"'
 ```
 
-`run` and `build` both perform execution admission. `build` also requires the
-requested functional proofs, unless `--development` explicitly defers them.
-Development builds retain the same safety checks. `prove` returns status 1 when
+`run` and `build` both perform execution admission and require the requested
+functional proofs, unless `--development` explicitly defers them. Both modes
+retain the same safety checks. `prove` returns status 1 when
 any requested proof remains unresolved. A runtime failure returns status 2.
 `replay` checks the source fingerprint and rule version and reruns the trusted
 proof backend. It is not independent certificate checking.
