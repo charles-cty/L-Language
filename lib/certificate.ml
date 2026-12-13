@@ -122,6 +122,8 @@ let check ~directory index =
       (Printf.sprintf "SMT certificate %d was not checked: %s %s" (index + 1) (String.trim output)
          (String.trim errors))
 
+let query_digest script = Digest.to_hex (Digest.string script)
+
 let manifest report scripts checked =
   `Assoc
     [
@@ -143,9 +145,10 @@ let manifest report scripts checked =
       ( "queries",
         `List
           (List.mapi
-             (fun index _ ->
+             (fun index script ->
                `Assoc
                  [
+                   ("query", `String (query_digest script));
                    ("problem", `String (query_name index ".smt2"));
                    ("proof", `String (query_name index ".alethe"));
                    ("certificate_checked", `Bool checked);

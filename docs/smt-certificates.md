@@ -14,7 +14,16 @@ dune exec lc -- prove examples/local_sum.l --certificates _build/sum-certificate
 dune exec lc -- replay examples/local_sum.l --certificates _build/sum-certificates
 ```
 
-Export requires a new output directory. Its parent must exist. A bundle has:
+Each `smt_requests` entry records the purpose path, the number of selected
+facts before type bounds, the query digest and whether the query discharged
+the obligation. The trace includes repeated requests served by the cache.
+A failed search probe and an unavailable offline query both have
+`discharged: false`. The digest links the trace and manifest.
+Replay checks the exact problem text and proof files.
+
+## Export and replay
+
+Export requires a new output directory. Its parent must exist. A bundle has
 
 - `manifest.json`: the ordinary L proof report, query filenames, and check status.
 - `query-NNNN.smt2`: an exact residual SMT problem from the current verifier.
@@ -25,8 +34,9 @@ Capture starts before execution admission. It includes every distinct query
 that returns `unsat` during admission, proof generation, and report generation.
 This includes successful search side conditions as well as final scalar goals.
 Repeated queries have one certificate. Satisfiable and unknown queries do not
-enter the bundle. The bundle records a set of checked queries; it does not map
-each source goal to a complete proof tree.
+receive certificate files. The report also records unsuccessful attempts.
+The verifier still checks the L steps that connect arithmetic obligations
+to source claims.
 
 The compiler reruns each captured query with proof production and
 `--proof-granularity=dsl-rewrite`. Each proof is checked against its exact

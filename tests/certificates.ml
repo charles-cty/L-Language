@@ -282,7 +282,21 @@ let () =
             let manifest = Yojson.Basic.from_file (Filename.concat directory "manifest.json") in
             ensure
               (manifest |> member "certificate_checked" |> to_bool)
-              "CLI bundle must contain checked queries";
+              ("CLI bundle must contain checked queries for " ^ source);
+            let identifiers =
+              manifest |> member "queries" |> to_list
+              |> List.map (fun q -> q |> member "query" |> to_string)
+              |> List.sort_uniq compare
+            in
+            let uses =
+              manifest |> member "report" |> member "smt_requests" |> to_list
+              |> List.filter_map (fun r ->
+                     if r |> member "discharged" |> to_bool then
+                       Some (r |> member "query" |> to_string)
+                     else None)
+              |> List.sort_uniq compare
+            in
+            ensure (identifiers = uses) ("certificate coverage of arithmetic trace for " ^ source);
             ensure
               (manifest |> member "report" |> member "certificate_checked" |> to_bool |> not)
               "SMT certificates must preserve the trusted L proof boundary"))

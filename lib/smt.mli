@@ -2,7 +2,13 @@ type result = Unsat | Sat | Unknown of string
 
 val executable : unit -> string
 val query_count : unit -> int
-val check : string -> result
+
+type request = { digest : string; purpose : string list; assumptions : int; discharged : bool }
+
+val trace : (unit -> 'a) -> 'a * request list
+val with_purpose : string -> (unit -> 'a) -> 'a
+val request_json : request -> Yojson.Basic.t
+val check : ?usage:string -> ?assumptions:int -> string -> result
 val with_cache : (unit -> 'a) -> 'a
 val begin_capture : unit -> unit
 val end_capture : unit -> unit

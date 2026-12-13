@@ -32,7 +32,7 @@ let source_sort (term : term) =
   in
   { result_type = term.typ; access }
 
-type report = { goals : evidence list; sorts : source_sort IntMap.t }
+type report = { goals : evidence list; sorts : source_sort IntMap.t; requests : Smt.request list }
 type match_arm = { tag : Proof_symbol.t; binder : (int * typ) option; arm_body : expression }
 
 let match_expression = function
@@ -1775,7 +1775,7 @@ let scalar_query context goal =
     let script = Smt_term.query decls context goal in
     Some
       {
-        answer = Smt.check script;
+        answer = Smt.check ~assumptions:(List.length context) script;
         omitted_assumptions = original_count - List.length context;
         abstract_values = List.length !atoms;
       }
@@ -3885,8 +3885,14 @@ let apply_theorem ~establish ~established ~context ~value ~domains ~application
       let lemma = { lemma with formula = freshen_proof_binders context goal lemma.formula } in
       let rec apply premises formula =
         if same_formula formula goal then
-          if List.for_all (fun premise -> Option.is_some (establish context premise)) premises then
-            Some (formula, premises)
+          if
+            List.for_all
+              (fun (index, premise) ->
+                Smt.with_purpose
+                  (Printf.sprintf "theorem %s premise %d" r.lemma (index + 1))
+                  (fun () -> Option.is_some (establish context premise)))
+              (List.mapi (fun i p -> (i, p)) premises)
+          then Some (formula, premises)
           else None
         else
           match normalize formula with
@@ -4146,7 +4152,10 @@ let structured_goals ~establish ~(syntax : Syntax.program) ~established ~subject
     proved evidence
   in
   let domain label claim =
-    List.map (fun goal -> add label !context goal (establish !context goal) []) (domains claim)
+    List.map
+      (fun goal ->
+        add label !context goal (Smt.with_purpose label (fun () -> establish !context goal)) [])
+      (domains claim)
     |> List.for_all Fun.id
   in
   ignore (domain "theorem expression domain" proposition);
@@ -4694,7 +4703,8 @@ let prove_theorems ~base p =
       in
       let rules = theory_for p ~base ~subject:theorem.theorem_name !established in
       let goals, exported =
-        theorem_goals p ~establish:(establish_with rules) ~established:!established theorem
+        Smt.with_purpose theorem.theorem_name (fun () ->
+            theorem_goals p ~establish:(establish_with rules) ~established:!established theorem)
       in
       Option.iter (fun theorem -> established := theorem :: !established) exported;
       Hashtbl.remove visiting theorem.theorem_name;
@@ -4811,7 +4821,7 @@ let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call
   in
   let emit_result label context proposition =
     let proposition = inline_calls p ~caller:fn.source.name proposition in
-    let solved = establish context proposition in
+    let solved = Smt.with_purpose label (fun () -> establish context proposition) in
     goals := make_evidence fn.source.name label context proposition solved :: !goals;
     Option.is_some solved
   in
@@ -5784,7 +5794,7 @@ let standard_theory () =
     let heads, verified = Lazy.force index in
     if List.mem key heads then Lazy.force verified key else []
 
-let run_with_calls p =
+let verify_program p =
   let calls = ref [] and proofs = ref [] in
   let base = standard_theory () in
   let theorem_goals, theorems = prove_theorems ~base p in
@@ -5853,11 +5863,12 @@ let run_with_calls p =
           (Core.calls p)
       in
       let goals =
-        prove_function ~establish:(solver fn.source.name)
-          ~termination:(List.mem fn.symbol total_dependencies)
-          ~on_call:(fun (term : term) valid -> calls := (term.id, valid) :: !calls)
-          ~on_proof:(fun (claim : term) valid -> proofs := (claim.id, valid) :: !proofs)
-          ~theorems ~contracts:!contracts p fn
+        Smt.with_purpose fn.source.name (fun () ->
+            prove_function ~establish:(solver fn.source.name)
+              ~termination:(List.mem fn.symbol total_dependencies)
+              ~on_call:(fun (term : term) valid -> calls := (term.id, valid) :: !calls)
+              ~on_proof:(fun (claim : term) valid -> proofs := (claim.id, valid) :: !proofs)
+              ~theorems ~contracts:!contracts p fn)
       in
       let goals =
         if fn.source.total then
@@ -5875,7 +5886,11 @@ let run_with_calls p =
       dependencies @ goals)
   in
   let goals = List.concat_map verify functions in
-  ({ goals = goals @ theorem_goals; sorts = source_sorts p }, !calls, !proofs, solver)
+  (goals @ theorem_goals, !calls, !proofs, solver)
+
+let run_with_calls p =
+  let (goals, calls, proofs, solver), requests = Smt.trace (fun () -> verify_program p) in
+  ({ goals; sorts = source_sorts p; requests }, calls, proofs, solver)
 
 let run p =
   Smt.with_cache (fun () ->
@@ -5889,10 +5904,12 @@ module Admission : sig
 
   val check : Core.t -> t * report Lazy.t
   val checked : t -> Core.t
+  val requests : t -> Smt.request list
 end = struct
-  type t = Admitted of Core.t
+  type t = Admitted of Core.t * Smt.request list
 
-  let checked (Admitted p) = p
+  let checked (Admitted (p, _)) = p
+  let requests (Admitted (_, requests)) = requests
 
   let check p =
     let verification = lazy (Smt.with_cache (fun () -> run_with_calls p)) in
@@ -5944,10 +5961,19 @@ end = struct
       if Option.is_none (solver fn.source.name context (expression goal.proposition)) then
         Diagnostic.error goal.at "%s is unproved; execution rejected" goal.reason
     in
-    List.iter proof (Core.proofs p);
-    List.iter call (Core.calls p);
-    List.iter safety (Core.obligations p);
-    ( Admitted p,
+    let (), requests =
+      Smt.trace (fun () ->
+          List.iter proof (Core.proofs p);
+          List.iter
+            (fun (edge : Core.call_obligation) ->
+              Smt.with_purpose ("admit call " ^ edge.callee.spelling) (fun () -> call edge))
+            (Core.calls p);
+          List.iter
+            (fun (goal : Core.safety_obligation) ->
+              Smt.with_purpose goal.reason (fun () -> safety goal))
+            (Core.obligations p))
+    in
+    ( Admitted (p, requests),
       lazy
         (let report, _, _, _ = Lazy.force verification in
          report) )
@@ -6024,6 +6050,8 @@ let admitted_json admitted report =
     [
       ("schema_version", `Int 1);
       ("rules_version", `String rules_version);
+      ( "smt_requests",
+        `List (List.map Smt.request_json (report.requests @ Admission.requests admitted)) );
       ("source_sorts", `List (List.map sort_json (IntMap.bindings report.sorts)));
       ( "theorem_interfaces",
         `List

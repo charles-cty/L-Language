@@ -65,7 +65,33 @@ let solve script =
           (match answer with Sat | Unsat -> Hashtbl.add table script answer | Unknown _ -> ());
           answer)
 
-let check script =
+type request = { digest : string; purpose : string list; assumptions : int; discharged : bool }
+
+let recorder = ref None
+let purpose = ref []
+
+let scoped cell value action =
+  let saved = !cell in
+  cell := value;
+  Fun.protect ~finally:(fun () -> cell := saved) action
+
+let with_purpose name action = scoped purpose (name :: !purpose) action
+
+let trace action =
+  let log = ref [] in
+  let result = scoped purpose [] (fun () -> scoped recorder (Some log) action) in
+  (result, List.rev !log)
+
+let request_json r =
+  `Assoc
+    [
+      ("query", `String r.digest);
+      ("purpose", `List (List.map (fun s -> `String s) r.purpose));
+      ("assumptions", `Int r.assumptions);
+      ("discharged", `Bool r.discharged);
+    ]
+
+let check ?(usage = "direct query") ?(assumptions = 0) script =
   incr queries;
   let answer =
     match !replay_queries with
@@ -74,6 +100,18 @@ let check script =
         else Unknown "query has no independently checked SMT certificate"
     | None -> solve script
   in
+  Option.iter
+    (fun log ->
+      let request =
+        {
+          digest = Certificate.query_digest script;
+          purpose = List.rev (usage :: !purpose);
+          assumptions;
+          discharged = answer = Unsat;
+        }
+      in
+      log := request :: !log)
+    !recorder;
   if answer = Unsat then
     Option.iter (fun scripts -> capture := Some (Scripts.add script scripts)) !capture;
   answer

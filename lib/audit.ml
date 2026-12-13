@@ -11,6 +11,7 @@ type entry = {
   domain_obligations : int;
   omitted_assumptions : int;
   abstract_values : int;
+  requests : Smt.request list;
 }
 
 let status_name = function
@@ -58,8 +59,12 @@ let function_entry (fn : function_decl) =
          fn.parameters
     && List.for_all exact_term fn.requires
   in
+  let answer, requests =
+    Smt.trace (fun () ->
+        Smt.with_purpose fn.source.name (fun () -> Prove.scalar_query context (Prove.B false)))
+  in
   let status, reason, omitted_assumptions, abstract_values =
-    match Prove.scalar_query context (Prove.B false) with
+    match answer with
     | Some { answer = Smt.Unsat; omitted_assumptions; abstract_values } ->
         ( Inconsistent,
           "No input satisfies the encoded entry constraints and required expression domains.",
@@ -89,6 +94,7 @@ let function_entry (fn : function_decl) =
   in
   {
     subject = fn.source.name;
+    requests;
     span = fn.source.span;
     status;
     reason;
@@ -124,6 +130,7 @@ let json program entries =
                `Assoc
                  [
                    ("subject", `String entry.subject);
+                   ("smt_requests", `List (List.map Smt.request_json entry.requests));
                    ("status", `String (status_name entry.status));
                    ("reason", `String entry.reason);
                    ("file", `String entry.span.file);
