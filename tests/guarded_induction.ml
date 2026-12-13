@@ -97,6 +97,11 @@ let good =
 
 let bad =
   [
+    "theorem base(n:Nat): n>0 proof induct n by auto end";
+    "theorem step(n:Nat): n==0 proof induct n by auto end";
+    "theorem lost(n:Nat): n>0 implies sum(iota(n))>=n proof assume n>0 induct n by auto end";
+    "theorem undefined(n:Nat): n/0==n/0 proof induct n by auto end";
+    "fn invalid(n:Nat) do have n>0 proof induct n by auto end end";
     "theorem wrongNonnegative[n:Nat](xs:Integer[n],k:Nat):(forall i in iota(n). xs[i]>=0) implies \
      k<=n implies sum(take(k,xs))>=toInteger(k) proof assume forall i in iota(n). xs[i]>=0 assume \
      k<=n induct k do case zero do show sum(take(k,xs))>=toInteger(k) by arithmetic end case \
@@ -167,7 +172,16 @@ let () =
   ensure (not (Prove.replay example old)) "guarded induction old report accepted";
   ensure
     (List.exists
-       (fun (e : Prove.evidence) -> e.rule = Some Proof_rule.Induction_hypothesis)
+       (fun (e : Prove.evidence) ->
+         match e.rule with
+         | Some (Proof_rule.Chain steps) ->
+             List.exists
+               (function
+                 | Proof_rule.Local_fact { source; premises = _ :: _; _ } ->
+                     List.mem (Prove.Op (`InductionHypothesis, [ source ])) e.assumptions
+                 | _ -> false)
+               steps
+         | _ -> false)
        report.goals)
     "guarded hypothesis not consumed";
   let program = Prove.admit example in

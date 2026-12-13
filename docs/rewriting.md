@@ -64,6 +64,8 @@ proof of hypotheses. Each obligation enters the same procedure.
    simplifies the goal again with its own assumptions.
 5. Solve residual obligations with primitive semantics, array extensionality, bounded
    quantifier rules and [local arithmetic queries](smt-certificates.md#query-construction).
+   A user proof can introduce cases, supply a witness or request
+   [automatic induction branches](inductive-proofs.md#automatic-branches).
    Only a complete theorem can add a global rule.
 
 A permutation must decrease the term order. This order uses node count,

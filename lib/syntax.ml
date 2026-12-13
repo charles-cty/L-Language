@@ -81,8 +81,23 @@ and proof_command =
   | Show of expr * proof_reference
   | Cases of expr * proof_command list * proof_command list
   | Witness of expr
-  | Induct of string * proof_command list * proof_command list * span
-  | ArrayInduct of string list * proof_command list * proof_command list * span
+  | Induct of string list * induction_body * span
+
+and induction_body =
+  | Automatic
+  | Branches of induction_kind * proof_command list * proof_command list
+
+and induction_kind = Natural | Vector_family
+
+let induction_kind ~is_nat names = function
+  | Branches (kind, _, _) -> kind
+  | Automatic -> ( match names with [ name ] when is_nat name -> Natural | _ -> Vector_family)
+
+let iter_branches f = function
+  | Automatic -> ()
+  | Branches (_, base, step) ->
+      f base;
+      f step
 
 type function_decl = {
   name : string;
@@ -725,27 +740,32 @@ let rec proof_commands p stops acc =
   | "induct" ->
       let at = (take p).at in
       let names = if accept p "(" then separated p ")" identifier else [ identifier p ] in
-      expect p "do";
-      expect p "case";
-      let array = accept p "empty" in
-      if not array then expect p "zero";
-      expect p "do";
-      let zero = proof_commands p [ "end" ] [] in
-      expect p "end";
-      expect p "case";
-      expect p (if array then "append" else "successor");
-      expect p "do";
-      let successor = proof_commands p [ "end" ] [] in
-      expect p "end";
-      expect p "end";
-      let command =
-        if array then ArrayInduct (names, zero, successor, at)
-        else
-          match names with
-          | [ name ] -> Induct (name, zero, successor, at)
-          | _ -> error at "Nat induction needs one value parameter"
+      let body =
+        if accept p "by" then (
+          expect p "auto";
+          Automatic)
+        else (
+          expect p "do";
+          expect p "case";
+          let kind =
+            if accept p "empty" then Vector_family
+            else (
+              expect p "zero";
+              if List.length names <> 1 then error at "Nat induction needs one value parameter";
+              Natural)
+          in
+          expect p "do";
+          let base = proof_commands p [ "end" ] [] in
+          expect p "end";
+          expect p "case";
+          expect p (if kind = Vector_family then "append" else "successor");
+          expect p "do";
+          let step = proof_commands p [ "end" ] [] in
+          expect p "end";
+          expect p "end";
+          Branches (kind, base, step))
       in
-      proof_commands p stops (command :: acc)
+      proof_commands p stops (Induct (names, body, at) :: acc)
   | ("have" | "show") as kind ->
       ignore (take p);
       let claim = expression p 0 in

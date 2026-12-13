@@ -5,6 +5,35 @@ and existential witnesses. These commands extend the local proof state used
 by [structured proofs](structured-proofs.md). They produce proof obligations
 and have no executable effect.
 
+## Automatic branches
+
+Use `induct n by auto` in a theorem or a local proof block. Select one Nat
+parameter, one vector, or a group of vectors with provably equal lengths.
+
+```text
+theorem sumOrder[n:Nat](left:Integer[n],right:Integer[n]):
+    (forall i in iota(n). left[i]<=right[i]) implies sum(left)<=sum(right)
+proof
+    assume forall i in iota(n). left[i]<=right[i]
+    induct (left,right) by auto
+end
+```
+
+L checks the same subjects, dependent types, source domains and lengths
+as for an explicit induction. It generates the base and step obligations
+and runs the [contextual simplifier](rewriting.md#proof-search-and-replay)
+on each. For `sumOrder`, empty vectors give equal sums. In the append
+step, L proves the pointwise premise on the two prefixes before it uses
+the induction hypothesis. A bounded universal over an extent `k+1` also
+supplies a candidate instance at `k`. The instance keeps its range guard.
+The prefix inequality and the last pair then imply the result.
+
+The report gives the specialized goal, assumptions and derivation for
+each branch. An open branch prevents admission. To direct the search,
+write the explicit branches and supply intermediate claims or cases.
+The user selects the induction subjects. Automatic branch search never
+starts a further induction.
+
 ## Natural induction
 
 ```text

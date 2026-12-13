@@ -115,8 +115,9 @@ let rec proof_block resolve bound commands =
       | Show (claim, r) -> Show (expr claim, reference r)
       | Witness value -> Witness (expr value)
       | Cases (c, yes, no) -> Cases (expr c, proof yes, proof no)
-      | Induct (n, zero, successor, at) -> Induct (n, proof zero, proof successor, at)
-      | ArrayInduct (n, empty, append, at) -> ArrayInduct (n, proof empty, proof append, at)
+      | Induct (_, Automatic, _) as command -> command
+      | Induct (names, Branches (kind, base, step), at) ->
+          Induct (names, Branches (kind, proof base, proof step), at)
       | Calc (first, steps) ->
           Calc
             ( expr first,

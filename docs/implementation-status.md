@@ -32,7 +32,7 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-63`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-64`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
 - `Prove.Admission.check` issues an abstract execution token for the checked
@@ -60,6 +60,9 @@ The following checks apply to both execution modes.
   collects affine terms and propagates integer bounds. The QF_LIA encoder
   filters assumptions by symbol dependency. Reports retain instantiated
   steps, premise proofs and the purpose of each arithmetic request.
+- `Syntax.Induct` separates the subject list from the branch instructions.
+  A future induction selector can supply candidate names to the same
+  subject checks and branch construction used by `induct ... by auto`.
 - Each proved obligation carries an `expression Proof_rule.t`. A checker
   can inspect `Local_fact` for the source and premise derivations and
   `Split` for the condition and both branch proofs. Replay still runs the
@@ -221,6 +224,10 @@ The wider plan is not complete. These items need further implementation:
   lists now generalize multiple vectors and their shared or proved-equal
   dimensions together. Separate prefixes/last values, mixed element types,
   dynamic lengths, and pointwise-to-sum ordering proofs use the same rule.
+  [Automatic branches](inductive-proofs.md#automatic-branches) use the same
+  Nat and vector schemes as explicit proofs. L checks local implications,
+  including guarded predecessor hypotheses, and can split on conditions
+  that block simplification. The user still selects the induction subjects.
   Nested dependent families and multidimensional structural induction remain open.
   [Ordered fold and scan rules](ordered-folds.md) now support finite literal
   evaluation, left-prefix/right-suffix recurrence, typed residual folds,

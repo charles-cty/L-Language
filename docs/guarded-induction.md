@@ -2,7 +2,8 @@
 
 `induct n` can retain a context that mentions its Nat value parameter.
 This permits induction after `assume`, including bounded prefixes of a fixed
-array. The source proof syntax remains unchanged:
+array. The following example shows the explicit steps. The executable
+example uses `induct k by auto` to discharge the same two branches.
 
 ```text
 theorem positivePrefix[n:Nat](input:Integer[n],k:Nat):
@@ -43,14 +44,15 @@ premises and goal, and adds the guarded predecessor hypothesis:
 A1(j) implies ... implies Am(j) implies P(j)
 ```
 
-`by induction` can consume `P(j)` only after establishing each predecessor
-premise. A current bound `j+1<=n` can establish `j<=n`. A current condition
+Both `by induction` and automatic simplification can consume `P(j)` only
+after establishing each predecessor premise. A current bound `j+1<=n` can establish `j<=n`. A current condition
 `j+1>0` cannot establish `j>0`; that proof needs a separate first-successor
 case. The second example uses this split explicitly.
 
 A branch with inconsistent specialized premises is closed by the established
-contradiction. Its proof commands supply no facts to another branch. Reports
-include an `induction branch excluded by premises` obligation. The final
+contradiction. Its proof commands supply no facts to another branch. Explicit proofs
+record an `induction branch excluded by premises` obligation. Automatic
+branches retain the derivation for the specialized goal. The final
 induction evidence records the generalized predicate and the independent
 context. It restores the original pending goal and context after both cases.
 

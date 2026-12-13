@@ -4,16 +4,7 @@ theorem positivePrefix[n:Nat](input:Integer[n],k:Nat):
 proof
     assume forall i in iota(n). input[i]>=1
     assume k<=n
-    induct k do
-        case zero do
-            show sum(take(k,input))>=toInteger(k) by arithmetic
-        end
-        case successor do
-            have sum(take(k-1,input))>=toInteger(k-1) by induction
-            have input[k-1]>=1 by arithmetic
-            show sum(take(k,input))>=toInteger(k) by induction
-        end
-    end
+    induct k by auto
 end
 
 theorem nonemptyPrefix(n:Nat): n>0 implies sum(iota(n))+1>=n

@@ -106,6 +106,8 @@ let good =
 
 let bad =
   [
+    "theorem noLength[n:Nat,m:Nat](x:Nat[n],y:Nat[m]): true proof induct (x,y) by auto end";
+    "theorem dependent[n:Nat](x:Nat[n],y:Nat[n]): true proof induct x by auto end";
     "theorem third[n:Nat,m:Nat](xs:Nat[n],ys:Bool[n],zs:String[m]):true proof induct (xs,ys,zs)do \
      case empty do show true by reflexivity end case append do show true by reflexivity end end \
      end";
@@ -160,6 +162,11 @@ let bad =
 
 let rejected =
   [
+    "theorem duplicate[n:Nat](xs:Nat[n]):true proof induct (xs,xs) by auto end";
+    "theorem empty():true proof induct () by auto end";
+    "theorem mixed[n:Nat](xs:Nat[n],k:Nat):true proof induct (xs,k) by auto end";
+    "theorem bad(k:Integer):true proof induct k by auto end";
+    "fn shadow(n:Nat) do let n:Nat=0 have true proof induct n by auto end end";
     "theorem duplicate[n:Nat](xs:Nat[n]):true proof induct (xs,xs) do case empty do end case \
      append do end end end";
     "theorem absent[n:Nat](xs:Nat[n]):true proof induct (xs,ys) do case empty do end case append \
@@ -221,30 +228,30 @@ let () =
             | Syntax.Assume claim -> Syntax.Assume (expression claim)
             | Syntax.Have (claim, r) -> Syntax.Have (expression claim, r)
             | Syntax.Show (claim, r) -> Syntax.Show (expression claim, r)
-            | Syntax.ArrayInduct (names, empty, append, at) ->
-                Syntax.ArrayInduct (names, proof empty, proof append, at)
+            | Syntax.Induct (names, Branches (kind, base, step), at) ->
+                Syntax.Induct (names, Branches (kind, proof base, proof step), at)
             | _ -> assert false)
           commands
       in
-      let program =
-        Elaborate.check
-          {
-            model with
-            theorems =
-              [
-                {
-                  theorem with
-                  proposition = expression theorem.proposition;
-                  proof = proof theorem.proof;
-                };
-              ];
-          }
+      let instance =
+        { theorem with proposition = expression theorem.proposition; proof = proof theorem.proof }
+      in
+      let automatic =
+        List.map
+          (function
+            | Syntax.Induct (names, _, at) -> Syntax.Induct (names, Automatic, at)
+            | command -> command)
+          instance.proof
       in
       (* Each pair contributes at least gap. A one-element pair (0,gap)
          refutes a required per-element gap greater than gap. *)
-      ensure
-        (Prove.success (Prove.run program) = (gap >= required))
-        "synchronized induction differs from independent difference-sum model"
+      List.iter
+        (fun proof ->
+          let program = Elaborate.check { model with theorems = [ { instance with proof } ] } in
+          ensure
+            (Prove.success (Prove.run program) = (gap >= required))
+            "synchronized induction differs from independent difference-sum model")
+        [ instance.proof; automatic ]
     done
   done;
   List.iter (fun source -> ignore (good_program source)) good;

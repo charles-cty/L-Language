@@ -213,30 +213,30 @@ let () =
             | Syntax.Assume claim -> Syntax.Assume (expression claim)
             | Syntax.Have (claim, r) -> Syntax.Have (expression claim, r)
             | Syntax.Show (claim, r) -> Syntax.Show (expression claim, r)
-            | Syntax.ArrayInduct (n, empty, append, at) ->
-                Syntax.ArrayInduct (n, proof empty, proof append, at)
+            | Syntax.Induct (names, Branches (kind, base, step), at) ->
+                Syntax.Induct (names, Branches (kind, proof base, proof step), at)
             | _ -> assert false)
           commands
       in
-      let program =
-        Elaborate.check
-          {
-            model with
-            theorems =
-              [
-                {
-                  theorem with
-                  proposition = expression theorem.proposition;
-                  proof = proof theorem.proof;
-                };
-              ];
-          }
+      let instance =
+        { theorem with proposition = expression theorem.proposition; proof = proof theorem.proof }
+      in
+      let automatic =
+        List.map
+          (function
+            | Syntax.Induct (names, _, at) -> Syntax.Induct (names, Automatic, at)
+            | command -> command)
+          instance.proof
       in
       (* A one-element vector at the minimum is a counterexample when minimum < bound.
          Adding elements preserves the bound exactly when minimum >= bound. *)
-      ensure
-        (Prove.success (Prove.run program) = (minimum >= bound))
-        "array induction differs from independent scalar lower-bound model"
+      List.iter
+        (fun proof ->
+          let program = Elaborate.check { model with theorems = [ { instance with proof } ] } in
+          ensure
+            (Prove.success (Prove.run program) = (minimum >= bound))
+            "array induction differs from independent scalar lower-bound model")
+        [ instance.proof; automatic ]
     done
   done;
   with_file ".l" (fun source ->

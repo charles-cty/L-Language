@@ -3040,35 +3040,38 @@ let check (syntax : Syntax.program) =
                               in
                               ignore (typed ~expected:binder.typ context value);
                               (context, body)
-                          | Syntax.Induct (name, zero, successor, at) ->
-                              let parameter = lookup at env name in
-                              require at
-                                (parameter.typ = Scalar Syntax.Nat
-                                && List.exists (fun (b : binding) -> b.uid = parameter.uid) params)
-                                "induction needs a Nat value parameter";
-                              ignore (check context pending zero);
-                              ignore (check context pending successor);
-                              (context, pending)
-                          | Syntax.ArrayInduct (names, empty, append, at) ->
-                              require at
-                                (names <> []
-                                && List.length (List.sort_uniq String.compare names)
-                                   = List.length names)
-                                "array induction needs distinct vector value parameters";
-                              List.iter
-                                (fun name ->
-                                  let parameter = lookup at env name in
+                          | Syntax.Induct (names, body, at) ->
+                              let is_nat name = (lookup at env name).typ = Scalar Syntax.Nat in
+                              (match Syntax.induction_kind ~is_nat names body with
+                              | Natural ->
+                                  let parameter = lookup at env (List.hd names) in
                                   require at
-                                    ((match parameter.typ with
-                                     | Array (_, [ _ ]) -> true
-                                     | _ -> false)
+                                    (parameter.typ = Scalar Syntax.Nat
                                     && List.exists
                                          (fun (b : binding) -> b.uid = parameter.uid)
                                          params)
-                                    "array induction needs a vector value parameter")
-                                names;
-                              ignore (check context pending empty);
-                              ignore (check context pending append);
+                                    "induction needs a Nat value parameter"
+                              | Vector_family ->
+                                  require at
+                                    (names <> []
+                                    && List.length (List.sort_uniq String.compare names)
+                                       = List.length names)
+                                    "array induction needs distinct vector value parameters";
+                                  List.iter
+                                    (fun name ->
+                                      let parameter = lookup at env name in
+                                      require at
+                                        ((match parameter.typ with
+                                         | Array (_, [ _ ]) -> true
+                                         | _ -> false)
+                                        && List.exists
+                                             (fun (b : binding) -> b.uid = parameter.uid)
+                                             params)
+                                        "array induction needs a vector value parameter")
+                                    names);
+                              Syntax.iter_branches
+                                (fun commands -> ignore (check context pending commands))
+                                body;
                               (context, pending)
                           | Syntax.Calc (first, steps) ->
                               let previous = ref first in

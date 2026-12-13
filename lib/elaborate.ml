@@ -143,25 +143,27 @@ let check (syntax : Syntax.program) =
                 formula condition;
                 proof yes;
                 proof no
-            | Syntax.Induct (name, zero, successor, at) ->
-                (match List.assoc_opt name theorem.parameters with
-                | Some (Syntax.Scalar Syntax.Nat) -> ()
-                | _ -> Diagnostic.error at "induction needs a Nat value parameter");
-                proof zero;
-                proof successor
-            | Syntax.ArrayInduct (names, empty, append, at) ->
-                if
-                  names = []
-                  || List.length (List.sort_uniq String.compare names) <> List.length names
-                then Diagnostic.error at "array induction needs distinct vector value parameters";
-                List.iter
-                  (fun name ->
-                    match List.assoc_opt name theorem.parameters with
-                    | Some (Syntax.Array (_, [ _ ]) | Syntax.Bytes) -> ()
-                    | _ -> Diagnostic.error at "array induction needs a vector value parameter")
-                  names;
-                proof empty;
-                proof append
+            | Syntax.Induct (names, body, at) ->
+                let is_nat name =
+                  List.assoc_opt name theorem.parameters = Some (Syntax.Scalar Syntax.Nat)
+                in
+                (match Syntax.induction_kind ~is_nat names body with
+                | Natural ->
+                    if not (is_nat (List.hd names)) then
+                      Diagnostic.error at "induction needs a Nat value parameter"
+                | Vector_family ->
+                    if
+                      names = []
+                      || List.length (List.sort_uniq String.compare names) <> List.length names
+                    then
+                      Diagnostic.error at "array induction needs distinct vector value parameters";
+                    List.iter
+                      (fun name ->
+                        match List.assoc_opt name theorem.parameters with
+                        | Some (Syntax.Array (_, [ _ ]) | Syntax.Bytes) -> ()
+                        | _ -> Diagnostic.error at "array induction needs a vector value parameter")
+                      names);
+                Syntax.iter_branches proof body
             | Syntax.Have (claim, r) | Syntax.Show (claim, r) ->
                 formula claim;
                 reference r
