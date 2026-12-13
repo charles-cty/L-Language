@@ -2864,16 +2864,22 @@ let solve_residual ~check establish context goal =
 let establish_with rules context goal =
   (* Budgets are local to an obligation. A failed attempt never adds an
      assumption or changes the theory seen by another proof. *)
-  let attempts = ref 96 and fuel = ref 64 in
+  let attempts = ref 96 and fuel = ref 64 and splits = ref 8 in
   let limit = 256 + (4 * Rewrite.weight goal) in
-  let rec solve active context goal =
+  (* Only implications introduced by the proof can trigger local rewriting.
+     Residual solvers keep generated instances in their subgoal contexts. *)
+  let sources context =
+    List.concat_map (fun fact -> conjunction_facts (normalize fact)) context
+    |> List.filter (function Op (`Implies, _) -> true | _ -> false)
+  in
+  let rec solve local_sources active context goal =
     let normalized = normalize goal in
     if contains_unknown goal then None
     else if normalized = B true then Some Proof_rule.Assumption
     else if List.mem (normalized, context) active then None
     else
       let next = (normalized, context) :: active in
-      let establish = solve next in
+      let establish = solve local_sources next in
       let prove claim =
         if List.mem_assoc (normalize claim) next then None else establish context claim
       in
@@ -2881,7 +2887,7 @@ let establish_with rules context goal =
       let record answer =
         (match answer with
         | Some
-            (( Proof_rule.Chain _ | Interval | Linear_arithmetic _ | Congruence _
+            (( Proof_rule.Chain _ | Interval | Linear_arithmetic _ | Congruence _ | Split _
              | Subgoals _ ) as step)
           when not (List.mem step !children) ->
             children := step :: !children
@@ -2889,7 +2895,15 @@ let establish_with rules context goal =
         answer
       in
       let residual () =
-        let subgoal facts claim = record (establish facts claim) in
+        let subgoal facts claim =
+          let introduced =
+            match normalized with
+            | Op (`Implies, [ a; _ ]) -> sources [ a ]
+            | Op (`Iff, [ a; b ]) -> sources [ a; b ]
+            | _ -> []
+          in
+          record (solve (introduced @ local_sources) next facts claim)
+        in
         let check usage facts claim = record (arithmetic ~usage facts claim) in
         Option.map
           (fun proof ->
@@ -2909,6 +2923,43 @@ let establish_with rules context goal =
       in
       let simplify facts =
         decr attempts;
+        let candidate = ref None in
+        let rec blocked = function
+          | B _ -> ()
+          | Op (`Not, [ test ]) -> blocked test
+          | test ->
+              if
+                !splits > 0 && !candidate = None && Rewrite.first_order test
+                && not
+                     (List.mem test context || List.mem test facts
+                     || List.mem (Op (`Not, [ test ])) facts)
+              then candidate := Some test
+        in
+        let split condition =
+          if !splits <= 0 || !attempts <= 0 then None
+          else (
+            decr splits;
+            let branch label fact =
+              Smt.with_purpose label (fun () ->
+                  solve (sources [ fact ] @ local_sources) next (fact :: context) goal)
+            in
+            let ( let* ) = Option.bind in
+            let* yes = branch "automatic case true" condition in
+            let* no = branch "automatic case false" (Op (`Not, [ condition ])) in
+            Some (Proof_rule.Split { goal; condition; yes; no }))
+        in
+        let local () =
+          let ( let* ) = Option.bind in
+          let occurs term = contains_expression term normalized in
+          let guard label claim =
+            if !attempts <= 0 then None else Smt.with_purpose label (fun () -> prove claim)
+          in
+          let* conclusion, step =
+            Rewrite.local_fact ~occurs ~sources:local_sources ~blocked ~prove:guard facts
+          in
+          let* result = establish (conclusion :: context) goal in
+          Some (Proof_rule.Chain [ step; result ])
+        in
         let decide branch test =
           if List.mem test (branch @ facts) then Some Proof_rule.Assumption
           else arithmetic ~local:true (branch @ context) test
@@ -2917,7 +2968,7 @@ let establish_with rules context goal =
           Smt.with_purpose usage (fun () -> establish (branch @ context) claim)
         in
         let rewritten =
-          Rewrite.simplify ~fuel ~limit ~normalize ~instantiate:instantiate_rule ~decide
+          Rewrite.simplify ~blocked ~fuel ~limit ~normalize ~instantiate:instantiate_rule ~decide
             ~prove:relieve ~rules ~facts normalized
         in
         let continue (term, steps) =
@@ -2927,7 +2978,9 @@ let establish_with rules context goal =
           (fun attempt -> attempt ())
           [
             (fun () -> Option.bind rewritten continue);
+            local;
             direct;
+            (fun () -> Option.bind !candidate split);
             residual;
           ]
       in
@@ -2938,7 +2991,7 @@ let establish_with rules context goal =
       else simplify facts
   in
 
-  solve [] context goal
+  solve (sources context) [] context goal
 
 let establish = establish_with no_rules
 
@@ -6047,12 +6100,25 @@ let rec expression_json = function
 
 let rec derivation_json proof =
   let children steps = [ ("steps", `List (List.map derivation_json steps)) ] in
+  let premise (goal, proof) =
+    `Assoc [ ("goal", expression_json goal); ("proof", derivation_json proof) ]
+  in
   let details =
     match proof with
-    | Proof_rule.Rewrite step ->
-        let premise (goal, proof) =
-          `Assoc [ ("goal", expression_json goal); ("proof", derivation_json proof) ]
-        in
+    | Proof_rule.Local_fact step ->
+        [
+          ("source", expression_json step.source);
+          ("conclusion", expression_json step.conclusion);
+          ("premises", `List (List.map premise step.premises));
+        ]
+    | Split { goal; condition; yes; no } ->
+        [
+          ("goal", expression_json goal);
+          ("condition", expression_json condition);
+          ("yes", derivation_json yes);
+          ("no", derivation_json no);
+        ]
+    | Rewrite step ->
         [
           ("theorem", `String step.theorem);
           ("before", expression_json step.before);

@@ -31,6 +31,69 @@ fn boundary(x:Integer,y:Integer)
 do end
 |}
 
+(* Nonlinear products keep the arithmetic solver from proving the test
+   goals directly. Each successful proof must eliminate an operand. *)
+let local_rules () =
+  let p =
+    program
+      {|
+    fn guarded(x:Integer,y:Integer,z:Integer,p:Bool,q:Bool)
+        requires p
+        requires q
+        requires p implies q implies x*y==0
+        ensures (x*y)*z==0
+    do end
+    fn derived(x:Integer,y:Integer,z:Integer,p:Bool)
+        requires p
+        requires x==0
+        ensures (x*y)*z==0
+    do
+        have p implies x*y==0 by auto
+    end
+    fn exhaustive(x:Integer,y:Integer,z:Integer,p:Bool)
+        requires p implies x*y==0
+        requires (not p) implies x*y==0
+        ensures (x*y)*z==0
+    do end
+    fn branches(x:Integer,y:Integer,p:Bool)
+        ensures (if p then x else 0 end)*(if p then 0 else y end)==0
+    do end
+  |}
+  in
+  let report = Prove.run p in
+  check (Prove.success report) "local implications and automatic branches";
+  let json = Prove.json p report in
+  check (Prove.replay p json) "automatic branch replay";
+  let rec remove key = function
+    | `List xs -> `List (List.map (remove key) xs)
+    | `Assoc fields ->
+        `Assoc (List.remove_assoc key fields |> List.map (fun (k, v) -> (k, remove key v)))
+    | x -> x
+  in
+  List.iter
+    (fun key -> check (not (Prove.replay p (remove key json))) ("replayed missing " ^ key))
+    [ "premises"; "yes"; "no" ];
+  List.iter
+    (fun source -> check (not (proves source)) source)
+    [
+      {|fn missing(x:Integer,y:Integer,z:Integer,p:Bool,q:Bool)
+            requires p
+            requires p implies q implies x*y==0
+            ensures (x*y)*z==0 do end|};
+      {|fn rigid(x:Integer,y:Integer,z:Integer,p:Bool)
+            requires p
+            requires p implies x*y==0
+            ensures z*y==0 do end|};
+      {|fn cycle(x:Integer,y:Integer,z:Integer)
+            requires x*y==0 implies x*z==0
+            requires x*z==0 implies x*y==0
+            ensures x*y==0 do end|};
+      {|fn leak(x:Integer,y:Integer,p:Bool)
+            ensures (if p then x else y end)*(if p then 0 else y end)==0 do end|};
+      {|fn domain(x:Integer,p:Bool)
+            ensures (if p then x/0 else 0 end)==0 do end|};
+    ]
+
 let comparison =
   {|
 fn sums[n:Nat](x:Integer[n])
@@ -141,6 +204,7 @@ let modules () =
       check (load ()) "exported rule unavailable")
 
 let () =
+  local_rules ();
   let library = program (L_language.Modules.read "../stdlib/rewrite.l") in
   let report = Prove.run library in
   check

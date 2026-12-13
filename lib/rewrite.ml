@@ -112,17 +112,19 @@ let rec collect f = function
   | [] -> Some []
   | x :: xs -> Option.bind (f x) (fun y -> Option.map (List.cons y) (collect f xs))
 
-let relieve ~prove label terms =
+let relieve ~prove ~blocked label terms =
   let check (usage, term) =
     match prove usage term with
-    | None -> None
+    | None ->
+        blocked term;
+        None
     | Some proof -> Some (term, proof)
   in
   collect check (List.mapi (fun i term -> (Printf.sprintf "%s %d" label (i + 1), term)) terms)
 
 (* Shape constraints from matching are ordinary subgoals. In particular a
    repeated dimension cannot silently acquire the last argument's extent. *)
-let apply ~limit ~instantiate ~normalize ~prove ~branch term rule =
+let apply ~limit ~instantiate ~normalize ~prove ~blocked ~branch term rule =
   let ( let* ) = Option.bind in
   let* matched = match_term IntMap.empty rule.lhs term in
   let* env, shapes = instantiate rule matched in
@@ -138,8 +140,9 @@ let apply ~limit ~instantiate ~normalize ~prove ~branch term rule =
     then None
     else
       let label kind = Printf.sprintf "rewrite %s %s" rule.name kind in
-      let* shapes = relieve ~prove (label "shape") shapes in
-      let* guards = relieve ~prove (label "premise") (List.map replace rule.guards) in
+      let* shapes = relieve ~prove ~blocked:ignore (label "shape") shapes in
+      let blocked = if branch = [] then blocked else ignore in
+      let* guards = relieve ~prove ~blocked (label "premise") (List.map replace rule.guards) in
       Some
         ( result,
           Proof_rule.Rewrite
@@ -151,6 +154,34 @@ let apply ~limit ~instantiate ~normalize ~prove ~branch term rule =
               branch;
               premises = shapes @ guards;
             } )
+
+(* Local variables are rigid. Extract only consequences whose terms occur
+   in the goal. A conclusion enters the context after all guards hold. *)
+let local_fact ~prove ~blocked ~occurs ~sources facts =
+  let relevant = function
+    | Op ((`Equal | `Iff), [ a; b ]) -> occurs (fst (orient a b))
+    | Op (#Operator.comparison, [ a; b ]) ->
+        let operand = function N _ -> false | x -> occurs x in
+        operand a || operand b
+    | Op (`Not, [ p ]) -> occurs p
+    | p -> occurs p
+  in
+  let rec clauses source guards = function
+    | Op (`Implies, [ p; q ]) -> clauses source (p :: guards) q
+    | Op (`And, [ p; q ]) -> clauses source guards p @ clauses source guards q
+    | conclusion when guards <> [] && (not (List.mem conclusion facts)) && relevant conclusion ->
+        [ (source, List.rev guards, conclusion) ]
+    | _ -> []
+  in
+  let activate (source, guards, conclusion) =
+    Option.map
+      (fun premises -> (conclusion, Proof_rule.Local_fact { source; conclusion; premises }))
+      (relieve ~prove ~blocked "local premise" guards)
+  in
+  List.find_map
+    (fun source ->
+      if List.mem source facts then List.find_map activate (clauses source [] source) else None)
+    sources
 
 let assumptions facts =
   List.filter_map
@@ -165,7 +196,7 @@ let assumptions facts =
 
 (* The active chain stops inverse rules. The bounded number of successful
    replacements and the size limit also bound expanding rules. *)
-let simplify ~decide ~fuel ~limit ~normalize ~instantiate ~prove ~rules ~facts goal =
+let simplify ~decide ~blocked ~fuel ~limit ~normalize ~instantiate ~prove ~rules ~facts goal =
   let steps = ref [] in
   let rec visit local known active term =
     if !fuel <= 0 || List.mem term active then term
@@ -198,6 +229,7 @@ let simplify ~decide ~fuel ~limit ~normalize ~instantiate ~prove ~rules ~facts g
                       match decide local negative with
                       | Some proof -> choose proof no
                       | None ->
+                          if local = [] then blocked test;
                           let yes = branch test yes in
                           let no = branch negative no in
                           normalize (Op (`If, [ test; yes; no ])))))
@@ -214,7 +246,7 @@ let simplify ~decide ~fuel ~limit ~normalize ~instantiate ~prove ~rules ~facts g
             match reduced with
             | Op (head, args) when value_head head ->
                 List.find_map
-                  (apply ~limit ~normalize ~instantiate ~prove:(prove local) ~branch:local
+                  (apply ~limit ~normalize ~instantiate ~blocked ~prove:(prove local) ~branch:local
                      reduced)
                   (rules (head, List.length args) reduced)
             | _ -> None)

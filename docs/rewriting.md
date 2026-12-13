@@ -52,21 +52,32 @@ proof of hypotheses. Each obligation enters the same procedure.
 2. Prove shape conditions and theorem premises recursively. Apply the
    replacement only after all of them pass. If the simplified goal stays
    open, the verifier can still try the original goal.
-3. Check affine identities, integer bounds and congruence.
-4. Solve residual obligations with primitive semantics, array extensionality, bounded
+3. Use relevant local implications. For example, `p implies x*y==0`
+   permits replacing `x*y` within `(x*y)*z` after proving `p`. The local
+   names refer to their current values. The fact cannot rewrite `x*z`.
+   Preconditions, checked `have` claims, branch assumptions and induction
+   hypotheses follow this rule. An induction hypothesis stays inside its
+   step. Temporary quantifier instances remain local to residual solving.
+4. Check affine identities, integer bounds and congruence. If a first-order
+   condition blocks an `if` or a rewrite premise, try the goal under the
+   condition and its negation. Both branches must succeed. Each branch
+   simplifies the goal again with its own assumptions.
+5. Solve residual obligations with primitive semantics, array extensionality, bounded
    quantifier rules and [local arithmetic queries](smt-certificates.md#query-construction).
    Only a complete theorem can add a global rule.
 
 A permutation must decrease the term order. This order uses node count,
 then structural order. The verifier detects repeated goals and inverse
-steps. Each obligation shares a budget of 96 simplification attempts and
-64 replacements across its search tree.
+steps. Each obligation shares a budget of 96 simplification attempts,
+64 replacements and 8 automatic splits across its search tree.
 The size limit is 256 plus four times the original goal size. A failed
 attempt leaves the remaining proof obligation open. The procedure can miss
 valid equalities. It maintains no equivalence classes or saturation worklist.
 
 The JSON report records theorem names, instantiated terms before and after
-replacement, premise proofs and dependencies. Replay runs the trusted L
+replacement, premise proofs and dependencies. A local implication records
+its source, conclusion and premise proofs. A split records its goal,
+condition and both branch proofs. Replay runs the trusted L
 verifier again. [SMT certificates](smt-certificates.md) cover the residual
 solver queries. The source domain checks still apply to expressions that
 disappear during simplification.

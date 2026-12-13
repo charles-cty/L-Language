@@ -17,6 +17,8 @@ type 'term t =
       branch : 'term list;
       premises : ('term * 'term t) list;
     }
+  | Local_fact of { source : 'term; conclusion : 'term; premises : ('term * 'term t) list }
+  | Split of { goal : 'term; condition : 'term; yes : 'term t; no : 'term t }
   | Subgoals of 'term t * 'term t list
   | Congruence of 'term t list
   | Contextual of 'term * 'term
@@ -57,6 +59,8 @@ type 'term t =
 
 let rec name = function
   | Rewrite step -> "rewrite: " ^ step.theorem
+  | Local_fact _ -> "local implication"
+  | Split _ -> "automatic case split"
   | Subgoals (rule, _) -> name rule
   | Contextual _ -> "contextual simplification"
   | Chain _ -> "conditional rewriting"
@@ -100,6 +104,9 @@ let rec dependencies = function
   | Rewrite step ->
       (("theorem:" ^ step.theorem) :: step.dependencies)
       @ List.concat_map (fun (_, proof) -> dependencies proof) step.premises
+  | Local_fact step ->
+      "proof rules" :: List.concat_map (fun (_, proof) -> dependencies proof) step.premises
+  | Split { yes; no; _ } -> "proof rules" :: (dependencies yes @ dependencies no)
   | Subgoals (rule, children) -> dependencies rule @ List.concat_map dependencies children
   | Contextual _ -> [ "proof rules" ]
   | Chain steps | Congruence steps -> "proof rules" :: List.concat_map dependencies steps

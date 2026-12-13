@@ -60,8 +60,11 @@ The following checks apply to both execution modes.
   collects affine terms and propagates integer bounds. The QF_LIA encoder
   filters assumptions by symbol dependency. Reports retain instantiated
   steps, premise proofs and the purpose of each arithmetic request.
-- Each proved obligation carries an `expression Proof_rule.t`. The report printer derives
-  the status and rule name from that value. The scalar encoder builds
+- Each proved obligation carries an `expression Proof_rule.t`. A checker
+  can inspect `Local_fact` for the source and premise derivations and
+  `Split` for the condition and both branch proofs. Replay still runs the
+  trusted verifier. The report printer derives the status and rule name
+  from the evidence. The scalar encoder builds
   `Smt_term` expressions before the printer writes SMT-LIB.
 - [CBPV requests](cbpv.md) carry the scoped operation ordinal, request type,
   and resumption protocol. Both backends consume this descriptor.
