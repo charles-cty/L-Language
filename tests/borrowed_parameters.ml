@@ -397,12 +397,20 @@ let () =
             [ library; application ];
           Unix.rmdir directory)
         (fun () ->
-          write library
-            "module Borrow signature fn edit(view:borrow MutSlice[Nat]) end signature fn \
-             grow(output:borrow Buffer[Nat]) requires bufferLength(output)<5 end fn \
-             edit(xs:borrow MutSlice[Nat]) do fill(xs,17) end fn grow(target:borrow Buffer[Nat]) \
-             requires bufferLength(target)<5 do bufferReserve(target,5) assert \
-             tryAppend(target,[19]) end";
+          let write_library signature_contract body_contract =
+            write library
+              (Printf.sprintf
+                 {|module Borrow
+signature fn edit(view:borrow MutSlice[Nat]) end
+signature fn grow(output:borrow Buffer[Nat]) %s end
+fn edit(xs:borrow MutSlice[Nat]) do fill(xs,17) end
+fn grow(target:borrow Buffer[Nat]) %s do
+    bufferReserve(target,5)
+    assert tryAppend(target,[19])
+end|}
+                 signature_contract body_contract)
+          in
+          write_library "" "";
           write application
             "import \"borrow.l\" as B fn main() returns (r:Nat[3]) do buffer output:Nat capacity 2 \
              do assert tryAppend(output,[3,7]) borrow bufferView(output) as view do B::edit(view) \
@@ -417,8 +425,17 @@ let () =
             "borrowed module renamed parameter native";
           let status, output, errors = execute "../bin/main.exe" [ "run"; application ] in
           ensure
+            (status = Unix.WEXITED 1 && output = ""
+            && String.starts_with
+                 ~prefix:(library ^ ":7:12: assertion unproved: tryAppend(target, [19])")
+                 errors)
+            ("borrowed module assertion diagnostic: " ^ errors);
+          (* Reserving five slots only guarantees room when fewer than five are in use. *)
+          write_library "requires bufferLength(output)<5" "requires bufferLength(target)<5";
+          let status, output, errors = execute "../bin/main.exe" [ "run"; application ] in
+          ensure
             (status = Unix.WEXITED 0 && String.trim output = "[17,17,19]" && errors = "")
-            "borrowed module CLI";
+            ("borrowed module CLI: " ^ errors);
           write library
             "module Borrow signature fn edit(view:borrow MutSlice[Nat]) end fn edit(view:borrow \
              MutSlice[I64]) do fill(view,0) end";

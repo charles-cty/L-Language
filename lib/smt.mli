@@ -2,6 +2,8 @@ type result = Unsat | Sat | Unknown of string
 
 val executable : unit -> string
 val query_count : unit -> int
+val timeout_count : unit -> int
+val set_debug_script : (string -> unit) -> unit
 
 type request = { digest : string; purpose : string list; assumptions : int; discharged : bool }
 

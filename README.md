@@ -62,10 +62,22 @@ dune exec lc -- dump-core examples/local_sum.l
 dune exec lc -- run examples/recoverable_copy.l --entry tryCopy --arg '"input.bin"' --arg '"output.bin"'
 ```
 
-`run` and `build` both perform execution admission and require the requested
-functional proofs, unless `--development` explicitly defers them. Both modes
-retain the same safety checks. `prove` returns status 1 when
-any requested proof remains unresolved. A runtime failure returns status 2.
+`check` checks the source types and mandatory admission obligations.
+`run` and `build` also require functional proofs. With `--development` they
+print a warning and the number of deferred obligations to standard error
+before execution or compilation. A failed call precondition, an unproved
+erased claim or a failed safety obligation still prevents execution.
+Program output stays on standard output.
+
+`prove` groups repeated checks at each source location and counts all
+obligations. `--verbose` expands checks, rules and dependencies. `--debug`
+also shows internal identifiers, normalized expressions, derivations and
+distinct SMT queries. Debug output and diagnostics can contain input data.
+See [proof diagnostics](docs/function-proofs.md#diagnostic-results) for
+result codes and JSON output.
+
+`lc --help` exits with status 0. Invalid command syntax returns 64.
+Unresolved proofs return 1. A runtime failure returns 2.
 `replay` checks the source fingerprint and rule version and reruns the trusted
 proof backend. It is not independent certificate checking.
 

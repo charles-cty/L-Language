@@ -159,13 +159,20 @@ let () =
       let changed = load () in
       ensure (not (Prove.replay changed proof)) "imported source edit reused old proof evidence";
       ignore (put "numbers.l" library);
-      let reject source message =
+      let reject ?call source message =
         ignore (put "main.l" source);
         try
           ignore (Prove.admit (load ()));
           failwith ("expected module rejection: " ^ message)
         with Diagnostic.Error (_, actual) ->
-          ensure (String.starts_with ~prefix:message actual) actual
+          ensure (String.starts_with ~prefix:message actual) actual;
+          Option.iter
+            (fun name ->
+              let suffix =
+                "call to " ^ name ^ " has an unproved precondition; execution rejected"
+              in
+              ensure (String.ends_with ~suffix actual) actual)
+            call
       in
       reject "import \"numbers.l\" as N fn main() returns (r:I64) do return N::privateNext(3) end"
         "privateNext is not exported";
@@ -197,10 +204,10 @@ let () =
         "module Main signature fn main() returns (r:I64) end fn main() returns (r:I64) effects \
          {files} do return 0 end"
         "implementation of main does not match";
-      reject
+      reject ~call:"main$implementation"
         "module Main signature fn main(x:I64) returns (r:I64) requires x>=0 end fn main(x:I64) \
          returns (r:I64) requires x>0 do return x end"
-        "call to main$implementation has an unproved precondition";
+        "precondition unproved: (x > 0)";
       ignore
         (put "main.l"
            "module Main signature fn main(x:I64) returns (r:I64) ensures r==x end fn main(x:I64) \
@@ -223,8 +230,9 @@ let () =
         "module Main signature fn main(x:I64,x:I64) returns (r:I64) end fn main(a:I64,b:I64) \
          returns (r:I64) do return a end"
         "duplicate signature binding";
-      reject "import \"numbers.l\" as N fn main() returns (r:I64) do return N::next(-1) end"
-        "call to Numbers::next has an unproved precondition";
+      reject ~call:"Numbers::next"
+        "import \"numbers.l\" as N fn main() returns (r:I64) do return N::next(-1) end"
+        "precondition ";
       let cycle = put "cycle.l" "module Cycle import \"main.l\" as Main" in
       ignore cycle;
       reject "module Main import \"cycle.l\" as Cycle" "cyclic module import";

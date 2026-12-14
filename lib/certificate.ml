@@ -65,7 +65,7 @@ let write path contents =
   Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel contents)
 
 (* File-backed output avoids pipe deadlocks. Both tools have a wall-clock limit. *)
-let execute ?(timeout = 10.) executable arguments =
+let execute ?(timeout = 10.) ?(poll = 0.02) ?on_timeout executable arguments =
   let output = Temp.file "l-certificate-" ".stdout"
   and errors = Temp.file "l-certificate-" ".stderr" in
   Fun.protect
@@ -88,12 +88,14 @@ let execute ?(timeout = 10.) executable arguments =
       let deadline = Unix.gettimeofday () +. timeout in
       let rec wait () =
         match Unix.waitpid [ Unix.WNOHANG ] pid with
-        | 0, _ when Unix.gettimeofday () >= deadline ->
+        | 0, _ when Unix.gettimeofday () >= deadline -> (
             Unix.kill pid Sys.sigkill;
             ignore (Unix.waitpid [] pid);
-            failwith (executable ^ " certificate operation timed out")
+            match on_timeout with
+            | Some handler -> handler ()
+            | None -> failwith (executable ^ " certificate operation timed out"))
         | 0, _ ->
-            ignore (Unix.select [] [] [] 0.02);
+            ignore (Unix.select [] [] [] poll);
             wait ()
         | _, status -> (status, read output, read errors)
       in

@@ -102,11 +102,58 @@ remain fixed at function entry. Snapshots used as theorem arguments carry
 their observed contents as logical values without copying a permission.
 
 Branch claims stay on their path. Loop claims are checked under the loop's
-invariants. Before admitting any function-body `have`, the verifier checks
-that function's loop-invariant initialization and preservation obligations.
+invariants. Before admitting a function-body `have`, the verifier checks
+initialization and preservation for the loops its proof depends on.
 This conservative policy prevents a false invariant from supplying an erased
 fact in a development build. Unsupported state/effect paths retain the
 existing conservative invalidation rules.
+
+When a local proof or call precondition succeeds under a loop invariant
+that L cannot establish, the diagnostic points to the invariant. A note
+identifies the affected claim or call. An entry failure concerns the state
+before the loop. A preservation failure concerns the state after an iteration.
+For preservation, notes list assignments to variables in the invariant.
+They can include assignments from other branches. A domain failure means
+L could not establish that the expression is defined, for example that
+an array index is in bounds.
+
+```text
+counter.l:6:19: loop invariant unproved after a loop iteration: (value >= 0)
+counter.l:9:9: note: loop assignment: value := (value - 1)
+counter.l:8:9: note: have claim depends on this invariant; execution rejected
+```
+
+## Diagnostic results
+
+For an admitted program, `lc prove` reports unproved invariants, assertions
+and postconditions on standard error. The default summary uses source names.
+Counts include each proof path and each expression-domain check.
+
+| Outcome | Meaning |
+|---|---|
+| `proved` | The verifier established this goal under its assumptions. |
+| `disproved` | A simple predicate reduces to false for a direct literal return or call with concrete inputs. |
+| `unknown` | The verifier could not establish the goal. A model of an abstract query can still lack a corresponding source input. |
+| `blocked` | Admission depends on an invariant whose initialization or preservation failed. |
+| `timeout` | An SMT query reached its time limit during an unsuccessful proof attempt. |
+
+A failed call check reports the `requires` location, the call, argument
+expressions, inferred dimensions and known scalar substitutions. A domain
+failure concerns the validity of the expression, such as an index bound.
+The checker can reject a call in a symbolic context without knowing a
+concrete failing input.
+
+`--json FILE` preserves the evidence and machine identifiers used by replay.
+Failed functional reports add `diagnostics` and give unresolved goals an
+`outcome`. Static admission failures write a rejection record with
+`status: "rejected"` and a diagnostic instead of a proof report. Diagnostic
+records include a code, severity, outcome, primary location, message,
+related labels, notes and suggestions. Successful reports retain their previous format.
+
+The code families identify preconditions (`E2001`), postconditions
+(`E2101`), invariants (`E2201`), assertions (`E2301`), proof steps
+(`E2401`), expression and safety checks (`E2501`) and other obligations
+(`E2601`). `W2001` identifies deferred functional proofs.
 
 Borrowing and cleanup rules remain enforced by checked Core. The proof
 statement neither acquires a permission nor extends a resource lifetime.

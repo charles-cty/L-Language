@@ -184,7 +184,144 @@ let check_good source =
   ignore (Prove.admit p);
   p
 
+let check_loop_diagnostics () =
+  let diagnostic source =
+    try
+      ignore (Prove.admit (checked source));
+      failwith "unproved induction admitted"
+    with Diagnostic.Error (span, message) ->
+      (span.line, List.map Filename.basename (String.split_on_char '\n' message))
+  in
+  let program init claim update =
+    Printf.sprintf
+      {|fn main() do
+    var i:Nat=0
+    var value:Integer=%d
+    while i<1
+        invariant i<=1
+        invariant value>=0
+    do
+        %s
+        value:=value%s
+        i:=i+1
+    end
+end|}
+      init claim update
+  in
+  let claim = "have i<1 by arithmetic" in
+  let broken = program 0 claim "-1" in
+  ensure
+    (diagnostic broken
+    = ( 6,
+        [
+          "loop invariant unproved after a loop iteration: (value >= 0)";
+          "function-proofs.l:9:9: note: loop assignment: value := (value - 1)";
+          "function-proofs.l:8:9: note: have claim depends on this invariant; execution rejected";
+        ] ))
+    "preservation should identify the invariant, related assignment and dependent claim";
+  ensure
+    (diagnostic (program (-1) claim "+1")
+    = ( 6,
+        [
+          "loop invariant unproved on entry: (value >= 0)";
+          "  instantiated: (-1 >= 0)";
+          "function-proofs.l:8:9: note: have claim depends on this invariant; execution rejected";
+        ] ))
+    "initialization should not blame the body";
+  ensure
+    (diagnostic (program 0 "have false by arithmetic" "+1")
+    = (8, [ "have claim is unproved; execution rejected" ]))
+    "direct claim failure";
+  let line, messages =
+    diagnostic
+      {|fn need(i:Nat) requires i<=2 do end
+fn main() do
+    var i:Nat=0
+    while i<2
+        invariant i<=2
+    do
+        need(i)
+        i:=i+2
+    end
+end|}
+  in
+  ensure
+    (line = 5
+    && List.mem
+         "function-proofs.l:7:9: note: call to need depends on this invariant; execution rejected"
+         messages)
+    "locally valid precondition blocked by induction";
+  let line, _ =
+    diagnostic
+      {|fn main() do
+    var i:Nat=0
+    while i<2 invariant i<=2 do
+        have i<2 by arithmetic
+        var j:Nat=0
+        while j<1
+            invariant j==0
+        do j:=1 end
+        i:=i+1
+    end
+end|}
+  in
+  ensure (line = 7) "transitive dependency on nested induction";
+  let line, messages =
+    diagnostic
+      {|fn main() do
+    var i:Nat=0
+    let x=[0]
+    while i<1
+        invariant x[i]==x[i]
+    do
+        have i<1 by arithmetic
+        i:=i+1
+    end
+end|}
+  in
+  ensure
+    (line = 5 && String.starts_with ~prefix:"loop invariant domain unproved" (List.hd messages))
+    "invariant expression domain";
+  with_file ".l" (fun path ->
+      write path broken;
+      List.iter
+        (fun args ->
+          let status, _, errors = execute "../bin/main.exe" args in
+          ensure
+            (status = Unix.WEXITED 1
+            && String.starts_with
+                 ~prefix:
+                   ("error[E2201]: blocked\n" ^ path
+                  ^ ":6:19: loop invariant unproved after a loop iteration")
+                 errors)
+            ("CLI invariant diagnostic: " ^ errors))
+        [
+          [ "check"; path ];
+          [ "prove"; path ];
+          [ "run"; path; "--development" ];
+          [ "build"; path; "--development" ];
+        ];
+      write path (program 0 "" "-1");
+      let status, _, errors = execute "../bin/main.exe" [ "prove"; path ] in
+      ensure
+        (status = Unix.WEXITED 1
+        && String.starts_with ~prefix:(path ^ ":6:19: loop invariant unproved") errors)
+        "ordinary functional proof should also report the invariant";
+      write path
+        {|record Counter do value:Nat end
+fn main() returns(r:Counter)
+    ensures r.value==0
+do return Counter{value=1} end|};
+      let status, _, errors = execute "../bin/main.exe" [ "prove"; path ] in
+      ensure
+        (status = Unix.WEXITED 1
+        && String.starts_with
+             ~prefix:(path ^ ":3:13: postcondition unproved: (r.value == 0)")
+             errors)
+        ("postcondition location: " ^ errors))
+
 let () =
+  check_loop_diagnostics ();
   let () =
     let open Prove in
     let outer = V (-1, Core.Scalar Syntax.Nat) in

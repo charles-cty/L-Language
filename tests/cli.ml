@@ -44,7 +44,92 @@ let execute executable arguments =
 
 let lc arguments = execute "../bin/main.exe" arguments
 
+let contains text part =
+  let size = String.length part in
+  let rec search offset =
+    offset + size <= String.length text
+    && (String.sub text offset size = part || search (offset + 1))
+  in
+  search 0
+
+let diagnostics () =
+  let status, help, errors = lc [ "--help" ] in
+  ensure (status = Unix.WEXITED 0 && contains help "--verbose" && errors = "") "help status";
+  let status, _, _ = lc [] in
+  ensure (status = Unix.WEXITED 64) "missing command is a usage error";
+  let proof flags = lc ([ "prove"; "../examples/positive_sorted.l" ] @ flags) in
+  let status, output, errors = proof [] in
+  ensure
+    (status = Unix.WEXITED 0 && errors = "" && contains output "(k <= n)"
+   && contains output "4 domain checks"
+    && (not (String.contains output '#'))
+    && not (contains output "domain of"))
+    "concise proof";
+  let status, output, _ = proof [ "--verbose" ] in
+  ensure
+    (status = Unix.WEXITED 0 && contains output "domain of" && contains output "dependencies:"
+    && not (String.contains output '#'))
+    "verbose proof";
+  let status, output, errors = lc [ "prove"; "../examples/local_sum.l"; "--debug" ] in
+  ensure
+    (status = Unix.WEXITED 0 && String.contains output '#' && contains output "normalized:"
+   && contains errors "(check-sat)")
+    "debug proof";
+  with_file ".sh" (fun solver ->
+      write solver "#!/bin/sh\necho 'cvc5 interrupted by timeout.' >&2\nexit 1\n";
+      Unix.chmod solver 0o700;
+      let previous = Smt.executable () in
+      Fun.protect
+        ~finally:(fun () -> Unix.putenv "L_CVC5" previous)
+        (fun () ->
+          Unix.putenv "L_CVC5" solver;
+          let status, output, errors = lc [ "prove"; "../examples/local_sum.l" ] in
+          ensure
+            (status = Unix.WEXITED 1 && contains output ": timeout:"
+            && contains errors "solver time limit")
+            "solver timeout distinct from unknown"));
+  with_file ".l" (fun source ->
+      with_file ".json" (fun report ->
+          write source
+            {|fn first[n:Nat](xs:I64[n]) returns(r:I64)
+    requires n>=0
+    requires n>0
+do return xs[0] end|};
+          let status, output, errors =
+            lc
+              [
+                "run"; source; "--entry"; "first"; "--arg"; "[]"; "--development"; "--json"; report;
+              ]
+          in
+          ensure
+            (status = Unix.WEXITED 1 && output = ""
+            && contains errors ":3:14: precondition is false"
+            && contains errors "call: first([])" && contains errors "inferred: n = 0"
+            && contains errors "instantiated: (0 > 0)")
+            ("call diagnostic: " ^ errors);
+          let open Yojson.Basic.Util in
+          let failure = Yojson.Basic.from_file report |> member "diagnostics" |> index 0 in
+          ensure
+            (failure |> member "outcome" |> to_string = "disproved"
+            && failure |> member "location" |> member "line" |> to_int = 3)
+            "rejection JSON";
+          write source "fn main() returns (r:I64) ensures r>0 do return 0 end";
+          let status, _, errors = lc [ "prove"; source; "--json"; report ] in
+          ensure
+            (status = Unix.WEXITED 1 && contains errors "returned: r = 0"
+           && contains errors "result: false"
+            && Yojson.Basic.from_file report |> member "goals" |> index 0 |> member "outcome"
+               |> to_string = "disproved")
+            "concrete counterexample";
+          write source "fn f(x:Integer) returns(r:Integer) ensures r>0 do return x end";
+          let status, output, _ = lc [ "prove"; source ] in
+          ensure
+            (status = Unix.WEXITED 1 && contains output "unknown"
+            && not (contains output "disproved"))
+            "a symbolic obligation has no concrete witness"))
+
 let () =
+  diagnostics ();
   List.iter
     (fun program ->
       with_file ".l" (fun path ->
@@ -118,15 +203,17 @@ let () =
           ensure
             (status = Unix.WEXITED 1 && value = "")
             "normal run should reject an unproved contract";
-          let status, value, _ = lc [ "run"; source; "--development" ] in
+          let status, value, warnings = lc [ "run"; source; "--development" ] in
           ensure
-            (status = Unix.WEXITED 0 && String.trim value = "1")
+            (status = Unix.WEXITED 0
+            && String.trim value = "1"
+            && contains warnings "defers 1 unproved")
             "development run should allow an unproved functional contract";
           let status, _, _ =
             lc [ "build"; source; "--runtime"; "../runtime/l_runtime.h"; "-o"; output ]
           in
           ensure (status = Unix.WEXITED 1) "normal build should reject an unproved contract";
-          let status, _, _ =
+          let status, _, warnings =
             lc
               [
                 "build";
@@ -139,7 +226,9 @@ let () =
                 output;
               ]
           in
-          ensure (status = Unix.WEXITED 0) "development build of an unproved functional contract";
+          ensure
+            (status = Unix.WEXITED 0 && contains warnings "defers 1 unproved")
+            "development build of an unproved functional contract";
           let status, value, errors = execute output [] in
           ensure
             (status = Unix.WEXITED 0 && String.trim value = "1" && errors = "")

@@ -177,3 +177,4 @@ val abortive_effect : typ -> bool
 val resumable_effect : typ -> bool
 val format_term : Format.formatter -> term -> unit
 val term_string : term -> string
+val diagnostic_term : ?value:(binding -> string option) -> term -> string

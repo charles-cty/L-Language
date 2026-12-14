@@ -1,6 +1,26 @@
 open Core
 include Logic_term
 
+type proof_site =
+  | Entry
+  | Preservation of statement list
+  | Postcondition
+  | Failure_postcondition
+  | Assertion
+  | Requirement of int
+  | Proof_step of string
+  | Evaluation
+
+type obligation = {
+  condition : term;
+  site : proof_site;
+  domain : bool;
+  bindings : expression IntMap.t;
+}
+
+let obligation ?(domain = false) ?(bindings = IntMap.empty) site condition =
+  { site; condition; domain; bindings }
+
 type evidence = {
   subject : string;
   goal : string;
@@ -8,6 +28,8 @@ type evidence = {
   dependencies : string list;
   assumptions : expression list;
   proposition : expression;
+  origin : obligation option;
+  outcome : Diagnostic.outcome;
 }
 
 let proved evidence = Option.is_some evidence.rule
@@ -3186,7 +3208,8 @@ let inline_calls ?only p ~caller subject =
   in
   expand [] subject
 
-let make_evidence subject goal assumptions proposition solved =
+let make_evidence ?origin ?(timed_out = false) ?(concrete = false) subject goal assumptions
+    proposition solved =
   let structural =
     exists_expression (function
       | V
@@ -3272,6 +3295,15 @@ let make_evidence subject goal assumptions proposition solved =
   in
   {
     subject;
+    origin =
+      (match solved with
+      | None -> origin
+      | Some _ -> Option.map (fun source -> { source with bindings = IntMap.empty }) origin);
+    outcome =
+      (if Option.is_some solved then Diagnostic.Proved
+       else if concrete && normalize proposition = B false then Diagnostic.Disproved
+       else if timed_out then Diagnostic.Timeout
+       else Diagnostic.Unknown);
     goal;
     assumptions;
     proposition;
@@ -4371,8 +4403,13 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
   let domains term =
     domain_goals ~translate:value ~entry_translate:entry_value IntMap.empty !context term
   in
-  let add label assumptions proposition solved dependencies =
-    let evidence = make_evidence subject label assumptions proposition solved in
+  let last_timeout = ref (Smt.timeout_count ()) in
+  let add ?(condition = proposition) ?(domain = false) label assumptions formula solved dependencies
+      =
+    let timed_out = Smt.timeout_count () > !last_timeout in
+    last_timeout := Smt.timeout_count ();
+    let origin = obligation ~domain (Proof_step label) condition in
+    let evidence = make_evidence ~origin ~timed_out subject label assumptions formula solved in
     let evidence =
       { evidence with dependencies = List.sort_uniq compare (dependencies @ evidence.dependencies) }
     in
@@ -4382,7 +4419,9 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
   let domain label claim =
     List.map
       (fun goal ->
-        add label !context goal (Smt.with_purpose label (fun () -> establish !context goal)) [])
+        add ~condition:claim ~domain:true label !context goal
+          (Smt.with_purpose label (fun () -> establish !context goal))
+          [])
       (domains claim)
     |> List.for_all Fun.id
   in
@@ -4423,7 +4462,7 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
           | None -> None),
           [] )
     in
-    let proved = add label assumptions goal solved dependencies in
+    let proved = add ~condition:claim label assumptions goal solved dependencies in
     domains && proved
   in
   let rec run commands =
@@ -4966,6 +5005,21 @@ let prove_theorems ~base p =
   let goals = List.concat_map verify theorems in
   (goals, !established)
 
+type path_result = Established | Unproved | Blocked of obligation
+
+let rec literal term =
+  match term.node with
+  | Number _ | Boolean _ | StringLiteral _ -> true
+  | Unary (`Minus, { node = Number _; _ }) -> true
+  | Vector items | Tuple items -> List.for_all literal items
+  | _ -> false
+
+let simple_predicate condition =
+  let atom term = match term.node with Variable _ | Number _ | Boolean _ -> true | _ -> false in
+  match condition.node with
+  | Binary ((`Gt | `Ge | `Lt | `Le | `Equal | `NotEqual), left, right) -> atom left && atom right
+  | _ -> atom condition
+
 let prove_function ~establish ?(observed = []) ?(termination = false) ?(contracts = [])
     ?(on_call = fun _ _ -> ()) ?(on_proof = fun _ _ -> ()) ?(theorems = []) p
     (fn : Core.function_decl) =
@@ -4977,12 +5031,22 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
       (function Op (`LoopInduction, [ N id ]) -> Some (Z.to_int id) | _ -> None)
       context
   in
-  let rec valid_inductions visited =
-    List.for_all (fun id ->
-        if List.mem id visited then true
+  (* An obligation can prove locally but depend on induction hypotheses
+     that failed on another path. Keep that distinction through admission. *)
+  let rec failed_induction visited =
+    List.find_map (fun id ->
+        if List.mem id visited then None
         else
-          let valid, dependencies = Hashtbl.find loop_checks id in
-          valid && valid_inductions (id :: visited) dependencies)
+          match Hashtbl.find loop_checks id with
+          | Some failure, _ -> Some failure
+          | None, dependencies -> failed_induction (id :: visited) dependencies)
+  in
+  let path_result dependencies valid =
+    if not valid then Unproved
+    else
+      match failed_induction [] dependencies with
+      | None -> Established
+      | Some failure -> Blocked failure
   in
   let record_call term context valid =
     call_results := (term, induction_dependencies context, valid) :: !call_results
@@ -5110,29 +5174,48 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
       fn.requires
     @ initial_context
   in
-  let emit_result label context proposition =
+  let concrete origin =
+    match (origin, fn.body) with
+    | Some { domain = false; site; condition; _ }, [ { operation = Return result; _ } ]
+      when fn.requires = [] && fn.parameters = [] && simple_predicate condition -> (
+        match (site, result.node) with
+        | Postcondition, _ -> literal result
+        | Requirement id, Call (_, args) -> result.id = id && List.for_all literal args
+        | _ -> false)
+    | _ -> false
+  in
+  let emit_result ?origin label context proposition =
     let proposition = inline_calls p ~caller:fn.source.name proposition in
+    let before = Smt.timeout_count () in
     let solved = Smt.with_purpose label (fun () -> establish context proposition) in
-    goals := make_evidence fn.source.name label context proposition solved :: !goals;
+    let timed_out = Smt.timeout_count () > before in
+    goals :=
+      make_evidence ?origin ~concrete:(concrete origin) ~timed_out fn.source.name label context
+        proposition solved
+      :: !goals;
     Option.is_some solved
   in
-  let emit label context proposition = ignore (emit_result label context proposition) in
-  let emit_term ?(prefix = "") env context goal =
+  let emit ?origin label context proposition =
+    ignore (emit_result ?origin label context proposition)
+  in
+  let emit_term ?(prefix = "") ?(site = Postcondition) ?(on_failure = fun _ -> ()) env context goal
+      =
     let translate t = logical_raw env (expression t) in
     let entry_translate t = logical_raw initial_env (expression t) in
-    List.iter
-      (emit (prefix ^ "domain of " ^ Core.term_string goal) context)
-      (domain_goals ~translate ~entry_translate IntMap.empty context goal);
-    emit (prefix ^ Core.term_string goal) context (logical env (expression goal))
-  in
-  let check_invariants env context invariants =
-    let before = !goals in
-    List.iter (emit_term env context) invariants;
-    let rec valid entries =
-      entries == before
-      || match entries with goal :: rest -> proved goal && valid rest | [] -> assert false
+    let check domain label proposition =
+      let origin = obligation ~domain ~bindings:env site goal in
+      if not (emit_result ~origin label context proposition) then on_failure origin
     in
-    valid !goals
+    List.iter
+      (check true (prefix ^ "domain of " ^ Core.term_string goal))
+      (domain_goals ~translate ~entry_translate IntMap.empty context goal);
+    check false (prefix ^ Core.term_string goal) (logical env (expression goal))
+  in
+  let check_invariants site env context invariants =
+    let first = ref None in
+    let on_failure failure = if Option.is_none !first then first := Some failure in
+    List.iter (emit_term ~site ~on_failure env context) invariants;
+    !first
   in
   (* The checked borrow paths identify the writable root of a view.
      An unmodelled handler may modify a root that is absent from its operands. *)
@@ -5310,7 +5393,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
     List.iter
       (fun ((error : binding), condition) ->
         if Core.same_failure_type error.typ payload_type then
-          emit_term
+          emit_term ~site:Failure_postcondition
             ~prefix:("fails " ^ error.name ^ ": ")
             (IntMap.add error.uid payload env)
             context condition)
@@ -5333,7 +5416,12 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
     let translate goal = contract_expression ~reduce:false ~entry:before before (expression goal) in
     let preconditions =
       List.concat_map
-        (fun goal -> domain_goals ~translate IntMap.empty context goal @ [ translate goal ])
+        (fun goal ->
+          let source domain = obligation ~domain ~bindings:before (Requirement t.id) goal in
+          List.map
+            (fun item -> (source true, item))
+            (domain_goals ~translate IntMap.empty context goal)
+          @ [ (source false, translate goal) ])
         callee.requires
     in
     let has_resources =
@@ -5341,7 +5429,12 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
         (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
         callee.parameters
     in
-    let results = List.map (emit_result ("call precondition: " ^ name) context) preconditions in
+    let results =
+      List.map
+        (fun (origin, formula) ->
+          emit_result ~origin ("call precondition: " ^ name) context formula)
+        preconditions
+    in
     record_call t (if preconditions = [] then [] else context) (List.for_all Fun.id results);
     let first_post_id = !fresh in
     let abortive_effect name =
@@ -5515,8 +5608,15 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
           Option.iter
             (fun (rule : Core.record_invariant) ->
               let bindings = invariant_env rule value in
-              let valid = check_invariants bindings context rule.clauses in
-              proof_results := (t, induction_dependencies context, valid) :: !proof_results)
+              let valid = ref true in
+              List.iter
+                (emit_term
+                   ~prefix:("record invariant " ^ name ^ ": ")
+                   ~site:(Proof_step "record invariant")
+                   ~on_failure:(fun _ -> valid := false)
+                   bindings context)
+                rule.clauses;
+              proof_results := (t, induction_dependencies context, !valid) :: !proof_results)
             (invariant name)
       | _ -> ());
       finish env
@@ -5768,7 +5868,10 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
               in
               if verify then
                 List.iter
-                  (emit ("domain of " ^ Core.term_string t) context)
+                  (emit
+                     ~origin:(obligation ~domain:true Evaluation t)
+                     ("domain of " ^ Core.term_string t)
+                     context)
                   (domain_goals
                      ~translate:(fun t -> logical_raw env (expression t))
                      ~entry_translate:(fun t -> logical_raw initial_env (expression t))
@@ -5812,7 +5915,12 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                 IntMap.empty context term
             in
             let domain_goals = domains claim in
-            List.iter (emit "have expression domain" context) domain_goals;
+            List.iter
+              (emit
+                 ~origin:(obligation ~domain:true (Proof_step "have") claim)
+                 "have expression domain" context)
+              domain_goals;
+            let before = Smt.timeout_count () in
             let goal = value claim in
             let user =
               List.exists
@@ -5836,7 +5944,10 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
               else (establish context goal, context)
             in
             let evidence =
-              make_evidence fn.source.name ("have by " ^ reference.lemma) assumptions goal solved
+              make_evidence
+                ~origin:(obligation (Proof_step "have") claim)
+                ~timed_out:(Smt.timeout_count () > before)
+                fn.source.name ("have by " ^ reference.lemma) assumptions goal solved
             in
             goals := evidence :: !goals;
             let valid =
@@ -5897,7 +6008,9 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                 walk (IntMap.add b.uid value env) context rest finish)
         | Assert x ->
             evaluate ~verify:true env context x (fun env context value ->
-                emit (Core.term_string x) context value;
+                emit
+                  ~origin:(obligation ~bindings:env Assertion x)
+                  (Core.term_string x) context value;
                 (* Runtime assertions are checked on the success edge. *)
                 walk env (value :: context) rest finish)
         | Return value ->
@@ -5938,7 +6051,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                 walk env initial_context body (fun after _ ->
                     walk (havoc after [ parent ]) initial_context rest finish))
         | Loop (condition, invariants, decrease, body) ->
-            let established = ref (check_invariants env context invariants) in
+            let failure = ref (check_invariants Entry env context invariants) in
             let dependencies = ref (induction_dependencies context) in
             let induction =
               match invariants with
@@ -5961,8 +6074,8 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                    | Some d -> emit "nonnegative loop measure" active (Op (`Ge, [ d; N Z.zero ]))
                    | None -> emit "loop needs a decreasing measure" [] (B false));
                 walk env active body (fun after body_context ->
-                    let preserved = check_invariants after body_context invariants in
-                    established := !established && preserved;
+                    let next = check_invariants (Preservation body) after body_context invariants in
+                    if Option.is_none !failure then failure := next;
                     dependencies := induction_dependencies body_context @ !dependencies;
                     if fn.source.total || termination then
                       Option.iter
@@ -5976,7 +6089,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
               (function
                 | Op (`LoopInduction, [ N id ]) ->
                     Hashtbl.add loop_checks (Z.to_int id)
-                      (!established, List.sort_uniq Int.compare !dependencies)
+                      (!failure, List.sort_uniq Int.compare !dependencies)
                 | _ -> assert false)
               induction
         | Borrow (parent, cut, left, right, body)
@@ -6040,10 +6153,10 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
         let env = IntMap.add fn.result.uid (Op (`Tuple, [])) env in
         List.iter (emit_term env context) fn.ensures);
   List.iter
-    (fun (claim, dependencies, valid) -> on_proof claim (valid && valid_inductions [] dependencies))
+    (fun (claim, dependencies, valid) -> on_proof claim (path_result dependencies valid))
     !proof_results;
   List.iter
-    (fun (term, dependencies, valid) -> on_call term (valid && valid_inductions [] dependencies))
+    (fun (term, dependencies, valid) -> on_call term (path_result dependencies valid))
     !call_results;
   List.rev !goals
 
@@ -6120,8 +6233,8 @@ module Proof_cache : sig
     ?cache:t ->
     Core.t ->
     evidence list
-    * (int * bool) list
-    * (int * bool) list
+    * (int * path_result) list
+    * (int * path_result) list
     * (string -> expression list -> expression -> expression Proof_rule.t option)
 end = struct
   type t = {
@@ -6304,13 +6417,154 @@ let run p =
       let report, _, _, _ = run_with_calls p in
       report)
 
+(* Assignment notes identify candidate updates in the loop, including
+   other branches. Binder IDs keep shadowed variables out of the notes. *)
+let assignment_notes condition body =
+  let rec variables ids term =
+    match term.node with
+    | Variable b -> IntSet.add b.uid ids
+    | _ -> List.fold_left variables ids (Core.children term)
+  in
+  let ids = variables IntSet.empty condition in
+  let rec writes statements =
+    List.concat_map
+      (fun s ->
+        match s.operation with
+        | Set (b, rhs) when IntSet.mem b.uid ids ->
+            [
+              ( s.span,
+                Printf.sprintf "note: loop assignment: %s := %s" b.name (Core.diagnostic_term rhs)
+              );
+            ]
+        | Branch (_, a, b) -> writes a @ writes b
+        | Loop (_, _, _, body)
+        | Region (_, body)
+        | BufferScope (_, _, body)
+        | BufferView (_, _, body)
+        | Borrow (_, _, _, _, body) ->
+            writes body
+        | _ -> [])
+      statements
+  in
+  writes body
+
+let scalar_value bindings (binding : binding) =
+  match IntMap.find_opt binding.uid bindings with
+  | Some value -> (
+      match normalize value with
+      | N number -> Some (Z.to_string number)
+      | B boolean -> Some (string_of_bool boolean)
+      | _ -> None)
+  | None -> None
+
+let proof_diagnostic outcome { condition; site; domain; bindings } =
+  let what, phase, labels =
+    match site with
+    | Entry -> ("loop invariant", " on entry", [])
+    | Preservation body ->
+        ("loop invariant", " after a loop iteration", assignment_notes condition body)
+    | Postcondition -> ("postcondition", "", [])
+    | Failure_postcondition -> ("failure postcondition", "", [])
+    | Assertion -> ("assertion", "", [])
+    | Evaluation -> ("expression", "", [])
+    | Requirement _ -> ("precondition", "", [])
+    | Proof_step label -> (label, "", [])
+  in
+  let original = Core.diagnostic_term condition in
+  let actual = Core.diagnostic_term ~value:(scalar_value bindings) condition in
+  let notes = if actual = original || domain then [] else [ "instantiated: " ^ actual ] in
+  let notes =
+    match (site, outcome, condition.node) with
+    | Postcondition, Diagnostic.Disproved, Binary (_, { node = Variable result; _ }, _)
+    | Postcondition, Diagnostic.Disproved, Binary (_, _, { node = Variable result; _ }) -> (
+        match scalar_value bindings result with
+        | Some value -> ("returned: " ^ result.name ^ " = " ^ value) :: notes
+        | None -> notes)
+    | _ -> notes
+  in
+  let notes =
+    match outcome with
+    | Diagnostic.Disproved -> notes @ [ "result: false" ]
+    | Timeout -> notes @ [ "solver time limit reached" ]
+    | _ -> notes
+  in
+  let message =
+    Printf.sprintf "%s%s %s%s: %s" what
+      (if domain then " domain" else "")
+      (if outcome = Diagnostic.Disproved then "is false" else "unproved")
+      phase original
+  in
+  let code =
+    match site with
+    | Requirement _ -> "E2001"
+    | Entry | Preservation _ -> "E2201"
+    | Assertion -> "E2301"
+    | Proof_step _ -> "E2401"
+    | Evaluation -> "E2501"
+    | Postcondition | Failure_postcondition -> "E2101"
+  in
+  Diagnostic.make ~labels ~notes code condition.span outcome message
+
+let proof_diagnostics program report =
+  let diagnostic goal =
+    match goal.origin with
+    | Some origin -> proof_diagnostic goal.outcome origin
+    | None ->
+        let span =
+          List.find_map
+            (fun fn -> if fn.source.name = goal.subject then Some fn.source.span else None)
+            (Core.functions program)
+          |> Option.value ~default:Diagnostic.nowhere
+        in
+        Diagnostic.make "E2601" span goal.outcome goal.goal
+  in
+  List.filter_map (fun goal -> if proved goal then None else Some (diagnostic goal)) report.goals
+  |> List.sort_uniq compare
+
+let call_diagnostic program (edge : Core.call_obligation) failed =
+  let callee = Core.function_by_id program edge.callee in
+  let source, outcome = failed in
+  let diagnostic = proof_diagnostic outcome source in
+  let args = List.map (fun argument -> Core.diagnostic_term argument) edge.arguments in
+  let call = Printf.sprintf "call: %s(%s)" edge.callee.spelling (String.concat ", " args) in
+  let arguments =
+    List.map2
+      (fun (formal : binding) actual ->
+        let value = Option.value (scalar_value source.bindings formal) ~default:actual in
+        Printf.sprintf "argument: %s = %s" formal.name value)
+      callee.parameters args
+  in
+  let dimensions =
+    List.filter_map
+      (fun (dimension : binding) ->
+        Option.map
+          (Printf.sprintf "inferred: %s = %s" dimension.name)
+          (scalar_value source.bindings dimension))
+      callee.dimensions
+  in
+  let call_site, label =
+    match edge.arguments with
+    | argument :: _ when argument.span.file = "<argument>" ->
+        (argument.span, "command-line call to " ^ edge.callee.spelling ^ " rejected")
+    | _ ->
+        ( edge.at,
+          Printf.sprintf "call to %s has an unproved precondition; execution rejected"
+            edge.callee.spelling )
+  in
+  let excerpt = Option.to_list (Diagnostic.excerpt source.condition.span) in
+  {
+    diagnostic with
+    notes = excerpt @ (call :: arguments) @ dimensions @ diagnostic.notes;
+    labels = [ (call_site, label) ];
+  }
+
 (* The admission token has no public constructor. Only this module can join
    path evidence to a checked program. Source positions are diagnostic data. *)
 module Admission : sig
   type t
 
-  val check : Core.t -> t * report Lazy.t
-  val verify_open : Core.t -> t * report Lazy.t
+  val check : ?on_reject:(Diagnostic.t -> unit) -> Core.t -> t * report Lazy.t
+  val verify_open : ?on_reject:(Diagnostic.t -> unit) -> Core.t -> t * report Lazy.t
   val closed : t -> Core.t
   val checked : t -> Core.t
   val requests : t -> Smt.request list
@@ -6327,23 +6581,53 @@ end = struct
 
   let closed admitted = require_closed (checked admitted)
 
-  let verify_open p =
+  let verify_open ?(on_reject = fun _ -> ()) p =
+    let reject (diagnostic : Diagnostic.t) =
+      on_reject diagnostic;
+      Diagnostic.error diagnostic.primary "%s" (Diagnostic.message_text diagnostic)
+    in
+    let established at what outcomes =
+      match outcomes with
+      | [] -> false
+      | _ when List.mem Unproved outcomes -> false
+      | _ -> (
+          match List.find_map (function Blocked failure -> Some failure | _ -> None) outcomes with
+          | Some failure ->
+              let diagnostic = proof_diagnostic Diagnostic.Blocked failure in
+              let label = "note: " ^ what ^ " depends on this invariant; execution rejected" in
+              reject { diagnostic with labels = diagnostic.labels @ [ (at, label) ] }
+          | None -> true)
+    in
     let verification = lazy (Smt.with_cache (fun () -> run_with_calls p)) in
     let results id outcomes =
       List.filter_map (fun (site, valid) -> if site = id then Some valid else None) outcomes
     in
     let proof (obligation : Core.proof_obligation) =
-      let _, _, proofs, _ = Lazy.force verification in
-      match results obligation.claim.id proofs with
-      | first :: rest when first && List.for_all Fun.id rest -> ()
-      | _ -> Diagnostic.error obligation.at "have claim is unproved; execution rejected"
+      let report, _, proofs, _ = Lazy.force verification in
+      if not (established obligation.at "have claim" (results obligation.claim.id proofs)) then
+        let outcome =
+          List.find_map
+            (fun goal ->
+              match goal.origin with
+              | Some origin
+                when (not (proved goal)) && origin.condition.span = obligation.claim.span ->
+                  Some goal.outcome
+              | _ -> None)
+            report.goals
+          |> Option.value ~default:Diagnostic.Unknown
+        in
+        reject
+          (Diagnostic.make "E2401" obligation.at outcome
+             "have claim is unproved; execution rejected")
     in
     let call (obligation : Core.call_obligation) =
-      let _, calls, _, solver = Lazy.force verification in
+      let report, calls, _, solver = Lazy.force verification in
+      let failed = ref None in
       let establish = solver (Core.function_by_id p obligation.caller).source.name in
       let established =
         match results obligation.call_id calls with
-        | first :: rest -> first && List.for_all Fun.id rest
+        | _ :: _ as outcomes ->
+            established obligation.at ("call to " ^ obligation.callee.spelling) outcomes
         | [] ->
             (* Calls inside closures and quantifiers may have no symbolic execution
                path. Require a direct proof in the lexical context in that case. *)
@@ -6359,15 +6643,55 @@ end = struct
                 contract_expression ~reduce:false ~entry:env env (expression term)
               in
               List.for_all
-                (fun term ->
-                  List.for_all
-                    (fun goal -> Option.is_some (establish context goal))
-                    (domain_goals ~translate IntMap.empty context term @ [ translate term ]))
+                (fun condition ->
+                  let check domain formula =
+                    let before = Smt.timeout_count () in
+                    let valid = Option.is_some (establish context formula) in
+                    (if not valid then
+                       let source =
+                         {
+                           site = Requirement obligation.call_id;
+                           condition;
+                           domain;
+                           bindings = env;
+                         }
+                       in
+                       failed :=
+                         Some
+                           ( source,
+                             if Smt.timeout_count () > before then Diagnostic.Timeout else Unknown
+                           ));
+                    valid
+                  in
+                  List.for_all (check true) (domain_goals ~translate IntMap.empty context condition)
+                  && check false (translate condition))
                 callee.requires
       in
-      if not established then
-        Diagnostic.error obligation.at "call to %s has an unproved precondition; execution rejected"
-          obligation.callee.spelling
+      if not established then (
+        if Option.is_none !failed then
+          failed :=
+            List.find_map
+              (fun goal ->
+                match goal.origin with
+                | Some ({ site = Requirement id; _ } as source)
+                  when id = obligation.call_id && not (proved goal) ->
+                    Some (source, goal.outcome)
+                | _ -> None)
+              report.goals;
+        match !failed with
+        | Some failure -> reject (call_diagnostic p obligation failure)
+        | None -> (
+            let callee, bindings = call_substitution p obligation in
+            match callee.requires with
+            | condition :: _ ->
+                let source =
+                  { site = Requirement obligation.call_id; condition; domain = false; bindings }
+                in
+                reject (call_diagnostic p obligation (source, Diagnostic.Unknown))
+            | [] ->
+                Diagnostic.error obligation.at
+                  "call to %s has an unproved precondition; execution rejected"
+                  obligation.callee.spelling))
     in
     let safety (goal : Core.safety_obligation) =
       let fn = Core.function_by_id p goal.caller in
@@ -6375,16 +6699,19 @@ end = struct
       let context = dimensions @ List.map expression goal.context in
       let _, _, _, solver = Lazy.force verification in
       if Option.is_none (solver fn.source.name context (expression goal.proposition)) then
-        Diagnostic.error goal.at "%s is unproved; execution rejected" goal.reason
+        reject
+          (Diagnostic.make "E2501" goal.at Diagnostic.Unknown
+             (goal.reason ^ " is unproved; execution rejected"))
     in
     let (), requests =
       Smt.trace (fun () ->
           List.iter
             (fun (id, at) ->
               let _, _, proofs, _ = Lazy.force verification in
-              let outcomes = results id proofs in
-              if outcomes = [] || not (List.for_all Fun.id outcomes) then
-                Diagnostic.error at "record invariant is unproved; construction rejected")
+              if not (established at "record construction" (results id proofs)) then
+                reject
+                  (Diagnostic.make "E2401" at Diagnostic.Unknown
+                     "record invariant is unproved; construction rejected"))
             (Core.constructions p);
           List.iter proof (Core.proofs p);
           List.iter
@@ -6401,7 +6728,7 @@ end = struct
         (let report, _, _, _ = Lazy.force verification in
          report) )
 
-  let check p = verify_open (require_closed p)
+  let check ?on_reject p = verify_open ?on_reject (require_closed p)
 end
 
 let admit p = fst (Admission.check p)
@@ -6546,7 +6873,12 @@ let admitted_json admitted report =
   let p = Admission.checked admitted in
   let open Yojson.Basic.Util in
   ignore (fun x -> to_string x);
-  `Assoc
+  let extra =
+    if success report then []
+    else [ ("diagnostics", `List (List.map Diagnostic.json (proof_diagnostics p report))) ]
+  in
+  let report_json fields = `Assoc (extra @ fields) in
+  report_json
     [
       ("schema_version", `Int 1);
       ("rules_version", `String rules_version);
@@ -6690,17 +7022,27 @@ let admitted_json admitted report =
         `List
           (List.map
              (fun e ->
+               let details =
+                 if proved e then []
+                 else
+                   [ ("outcome", `String (Diagnostic.outcome_name e.outcome)) ]
+                   @
+                   match e.origin with
+                   | None -> []
+                   | Some source -> [ ("location", Diagnostic.span_json source.condition.span) ]
+               in
                `Assoc
-                 [
-                   ("subject", `String e.subject);
-                   ("goal", `String e.goal);
-                   ("status", `String (status_name e));
-                   ("rule", `String (rule_name e));
-                   ("derivation", Option.fold ~none:`Null ~some:derivation_json e.rule);
-                   ("assumptions", `List (List.map expression_json e.assumptions));
-                   ("proposition", expression_json e.proposition);
-                   ("dependencies", `List (List.map (fun d -> `String d) e.dependencies));
-                 ])
+                 (details
+                 @ [
+                     ("subject", `String e.subject);
+                     ("goal", `String e.goal);
+                     ("status", `String (status_name e));
+                     ("rule", `String (rule_name e));
+                     ("derivation", Option.fold ~none:`Null ~some:derivation_json e.rule);
+                     ("assumptions", `List (List.map expression_json e.assumptions));
+                     ("proposition", expression_json e.proposition);
+                     ("dependencies", `List (List.map (fun d -> `String d) e.dependencies));
+                   ]))
              report.goals) );
     ]
 

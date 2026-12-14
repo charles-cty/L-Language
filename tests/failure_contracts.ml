@@ -326,7 +326,8 @@ let () =
         (fun arguments ->
           let status, output, errors = execute "../bin/main.exe" ("run" :: path :: arguments) in
           ensure
-            (status = Unix.WEXITED 0 && output = "9" && errors = "")
+            (status = Unix.WEXITED 0 && output = "9"
+            && String.starts_with ~prefix:"warning[W2001]: --development defers 1 unproved" errors)
             "development/runtime retained actual failure behavior")
         [ [ "--development" ] ]);
   with_file ".l" (fun path ->
@@ -349,7 +350,8 @@ let () =
               ]
           in
           ensure
-            (status = Unix.WEXITED 0 && errors = "")
+            (status = Unix.WEXITED 0
+            && String.starts_with ~prefix:"warning[W2001]: --development defers 1 unproved" errors)
             "development native failure contract policy";
           let status, output, errors = execute executable [] in
           ensure

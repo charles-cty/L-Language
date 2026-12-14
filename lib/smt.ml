@@ -3,6 +3,14 @@ type result = Unsat | Sat | Unknown of string
 let queries = ref 0
 let query_count () = !queries
 let executable = Certificate.solver
+let timeouts = ref 0
+let timeout_count () = !timeouts
+let debug_script = ref (fun (_ : string) -> ())
+let set_debug_script callback = debug_script := callback
+
+let timeout () =
+  incr timeouts;
+  Unknown "timeout"
 
 module Scripts = Set.Make (String)
 
@@ -54,21 +62,23 @@ let solver_check script =
     (fun () ->
       let output = open_out_bin file in
       Fun.protect ~finally:(fun () -> close_out output) (fun () -> output_string output script);
-      let argv = [| executable (); "--lang=smt2"; "--tlimit=2000"; file |] in
       try
-        let channel = Unix.open_process_args_in argv.(0) argv in
-        let lines = ref [] in
-        (try
-           while true do
-             lines := input_line channel :: !lines
-           done
-         with End_of_file -> ());
-        let status = Unix.close_process_in channel in
-        let text = String.concat "\n" (List.rev !lines) in
+        let status, text, errors =
+          Certificate.execute ~timeout:3. ~poll:0.001
+            ~on_timeout:(fun () -> (Unix.WSIGNALED Sys.sigkill, "", "timeout"))
+            (executable ())
+            [ "--lang=smt2"; "--tlimit=2000"; file ]
+        in
         match (status, String.trim text) with
         | Unix.WEXITED 0, "unsat" -> Unsat
         | Unix.WEXITED 0, "sat" -> Sat
-        | _ -> Unknown text
+        | _ ->
+            let words =
+              String.lowercase_ascii (text ^ " " ^ errors)
+              |> String.map (function 'a' .. 'z' as letter -> letter | _ -> ' ')
+              |> String.split_on_char ' '
+            in
+            if List.mem "timeout" words then timeout () else Unknown (String.trim (text ^ errors))
       with Unix.Unix_error (error, _, _) -> Unknown (Unix.error_message error))
 
 (* Cache only exact queries during one verification. Certificate replay
@@ -133,6 +143,7 @@ let request_json r =
 
 let check ?(usage = "direct query") ?(assumptions = 0) script =
   incr queries;
+  !debug_script script;
   let answer =
     match !replay_queries with
     | Some scripts ->

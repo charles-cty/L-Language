@@ -14,6 +14,9 @@ let usage ?(status = 64) () =
   print_endline "         -o PATH --development --sanitize --runtime HEADER --rules FILE";
   print_endline "         --certificates DIRECTORY (prove or replay)";
   print_endline "         --proof-cache DIRECTORY (prove; recheck cached SMT proofs)";
+  print_endline "         --verbose | --debug (prove)";
+  print_endline "run and build require functional proofs by default.";
+  print_endline "--development warns about deferred goals and keeps all runtime guards.";
   exit status
 
 let resource name fallback =
@@ -35,6 +38,7 @@ let () =
     let entry = ref "main" and output = ref "a.out" and development = ref false in
     let runtime = ref (resource "l_runtime.h" "runtime/l_runtime.h")
     and rules = ref (resource "analysis.dl" "analysis/analysis.dl") in
+    let verbose = ref false and debug = ref false in
     let steps = ref Interpret.default_limits.steps
     and elements = ref Interpret.default_limits.elements in
     let json = ref None and arguments = ref [] and sanitize = ref false in
@@ -57,6 +61,10 @@ let () =
       | "--entry" -> entry := parameter ()
       | "-o" -> output := parameter ()
       | "--development" -> development := true
+      | "--verbose" -> verbose := true
+      | "--debug" ->
+          debug := true;
+          verbose := true
       | "--sanitize" -> sanitize := true
       | "--runtime" -> runtime := parameter ()
       | "--rules" -> rules := parameter ()
@@ -69,6 +77,8 @@ let () =
       | _ -> usage ());
       incr index
     done;
+    if !verbose && command <> "prove" then failwith "--verbose and --debug require prove";
+    if !debug then Proof_output.debug_queries ();
     if Option.is_some !certificates && command <> "prove" && command <> "replay" then
       failwith "--certificates requires prove or replay";
     Option.iter (fun _ -> Smt.begin_capture ()) !certificates;
@@ -108,6 +118,7 @@ let () =
       Printf.printf "conditional on: %s\n" (String.concat ", " (List.map fst syntax.assumptions));
     if command = "run" || command = "build" then
       entry := Modules.entry syntax !entry;
+    let requested_entry = !entry in
     if command = "run" || command = "build" then
       List.iter
         (fun (fn : Syntax.function_decl) ->
@@ -236,30 +247,34 @@ let () =
         (fun path -> write path (Yojson.Basic.pretty_to_string (Audit.json p entries) ^ "\n"))
         !json;
       exit (if Audit.success entries then 0 else 1));
+    let emit_json data =
+      Option.iter (fun path -> write path (Yojson.Basic.pretty_to_string data ^ "\n")) !json
+    in
+    let on_reject diagnostic =
+      Printf.eprintf "error[%s]: %s\n%!" diagnostic.Diagnostic.code
+        (Diagnostic.outcome_name diagnostic.outcome);
+      emit_json
+        (`Assoc
+          [ ("status", `String "rejected"); ("diagnostics", `List [ Diagnostic.json diagnostic ]) ])
+    in
     let verify =
-      if List.mem command [ "check"; "prove"; "compile"; "replay" ] then Prove.Admission.verify_open
+      if List.mem command [ "prove"; "check"; "compile"; "replay" ] then Prove.Admission.verify_open
       else Prove.Admission.check
     in
-    let admitted, report = verify p in
-    let save_report () =
-      Option.iter
-        (fun path ->
-          write path
-            (Yojson.Basic.pretty_to_string (Prove.admitted_json admitted (Lazy.force report)) ^ "\n"))
-        !json
-    in
-    if
-      (command = "run" || command = "build")
-      && (not !development)
-      && not (Prove.success (Lazy.force report))
-    then (
-      save_report ();
-      failwith
-        "functional proofs remain; use --development to retain guards and run with unproved goals");
+    let admitted, report = verify ~on_reject p in
+    let recorded () = Prove.admitted_json admitted (Lazy.force report) in
+    let save_report () = if Option.is_some !json then emit_json (recorded ()) in
+    if (command = "run" || command = "build") && not (Prove.success (Lazy.force report)) then (
+      Proof_output.failures ~development:!development p (Lazy.force report);
+      if not !development then (
+        save_report ();
+        failwith
+          "functional proofs remain; use --development to retain guards and run with unproved goals"));
     (match command with
     | "compile" ->
         if not (Prove.success (Lazy.force report)) then (
           save_report ();
+          Proof_output.failures ~development:false p (Lazy.force report);
           failwith "unproved module guarantees");
         Artifact.compile ~runtime:!runtime ~output:!output ~limits (Option.get plan) admitted
     | "check" ->
@@ -268,16 +283,18 @@ let () =
           (List.length (Core.guards p))
     | "prove" ->
         let report = Lazy.force report in
-        List.iter
-          (fun goal ->
-            Printf.printf "%s: %s: %s (%s)\n" goal.Prove.subject (Prove.status_name goal) goal.goal
-              (Prove.rule_name goal))
-          report.goals;
+        let subject name =
+          if (not !debug) && !arguments <> [] && name = !entry then "entry " ^ requested_entry
+          else name
+        in
+        Proof_output.print ~subject ~verbose:!verbose ~debug:!debug report;
         save_report ();
-        if not (Prove.success report) then exit 1;
+        if not (Prove.success report) then (
+          Proof_output.failures ~development:false p report;
+          exit 1);
         Option.iter
           (fun directory ->
-            let recorded = Prove.admitted_json admitted report in
+            let recorded = recorded () in
             let count = Certificate.export ~directory recorded (Smt.captured_unsat ()) in
             Printf.printf "%d distinct unsat SMT certificates checked; L rules remain trusted\n"
               count)
@@ -291,7 +308,7 @@ let () =
         | Some directory ->
             let report = Lazy.force report in
             if not (Prove.success report) then failwith "source proof remains unresolved";
-            let recorded = Prove.admitted_json admitted report in
+            let recorded = recorded () in
             let count = Certificate.validate ~directory recorded (Smt.captured_unsat ()) in
             Printf.printf "%d distinct unsat SMT certificates rechecked; L rules remain trusted\n"
               count)

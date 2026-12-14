@@ -3599,14 +3599,17 @@ let check_program ~interface_only (syntax : Syntax.program) =
 let check syntax = check_program ~interface_only:false syntax
 let check_interface syntax = ignore (check_program ~interface_only:true syntax)
 
-let rec format_term fmt t =
+let rec print_term ~ids ~value fmt t =
+  let format_term = print_term ~ids ~value in
   let open Format in
   let terms fmt xs = pp_print_list ~pp_sep:(fun f () -> fprintf f ", ") format_term fmt xs in
   match t.node with
   | Number n -> pp_print_string fmt (Z.to_string n)
   | StringLiteral value -> fprintf fmt "%S" value
   | Boolean b -> pp_print_bool fmt b
-  | Variable b -> fprintf fmt "%s#%d" b.name b.uid
+  | Variable b ->
+      if ids then fprintf fmt "%s#%d" b.name b.uid
+      else pp_print_string fmt (Option.value (value b) ~default:b.name)
   | Vector xs -> fprintf fmt "[%a]" terms xs
   | Tuple xs -> fprintf fmt "(%a)" terms xs
   | Unary (op, x) -> fprintf fmt "%s(%a)" (Operator.name op) format_term x
@@ -3620,7 +3623,8 @@ let rec format_term fmt t =
         format_term f terms args
   | Index (x, i) -> fprintf fmt "%a[%a]" format_term x format_term i
   | Conditional (c, a, b) ->
-      fprintf fmt "if %a then %a else %a" format_term c format_term a format_term b
+      fprintf fmt "if %a then %a else %a%s" format_term c format_term a format_term b
+        (if ids then "" else " end")
   | Lambda (bs, b) ->
       fprintf fmt "fn(%s) => %a" (String.concat "," (List.map (fun b -> b.name) bs)) format_term b
   | Quantify (q, b, d, p) ->
@@ -3634,9 +3638,14 @@ let rec format_term fmt t =
             let name, _, _ = List.nth (effect_operations b.typ) ordinal in
             name
       in
-      fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid name terms args
-  | Handle (b, body, _, _, _) -> fprintf fmt "handle %s#%d in %a" b.name b.uid format_term body
+      let instance = if ids then Printf.sprintf "%s#%d" b.name b.uid else b.name in
+      fprintf fmt "perform %s.%s(%a)" instance name terms args
+  | Handle (b, body, _, _, _) ->
+      let instance = if ids then Printf.sprintf "%s#%d" b.name b.uid else b.name in
+      fprintf fmt "handle %s in %a" instance format_term body
   | Constructor (ok, x) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_term x
+  | Projection (({ typ = Record (_, _, _, fields); _ } as x), index) when not ids ->
+      fprintf fmt "%a.%s" format_term x (fst (List.nth fields index))
   | Projection (x, index) -> fprintf fmt "%a.%d" format_term x index
   | RecordLiteral (name, members) ->
       fprintf fmt "%s{%a}" name
@@ -3649,4 +3658,8 @@ let rec format_term fmt t =
   | Variant (name, Some payload) -> fprintf fmt "%s(%a)" name format_term payload
   | MatchSum (x, _) -> fprintf fmt "match %a" format_term x
 
+let format_term = print_term ~ids:true ~value:(fun _ -> None)
 let term_string t = Format.asprintf "%a" format_term t
+
+let diagnostic_term ?(value = fun _ -> None) t =
+  Format.asprintf "%a" (print_term ~ids:false ~value) t
