@@ -28,6 +28,19 @@ both integrations and compiles native programs. I/O cleanup tests use Linux
 
 The compiler has no Lean or Rocq dependency. Semantic mechanization is deferred.
 
+To install the command and its data files for the current user, run
+
+```sh
+opam exec -- dune build @install
+opam exec -- dune install --prefix "$HOME/.local" --sections bin,share
+export PATH="$HOME/.local/bin:$PATH"
+lc --help
+```
+
+The installed command finds the rewrite library, runtime header and analysis
+rules under `share/l_language` in the same prefix. Explicit `L_STDLIB`,
+`--runtime` and `--rules` settings take precedence.
+
 ## Use the compiler
 
 Run these commands from the repository root:
@@ -72,8 +85,8 @@ remain trusted, and the ordinary report keeps `certificate_checked: false`.
 
 The native executable currently has a parameterless entry function and prints
 its result. `--arg` constructs and checks a temporary entry adapter before
-interpretation or compilation. `--runtime HEADER` and `--rules FILE` select the
-runtime header and Souffle rules when invoking the tool from another directory.
+interpretation or compilation. `--runtime HEADER` and `--rules FILE` override
+the runtime header and Souffle rules.
 
 ## Implemented scope
 
