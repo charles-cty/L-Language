@@ -300,6 +300,9 @@ let () =
           else name
         in
         Proof_output.print ~subject ~verbose:!verbose ~debug:!debug report;
+        Option.iter
+          (fun _ -> Printf.printf "%d cached SMT proofs rechecked\n" (Smt.proof_cache_hits ()))
+          !proof_cache;
         save_report ();
         if not (Prove.success report) then (
           Proof_output.failures ~development:false p report;

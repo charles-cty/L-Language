@@ -16,13 +16,16 @@ let rejected action message =
   ensure failed message
 
 let with_directory action =
+  let rec cleanup path =
+    if Sys.is_directory path then (
+      Array.iter (fun name -> cleanup (Filename.concat path name)) (Sys.readdir path);
+      Unix.rmdir path)
+    else Sys.remove path
+  in
   let directory = Temp.file "l-certificates-" "" in
   Sys.remove directory;
   Fun.protect
-    ~finally:(fun () ->
-      if Sys.file_exists directory then (
-        Array.iter (fun name -> Sys.remove (Filename.concat directory name)) (Sys.readdir directory);
-        Unix.rmdir directory))
+    ~finally:(fun () -> if Sys.file_exists directory then cleanup directory)
     (fun () -> action directory)
 
 let replace_file path contents action =
@@ -178,6 +181,25 @@ let () =
     Printf.printf "certificates: %d checks; SKIP external certificates (set L_CARCARA)\n" !checks)
   else
     let scripts = adjacent_bounds () in
+    with_directory (fun directory ->
+        let args = [ "prove"; "../examples/local_sum.l"; "--proof-cache"; directory ] in
+        let status, _, errors = cli args in
+        ensure (status = Unix.WEXITED 0) ("cold SMT cache: " ^ errors);
+        let status, _, errors = without_solver (fun () -> cli args) in
+        ensure (status = Unix.WEXITED 0) ("offline checked cache: " ^ errors);
+        let entries = Sys.readdir directory in
+        ensure (Array.length entries > 0) "no cached SMT proofs";
+        Array.iter
+          (fun entry ->
+            let proof =
+              Filename.concat (Filename.concat directory entry) (Certificate.query_name 0 ".alethe")
+            in
+            Certificate.write proof "invalid")
+          entries;
+        let status, _, _ = without_solver (fun () -> cli args) in
+        ensure (status <> Unix.WEXITED 0) "invalid cached proofs accepted offline";
+        let status, _, errors = cli args in
+        ensure (status = Unix.WEXITED 0) ("solver fallback: " ^ errors));
     with_directory (fun directory ->
         ensure
           (Certificate.export ~directory report scripts = 25)
