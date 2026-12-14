@@ -612,6 +612,11 @@ mutually dependent declarations does not establish their claims. Solver
 
 ## 11. 通用软件模型：从核心派生能力
 
+The [static module rules](separate-modules.md) separate logical module identity,
+public specifications, private proofs and physical compilation units.
+Verification under imported assumptions and verification of a closed
+executable are distinct judgments.
+
 | 用户能力 | 主要来源 | 约束 |
 |---|---|---|
 | 记录、枚举、模式匹配、Option/Result | 产品与和类型 | 穷尽检查，资源使用一致 |
