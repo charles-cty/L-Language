@@ -126,7 +126,63 @@ do return xs[0] end|};
           ensure
             (status = Unix.WEXITED 1 && contains output "unknown"
             && not (contains output "disproved"))
-            "a symbolic obligation has no concrete witness"))
+            "a symbolic obligation has no concrete witness";
+          let unused = "fn unused() returns(r:Integer) ensures r>0 do return 0 end " in
+          write source (unused ^ "fn main() returns(r:Nat) ensures r==7 do return 7 end");
+          let status, output, _ = lc [ "run"; source ] in
+          ensure (status = Unix.WEXITED 1 && output = "") "default whole program";
+          let status, output, errors = lc [ "run"; source; "--reachable-only" ] in
+          ensure
+            (status = Unix.WEXITED 0 && String.trim output = "7" && errors = "")
+            "selected scope";
+          let status, _, _ = lc [ "prove"; source; "--reachable-only"; "--json"; report ] in
+          ensure
+            (status = Unix.WEXITED 0
+            && Yojson.Basic.from_file report |> member "reachable_from" |> to_string = "main")
+            "explicit report scope";
+          let status, _, _ = lc [ "replay"; source; "--reachable-only"; "-o"; report ] in
+          ensure (status = Unix.WEXITED 0) "scoped replay";
+          let status, _, _ = lc [ "replay"; source; "-o"; report ] in
+          ensure (status = Unix.WEXITED 1) "scoped report is not a whole-program proof";
+          with_file ".exe" (fun exe ->
+              let status, _, errors = lc [ "build"; source; "--reachable-only"; "-o"; exe ] in
+              ensure (status = Unix.WEXITED 0) ("skip unreachable native Integer: " ^ errors));
+          write source
+            (unused
+           ^ "fn middle() returns(r:Integer) do return unused() end fn main() returns(r:Integer) \
+              do return middle() end");
+          let status, _, _ = lc [ "run"; source; "--reachable-only" ] in
+          ensure (status = Unix.WEXITED 1) "transitive callee still needs proof";
+          write source
+            "fn bad(x:I64) returns(r:I64) ensures r>0 do return x end fn main() returns(r:I64) do \
+             let transform=fn(value:I64)=>bad(value) return transform(1) end";
+          let status, _, errors = lc [ "run"; source; "--reachable-only" ] in
+          ensure
+            (status = Unix.WEXITED 1 && contains errors "postcondition")
+            "call inside a closure";
+          write source "fn use(input:I64) returns(result:I64) requires input>0 do return input end";
+          let status, output, _ =
+            lc
+              [
+                "prove";
+                source;
+                "--entry";
+                "use";
+                "--arg";
+                "1";
+                "--reachable-only";
+                "--json";
+                report;
+              ]
+          in
+          ensure
+            (status = Unix.WEXITED 0
+            && (not (contains output "cli_entry_"))
+            && Yojson.Basic.from_file report |> member "reachable_from" |> to_string = "use")
+            "adapter preserves the selected source entry";
+          write source "fn unused() do have false by arithmetic end fn main() do end";
+          let status, _, _ = lc [ "run"; source; "--development"; "--reachable-only" ] in
+          ensure (status = Unix.WEXITED 1) "unreachable hard admission obligation"))
 
 let () =
   diagnostics ();

@@ -76,6 +76,14 @@ distinct SMT queries. Debug output and diagnostics can contain input data.
 See [proof diagnostics](docs/function-proofs.md#diagnostic-results) for
 result codes and JSON output.
 
+By default, functional verification covers the whole program. Add
+`--reachable-only` to `run`, `build`, `prove` or `replay` to require the
+functional obligations of the selected entry and its transitive callees.
+The entry defaults to `main`. Admission still checks the whole program.
+The verifier can inspect other functions and theorems to establish facts.
+Native compilation omits unreachable functions in this mode. Replay a
+scoped report with the same scope, entry and arguments.
+
 `lc --help` exits with status 0. Invalid command syntax returns 64.
 Unresolved proofs return 1. A runtime failure returns 2.
 `replay` checks the source fingerprint and rule version and reruns the trusted

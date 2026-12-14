@@ -148,7 +148,9 @@ Failed functional reports add `diagnostics` and give unresolved goals an
 `outcome`. Static admission failures write a rejection record with
 `status: "rejected"` and a diagnostic instead of a proof report. Diagnostic
 records include a code, severity, outcome, primary location, message,
-related labels, notes and suggestions. Successful reports retain their previous format.
+related labels, notes and suggestions. Successful whole-program reports
+retain their previous format. Scoped reports carry `reachable_from` and
+require the same entry selection at replay.
 
 The code families identify preconditions (`E2001`), postconditions
 (`E2101`), invariants (`E2201`), assertions (`E2301`), proof steps

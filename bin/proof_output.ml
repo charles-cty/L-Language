@@ -105,3 +105,16 @@ let failures ~development program (report : Prove.report) =
        count
        (if count = 1 then "" else "s"));
   List.iter show (Prove.proof_diagnostics program report)
+
+let scoped program entry (report : Prove.report) =
+  let reachable = Core.reachable program ~entry in
+  let keep (goal : Prove.evidence) =
+    List.exists (fun fn -> fn.Core.source.name = goal.subject) reachable
+  in
+  { report with goals = List.filter keep report.goals }
+
+let json scope admitted report =
+  let body = Prove.admitted_json admitted report in
+  match (scope, body) with
+  | Some entry, `Assoc fields -> `Assoc (("reachable_from", `String entry) :: fields)
+  | _ -> body

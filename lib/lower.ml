@@ -68,7 +68,7 @@ let truth x = call "l_truth" [ x ]
 let unit = call "l_unit" []
 let fail message = Eval (call "l_fail" [ Text message ])
 
-let lower ?owner admitted ~entry =
+let lower ?(reachable_only = false) ?owner admitted ~entry =
   let p =
     match owner with
     | None -> Prove.Admission.closed admitted
@@ -86,7 +86,7 @@ let lower ?owner admitted ~entry =
   let scope_cleanups = ref [ function_cleanup ] in
   let binding_arenas = Hashtbl.create 32 in
   let home (b : binding) = Hashtbl.find binding_arenas b.uid in
-  let functions = Core.functions p in
+  let functions = if reachable_only then Core.reachable p ~entry else Core.functions p in
   let functions = List.filter (fun fn -> not (List.mem fn.source.name syntax.models)) functions in
   let native_name symbol =
     if Option.is_some owner && List.mem symbol.spelling syntax.module_exports then

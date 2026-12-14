@@ -100,8 +100,8 @@ let write ~runtime ~output ?(limits = Interpret.default_limits) program =
           program.entry);
       pp_print_flush fmt ())
 
-let build ?owner ~runtime ~output ?(sanitize = false) ?limits admitted ~entry =
-  let program = Native_slots.allocate (Lower.lower ?owner admitted ~entry) in
+let build ?owner ~runtime ~output ?(sanitize = false) ?limits ?reachable_only admitted ~entry =
+  let program = Native_slots.allocate (Lower.lower ?owner ?reachable_only admitted ~entry) in
   let source = Temp.file "l-native-" ".c" in
   Fun.protect
     ~finally:(fun () -> Sys.remove source)

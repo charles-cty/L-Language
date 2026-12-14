@@ -15,8 +15,10 @@ let usage ?(status = 64) () =
   print_endline "         --certificates DIRECTORY (prove or replay)";
   print_endline "         --proof-cache DIRECTORY (prove; recheck cached SMT proofs)";
   print_endline "         --verbose | --debug (prove)";
+  print_endline "         --reachable-only (run, build, prove or replay)";
   print_endline "run and build require functional proofs by default.";
   print_endline "--development warns about deferred goals and keeps all runtime guards.";
+  print_endline "--reachable-only limits functional goals to the entry and its callees.";
   exit status
 
 let resource name fallback =
@@ -38,7 +40,7 @@ let () =
     let entry = ref "main" and output = ref "a.out" and development = ref false in
     let runtime = ref (resource "l_runtime.h" "runtime/l_runtime.h")
     and rules = ref (resource "analysis.dl" "analysis/analysis.dl") in
-    let verbose = ref false and debug = ref false in
+    let verbose = ref false and debug = ref false and reachable_only = ref false in
     let steps = ref Interpret.default_limits.steps
     and elements = ref Interpret.default_limits.elements in
     let json = ref None and arguments = ref [] and sanitize = ref false in
@@ -65,6 +67,7 @@ let () =
       | "--debug" ->
           debug := true;
           verbose := true
+      | "--reachable-only" -> reachable_only := true
       | "--sanitize" -> sanitize := true
       | "--runtime" -> runtime := parameter ()
       | "--rules" -> rules := parameter ()
@@ -79,6 +82,8 @@ let () =
     done;
     if !verbose && command <> "prove" then failwith "--verbose and --debug require prove";
     if !debug then Proof_output.debug_queries ();
+    if !reachable_only && not (List.mem command [ "run"; "build"; "prove"; "replay" ]) then
+      failwith "--reachable-only requires run, build, prove or replay";
     if Option.is_some !certificates && command <> "prove" && command <> "replay" then
       failwith "--certificates requires prove or replay";
     Option.iter (fun _ -> Smt.begin_capture ()) !certificates;
@@ -116,7 +121,7 @@ let () =
     in
     if syntax.assumptions <> [] then
       Printf.printf "conditional on: %s\n" (String.concat ", " (List.map fst syntax.assumptions));
-    if command = "run" || command = "build" then
+    if command = "run" || command = "build" || !reachable_only then
       entry := Modules.entry syntax !entry;
     let requested_entry = !entry in
     if command = "run" || command = "build" then
@@ -261,8 +266,15 @@ let () =
       if List.mem command [ "prove"; "check"; "compile"; "replay" ] then Prove.Admission.verify_open
       else Prove.Admission.check
     in
-    let admitted, report = verify ~on_reject p in
-    let recorded () = Prove.admitted_json admitted (Lazy.force report) in
+    let admitted, full_report = verify ~on_reject p in
+    let scope = if !reachable_only then Some requested_entry else None in
+    let report =
+      lazy
+        (match scope with
+        | None -> Lazy.force full_report
+        | Some _ -> Proof_output.scoped p !entry (Lazy.force full_report))
+    in
+    let recorded () = Proof_output.json scope admitted (Lazy.force report) in
     let save_report () = if Option.is_some !json then emit_json (recorded ()) in
     if (command = "run" || command = "build") && not (Prove.success (Lazy.force report)) then (
       Proof_output.failures ~development:!development p (Lazy.force report);
@@ -302,8 +314,9 @@ let () =
     | "replay" -> (
         match !certificates with
         | None ->
-            if not (Prove.replay p (Yojson.Basic.from_file !output)) then
-              failwith "proof report does not replay for this source and rule version";
+            if
+              not (Prove.success (Lazy.force report) && recorded () = Yojson.Basic.from_file !output)
+            then failwith "proof report does not replay for this source and rule version";
             print_endline "proof report replayed (trusted backend; no independent certificate)"
         | Some directory ->
             let report = Lazy.force report in
@@ -319,8 +332,8 @@ let () =
             prerr_endline (Diagnostic.render (f.at, f.message));
             exit 2)
     | "build" ->
-        Emit_c.build ~runtime:!runtime ~output:!output ~sanitize:!sanitize ~limits admitted
-          ~entry:!entry
+        Emit_c.build ~reachable_only:!reachable_only ~runtime:!runtime ~output:!output
+          ~sanitize:!sanitize ~limits admitted ~entry:!entry
     | "dump-core" ->
         let normalized = Cbpv.normalize p in
         let term_string term = Format.asprintf "%a" Cbpv.format (Cbpv.find normalized term) in
