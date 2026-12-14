@@ -4,4 +4,4 @@
 (package
  (name l_language)
  (synopsis "An experimental array language with checked execution and contracts")
- (depends (ocaml (>= 5.0)) dune zarith yojson))
+ (depends (ocaml (>= 5.2)) dune zarith yojson))

@@ -293,6 +293,7 @@ let forall_cells = quantify_cells `Forall
 let rec needs_shape_check expected actual =
   match (expected, actual) with
   | Array (t, ds), Array (u, es) -> ds <> es || needs_shape_check t u
+  | Record (_, _, ds, []), Record (_, _, es, []) -> ds <> es
   | Record (_, _, _, ts), Record (_, _, _, us) ->
       List.exists2 (fun (_, t) (_, u) -> needs_shape_check t u) ts us
   | Product ts, Product us -> List.exists2 needs_shape_check ts us
@@ -369,7 +370,10 @@ let rec expression_with override t =
       | Lambda (ps, body) ->
           Closure (t, Op (`Lambda, List.map (fun b -> V (b.uid, b.typ)) ps @ [ expression body ]))
       | ProofApply _ -> invalid_arg "theorem in logical value"
-      | Call (name, args) -> Op (`Call (name, t.id), List.map expression args)
+      | Call (name, args) ->
+          Op
+            ( `Call (name, t.id, t.typ :: List.map (fun arg -> arg.typ) args),
+              List.map expression args )
       | Tuple xs -> Op (`Tuple, List.map expression xs)
       | RecordLiteral (name, fields) ->
           let declared = match t.typ with Record (_, _, _, types) -> types | _ -> assert false in
@@ -1614,7 +1618,7 @@ let dimension_argument uid parameters arguments =
               (List.fold_left (fun x i -> Op (`Projection, [ x; N (Z.of_int i) ])) argument path)
           in
           match expression_type projected with
-          | Some (Array (_, ds)) -> (
+          | Some (Array (_, ds) | Record (_, _, ds, [])) -> (
               match List.nth ds axis with
               | Known n -> N n
               | Symbol (id, _) -> V (id, Scalar Syntax.Nat)
@@ -2492,6 +2496,7 @@ let callback_context ~check establish context goal =
 
 let structural_layout value =
   match expression_type value with
+  | Some (Record (_, _, _, [])) -> None
   | Some (Record (name, _, _, fields)) -> Some (`Record name, List.length fields)
   | Some (Product fields) -> Some (`Tuple, List.length fields)
   | _ -> (
@@ -3012,20 +3017,141 @@ let call_substitution p call =
   in
   (callee, env)
 
-let inline_calls p ~caller subject =
+let observer_header fn =
+  fn.source.total && fn.source.effects = [] && fn.instances = [] && fn.requires = []
+  && fn.witness = None
+  && (not (stores_callable fn.result.typ))
+  && List.for_all
+       (fun (parameter : binding) ->
+         match parameter.typ with
+         | Buffer _ | Slice _ | Capability _ -> false
+         | _ -> not (stores_callable parameter.typ))
+       fn.parameters
+
+let observations p =
+  let rec safe path symbol =
+    let fn = Core.function_by_id p symbol in
+    let rec term value =
+      let children () = List.for_all term (Core.children value) in
+      match value.node with
+      | Variable _ | Number _ | Boolean _ | StringLiteral _ -> true
+      | RecordLiteral (_, fields) -> (
+          match value.typ with
+          | Record (_, _, _, types) ->
+              List.for_all
+                (fun (label, field) -> not (needs_shape_check (List.assoc label types) field.typ))
+                fields
+              && children ()
+          | _ -> false)
+      | Constructor (ok, payload) -> (
+          match value.typ with
+          | Result (yes, no) ->
+              (not (needs_shape_check (if ok then yes else no) payload.typ)) && term payload
+          | _ -> false)
+      | Variant (label, Some payload) -> (
+          match value.typ with
+          | Sum (_, _, variants) ->
+              Option.fold ~none:false
+                ~some:(fun expected -> not (needs_shape_check expected payload.typ))
+                (List.assoc label variants)
+              && term payload
+          | _ -> false)
+      | Conditional (_, yes, no) | MatchResult (_, _, yes, _, no) ->
+          (not (needs_shape_check value.typ yes.typ || needs_shape_check value.typ no.typ))
+          && children ()
+      | MatchSum (_, arms) ->
+          List.for_all (fun (_, _, arm) -> not (needs_shape_check value.typ arm.typ)) arms
+          && children ()
+      | Projection _ | Tuple _ | Variant (_, None) | Primitive ((`Size | `Shape | `RankOf), _) ->
+          children ()
+      | Binary ((`Plus | `Times), _, _) when value.typ = Scalar Syntax.Nat -> children ()
+      | Binary ((`Plus | `Times | `Minus), _, _) when value.typ = Scalar Syntax.Integer ->
+          children ()
+      | Binary ((#Operator.comparison | `Equal | `NotEqual), _, _) when value.typ = Core.bool ->
+          children ()
+      | Call (callee, args) ->
+          List.for_all2
+            (fun expected argument -> not (needs_shape_check expected argument.typ))
+            (Core.call_types p value) args
+          && safe (symbol :: path) callee
+          && children ()
+      | _ -> false
+    in
+    let rec body = function
+      | [ { operation = Return result; _ } ] ->
+          (not (needs_shape_check fn.result.typ result.typ)) && term result
+      | { operation = Have _ | HaveBlock _; _ } :: rest -> body rest
+      | { operation = Assert { node = Boolean true; _ }; _ } :: rest -> body rest
+      | { operation = Bind (binding, value); _ } :: rest ->
+          (not (needs_shape_check binding.typ value.typ)) && term value && body rest
+      | _ -> false
+    in
+    (not (List.mem symbol path))
+    && observer_header fn
+    && (List.mem fn.source.name (Core.syntax p).externals || body fn.body)
+  in
+  List.filter_map
+    (fun fn ->
+      if List.mem fn.source.name (Core.syntax p).module_exports && safe [] fn.symbol then
+        Some fn.symbol
+      else None)
+    (Core.functions p)
+
+let rec observe symbols = function
+  | Op (`Call (symbol, _, types), args) when List.mem symbol symbols ->
+      Op (`Call (symbol, -1, types), List.map (observe symbols) args)
+  | Op (head, args) -> Op (head, List.map (observe symbols) args)
+  | Gather (array, index) -> Gather (observe symbols array, observe symbols index)
+  | value -> value
+
+let observation_solver symbols establish context goal =
+  if symbols = [] then establish context goal
+  else
+    let context = List.map (observe symbols) context in
+    let goal = observe symbols goal in
+    match goal with
+    | Op (`Defined, [ Op (`Call (_, -1, _), _) ]) when not (contains_unknown goal) ->
+        Some Proof_rule.Termination
+    | _ -> (
+        let simplify value =
+          List.fold_left
+            (fun value -> function
+              | Op (`Equal, [ (Op (`Call (_, -1, _), _) as lhs); rhs ])
+                when not (contains_unknown rhs || contains_expression lhs rhs) ->
+                  rewrite_value lhs rhs value
+              | Op (`Equal, [ rhs; (Op (`Call (_, -1, _), _) as lhs) ])
+                when not (contains_unknown rhs || contains_expression lhs rhs) ->
+                  rewrite_value lhs rhs value
+              | _ -> value)
+            value context
+        in
+        match establish context goal with
+        | Some _ as proof -> proof
+        | None ->
+            let reduced = simplify goal in
+            if reduced = goal then None
+            else
+              Option.map
+                (fun rule -> Proof_rule.Chain [ Contextual (goal, reduced); rule ])
+                (establish context reduced))
+
+let inline_calls ?only p ~caller subject =
   let origins = (Core.syntax p).module_origins in
   let same_module name =
     origins = [] || List.assoc_opt caller origins = List.assoc_opt name origins
   in
   let rec expand path = function
     | Closure (source, body) -> Closure (source, expand path body)
-    | Op (`Call (name, site), args) -> (
+    | Op (`Call (name, site, types), args) -> (
         let args = List.map (expand path) args in
         let fn = Core.function_by_id p name in
-        let residual = Op (`Call (name, site), args) in
+        let residual = Op (`Call (name, site, types), args) in
         if fn.source.effects <> [] then Unknown site
-        else if List.mem name path || fn.requires <> [] || not (same_module name.spelling) then
-          residual
+        else if
+          List.mem name path || fn.requires <> []
+          || (not (same_module name.spelling))
+          || Option.fold ~none:false ~some:(fun symbols -> not (List.mem name symbols)) only
+        then residual
         else
           let env =
             List.fold_left2 (fun env b a -> IntMap.add b.uid a env) IntMap.empty fn.parameters args
@@ -3039,6 +3165,8 @@ let inline_calls p ~caller subject =
               env fn.dimensions
           in
           let rec summarize env = function
+            | { operation = Assert { node = Boolean true; _ } | Have _ | HaveBlock _; _ } :: rest ->
+                summarize env rest
             | [ { operation = Return term; _ } ] -> Some (substitute env (expression_of_term term))
             | { operation = Bind (b, term); _ } :: rest ->
                 summarize (IntMap.add b.uid (substitute env (expression_of_term term)) env) rest
@@ -3872,7 +4000,8 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           xs ) ->
         List.concat_map domains xs
     | ProofApply _ -> invalid_arg "theorem in logical value"
-    | Primitive _ | Call _ | Perform _ | Handle _ -> [ Op (`Defined, [ value ]) ]
+    | Call (_, arguments) -> List.concat_map domains arguments @ [ Op (`Defined, [ value ]) ]
+    | Primitive _ | Perform _ | Handle _ -> [ Op (`Defined, [ value ]) ]
 
 and callback_domain_goals ~entry_translate env context callback arguments result_type =
   let callback = callable_value callback in
@@ -3921,6 +4050,8 @@ type established_theorem = {
 let same_formula a b = alpha_normalize a = alpha_normalize b
 
 let rec map_expression_types typ = function
+  | Op (`Call (symbol, site, types), args) ->
+      Op (`Call (symbol, site, List.map typ types), List.map (map_expression_types typ) args)
   | V (id, t) -> V (id, typ t)
   | Closure (source, body) -> Closure (source, map_expression_types typ body)
   | Gather (a, i) -> Gather (map_expression_types typ a, map_expression_types typ i)
@@ -3974,14 +4105,14 @@ let freshen_proof_binders context goal formula =
   in
   rewrite IntMap.empty formula
 
-let apply_theorem ~establish ~established ~context ~value ~domains ~application
+let apply_theorem ~observed ~establish ~established ~context ~value ~domains ~application
     (r : Syntax.proof_reference) goal =
   match List.find_opt (fun lemma -> lemma.declaration.theorem_name = r.lemma) established with
   | None -> None
   | Some lemma -> (
       let lemma = { lemma with formula = freshen_proof_binders context goal lemma.formula } in
       let rec apply premises formula =
-        if same_formula formula goal then
+        if same_formula (observe observed formula) (observe observed goal) then
           if
             List.for_all
               (fun (index, premise) ->
@@ -4228,8 +4359,8 @@ let apply_theorem ~establish ~established ~context ~value ~domains ~application
           in
           attempts lemma.formula)
 
-let structured_goals ~establish ~(syntax : Syntax.program) ~established ~subject ~span ~typed
-    ~witness ~application ~parameters ~dimensions ~bindings ~generalized ~reserved ~translate
+let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~established ~subject ~span
+    ~typed ~witness ~application ~parameters ~dimensions ~bindings ~generalized ~reserved ~translate
     ~entry_translate ~initial_context ~proposition commands =
   let conclusions = ref []
   and context = ref initial_context
@@ -4258,7 +4389,8 @@ let structured_goals ~establish ~(syntax : Syntax.program) ~established ~subject
   ignore (domain "theorem expression domain" proposition);
   let instantiate (r : Syntax.proof_reference) goal =
     let application = application r in
-    apply_theorem ~establish ~established ~context:!context ~value ~domains ~application r goal
+    apply_theorem ~observed ~establish ~established ~context:!context ~value ~domains ~application r
+      goal
   in
   let prove (r : Syntax.proof_reference) label claim =
     let domains = domain (label ^ " expression domain") claim in
@@ -4669,7 +4801,7 @@ let compile_rule (t : Syntax.theorem) parameters dimensions dependencies formula
         "rewrite theorem needs a first-order equality or iff with all value parameters in its left \
          application"
 
-let theorem_goals p ~establish ~established (theorem : Syntax.theorem) =
+let theorem_goals p ~observed ~establish ~established (theorem : Syntax.theorem) =
   let syntax = Core.syntax p in
   let typed =
     Elaborate.theorem_formula ~context:syntax ~records:syntax.records ~sums:syntax.sums
@@ -4700,7 +4832,15 @@ let theorem_goals p ~establish ~established (theorem : Syntax.theorem) =
     @ (if has_reverse (expression proposition) then [ Op (`ReverseRules, []) ] else [])
     @ if has_callback (expression proposition) then [ Op (`CallbackRules, []) ] else []
   in
-  let translate term = expression term in
+  let translate term = observe observed (expression term) in
+  let establish context goal =
+    match observation_solver observed establish context goal with
+    | Some _ as proof -> proof
+    | None when observed <> [] ->
+        let expand = inline_calls ~only:observed p ~caller:theorem.theorem_name in
+        establish (List.map expand context) (expand goal)
+    | None -> None
+  in
   let witness (source : Syntax.expr) typ =
     snd
       (Elaborate.theorem_environment ~context:syntax ~records:syntax.records ~sums:syntax.sums
@@ -4715,13 +4855,16 @@ let theorem_goals p ~establish ~established (theorem : Syntax.theorem) =
           ~theorems:syntax.theorems syntax.functions theorem r.lemma arguments)
       r.arguments
   in
+  let assumed = List.mem theorem.theorem_name syntax.externals in
   let goals =
-    structured_goals ~establish ~syntax ~established ~subject:theorem.theorem_name
-      ~span:theorem.span ~typed ~witness ~application ~parameters:owner.parameters
-      ~dimensions:owner.dimensions ~bindings:owner.parameters
-      ~generalized:(fun _ -> true)
-      ~reserved:[] ~translate ~entry_translate:translate ~initial_context:dimension_facts
-      ~proposition theorem.proof
+    if assumed then []
+    else
+      structured_goals ~observed ~establish ~syntax ~established ~subject:theorem.theorem_name
+        ~span:theorem.span ~typed ~witness ~application ~parameters:owner.parameters
+        ~dimensions:owner.dimensions ~bindings:owner.parameters
+        ~generalized:(fun _ -> true)
+        ~reserved:[] ~translate ~entry_translate:translate ~initial_context:dimension_facts
+        ~proposition theorem.proof
   in
   let exported =
     if List.for_all proved goals then
@@ -4741,26 +4884,34 @@ let theorem_goals p ~establish ~established (theorem : Syntax.theorem) =
       Some
         {
           declaration = theorem;
-          formula = expression formula;
+          formula = observe observed (expression formula);
           parameters = owner.parameters;
           dimensions = owner.dimensions;
           dependencies =
-            List.sort_uniq compare (List.concat_map (fun (e : evidence) -> e.dependencies) goals);
+            (if assumed then [ "assume:" ^ theorem.theorem_name ]
+             else
+               List.sort_uniq compare (List.concat_map (fun (e : evidence) -> e.dependencies) goals));
         }
     else None
   in
   (goals, exported)
 
+let visible_rule (syntax : Syntax.program) subject (lemma : Syntax.theorem) =
+  let owner = List.assoc_opt subject syntax.module_origins in
+  lemma.rewrite
+  && (List.assoc_opt lemma.theorem_name syntax.module_origins = owner
+     || lemma.public_
+        &&
+        match Option.bind owner (fun file -> List.assoc_opt file syntax.module_rules) with
+        | Some names -> List.mem lemma.theorem_name names
+        | None -> false)
+
 let theory_for p ~base ~subject established =
-  let origins = (Core.syntax p).module_origins in
-  let visible (t : Syntax.theorem) =
-    t.public_ || List.assoc_opt t.theorem_name origins = List.assoc_opt subject origins
-  in
   let index =
     List.fold_right
       (fun lemma index ->
         let t = lemma.declaration in
-        if not (t.rewrite && visible t) then index
+        if not (visible_rule (Core.syntax p) subject t) then index
         else
           Rewrite.add
             (compile_rule t lemma.parameters lemma.dimensions lemma.dependencies lemma.formula)
@@ -4770,6 +4921,7 @@ let theory_for p ~base ~subject established =
   fun key term -> Option.value ~default:[] (Rewrite.Index.find_opt key index) @ base key term
 
 let prove_theorems ~base p =
+  let observed = observations p in
   let established = ref [] and checked = Hashtbl.create 16 and visiting = Hashtbl.create 16 in
   let theorems = (Core.syntax p).theorems in
   let rec references commands =
@@ -4803,7 +4955,8 @@ let prove_theorems ~base p =
       let rules = theory_for p ~base ~subject:theorem.theorem_name !established in
       let goals, exported =
         Smt.with_purpose theorem.theorem_name (fun () ->
-            theorem_goals p ~establish:(establish_with rules) ~established:!established theorem)
+            theorem_goals p ~observed ~establish:(establish_with rules) ~established:!established
+              theorem)
       in
       Option.iter (fun theorem -> established := theorem :: !established) exported;
       Hashtbl.remove visiting theorem.theorem_name;
@@ -4813,8 +4966,9 @@ let prove_theorems ~base p =
   let goals = List.concat_map verify theorems in
   (goals, !established)
 
-let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call = fun _ _ -> ())
-    ?(on_proof = fun _ _ -> ()) ?(theorems = []) p (fn : Core.function_decl) =
+let prove_function ~establish ?(observed = []) ?(termination = false) ?(contracts = [])
+    ?(on_call = fun _ _ -> ()) ?(on_proof = fun _ _ -> ()) ?(theorems = []) p
+    (fn : Core.function_decl) =
   let goals = ref [] and fresh = ref (-1) in
   let proof_results = ref [] and call_results = ref [] in
   let loop_checks = Hashtbl.create 8 in
@@ -4859,9 +5013,47 @@ let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call
   in
   let logical env value = logical_expression ~entry:initial_env env value in
   let logical_raw env value = logical_expression ~reduce:false ~entry:initial_env env value in
+  let invariant name =
+    List.find_opt
+      (fun (rule : Core.record_invariant) -> rule.record = name)
+      (Core.record_invariants p)
+  in
+  let invariant_env (rule : Core.record_invariant) value =
+    let fields =
+      List.mapi
+        (fun index _ -> normalize (Op (`Projection, [ value; N (Z.of_int index) ])))
+        rule.fields
+    in
+    let env =
+      List.fold_left2
+        (fun env (field : binding) value -> IntMap.add field.uid value env)
+        IntMap.empty rule.fields fields
+    in
+    List.fold_left
+      (fun env (dimension : binding) ->
+        let actual = Option.get (dimension_argument dimension.uid rule.fields fields) in
+        IntMap.add dimension.uid actual env)
+      env rule.dimensions
+  in
+  let private_invariants =
+    let origins = (Core.syntax p).module_origins in
+    List.concat_map
+      (fun (parameter : binding) ->
+        match parameter.typ with
+        | Record (name, _, _, _)
+          when List.assoc_opt name origins = List.assoc_opt fn.source.name origins -> (
+            match invariant name with
+            | None -> []
+            | Some rule ->
+                let env = invariant_env rule (V (parameter.uid, parameter.typ)) in
+                List.map (fun clause -> logical env (expression clause)) rule.clauses)
+        | _ -> [])
+      fn.parameters
+  in
   let initial_context =
     (* Call admission establishes these required application domains at entry. *)
     List.map (fun t -> logical initial_env (expression t)) fn.requires
+    @ private_invariants
     @ (if block_has_rank fn.body || List.exists (fun term -> has_rank (expression term)) fn.ensures
        then [ Op (`RankLiftingRules, []) ]
        else [])
@@ -5130,6 +5322,11 @@ let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call
   in
   let call ~request env context (t : term) symbol arguments values finish =
     let callee = Core.function_by_id p symbol in
+    let expression term =
+      let value = expression term in
+      if callee.source.type_parameters = [] && callee.dimensions = [] then value
+      else map_expression_types (Core.call_substitution p t) value
+    in
     let name = symbol.spelling in
     (* Resource observations occur after all operands have completed. *)
     let before = instantiate callee (List.map2 (snapshot env) arguments values) in
@@ -5181,9 +5378,13 @@ let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call
         (after, []) arguments
     in
     let result =
-      if has_resources || (List.mem symbol contracts && callee.ensures <> []) then
-        if t.typ = Scalar Syntax.Unit then Op (`Tuple, []) else fresh_value t.typ
-      else normalize (Op (`Call (symbol, t.id), values))
+      if
+        has_resources
+        || (List.mem symbol contracts && callee.ensures <> [] && not (List.mem symbol observed))
+      then if t.typ = Scalar Syntax.Unit then Op (`Tuple, []) else fresh_value t.typ
+      else
+        normalize
+          (Op (`Call (symbol, t.id, t.typ :: List.map (fun arg -> arg.typ) arguments), values))
     in
     let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
     let instantiated = IntMap.add callee.result.uid result instantiated in
@@ -5309,6 +5510,15 @@ let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call
     let context = buffer_facts env @ context in
     let source_value = logical_raw env (expression t) in
     let done_ env context value =
+      (match t.node with
+      | RecordLiteral (name, _) ->
+          Option.iter
+            (fun (rule : Core.record_invariant) ->
+              let bindings = invariant_env rule value in
+              let valid = check_invariants bindings context rule.clauses in
+              proof_results := (t, induction_dependencies context, valid) :: !proof_results)
+            (invariant name)
+      | _ -> ());
       finish env
         (Op (`Defined, [ source_value ]) :: Op (`Defined, [ value ]) :: context)
         (match t.typ with
@@ -5612,7 +5822,7 @@ let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call
             let solved, assumptions =
               if user then
                 match
-                  apply_theorem ~establish ~established:theorems ~context ~value ~domains
+                  apply_theorem ~observed ~establish ~established:theorems ~context ~value ~domains
                     ~application reference goal
                 with
                 | Some (formula, premises, dependencies) ->
@@ -5648,7 +5858,7 @@ let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call
             in
             let generalized (parameter : binding) = not (IntMap.mem parameter.uid env) in
             let evidence =
-              structured_goals ~establish ~syntax:(Core.syntax p) ~established:theorems
+              structured_goals ~observed ~establish ~syntax:(Core.syntax p) ~established:theorems
                 ~subject:fn.source.name ~span:s.span ~typed ~witness
                 ~application:(fun r -> List.assoc_opt r proof.applications)
                 ~parameters:fn.parameters ~dimensions:fn.dimensions ~bindings:proof.bindings
@@ -5841,18 +6051,19 @@ let prove_function ~establish ?(termination = false) ?(contracts = []) ?(on_call
    isolation, without the client's assumptions or the library itself. Cache
    only inside this run, so that certificate capture and replay see the same
    solver obligations. *)
-let standard_theory () =
-  let file =
-    match Sys.getenv_opt "L_STDLIB" with
-    | Some directory -> Filename.concat directory "rewrite.l"
-    | None ->
-        let prefix = Filename.dirname (Filename.dirname (Unix.realpath Sys.executable_name)) in
-        let installed = Filename.concat prefix "share/l_language/rewrite.l" in
-        if Sys.file_exists installed then installed else Filename.concat prefix "stdlib/rewrite.l"
-  in
+let standard_theory_file () =
+  match Sys.getenv_opt "L_STDLIB" with
+  | Some directory -> Filename.concat directory "rewrite.l"
+  | None ->
+      let prefix = Filename.dirname (Filename.dirname (Unix.realpath Sys.executable_name)) in
+      let installed = Filename.concat prefix "share/l_language/rewrite.l" in
+      if Sys.file_exists installed then installed else Filename.concat prefix "stdlib/rewrite.l"
+
+let standard_theory ?source () =
+  let file = standard_theory_file () in
   let index =
     lazy
-      (let source = Modules.read file in
+      (let source = match source with Some text -> Lazy.force text | None -> Modules.read file in
        let syntax = Syntax.parse ~file source in
        let p = Elaborate.check syntax in
        let verified =
@@ -5899,103 +6110,194 @@ let standard_theory () =
     then Lazy.force verified key term
     else []
 
-let verify_program p =
-  let calls = ref [] and proofs = ref [] in
-  let base = standard_theory () in
-  let theorem_goals, theorems = prove_theorems ~base p in
-  let solver subject = establish_with (theory_for p ~base ~subject theorems) in
-  let functions = Core.functions p in
-  let rec reachable visited name =
-    if List.mem name visited then visited
-    else
-      List.fold_left
-        (fun visited (call : Core.call_obligation) ->
-          if call.caller = name then reachable visited call.callee else visited)
-        (name :: visited) (Core.calls p)
-  in
-  let total_dependencies =
-    List.fold_left
-      (fun visited fn -> if fn.source.total then reachable visited fn.symbol else visited)
-      [] functions
-  in
-  let rec terminating path name =
-    let fn = Core.function_by_id p name in
-    let abortive_effect name =
-      List.exists
-        (fun (instance : binding) -> instance.name = name && Core.abortive_effect instance.typ)
-        fn.instances
-    in
-    (not (List.mem name path))
-    && List.for_all abortive_effect fn.source.effects
-    && finite_block (name :: path) fn.body
-  and finite_callback path = function
-    | { node = Lambda (_, body); _ } -> finite_term path body
-    | _ -> false
-  and finite_term path term =
-    let finite = finite_term path in
-    match term.node with
-    | Lambda _ -> true
-    | Call (name, args) -> List.for_all finite args && terminating path name
-    | Rank (_, f, args) -> List.for_all finite args && finite_callback path f
-    | Primitive ((`Apply | `Rank | `Map | `Foldl | `Foldr | `Scanl), callback :: args) ->
-        List.for_all finite args && finite_callback path callback
-    | Primitive (`Tabulate, [ shape; callback ]) -> finite shape && finite_callback path callback
-    | _ -> List.for_all finite (Core.children term)
-  and finite_block path body =
-    List.for_all
-      (fun statement ->
-        match statement.operation with
-        | Have _ | HaveBlock _ -> true
-        | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) ->
-            finite_term path x
-        | Branch (c, a, b) -> finite_term path c && finite_block path a && finite_block path b
-        | Loop (c, _, _, body) -> finite_term path c && finite_block path body
-        | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) ->
-            finite_term path cut && finite_block path body
-        | Region (_, body) | BufferView (_, _, body) -> finite_block path body)
-      body
-  in
-  let checked = Hashtbl.create 16 and visiting = Hashtbl.create 16 in
-  let contracts = ref [] in
-  let rec verify fn =
-    if Hashtbl.mem checked fn.symbol || Hashtbl.mem visiting fn.symbol then []
-    else (
-      Hashtbl.add visiting fn.symbol ();
-      let dependencies =
-        List.concat_map
-          (fun (edge : Core.call_obligation) ->
-            if edge.caller = fn.symbol then verify (Core.function_by_id p edge.callee) else [])
-          (Core.calls p)
-      in
-      let goals =
-        Smt.with_purpose fn.source.name (fun () ->
-            prove_function ~establish:(solver fn.source.name)
-              ~termination:(List.mem fn.symbol total_dependencies)
-              ~on_call:(fun (term : term) valid -> calls := (term.id, valid) :: !calls)
-              ~on_proof:(fun (claim : term) valid -> proofs := (claim.id, valid) :: !proofs)
-              ~theorems ~contracts:!contracts p fn)
-      in
-      let goals =
-        if fn.source.total then
-          goals
-          @ [
-              make_evidence fn.source.name "call graph termination" []
-                (B (terminating [] fn.symbol))
-                (if terminating [] fn.symbol then Some Proof_rule.Termination else None);
-            ]
-        else goals
-      in
-      Hashtbl.remove visiting fn.symbol;
-      Hashtbl.add checked fn.symbol ();
-      if List.for_all proved goals then contracts := fn.symbol :: !contracts;
-      dependencies @ goals)
-  in
-  let goals = List.concat_map verify functions in
-  (goals @ theorem_goals, !calls, !proofs, solver)
+module Proof_cache : sig
+  type t
 
-let run_with_calls p =
-  let (goals, calls, proofs, solver), requests = Smt.trace (fun () -> verify_program p) in
+  val create : unit -> t
+  val hits : t -> int
+
+  val verify_program :
+    ?cache:t ->
+    Core.t ->
+    evidence list
+    * (int * bool) list
+    * (int * bool) list
+    * (string -> expression list -> expression -> expression Proof_rule.t option)
+end = struct
+  type t = {
+    entries : (string, (string, expression Proof_rule.t) Hashtbl.t) Hashtbl.t;
+    mutable hits : int;
+  }
+
+  let create () = { entries = Hashtbl.create 64; hits = 0 }
+  let hits cache = cache.hits
+
+  let solve cache standard_source program theorems observed subject establish =
+    let syntax = Core.syntax program in
+    let owner = List.assoc_opt subject syntax.module_origins in
+    let dependencies =
+      List.filter_map
+        (fun (entry : Syntax.module_interface) ->
+          if Some entry.source_file = owner then
+            Some
+              ( entry.interface_hash,
+                entry.implementation_hash,
+                List.filter_map
+                  (fun (import : Syntax.module_interface) ->
+                    if List.mem import.owner entry.imports_used then
+                      Some (import.owner, import.interface_hash)
+                    else None)
+                  syntax.module_interfaces )
+          else None)
+        syntax.module_interfaces
+    in
+    let rules = List.filter (fun lemma -> visible_rule syntax subject lemma.declaration) theorems in
+    let entries =
+      lazy
+        (let environment =
+           Marshal.to_string
+             (Lazy.force standard_source, dependencies, rules, observed, subject)
+             [ Marshal.No_sharing ]
+         in
+         match Hashtbl.find_opt cache.entries environment with
+         | Some table -> table
+         | None ->
+             let table = Hashtbl.create 16 in
+             Hashtbl.add cache.entries environment table;
+             table)
+    in
+    fun context goal ->
+      if Smt.certificate_mode () || dependencies = [] then establish context goal
+      else
+        let entries = Lazy.force entries in
+        let key =
+          Marshal.to_string
+            (List.map (observe observed) context, observe observed goal)
+            [ Marshal.No_sharing ]
+        in
+        match Hashtbl.find_opt entries key with
+        | Some rule ->
+            cache.hits <- cache.hits + 1;
+            Some rule
+        | None ->
+            let before = Smt.query_count () in
+            let result = establish context goal in
+            if before = Smt.query_count () then
+              Option.iter (fun rule -> Hashtbl.replace entries key rule) result;
+            result
+
+  let verify_program ?cache p =
+    let calls = ref [] and proofs = ref [] in
+    let standard_source = lazy (Modules.read (standard_theory_file ())) in
+    let base = standard_theory ~source:standard_source () in
+    let theorem_goals, theorems = prove_theorems ~base p in
+    let observed = observations p in
+    let solver subject =
+      let establish =
+        observation_solver observed (establish_with (theory_for p ~base ~subject theorems))
+      in
+      match cache with
+      | None -> establish
+      | Some cache -> solve cache standard_source p theorems observed subject establish
+    in
+    let functions = Core.functions p in
+    let total_dependencies =
+      List.concat_map
+        (fun fn -> if fn.source.total then Core.reachable p ~entry:fn.source.name else [])
+        functions
+      |> List.map (fun fn -> fn.symbol)
+    in
+    let rec terminating path name =
+      let fn = Core.function_by_id p name in
+      let abortive_effect name =
+        List.exists
+          (fun (instance : binding) -> instance.name = name && Core.abortive_effect instance.typ)
+          fn.instances
+      in
+      (not (List.mem name path))
+      && ((not (List.mem fn.source.name (Core.syntax p).externals)) || fn.source.total)
+      && List.for_all abortive_effect fn.source.effects
+      && finite_block (name :: path) fn.body
+    and finite_callback path = function
+      | { node = Lambda (_, body); _ } -> finite_term path body
+      | _ -> false
+    and finite_term path term =
+      let finite = finite_term path in
+      match term.node with
+      | Lambda _ -> true
+      | Call (name, args) -> List.for_all finite args && terminating path name
+      | Rank (_, f, args) -> List.for_all finite args && finite_callback path f
+      | Primitive ((`Apply | `Rank | `Map | `Foldl | `Foldr | `Scanl), callback :: args) ->
+          List.for_all finite args && finite_callback path callback
+      | Primitive (`Tabulate, [ shape; callback ]) -> finite shape && finite_callback path callback
+      | _ -> List.for_all finite (Core.children term)
+    and finite_block path body =
+      List.for_all
+        (fun statement ->
+          match statement.operation with
+          | Have _ | HaveBlock _ -> true
+          | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) ->
+              finite_term path x
+          | Branch (c, a, b) -> finite_term path c && finite_block path a && finite_block path b
+          | Loop (c, _, _, body) -> finite_term path c && finite_block path body
+          | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) ->
+              finite_term path cut && finite_block path body
+          | Region (_, body) | BufferView (_, _, body) -> finite_block path body)
+        body
+    in
+    let checked = Hashtbl.create 16 and visiting = Hashtbl.create 16 in
+    let external_fn fn = List.mem fn.source.name (Core.syntax p).externals in
+    let contracts =
+      ref (List.filter_map (fun fn -> if external_fn fn then Some fn.symbol else None) functions)
+    in
+    let rec verify fn =
+      if external_fn fn then []
+      else if Hashtbl.mem checked fn.symbol || Hashtbl.mem visiting fn.symbol then []
+      else (
+        Hashtbl.add visiting fn.symbol ();
+        let dependencies =
+          List.concat_map
+            (fun (edge : Core.call_obligation) ->
+              if edge.caller = fn.symbol then verify (Core.function_by_id p edge.callee) else [])
+            (Core.calls p)
+        in
+        let goals =
+          Smt.with_purpose fn.source.name (fun () ->
+              prove_function ~observed ~establish:(solver fn.source.name)
+                ~termination:(List.mem fn.symbol total_dependencies)
+                ~on_call:(fun (term : term) valid -> calls := (term.id, valid) :: !calls)
+                ~on_proof:(fun (claim : term) valid -> proofs := (claim.id, valid) :: !proofs)
+                ~theorems ~contracts:!contracts p fn)
+        in
+        let goals =
+          if fn.source.total then
+            goals
+            @ [
+                make_evidence fn.source.name "call graph termination" []
+                  (B (terminating [] fn.symbol))
+                  (if terminating [] fn.symbol then Some Proof_rule.Termination else None);
+              ]
+          else goals
+        in
+        Hashtbl.remove visiting fn.symbol;
+        Hashtbl.add checked fn.symbol ();
+        if List.for_all proved goals then contracts := fn.symbol :: !contracts;
+        dependencies @ goals)
+    in
+    let goals = List.concat_map verify functions in
+    (goals @ theorem_goals, !calls, !proofs, solver)
+end
+
+let verify_program = Proof_cache.verify_program
+
+let run_with_calls ?cache p =
+  let (goals, calls, proofs, solver), requests = Smt.trace (fun () -> verify_program ?cache p) in
   ({ goals; sorts = source_sorts p; requests }, calls, proofs, solver)
+
+let run_incremental cache p =
+  Smt.with_cache (fun () ->
+      let report, _, _, _ = run_with_calls ~cache p in
+      report)
 
 let run p =
   Smt.with_cache (fun () ->
@@ -6008,6 +6310,8 @@ module Admission : sig
   type t
 
   val check : Core.t -> t * report Lazy.t
+  val verify_open : Core.t -> t * report Lazy.t
+  val closed : t -> Core.t
   val checked : t -> Core.t
   val requests : t -> Smt.request list
 end = struct
@@ -6016,7 +6320,14 @@ end = struct
   let checked (Admitted (p, _)) = p
   let requests (Admitted (_, requests)) = requests
 
-  let check p =
+  let require_closed p =
+    if (Core.syntax p).assumptions <> [] || (Core.syntax p).externals <> [] then
+      Diagnostic.error Diagnostic.nowhere "conditional module requires a verified link";
+    p
+
+  let closed admitted = require_closed (checked admitted)
+
+  let verify_open p =
     let verification = lazy (Smt.with_cache (fun () -> run_with_calls p)) in
     let results id outcomes =
       List.filter_map (fun (site, valid) -> if site = id then Some valid else None) outcomes
@@ -6068,6 +6379,13 @@ end = struct
     in
     let (), requests =
       Smt.trace (fun () ->
+          List.iter
+            (fun (id, at) ->
+              let _, _, proofs, _ = Lazy.force verification in
+              let outcomes = results id proofs in
+              if outcomes = [] || not (List.for_all Fun.id outcomes) then
+                Diagnostic.error at "record invariant is unproved; construction rejected")
+            (Core.constructions p);
           List.iter proof (Core.proofs p);
           List.iter
             (fun (edge : Core.call_obligation) ->
@@ -6082,6 +6400,8 @@ end = struct
       lazy
         (let report, _, _, _ = Lazy.force verification in
          report) )
+
+  let check p = verify_open (require_closed p)
 end
 
 let admit p = fst (Admission.check p)
@@ -6134,7 +6454,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-64"
+let rules_version = "l-rules-66"
 
 let sort_json (id, sort) =
   let dimension = function
@@ -6161,6 +6481,67 @@ let sort_json (id, sort) =
       ("index", access);
     ]
 
+let module_evidence p report =
+  let syntax = Core.syntax p in
+  let interfaces = syntax.module_interfaces in
+  let lookup owner =
+    List.find (fun (entry : Syntax.module_interface) -> entry.owner = owner) interfaces
+  in
+  let evidence = Hashtbl.create 16 in
+  List.map
+    (fun (entry : Syntax.module_interface) ->
+      let belongs subject = List.assoc_opt subject syntax.module_origins = Some entry.source_file in
+      let goals = List.filter (fun (goal : evidence) -> belongs goal.subject) report.goals in
+      let dependencies =
+        List.map (fun name -> (name, (lookup name).interface_hash)) entry.imports_used
+      in
+      let proof_inputs =
+        List.map
+          (fun (goal : evidence) ->
+            ( goal.subject,
+              goal.goal,
+              goal.dependencies,
+              goal.rule,
+              goal.assumptions,
+              goal.proposition ))
+          goals
+      in
+      let evidence_hash =
+        Modules.digest
+          ( rules_version,
+            entry.interface_hash,
+            entry.implementation_hash,
+            dependencies,
+            proof_inputs )
+      in
+      let linked_hash =
+        Modules.digest (evidence_hash, List.map (Hashtbl.find evidence) entry.imports_used)
+      in
+      Hashtbl.add evidence entry.owner linked_hash;
+      let names items = `List (List.map (fun name -> `String name) items) in
+      `Assoc
+        [
+          ("module", `String entry.owner);
+          ("source", `String entry.source_file);
+          ("signature", Option.fold ~none:`Null ~some:(fun name -> `String name) entry.ascription);
+          ("interface_hash", `String entry.interface_hash);
+          ("implementation_hash", `String entry.implementation_hash);
+          ("evidence_hash", `String evidence_hash);
+          ("linked_hash", `String linked_hash);
+          ("dependencies", `Assoc (List.map (fun (name, hash) -> (name, `String hash)) dependencies));
+          ("functions", names (List.filter belongs syntax.module_exports));
+          ( "theorems",
+            names
+              (List.filter_map
+                 (fun (lemma : Syntax.theorem) ->
+                   if lemma.public_ && belongs lemma.theorem_name then Some lemma.theorem_name
+                   else None)
+                 syntax.theorems) );
+          ("goals", `Int (List.length goals));
+          ("unproved", `Int (List.length (List.filter (fun goal -> not (proved goal)) goals)));
+        ])
+    interfaces
+
 let admitted_json admitted report =
   let p = Admission.checked admitted in
   let open Yojson.Basic.Util in
@@ -6169,6 +6550,18 @@ let admitted_json admitted report =
     [
       ("schema_version", `Int 1);
       ("rules_version", `String rules_version);
+      ("conditional", `Bool ((Core.syntax p).assumptions <> []));
+      ( "assumptions",
+        `Assoc (List.map (fun (owner, hash) -> (owner, `String hash)) (Core.syntax p).assumptions)
+      );
+      ("module_interfaces", `List (module_evidence p report));
+      ( "record_invariants",
+        `List
+          (List.map
+             (fun (rule : Core.record_invariant) ->
+               `Assoc
+                 [ ("type", `String rule.record); ("clauses", `Int (List.length rule.clauses)) ])
+             (Core.record_invariants p)) );
       ( "smt_requests",
         `List (List.map Smt.request_json (report.requests @ Admission.requests admitted)) );
       ("source_sorts", `List (List.map sort_json (IntMap.bindings report.sorts)));
@@ -6311,10 +6704,10 @@ let admitted_json admitted report =
              report.goals) );
     ]
 
-let json p report = admitted_json (admit p) report
+let json p report = admitted_json (fst (Admission.verify_open p)) report
 
 let replay p recorded =
-  match Admission.check p with
+  match Admission.verify_open p with
   | admitted, report ->
       let current = Lazy.force report in
       success current && admitted_json admitted current = recorded

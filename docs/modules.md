@@ -1,8 +1,101 @@
 # Source modules and checked interfaces
 
-Modules organize source files while keeping one checked Core and one execution
-admission path. The current compiler links a source dependency graph before
-checking, proving, or lowering. A module header names a file's namespace.
+See [static modules and separate verification](separate-modules.md) for
+logical imports, independent clients and proof linking. The source-linking
+workflow below accepts legacy relative imports and checks a complete graph.
+
+## Named signatures
+
+Define an interface once and check several implementations against it.
+[counter_spec.l](../examples/modules/counter_spec.l) contains only declarations:
+
+```text
+signature READABLE do
+    type Counter
+    total fn read(counter:Counter) returns (result:Nat)
+    end
+end
+
+signature COUNTER do
+    include READABLE
+    total fn make(value:Nat) returns (result:Counter)
+        ensures read(result)==value
+    end
+    total fn increment(counter:Counter) returns (result:Counter)
+        ensures read(result)==read(counter)+1
+    end
+    theorem roundtrip(value:Nat):read(make(value))==value
+    end
+end
+```
+
+Run `lc check examples/modules/counter_spec.l` to check the declarations alone.
+An interface file can use a `.li` or `.l` path. Import it explicitly. A file
+with only imports and named signatures needs no module header. A signature
+does not supply runtime values or proof evidence.
+
+[counter.l](../examples/modules/counter.l) starts with:
+
+```text
+module Counter : Spec::COUNTER
+import "counter_spec.l" as Spec
+
+record Counter do
+    value:Nat
+    invariant value>=0
+end
+
+fn read(counter:Counter) returns (result:Nat) do
+    return counter.value
+end
+```
+
+The module also defines `make`, `increment`, and a proof of `roundtrip`.
+The header selects the entire export table. Do not add `export` or separate
+`signature fn` declarations to this module. Extra implementation members
+are private. The header can also select a local signature: `module Counter : COUNTER`.
+
+- `include S` or `include Spec::S` adds all members at declaration time.
+  Cycles and duplicate members are errors. Imported references in a signature
+  use the aliases of its defining file.
+- An abstract `type T` hides a record or sum. The type and dimension parameter
+  counts must agree. For example, `type Block[A,n:Nat]` needs a record with
+  one type parameter and one dimension. Two implementations have distinct
+  nominal types even when their fields are identical.
+- A concrete record, sum, or effect declaration requires the matching
+  fields, variants, or operations. Theorem statements must match after binder
+  renaming. Only the implementation supplies the proof.
+- To reuse an existing type, write `module Adapter : S with type T = Base::T`
+  and import `Base`. Omit the local definition of `T`. Both paths then name
+  the same type. Use `and type U = Other::U` for another constraint.
+  The number of type and dimension parameters must agree. Use a manifest
+  equation in an independent signature to publish a type equality.
+
+The [client](../examples/modules/counter_main.l) uses
+`have C::read(C::make(value))==value by C::roundtrip(value)`. It can also
+use the proved postcondition of `make` at a call. To relate a public
+observation in a contract to an actual call, the prover recognizes a
+restricted class of pure, total, nonrecursive functions with no preconditions,
+borrowed arguments or higher-order values. Calls must agree on types and
+shapes. The client can equate repeated observations without unfolding the
+private representation. Other calls retain their distinct proof sites.
+
+Private and opaque records can specify `invariant` clauses over fields and
+dimensions. The verifier checks each construction, including the domains of
+the clauses, in both execution modes. Functions in the defining module can
+use these facts for direct record parameters. Clients receive only public
+contracts and proved theorems. These invariants concern immutable values;
+they do not describe global mutable state.
+
+```sh
+dune exec lc -- prove examples/modules/counter_main.l --json _build/counter.json
+dune exec lc -- replay examples/modules/counter_main.l -o _build/counter.json
+dune exec lc -- run examples/modules/counter_main.l
+```
+
+## Individual exports
+
+An unconstrained module can still declare its interface member by member:
 
 ```text
 module Numbers
@@ -84,7 +177,8 @@ dune exec lc -- run examples/modules/main.l --entry Arithmetic::next --arg 3
 
 ## Interface checks
 
-Signatures require a module declaration and an implementation in the same file.
+Each exported function needs an implementation in its module. The function
+declaration can come from the selected signature or a local `signature fn`.
 Arity, scalar types, array shapes, function/product/Result structure, and
 existential result packaging
 must match after header-binder renaming. The implementation's declared effects
@@ -101,12 +195,10 @@ a total implementation can satisfy a partial signature.
 
 Signatures can refer to exported functions in their own module and to exports
 through imported aliases. They cannot expose a private helper in a contract.
-The present module interface carries function declarations over existing source
-types. Generic function signatures and concrete generic type exports are
-supported. Reader/Fail instance parameters also support header renaming; see
+Generic functions and concrete generic types are supported.
+Reader/Fail instance parameters also support header renaming; see
 [effect instances](effect-instances.md). Opaque record and sum exports provide
-abstract data with public observations. General abstract type aliases, module
-invariants, and separate `.li` interface files remain further work.
+abstract data with public observations.
 
 [Generic theorems](generic-theorems.md) bind type parameters before dimensions,
 for example `export theorem length[A,n:Nat](xs:Array[A,n]):size(xs)==n`.
@@ -133,7 +225,7 @@ must declare the corresponding effect as for any other call.
 ## Loading and identity
 
 Import paths are nonempty relative paths without NUL. They resolve against the
-importing file's directory. Every imported file needs a module header. Module
+importing file's directory. Imported implementations need a module header. Module
 names are unique within the source dependency graph. The loader rejects cyclic
 imports and duplicate aliases. Canonical paths identify files, so diamond
 dependencies, `./` spellings, and symlink aliases load one module instance.
@@ -174,6 +266,19 @@ module source manifest. They still replay through the trusted verifier rather
 than an independent certificate checker. The digest is an invalidation key;
 it is not an authentication mechanism.
 
+The JSON report separates the public interface hash, implementation token
+hash, evidence hash, and linked dependency hash in `module_interfaces`.
+Changing private code can preserve the interface hash. The verifier still
+checks the replacement before a client can use its guarantees.
+
+`Prove.run_incremental` accepts an in-memory `Prove.Proof_cache.create ()`
+cache for established non-SMT goals. It compares the proof context, goal,
+module inputs and proof environment. For repeated CLI runs, use
+`lc prove FILE --proof-cache DIRECTORY` to store SMT proofs. A cache hit
+requires rechecking a certificate against the current query with Carcara.
+This option is separate from exporting a complete `--certificates` bundle.
+Neither cache replaces source loading, type checking or execution admission.
+
 The relational projection emits `Module`, `ModuleMember`, and `Exported`.
 Lambdas inherit their enclosing module identity. Souffle derives
 `CrossModuleCall` without removing private resource effects or authorizing any
@@ -185,6 +290,9 @@ CLI use, sanitized native execution, imported closures, qualified callbacks,
 effect interfaces, and Souffle facts. Negative cases cover hidden members,
 cycles, alias/name conflicts, signature mismatches, absent implementations,
 unproved export contracts, and stale proof reports. Tests also check canonical
-path identity and alpha-renamed dimension/existential binders. Separate object
-compilation, binary interface loading, and incremental module proof caches are
-not implemented yet.
+path identity and alpha-renamed dimension/existential binders.
+[module_signatures.ml](../tests/module_signatures.ml) tests signature
+composition, representation changes, sharing, invariants and proof reuse.
+Modules are static. The language has no functors or first-class modules.
+[Separate module tests](../tests/separate_modules.ml) exercise logical imports,
+proof-only models, independent native compilation, checked linking and reuse.

@@ -12,10 +12,12 @@ the logical name explicitly. This permits two providers of the same signature
 to have distinct abstract types.
 
 ```sh
+cd examples/modules
 lc interface counter_spec.l --module Counter --signature COUNTER -o Counter.lmi
-lc compile client.l --use Counter=Counter.lmi -o client.lmo
-lc compile counter.l --use Counter=Counter.lmi -o counter.lmo
+lc compile separate_client.l --use Counter=Counter.lmi -o client.lmo
+lc compile separate_counter.l --use Counter=Counter.lmi -o counter.lmo
 lc link client.lmo counter.lmo -o app
+./app  # 42
 ```
 
 A client writes `import Counter as C`. A provider writes `module Counter`
@@ -29,6 +31,76 @@ types and public equations, contracts, shape parameters, borrowing, effect
 rows and protocols, normal and exceptional exits, and theorem statements.
 Only the provider can depend on fields, constructors of abstract types,
 representation invariants and private lemmas.
+
+## Static structure
+
+```text
+signature CELL do
+    type T
+    model fn value(cell:T) returns (result:Nat) end
+    total fn make(x:Nat) returns (cell:T) ensures value(cell)==x end
+end
+
+signature STORE do
+    module Cell : CELL
+    alias type Pair[A] = (A,A)
+    fn seed() returns (cell:Cell::T) ensures Cell::value(cell)==7 end
+end
+```
+
+A provider can implement the nested structure in the same file:
+
+```text
+module Store
+module Cell do
+    record T do data:Nat end
+    model fn value(cell:T) returns (result:Nat) do return cell.data end
+    fn make(x:Nat) returns (cell:T) do return T{data=x} end
+end
+alias type Pair[A] = (A,A)
+fn seed() returns (cell:Cell::T) do return Cell::make(7) end
+```
+
+Use `module View = Store::Cell` for another path to the same module.
+`include View` brings its members into scope and reexports them in an
+unsealed structure. Duplicate included names are errors. A sealed structure
+publishes only its signature. A public nested module in an independent
+provider needs its own definition. Nested structures can use imports,
+enclosing signatures and earlier siblings. A file can contain multiple
+structures. Recursive modules and implicit file lookup are unsupported.
+
+A model is a pure, total function with no entry conditions, borrowed
+parameters or effect instances. It can appear in postconditions, proof
+steps, theorems and other models. It cannot run as a host entry, a runtime
+assertion or an executable precondition. The compiler omits model bodies
+from native code. Use a normal function to expose a runtime observation.
+For unconditional total observations with first-order inputs and outputs,
+the provider must also establish a deterministic domain. The current check
+recognizes a conservative subset of straight-line expressions, bindings,
+proof steps and literal true assertions. Other implementations can use
+ordinary contracts without declaring a total observation.
+
+## Artifacts and reuse
+
+* `interface` stores signature-only declarations, the selected signature,
+  a logical owner and dependency hashes in a versioned JSON `.lmi`. The
+  loader rechecks the declarations. To reference another module in the
+  interface, import its logical name and supply `--use Name=path.lmi` to
+  `interface` and to each consumer. Supply the full interface dependency
+  closure in any order. Only imported contracts become assumptions.
+* `check`, `prove` and `replay` accept the same bindings. The CLI reports
+  conditional results. The proof JSON lists `conditional` and `assumptions`.
+  `run` and `build` reject open units even with `--development`.
+* `compile` produces a native object and an adjacent `.lmo.lmv` verification
+  receipt. Supply a matching interface for the provider's own module name.
+  Without one the unit is the application root and must provide `main()`.
+  Keep the receipt next to the object when moving it. Repeating the same
+  command reuses an intact pair when source contents, contract digests,
+  limits, compiler, proof rules, standard theory and runtime agree.
+* `link` reads objects and receipts, without loading L source or interfaces.
+  It checks exact contract digests. To replace a provider with a stronger
+  implementation, compile it against the original interface. The verifier
+  checks refinement there; the linker does not infer logical implication.
 
 ## Judgments
 

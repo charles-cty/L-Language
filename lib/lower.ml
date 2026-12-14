@@ -68,8 +68,18 @@ let truth x = call "l_truth" [ x ]
 let unit = call "l_unit" []
 let fail message = Eval (call "l_fail" [ Text message ])
 
-let lower admitted ~entry =
-  let p = Prove.Admission.checked admitted in
+let lower ?owner admitted ~entry =
+  let p =
+    match owner with
+    | None -> Prove.Admission.closed admitted
+    | Some _ -> Prove.Admission.checked admitted
+  in
+  let syntax = Core.syntax p in
+  let qualified name =
+    match owner with
+    | Some root when not (String.contains name ':') -> root ^ "::" ^ name
+    | _ -> name
+  in
   let normalized = Cbpv.normalize p in
   let arena = ref function_arena in
   let function_cleanup = Eval (call "l_arena_clear" [ function_arena ]) in
@@ -77,12 +87,19 @@ let lower admitted ~entry =
   let binding_arenas = Hashtbl.create 32 in
   let home (b : binding) = Hashtbl.find binding_arenas b.uid in
   let functions = Core.functions p in
-  let native_name symbol = Printf.sprintf "l_fn%d" symbol.slot in
+  let functions = List.filter (fun fn -> not (List.mem fn.source.name syntax.models)) functions in
+  let native_name symbol =
+    if Option.is_some owner && List.mem symbol.spelling syntax.module_exports then
+      "l_public_" ^ Modules.digest (qualified symbol.spelling)
+    else Printf.sprintf "l_fn%d" symbol.slot
+  in
   let entry_function =
-    match List.find_opt (fun f -> f.source.name = entry) functions with
-    | Some f when f.parameters = [] && f.instances = [] -> f
-    | _ ->
-        Diagnostic.error Diagnostic.nowhere "native entry must name a function with no parameters"
+    if entry = "" && Option.is_some owner then None
+    else
+      match List.find_opt (fun f -> f.source.name = entry) functions with
+      | Some f when f.parameters = [] && f.instances = [] -> Some f
+      | _ ->
+          Diagnostic.error Diagnostic.nowhere "native entry must name a function with no parameters"
   in
   let ensure_type at ty =
     let rec check depth ty =
@@ -157,11 +174,25 @@ let lower admitted ~entry =
     | Product ts ->
         List.concat
           (List.mapi (fun index typ -> shape_check typ (call "l_project" [ value; int index ])) ts)
+    | Record (name, _, dimensions, []) when List.mem name syntax.abstract_types ->
+        List.concat
+          (List.mapi
+             (fun axis dimension ->
+               match dimension with
+               | Dynamic _ -> []
+               | Known size -> [ Eval (call "l_check_axis" [ value; int axis; Int size ]) ]
+               | Symbol (uid, _) ->
+                   [
+                     Eval
+                       (call "l_check_axis"
+                          [ value; int axis; Field (Id ("v" ^ string_of_int uid), "number") ]);
+                   ])
+             dimensions)
     | Record (_, _, _, fields) ->
         List.concat
           (List.mapi (fun i (_, t) -> shape_check t (call "l_project" [ value; int i ])) fields)
     | Sum (name, _, variants) ->
-        let tag = call "l_variant_tag" [ value; Text name ] in
+        let tag = call "l_variant_tag" [ value; Text (qualified name) ] in
         Eval tag
         :: List.concat
              (List.mapi
@@ -268,7 +299,9 @@ let lower admitted ~entry =
         captures
     in
     let after, result =
-      value (call "l_closure" [ ctx; !arena; int code; int (List.length parameters); environment ])
+      value
+        (call "l_closure"
+           [ ctx; !arena; int code; int (List.length parameters); environment; id "l_apply" ])
     in
     (before @ assignments @ after, result)
   and apply_values callback arguments =
@@ -278,7 +311,7 @@ let lower admitted ~entry =
     let assignments =
       List.mapi (fun ordinal argument -> Assign (item packed (int ordinal), argument)) arguments
     in
-    let after, result = value (call "l_apply" [ ctx; !arena; callback; packed ]) in
+    let after, result = value (call "l_dispatch" [ ctx; !arena; callback; packed ]) in
     (allocation @ assignments @ after @ propagate (), result)
   and propagate () =
     let branches =
@@ -449,7 +482,9 @@ let lower admitted ~entry =
                     Some
                       (call "l_effect"
                          [
-                           Address (Subscript (id descriptors, int 0)); int (List.length operations);
+                           Address (Subscript (id descriptors, int 0));
+                           int (List.length operations);
+                           id "l_effect_apply";
                          ]) );
               ]
           in
@@ -566,7 +601,8 @@ let lower admitted ~entry =
                 in
                 [
                   If
-                    ( Binary (`Equal, call "l_variant_tag" [ input; Text name ], int index),
+                    ( Binary
+                        (`Equal, call "l_variant_tag" [ input; Text (qualified name) ], int index),
                       binders @ code @ [ Assign (out, result) ],
                       branches rest );
                 ]
@@ -597,7 +633,7 @@ let lower admitted ~entry =
                [
                  ctx;
                  !arena;
-                 Text type_name;
+                 Text (qualified type_name);
                  (if opaque then id "NULL" else Text name);
                  int index;
                  payload_value;
@@ -626,7 +662,7 @@ let lower admitted ~entry =
         let payload = match values with [] -> unit | [ value ] -> value | _ -> assert false in
         match protocol with
         | Tail_once _ ->
-            let code, result = value (call "l_effect_apply" [ ctx; !arena; evidence; payload ]) in
+            let code, result = value (call "l_dispatch" [ ctx; !arena; evidence; payload ]) in
             ( before @ shape_check request payload @ code @ propagate () @ shape_check t.typ result,
               result )
         | Abort ->
@@ -686,16 +722,38 @@ let lower admitted ~entry =
                [
                  ctx;
                  !arena;
-                 Text name;
+                 Text (qualified name);
                  Text names;
                  int (List.length declared);
                  id (if opaque then "true" else "false");
                ])
         in
-        ( before
+        ( (before
           @ List.concat_map (fun (n, t) -> shape_check t (List.assoc n fields)) declared
           @ allocation
-          @ List.mapi (fun i (n, _) -> Assign (item out (int i), List.assoc n fields)) declared,
+          @ List.mapi (fun i (n, _) -> Assign (item out (int i), List.assoc n fields)) declared
+          @
+          match Core.record_paths p name with
+          | [] -> []
+          | paths ->
+              let rank = int (List.length paths) in
+              [
+                Assign (Field (out, "rank"), rank);
+                Assign
+                  ( Field (out, "shape"),
+                    Field (call "l_array" [ ctx; !arena; rank; id "false" ], "items") );
+              ]
+              @ List.mapi
+                  (fun index (path, axis) ->
+                    let witness =
+                      List.fold_left
+                        (fun record field -> call "l_project" [ record; int field ])
+                        out path
+                    in
+                    Assign
+                      ( Subscript (Field (out, "shape"), int index),
+                        call "l_number" [ id "L_NAT"; call "l_axis" [ witness; int axis ] ] ))
+                  paths),
           out )
     | Constructor (ok, payload) ->
         let before, payload = operand payload in
@@ -1309,87 +1367,102 @@ let lower admitted ~entry =
   let lowered =
     List.map
       (fun (fn : Core.function_decl) ->
-        List.iter
-          (fun (b : binding) ->
-            match b.typ with
-            | Buffer _ ->
-                Hashtbl.replace binding_arenas b.uid (call "l_buffer_owner" [ id (binding_name b) ])
-            | _ -> ())
-          fn.parameters;
-        result_type :=
-          if Option.is_some fn.witness then
-            match fn.result.typ with Array (s, _) -> Array (s, [ Dynamic (-1) ]) | t -> t
-          else fn.result.typ;
-        ensure_type fn.source.span fn.result.typ;
-        List.iter
-          (fun (b : binding) -> ensure_type fn.source.span b.typ)
-          (fn.instances @ fn.parameters);
-        let dimension_decls =
-          List.map
+        if List.mem fn.source.name syntax.externals then
+          {
+            name = native_name fn.symbol;
+            parameters = List.map binding_name (fn.instances @ fn.parameters);
+            body = [];
+          }
+        else (
+          List.iter
             (fun (b : binding) ->
-              let source, axis =
-                List.find_map
-                  (fun (p : binding) ->
-                    Option.map
-                      (fun (path, axis) ->
-                        ( List.fold_left
-                            (fun v i -> call "l_project" [ v; int i ])
-                            (id (binding_name p))
-                            path,
-                          axis ))
-                      (Core.dimension_path b.uid p.typ))
-                  fn.parameters
-                |> Option.get
-              in
-              Declare
-                ( "LValue",
-                  binding_name b,
-                  Some (call "l_number" [ id "L_NAT"; call "l_axis" [ source; int axis ] ]) ))
-            fn.dimensions
-        in
-        let argument_checks =
-          List.concat_map
-            (fun (b : binding) -> shape_check b.typ (Id (binding_name b)))
-            fn.parameters
-        in
-        {
-          name = native_name fn.symbol;
-          parameters = List.map binding_name (fn.instances @ fn.parameters);
-          body =
-            [
-              Eval (call "l_enter" [ ctx ]);
-              Declare ("LArena", "scratch", None);
-              Eval (call "l_arena_open" [ !arena ]);
-            ]
-            @ dimension_decls @ argument_checks @ statements fn.body
-            @ [ Eval (call "l_arena_clear" [ !arena ]); Eval (call "l_leave" [ ctx ]); Return unit ];
-        })
+              match b.typ with
+              | Buffer _ ->
+                  Hashtbl.replace binding_arenas b.uid
+                    (call "l_buffer_owner" [ id (binding_name b) ])
+              | _ -> ())
+            fn.parameters;
+          result_type :=
+            if Option.is_some fn.witness then
+              match fn.result.typ with Array (s, _) -> Array (s, [ Dynamic (-1) ]) | t -> t
+            else fn.result.typ;
+          ensure_type fn.source.span fn.result.typ;
+          List.iter
+            (fun (b : binding) -> ensure_type fn.source.span b.typ)
+            (fn.instances @ fn.parameters);
+          let dimension_decls =
+            List.map
+              (fun (b : binding) ->
+                let source, axis =
+                  List.find_map
+                    (fun (p : binding) ->
+                      Option.map
+                        (fun (path, axis) ->
+                          ( List.fold_left
+                              (fun v i -> call "l_project" [ v; int i ])
+                              (id (binding_name p))
+                              path,
+                            axis ))
+                        (Core.dimension_path b.uid p.typ))
+                    fn.parameters
+                  |> Option.get
+                in
+                Declare
+                  ( "LValue",
+                    binding_name b,
+                    Some (call "l_number" [ id "L_NAT"; call "l_axis" [ source; int axis ] ]) ))
+              fn.dimensions
+          in
+          let argument_checks =
+            List.concat_map
+              (fun (b : binding) -> shape_check b.typ (Id (binding_name b)))
+              fn.parameters
+          in
+          {
+            name = native_name fn.symbol;
+            parameters = List.map binding_name (fn.instances @ fn.parameters);
+            body =
+              [
+                Eval (call "l_enter" [ ctx ]);
+                Declare ("LArena", "scratch", None);
+                Eval (call "l_arena_open" [ !arena ]);
+              ]
+              @ dimension_decls @ argument_checks @ statements fn.body
+              @ [
+                  Eval (call "l_arena_clear" [ !arena ]); Eval (call "l_leave" [ ctx ]); Return unit;
+                ];
+          }))
       functions
   in
   let entry =
-    let fn = entry_function in
-    let target = native_name fn.symbol in
-    match fn.requires with
-    | [] -> (target, [])
-    | requirements ->
-        let guards =
-          List.concat_map
-            (fun condition ->
-              let code, value = term condition in
-              code @ [ If (Not (truth value), [ fail "PreconditionFailed" ], []) ])
-            requirements
-        in
-        ( "l_checked_entry",
-          [
-            {
-              name = "l_checked_entry";
-              parameters = [];
-              body =
-                [ Declare ("LArena", "scratch", None); Eval (call "l_arena_open" [ !arena ]) ]
-                @ guards
-                @ [ Eval (call "l_arena_clear" [ !arena ]); Return (call target [ ctx; id "dst" ]) ];
-            };
-          ] )
+    match entry_function with
+    | None -> ("", [])
+    | Some fn -> (
+        let target = native_name fn.symbol in
+        match fn.requires with
+        | [] -> (target, [])
+        | requirements ->
+            let guards =
+              List.concat_map
+                (fun condition ->
+                  let code, value = term condition in
+                  code @ [ If (Not (truth value), [ fail "PreconditionFailed" ], []) ])
+                requirements
+            in
+            ( "l_checked_entry",
+              [
+                {
+                  name = "l_checked_entry";
+                  parameters = [];
+                  body =
+                    [ Declare ("LArena", "scratch", None); Eval (call "l_arena_open" [ !arena ]) ]
+                    @ guards
+                    @ [
+                        Eval (call "l_arena_clear" [ !arena ]);
+                        Return (call target [ ctx; id "dst" ]);
+                      ];
+                };
+              ] ))
   in
   let dispatches =
     List.init !closure_count (fun code ->

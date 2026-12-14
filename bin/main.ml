@@ -4,24 +4,43 @@ let write path text =
   let ch = open_out_bin path in
   Fun.protect ~finally:(fun () -> close_out ch) (fun () -> output_string ch text)
 
-let usage () =
+let usage ?(status = 64) () =
   print_endline
     "Usage: lc (check|prove|audit|replay|run|build|dump-core|dump-facts|analyze) FILE [options]";
+  print_endline "       lc interface FILE --module NAME --signature SIG -o FILE.lmi";
+  print_endline "       lc compile FILE [--use NAME=FILE.lmi]... -o FILE.lmo";
+  print_endline "       lc link FILE.lmo ... -o PATH";
   print_endline "Options: --entry NAME --arg EXPR --steps N --elements N --json FILE";
   print_endline "         -o PATH --development --sanitize --runtime HEADER --rules FILE";
   print_endline "         --certificates DIRECTORY (prove or replay)";
-  exit 64
+  print_endline "         --proof-cache DIRECTORY (prove; recheck cached SMT proofs)";
+  exit status
+
+let resource name fallback =
+  let prefix = Filename.dirname (Filename.dirname (Unix.realpath Sys.executable_name)) in
+  let installed = Filename.concat (Filename.concat prefix "share/l_language") name in
+  if Sys.file_exists installed then installed
+  else
+    let built = Filename.concat prefix fallback in
+    if Sys.file_exists built then built else fallback
 
 let () =
   try
+    if
+      (Array.length Sys.argv = 2 || Array.length Sys.argv = 3)
+      && List.mem Sys.argv.(Array.length Sys.argv - 1) [ "--help"; "-h" ]
+    then usage ~status:0 ();
     if Array.length Sys.argv < 3 then usage ();
     let command = Sys.argv.(1) and file = Sys.argv.(2) in
     let entry = ref "main" and output = ref "a.out" and development = ref false in
-    let runtime = ref "runtime/l_runtime.h" and rules = ref "analysis/analysis.dl" in
+    let runtime = ref (resource "l_runtime.h" "runtime/l_runtime.h")
+    and rules = ref (resource "analysis.dl" "analysis/analysis.dl") in
     let steps = ref Interpret.default_limits.steps
     and elements = ref Interpret.default_limits.elements in
     let json = ref None and arguments = ref [] and sanitize = ref false in
     let certificates = ref None in
+    let proof_cache = ref None in
+    let owner = ref "" and signature = ref "" and uses = ref [] and objects = ref [ file ] in
     let index = ref 3 in
     let parameter () =
       incr index;
@@ -30,6 +49,11 @@ let () =
     in
     while !index < Array.length Sys.argv do
       (match Sys.argv.(!index) with
+      | "--module" -> owner := parameter ()
+      | "--signature" -> signature := parameter ()
+      | "--use" -> uses := parameter () :: !uses
+      | path when command = "link" && not (String.starts_with ~prefix:"-" path) ->
+          objects := path :: !objects
       | "--entry" -> entry := parameter ()
       | "-o" -> output := parameter ()
       | "--development" -> development := true
@@ -40,6 +64,7 @@ let () =
       | "--elements" -> elements := int_of_string (parameter ())
       | "--json" -> json := Some (parameter ())
       | "--certificates" -> certificates := Some (parameter ())
+      | "--proof-cache" -> proof_cache := Some (parameter ())
       | "--arg" -> arguments := !arguments @ [ parameter () ]
       | _ -> usage ());
       incr index
@@ -47,12 +72,42 @@ let () =
     if Option.is_some !certificates && command <> "prove" && command <> "replay" then
       failwith "--certificates requires prove or replay";
     Option.iter (fun _ -> Smt.begin_capture ()) !certificates;
+    Option.iter
+      (fun directory ->
+        if command <> "prove" then failwith "--proof-cache requires prove";
+        Smt.use_proof_cache ~directory)
+      !proof_cache;
     if command = "replay" then
       Option.iter (fun directory -> Smt.use_certificates ~directory) !certificates;
     if !steps < 1 || !elements < 0 then
       failwith "budgets must be nonnegative; steps must be positive";
-    let syntax = Modules.load ~file in
-    if command = "run" || command = "build" then entry := Modules.entry syntax !entry;
+    let bindings, imports = Artifact.bindings !uses in
+    if command = "interface" then (
+      if !owner = "" || !signature = "" || !output = "a.out" then usage ();
+      Artifact.publish ~bindings ~imports ~file ~owner:!owner ~signature:!signature ~output:!output;
+      exit 0);
+    if command = "link" then (
+      Artifact.link ~runtime:!runtime ~output:!output (List.rev !objects);
+      exit 0);
+    if
+      command = "compile"
+      && (!development || !sanitize || !arguments <> [] || !entry <> "main" || !output = "a.out")
+    then failwith "compile needs -o FILE and full verification with the default entry";
+    let source = Modules.read file in
+    let syntax =
+      Modules.load_source ~bindings ~imports ~separate:(command = "compile") ~file source
+    in
+    let limits = { Interpret.steps = !steps; elements = !elements } in
+    let plan =
+      if command = "compile" then
+        Some
+          (Artifact.plan ~runtime:!runtime ~output:!output ~file ~source ~bindings ~limits syntax)
+      else None
+    in
+    if syntax.assumptions <> [] then
+      Printf.printf "conditional on: %s\n" (String.concat ", " (List.map fst syntax.assumptions));
+    if command = "run" || command = "build" then
+      entry := Modules.entry syntax !entry;
     if command = "run" || command = "build" then
       List.iter
         (fun (fn : Syntax.function_decl) ->
@@ -181,8 +236,11 @@ let () =
         (fun path -> write path (Yojson.Basic.pretty_to_string (Audit.json p entries) ^ "\n"))
         !json;
       exit (if Audit.success entries then 0 else 1));
-    let admitted, report = Prove.Admission.check p in
-    let limits = { Interpret.steps = !steps; elements = !elements } in
+    let verify =
+      if List.mem command [ "check"; "prove"; "compile"; "replay" ] then Prove.Admission.verify_open
+      else Prove.Admission.check
+    in
+    let admitted, report = verify p in
     let save_report () =
       Option.iter
         (fun path ->
@@ -199,6 +257,11 @@ let () =
       failwith
         "functional proofs remain; use --development to retain guards and run with unproved goals");
     (match command with
+    | "compile" ->
+        if not (Prove.success (Lazy.force report)) then (
+          save_report ();
+          failwith "unproved module guarantees");
+        Artifact.compile ~runtime:!runtime ~output:!output ~limits (Option.get plan) admitted
     | "check" ->
         Printf.printf "checked: %d functions; %d runtime guard sites retained\n"
           (List.length (Core.functions p))
@@ -298,7 +361,11 @@ let () =
   | Diagnostic.Error (at, message) ->
       prerr_endline (Diagnostic.render (at, message));
       exit 1
-  | Sys_error message | Failure message | Invalid_argument message ->
+  | Yojson.Json_error message
+  | Yojson.Basic.Util.Type_error (message, _)
+  | Sys_error message
+  | Failure message
+  | Invalid_argument message ->
       prerr_endline message;
       exit 1
   | Unix.Unix_error (error, operation, path) ->

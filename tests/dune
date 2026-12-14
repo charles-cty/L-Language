@@ -22,6 +22,8 @@
   parent_vectors
   closures
   modules
+  module_signatures
+  separate_modules
   module_refinement
   opaque_records
   opaque_sums

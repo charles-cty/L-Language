@@ -167,6 +167,13 @@ type safety_obligation = {
 
 type proof_obligation = { at : span; caller : function_id; claim : term }
 
+type record_invariant = {
+  record : string;
+  fields : binding list;
+  dimensions : binding list;
+  clauses : term list;
+}
+
 type t = {
   functions : function_decl array;
   syntax : Syntax.program;
@@ -174,8 +181,12 @@ type t = {
   calls : call_obligation list;
   obligations : safety_obligation list;
   call_types : (int * typ list) list;
+  call_substitutions : (int * ((int * typ) list * (int * dim) list)) list;
   call_instances : (int * binding list) list;
   proof_obligations : proof_obligation list;
+  record_invariants : record_invariant list;
+  record_paths : (string * (int list * int) list) list;
+  constructions : (int * span) list;
   proof_applications : (int * (binding list * binding list * term list * term)) list;
 }
 
@@ -184,7 +195,29 @@ let function_by_id p id = p.functions.(id.slot)
 let syntax p = p.syntax
 let guards p = p.guards
 let calls p = p.calls
+
+let reachable p ~entry =
+  let all = functions p in
+  let root =
+    match List.find_opt (fun fn -> fn.source.name = entry) all with
+    | Some fn -> fn.symbol
+    | None -> Diagnostic.error Diagnostic.nowhere "unknown entry %s" entry
+  in
+  let visited = Hashtbl.create 16 in
+  let rec visit symbol =
+    if not (Hashtbl.mem visited symbol) then (
+      Hashtbl.add visited symbol ();
+      List.iter
+        (fun (edge : call_obligation) -> if edge.caller = symbol then visit edge.callee)
+        (calls p))
+  in
+  visit root;
+  List.filter (fun fn -> Hashtbl.mem visited fn.symbol) all
+
 let proofs p = p.proof_obligations
+let record_invariants p = p.record_invariants
+let record_paths p name = Option.value (List.assoc_opt name p.record_paths) ~default:[]
+let constructions p = p.constructions
 let obligations p = p.obligations
 let call_types p term = List.assoc term.id p.call_types
 let call_instances p term = List.assoc term.id p.call_instances
@@ -206,6 +239,7 @@ let rec dimension_path uid = function
         (fun axis -> function Symbol (id, _) when id = uid -> Some ([], axis) | _ -> None)
         ds
   | Product ts -> dimension_member uid ts
+  | Record (_, _, dimensions, []) -> dimension_path uid (Array (Scalar Syntax.Unit, dimensions))
   | Record (_, _, _, fields) -> dimension_member uid (List.map snd fields)
   | _ -> None
 
@@ -369,6 +403,19 @@ let rec map_type_parameters f = function
   | Capability c -> Capability (map_capability (map_type_parameters f) c)
   | t -> t
 
+let call_substitution p term =
+  let types, dimensions = List.assoc term.id p.call_substitutions in
+  fun typ ->
+    let dimension = function
+      | Symbol (uid, _) as dim -> Option.value (List.assoc_opt uid dimensions) ~default:dim
+      | dim -> dim
+    in
+    map_dimensions dimension
+      (map_type_parameters
+         (fun uid name ->
+           Option.value (List.assoc_opt uid types) ~default:(TypeParameter (uid, name)))
+         typ)
+
 let rec map_term_types transform (t : term) =
   let term = map_term_types transform in
   let binding (b : binding) = { b with typ = transform b.typ } in
@@ -434,7 +481,7 @@ let rec term_has_effects term =
       true
   | _ -> List.exists term_has_effects (children term)
 
-let check (syntax : Syntax.program) =
+let check_program ~interface_only (syntax : Syntax.program) =
   let next = ref 0 in
   let fresh () =
     let id = !next in
@@ -443,12 +490,14 @@ let check (syntax : Syntax.program) =
   in
   let guards = ref [] and calls = ref [] in
   let typed_calls = ref [] in
+  let call_substitutions = ref [] in
   let theorem_calls = ref [] in
   let instance_calls = ref [] in
   let resource_calls = ref [] in
   let handler_clauses = Hashtbl.create 16 in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let proof_obligations = ref [] in
+  let constructions = ref [] in
   let specification = ref false in
   let entry_condition = ref false in
   let public_specification = ref false in
@@ -709,6 +758,7 @@ let check (syntax : Syntax.program) =
         "effect type parameter cannot shadow a built-in type";
       ignore (effect_type [] [] d.at d.effect_name (List.map (fun _ -> unit) d.parameters)))
     syntax.effect_declarations;
+  let record_paths = ref [] in
   List.iter
     (fun (r : Syntax.record_decl) ->
       unique r.at (r.record_types @ r.record_dimensions);
@@ -732,6 +782,10 @@ let check (syntax : Syntax.program) =
            r.record_types)
         "record type parameter cannot shadow a built-in type";
       unique r.at (List.map fst r.fields);
+      if r.invariants <> [] then (
+        require r.at (r.opaque_ || not r.public_)
+          "record invariants require a hidden representation";
+        unique r.at (r.record_dimensions @ List.map fst r.fields));
       require r.at
         (not
            (List.mem
@@ -761,12 +815,16 @@ let check (syntax : Syntax.program) =
                      Syntax.DimensionArgument (Syntax.expr r.at (Syntax.Name b.name)))
                    dimensions ))
       in
-      List.iter
-        (fun (b : binding) ->
-          require r.at
-            (Option.is_some (dimension_path b.uid typ))
-            "record dimension needs a stored array witness")
-        dimensions)
+      if not (List.mem r.record_name syntax.abstract_types) then
+        let paths =
+          List.map
+            (fun (binding : binding) ->
+              match dimension_path binding.uid typ with
+              | Some path when r.fields <> [] -> path
+              | _ -> error r.at "record dimension needs a stored array witness")
+            dimensions
+        in
+        if r.opaque_ && paths <> [] then record_paths := (r.record_name, paths) :: !record_paths)
     syntax.records;
   List.iter
     (fun (d : Syntax.sum_decl) ->
@@ -1090,6 +1148,8 @@ let check (syntax : Syntax.program) =
         shapes_established t u
         && List.length ds = List.length es
         && List.for_all2 (fun d e -> d = e || match d with Dynamic _ -> true | _ -> false) ds es
+    | Record (_, _, ds, []), Record (_, _, es, []) ->
+        shapes_established (Array (unit, ds)) (Array (unit, es))
     | Record (_, _, _, ts), Record (_, _, _, us) ->
         List.for_all2 (fun (_, t) (_, u) -> shapes_established t u) ts us
     | Product ts, Product us -> List.for_all2 shapes_established ts us
@@ -1106,7 +1166,8 @@ let check (syntax : Syntax.program) =
       List.exists (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_) syntax.records
       || List.exists (fun (d : Syntax.sum_decl) -> d.sum_name = name && d.opaque_) syntax.sums
     in
-    if opaque then
+    if List.mem name syntax.abstract_types then false
+    else if opaque then
       (not !public_specification)
       &&
       match
@@ -1185,7 +1246,17 @@ let check (syntax : Syntax.program) =
             record_type
         in
         guard e.span "record field allocation and complete initialization";
-        make (resolve_type record_type) (RecordLiteral (name, members))
+        let result = make (resolve_type record_type) (RecordLiteral (name, members)) in
+        if
+          List.exists
+            (fun (record : Syntax.record_decl) ->
+              record.record_name = name && record.invariants <> [])
+            syntax.records
+        then (
+          require e.span (not !specification)
+            "invariant record construction requires an executable proof site";
+          constructions := (result.id, e.span) :: !constructions);
+        result
     | Syntax.Field (x, name) ->
         let x = recurse x in
         let fields =
@@ -1848,6 +1919,10 @@ let check (syntax : Syntax.program) =
     let make = term e.span in
     let source, dims, parameters, result, witness = find_function e.span name in
     require e.span (Hashtbl.mem symbols name <> proof) "unknown function or theorem";
+    if List.mem name syntax.models then
+      require e.span
+        ((!specification && not !entry_condition) || List.mem caller syntax.models)
+        "model functions are available only in proofs and postconditions";
     let supplied_instances =
       match e.node with
       | Syntax.TheoremApply _ | Syntax.Call ({ node = Syntax.Name _; _ }, _) -> []
@@ -2008,6 +2083,14 @@ let check (syntax : Syntax.program) =
       | t -> t
     in
     let out = instantiate (resolve_type result_type) in
+    let expected_arguments = List.map (fun typ -> instantiate (resolve_type typ)) formal_types in
+    if !specification && (not proof) && source.total then
+      List.iter2
+        (fun expected argument ->
+          require argument.span
+            (shapes_established expected (resolve_type argument.typ))
+            "total specification call requires established argument shapes")
+        expected_arguments args;
     let call = make out (if proof then ProofApply (name, args) else Call (symbol name, args)) in
     if (not proof) && ((not !specification) || !entry_condition) then
       calls :=
@@ -2021,8 +2104,8 @@ let check (syntax : Syntax.program) =
         }
         :: !calls;
     if proof then theorem_calls := (call.id, (name, instances, args)) :: !theorem_calls;
-    typed_calls :=
-      (call.id, List.map (fun t -> instantiate (resolve_type t)) formal_types) :: !typed_calls;
+    typed_calls := (call.id, expected_arguments) :: !typed_calls;
+    call_substitutions := (call.id, (instances, !substitutions)) :: !call_substitutions;
     instance_calls := (call.id, supplied_instances) :: !instance_calls;
     call
   and ranked_application env e ranks callback arguments =
@@ -2796,6 +2879,66 @@ let check (syntax : Syntax.program) =
             f
         | _ -> error at "function argument has incompatible type")
   in
+  let record_invariants =
+    List.filter_map
+      (fun (record : Syntax.record_decl) ->
+        if record.invariants = [] then None
+        else
+          let dimensions =
+            List.map (fun name -> bind name (Scalar Syntax.Nat)) record.record_dimensions
+          in
+          let parameters =
+            List.map (fun name -> (name, TypeParameter (fresh (), name))) record.record_types
+          in
+          let environment = List.map (fun (item : binding) -> (item.name, item)) dimensions in
+          let fields =
+            List.map
+              (fun (name, field) ->
+                bind name (translate_type ~parameters environment record.at field))
+              record.fields
+          in
+          let env = List.map (fun (item : binding) -> (item.name, item)) fields @ environment in
+          let rec validate (source : Syntax.expr) =
+            match source.node with
+            | Name name when List.mem_assoc name env -> ()
+            | Number _ | Boolean _ -> ()
+            | Unary (_, operand) -> validate operand
+            | Binary (_, left, right) ->
+                validate left;
+                validate right
+            | Call ({ node = Name "size"; _ }, [ argument ]) when not (Hashtbl.mem symbols "size")
+              ->
+                validate argument
+            | _ ->
+                error source.span
+                  "record invariant requires fields, dimensions, size and pure scalar operations"
+          in
+          let clauses =
+            List.map
+              (fun (source : Syntax.expr) ->
+                validate source;
+                let claim =
+                  in_specification (fun () -> infer env [] record.record_name ~expected:bool source)
+                in
+                compatible source.span bool claim.typ;
+                let rec scalar term =
+                  match term.node with
+                  | Variable _ | Number _ | Boolean _ -> true
+                  | Primitive (`Size, [ argument ]) -> scalar argument
+                  | Binary _ | Unary _ -> (
+                      match term.typ with
+                      | Scalar _ -> List.for_all scalar (children term)
+                      | _ -> false)
+                  | _ -> false
+                in
+                require source.span (scalar claim)
+                  "record invariant must use pure scalar operations";
+                claim)
+              record.invariants
+          in
+          Some { record = record.record_name; fields; dimensions; clauses })
+      syntax.records
+  in
   let proof_templates = Hashtbl.create 16 in
   List.iter
     (fun (t : Syntax.theorem) ->
@@ -2823,6 +2966,11 @@ let check (syntax : Syntax.program) =
       (fun (source, dims, params, result, witness) ->
         let instances = Hashtbl.find effect_environments source.Syntax.name in
         let env = List.map (fun b -> (b.name, b)) (instances @ params @ dims) in
+        if List.mem source.name syntax.models then
+          require source.span
+            (source.total && source.effects = [] && instances = [] && source.requires = []
+            && not (List.exists (fun (param : binding) -> contains_permission param.typ) params))
+            "a model must be total, pure and unconditional";
         let requires =
           (* A host entry may evaluate these expressions. Calls in them must
              establish their own domains without assuming the entry condition. *)
@@ -3253,8 +3401,12 @@ let check (syntax : Syntax.program) =
               returns body || returns rest
           | _ :: rest -> returns rest
         in
-        if result.typ <> unit && not (returns body) then
-          error source.span "function %s may finish without a result" source.name;
+        if
+          (not interface_only)
+          && (not (List.mem source.name syntax.externals))
+          && result.typ <> unit
+          && not (returns body)
+        then error source.span "function %s may finish without a result" source.name;
         {
           symbol = symbol source.name;
           source;
@@ -3407,6 +3559,9 @@ let check (syntax : Syntax.program) =
   {
     functions = Array.of_list functions;
     syntax;
+    record_invariants;
+    record_paths = !record_paths;
+    constructions = List.rev !constructions;
     guards = List.rev !guards;
     calls =
       List.map
@@ -3419,6 +3574,11 @@ let check (syntax : Syntax.program) =
           { c with proposition = term c.proposition; context = List.map term c.context })
         (List.rev !obligations);
     call_types = List.map (fun (id, ts) -> (id, List.map checked_type ts)) (List.rev !typed_calls);
+    call_substitutions =
+      List.map
+        (fun (id, (types, dims)) ->
+          (id, (List.map (fun (uid, typ) -> (uid, checked_type typ)) types, dims)))
+        !call_substitutions;
     call_instances = List.map (fun (id, bs) -> (id, List.map binding bs)) (List.rev !instance_calls);
     proof_obligations =
       List.map
@@ -3435,6 +3595,9 @@ let check (syntax : Syntax.program) =
               term formula ) ))
         !theorem_calls;
   }
+
+let check syntax = check_program ~interface_only:false syntax
+let check_interface syntax = ignore (check_program ~interface_only:true syntax)
 
 let rec format_term fmt t =
   let open Format in

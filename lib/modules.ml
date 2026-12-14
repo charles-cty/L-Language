@@ -2,6 +2,7 @@ open Diagnostic
 open Syntax
 
 type resolver = {
+  expand_type : string -> type_argument list -> typ;
   lookup_name : span -> string -> string;
   record_type_count : string -> int option;
   lookup_proof : span -> string -> string;
@@ -82,19 +83,18 @@ and typ resolve bound = function
       Ranked (typ resolve bound callback, List.map (expression resolve bound) ranks)
   | Named (name, ds) ->
       let name = resolve.lookup_name Diagnostic.nowhere name in
-      Named
-        ( name,
-          List.mapi
-            (fun index -> function
-              | DimensionArgument e -> DimensionArgument (expression resolve bound e)
-              | TypeArgument _ as arg
-                when match resolve.record_type_count name with
-                     | Some count -> index >= count
-                     | _ -> false ->
-                  DimensionArgument
-                    (expression resolve bound (Syntax.dimension_expression Diagnostic.nowhere arg))
-              | TypeArgument t -> TypeArgument (typ resolve bound t))
-            ds )
+      resolve.expand_type name
+        (List.mapi
+           (fun index -> function
+             | DimensionArgument e -> DimensionArgument (expression resolve bound e)
+             | TypeArgument _ as arg
+               when match resolve.record_type_count name with
+                    | Some count -> index >= count
+                    | _ -> false ->
+                 DimensionArgument
+                   (expression resolve bound (Syntax.dimension_expression Diagnostic.nowhere arg))
+             | TypeArgument t -> TypeArgument (typ resolve bound t))
+           ds)
   | (Scalar _ | Bytes | Borrowed _) as t -> t
 
 let rec proof_block resolve bound commands =
@@ -386,12 +386,755 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
       { signature with body = [ { statement = Return call; span = at } ]; span = at };
     ]
 
+let unique at kind entries =
+  let seen = Hashtbl.create 16 in
+  List.iter
+    (fun name ->
+      if Hashtbl.mem seen name then error at "duplicate %s %s" kind name;
+      Hashtbl.add seen name ())
+    entries
+
+let member_name = function
+  | Nested (name, _) | Public_module (name, _) -> name
+  | Manifest eq -> eq.alias_name
+  | Public_model fn -> fn.name
+  | Abstract_type (name, _, _, _) -> name
+  | Public_function fn -> fn.name
+  | Public_record record -> record.record_name
+  | Public_sum sum -> sum.sum_name
+  | Public_effect effect -> effect.effect_name
+  | Public_theorem theorem -> theorem.theorem_name
+  | Include reference -> reference.path_name
+
+let anonymous_signature unit =
+  let program = unit.implementation in
+  List.map
+    (fun fn -> if List.mem fn.name program.models then Public_model fn else Public_function fn)
+    unit.signatures
+  @ List.filter_map
+      (fun (record : record_decl) ->
+        if not record.public_ then None
+        else if record.opaque_ then
+          Some
+            (Abstract_type
+               (record.record_name, record.record_types, record.record_dimensions, record.at))
+        else Some (Public_record record))
+      program.records
+  @ List.filter_map
+      (fun (sum : sum_decl) ->
+        if not sum.public_ then None
+        else if sum.opaque_ then
+          Some (Abstract_type (sum.sum_name, sum.type_parameters, [], sum.at))
+        else Some (Public_sum sum))
+      program.sums
+  @ List.filter_map
+      (fun (effect : effect_decl) -> if effect.public_ then Some (Public_effect effect) else None)
+      program.effect_declarations
+  @ List.filter_map
+      (fun (lemma : theorem) ->
+        if lemma.public_ then Some (Public_theorem { lemma with proof = [] }) else None)
+      program.theorems
+
+let identity =
+  {
+    lookup_name = (fun _ name -> name);
+    lookup_proof = (fun _ name -> name);
+    record_type_count = (fun _ -> None);
+    expand_type = (fun name args -> Named (name, args));
+  }
+
+let map_member resolve = function
+  | Manifest eq ->
+      let lookup_name at name =
+        if List.mem name eq.binders then name else resolve.lookup_name at name
+      in
+      Manifest { eq with target = typ { resolve with lookup_name } [] eq.target }
+  | Public_model fn -> Public_model (function_decl resolve [] fn.name fn)
+  | Public_function fn -> Public_function (function_decl resolve [] fn.name fn)
+  | Public_record record ->
+      let resolve =
+        {
+          resolve with
+          lookup_name =
+            (fun at name ->
+              if List.mem name record.record_types then name else resolve.lookup_name at name);
+        }
+      in
+      let bound = List.map (fun name -> (name, name)) record.record_dimensions in
+      Public_record
+        {
+          record with
+          fields = List.map (fun (name, field) -> (name, typ resolve bound field)) record.fields;
+        }
+  | Public_sum sum ->
+      let resolve =
+        {
+          resolve with
+          lookup_name =
+            (fun at name ->
+              if List.mem name sum.type_parameters then name else resolve.lookup_name at name);
+        }
+      in
+      Public_sum
+        {
+          sum with
+          variants =
+            List.map
+              (fun (name, payload) -> (name, Option.map (typ resolve []) payload))
+              sum.variants;
+        }
+  | Public_effect effect ->
+      let resolve =
+        {
+          resolve with
+          lookup_name =
+            (fun at name ->
+              if List.mem name effect.parameters then name else resolve.lookup_name at name);
+        }
+      in
+      Public_effect
+        {
+          effect with
+          operations =
+            List.map
+              (fun op ->
+                {
+                  op with
+                  request = typ resolve [] op.request;
+                  response = Option.map (typ resolve []) op.response;
+                })
+              effect.operations;
+        }
+  | Public_theorem lemma ->
+      let resolve =
+        {
+          resolve with
+          lookup_name =
+            (fun at name ->
+              if List.mem name lemma.type_parameters then name else resolve.lookup_name at name);
+        }
+      in
+      let bound =
+        List.map (fun name -> (name, name)) (lemma.dimensions @ List.map fst lemma.parameters)
+      in
+      Public_theorem
+        {
+          lemma with
+          parameters =
+            List.map (fun (name, field) -> (name, typ resolve bound field)) lemma.parameters;
+          proposition = expression resolve bound lemma.proposition;
+        }
+  | item -> item
+
+let rec member_key resolve item =
+  let numbered prefix names =
+    List.mapi (fun index name -> (name, prefix ^ string_of_int index)) names
+  in
+  let binders types dims =
+    let rename = numbered "$type" types @ numbered "$dim" dims in
+    let resolver =
+      {
+        resolve with
+        lookup_name = (fun _ name -> Option.value (List.assoc_opt name rename) ~default:name);
+      }
+    in
+    (rename, resolver, fun field -> type_key (typ resolver rename field))
+  in
+  let fields key fields = List.map (fun (name, field) -> (name, key field)) fields in
+  match item with
+  | Public_model fn -> (
+      match member_key resolve (Public_function fn) with
+      | Public_function decl -> Public_model decl
+      | _ -> assert false)
+  | Manifest eq ->
+      let rename, _, key = binders eq.binders [] in
+      Manifest { eq with binders = List.map snd rename; target = key eq.target; location = nowhere }
+  | Nested (name, items) -> Nested (name, List.sort compare (List.map (member_key resolve) items))
+  | Public_module _ -> assert false
+  | Public_function fn ->
+      let rename =
+        numbered "$header"
+          (fn.type_parameters @ fn.dimensions @ List.map fst fn.instances
+         @ List.map fst fn.parameters @ [ fn.result ] @ Option.to_list fn.witness)
+      in
+      let fn = function_decl resolve rename fn.name fn in
+      Public_function
+        {
+          fn with
+          span = nowhere;
+          parameters = fields type_key fn.parameters;
+          instances = fields type_key fn.instances;
+          result_type = type_key fn.result_type;
+          requires = List.map expression_key fn.requires;
+          ensures = List.map expression_key fn.ensures;
+          failures =
+            List.map
+              (fun (name, field, goal) -> (name, type_key field, expression_key goal))
+              fn.failures;
+          effects = List.sort_uniq compare fn.effects;
+          body = [];
+        }
+  | Abstract_type (name, types, dims, _) ->
+      Abstract_type
+        (name, List.map snd (numbered "$type" types), List.map snd (numbered "$dim" dims), nowhere)
+  | Public_theorem lemma ->
+      let rename, resolve, key = binders lemma.type_parameters lemma.dimensions in
+      let parameters = numbered "$arg" (List.map fst lemma.parameters) in
+      Public_theorem
+        {
+          lemma with
+          span = nowhere;
+          public_ = true;
+          proof = [];
+          type_parameters = List.map (fun name -> List.assoc name rename) lemma.type_parameters;
+          dimensions = List.map (fun name -> List.assoc name rename) lemma.dimensions;
+          parameters =
+            List.map (fun (name, field) -> (List.assoc name parameters, key field)) lemma.parameters;
+          proposition = expression_key (expression resolve (parameters @ rename) lemma.proposition);
+        }
+  | Public_record record ->
+      let rename, _, key = binders record.record_types record.record_dimensions in
+      Public_record
+        {
+          record with
+          at = nowhere;
+          public_ = true;
+          fields = fields key record.fields;
+          record_types = List.map (fun name -> List.assoc name rename) record.record_types;
+          record_dimensions = List.map (fun name -> List.assoc name rename) record.record_dimensions;
+        }
+  | Public_sum sum ->
+      let rename, _, key = binders sum.type_parameters [] in
+      Public_sum
+        {
+          sum with
+          at = nowhere;
+          public_ = true;
+          type_parameters = List.map snd rename;
+          variants = fields (Option.map key) sum.variants;
+        }
+  | Public_effect effect ->
+      let rename, _, key = binders effect.parameters [] in
+      Public_effect
+        {
+          effect with
+          at = nowhere;
+          public_ = true;
+          parameters = List.map snd rename;
+          operations =
+            List.map
+              (fun op ->
+                { op with request = key op.request; response = Option.map key op.response })
+              effect.operations;
+        }
+  | Include _ -> assert false
+
 type loaded = {
+  reexports : (string * loaded) list;
+  submodules : (string * loaded) list;
+  members : signature_item list;
   file : string;
   digest : string;
   unit : compilation_unit;
   dependencies : (import * loaded) list;
+  interfaces : (string * signature_item list) list;
+  shared_types : (string * string) list;
+  metadata : module_interface;
 }
+
+let dependency dependencies at alias =
+  match List.find_opt (fun (import, _) -> import.alias = alias) dependencies with
+  | Some (_, loaded) -> loaded
+  | None -> error at "unknown module alias %s" alias
+
+let split_path name =
+  match String.index_opt name ':' with
+  | None -> None
+  | Some index ->
+      Some (String.sub name 0 index, String.sub name (index + 2) (String.length name - index - 2))
+
+let rec descend loaded at name =
+  match split_path name with
+  | None -> (
+      match List.assoc_opt name loaded.reexports with
+      | None -> (loaded, name)
+      | Some origin -> descend origin at name)
+  | Some (child, rest) -> (
+      match List.assoc_opt child loaded.submodules with
+      | Some next -> descend next at rest
+      | None -> error at "unknown or private submodule %s" child)
+
+let exported_names items =
+  List.concat_map
+    (function
+      | Public_sum sum -> sum.sum_name :: List.map fst sum.variants | item -> [ member_name item ])
+    items
+  |> List.sort_uniq String.compare
+
+let external_name dependencies at name =
+  match split_path name with
+  | Some (alias, member) ->
+      let loaded, member = descend (dependency dependencies at alias) at member in
+      if
+        not
+          (List.exists
+             (fun item ->
+               member_name item = member
+               ||
+               match item with Public_sum sum -> List.mem_assoc member sum.variants | _ -> false)
+             loaded.members
+          || List.mem_assoc member loaded.shared_types)
+      then error at "%s is not exported by module %s" member alias;
+      Option.value
+        (List.assoc_opt member loaded.shared_types)
+        ~default:("$" ^ Option.get loaded.unit.module_name ^ "::" ^ member)
+  | None -> name
+
+let digest value =
+  Digest.BLAKE256.(to_hex (string (Marshal.to_string value [ Marshal.No_sharing ])))
+
+let equations items = List.filter_map (function Manifest eq -> Some eq | _ -> None) items
+
+let rec expand_equation equations path name args =
+  match List.find_opt (fun eq -> eq.alias_name = name) equations with
+  | None -> Named (name, args)
+  | Some eq ->
+      if List.mem name path then error eq.location "cyclic type equation %s" name;
+      if List.length args <> List.length eq.binders then
+        error eq.location "type alias arity mismatch";
+      let env = List.combine eq.binders args in
+      let expand_type key args =
+        match (List.assoc_opt key env, args) with
+        | Some (TypeArgument value), [] -> value
+        | Some _, _ -> error eq.location "invalid type alias argument"
+        | None, _ -> expand_equation equations (name :: path) key args
+      in
+      typ { identity with expand_type } [] eq.target
+
+let contract_hash name items =
+  digest (name, List.map (member_key identity) items |> List.sort compare)
+
+let rec flatten_signature prefix items =
+  let local name =
+    List.exists
+      (fun item ->
+        member_name item = name
+        || match item with Public_sum sum -> List.mem_assoc name sum.variants | _ -> false)
+      items
+  in
+  let qualify name = prefix ^ name in
+  let lookup_name _ name =
+    let head = match split_path name with Some (first, _) -> first | None -> name in
+    if local head then qualify name else name
+  in
+  let resolver = { identity with lookup_name } in
+  List.concat_map
+    (function
+      | Nested (name, children) -> flatten_signature (qualify name ^ "::") children
+      | item ->
+          let name = qualify (member_name item) in
+          [
+            (match map_member resolver item with
+            | Abstract_type (_, types, dims, at) -> Abstract_type (name, types, dims, at)
+            | Public_record record -> Public_record { record with record_name = name }
+            | Public_sum sum ->
+                Public_sum
+                  {
+                    sum with
+                    sum_name = name;
+                    variants =
+                      List.map (fun (label, payload) -> (qualify label, payload)) sum.variants;
+                  }
+            | Public_effect effect -> Public_effect { effect with effect_name = name }
+            | Public_function fn -> Public_function { fn with name }
+            | Public_model fn -> Public_model { fn with name }
+            | Manifest eq -> Manifest { eq with alias_name = name }
+            | Public_theorem lemma -> Public_theorem { lemma with theorem_name = name }
+            | _ -> assert false);
+          ])
+    items
+
+let check_signature linked items =
+  let items = flatten_signature "" items in
+  let abstracts =
+    List.filter_map (function Abstract_type (name, _, _, _) -> Some name | _ -> None) items
+  in
+  let models = List.filter_map (function Public_model fn -> Some fn.name | _ -> None) items in
+  let external_member name =
+    String.contains name ':' && not (List.exists (fun item -> member_name item = name) items)
+  in
+  let imported name =
+    if String.starts_with ~prefix:"$" name then String.sub name 1 (String.length name - 1) else name
+  in
+  let abstract name types dims at =
+    let fields = [] in
+    {
+      record_name = name;
+      record_types = types;
+      record_dimensions = dims;
+      fields;
+      invariants = [];
+      public_ = true;
+      opaque_ = true;
+      at;
+    }
+  in
+  let records =
+    List.filter_map
+      (function
+        | Abstract_type (name, types, dims, at) -> Some (abstract name types dims at)
+        | Public_record record -> Some record
+        | _ -> None)
+      items
+    @ List.filter (fun record -> external_member record.record_name) linked.records
+  in
+  let resolve =
+    {
+      identity with
+      expand_type = expand_equation (equations items) [];
+      lookup_name = (fun _ name -> imported name);
+      record_type_count =
+        (fun name ->
+          List.find_map
+            (fun record ->
+              if record.record_name = name then Some (List.length record.record_types) else None)
+            records);
+    }
+  in
+  let items = List.map (map_member resolve) items in
+  let functions =
+    List.filter_map (function Public_function fn | Public_model fn -> Some fn | _ -> None) items
+    @ List.filter_map
+        (fun (fn : function_decl) ->
+          if external_member fn.name && List.mem fn.name linked.module_exports then
+            Some { fn with body = []; requires = []; ensures = []; failures = [] }
+          else None)
+        linked.functions
+  in
+  let records =
+    List.filter (fun record -> external_member record.record_name || record.opaque_) records
+    @ List.filter_map (function Public_record record -> Some record | _ -> None) items
+  in
+  let sums =
+    List.filter_map (function Public_sum sum -> Some sum | _ -> None) items
+    @ List.filter (fun sum -> external_member sum.sum_name) linked.sums
+  in
+  let effects =
+    List.filter_map (function Public_effect effect -> Some effect | _ -> None) items
+    @ List.filter (fun effect -> external_member effect.effect_name) linked.effect_declarations
+  in
+  let theorems =
+    List.filter_map (function Public_theorem lemma -> Some lemma | _ -> None) items
+  in
+  let aliases =
+    List.map
+      (fun (eq : equation) ->
+        unique eq.location "type binder" eq.binders;
+        {
+          record_name = "$alias:" ^ eq.alias_name;
+          record_types = eq.binders;
+          record_dimensions = [];
+          fields = [ ("target", eq.target) ];
+          invariants = [];
+          public_ = false;
+          opaque_ = false;
+          at = eq.location;
+        })
+      (equations items)
+  in
+  let declarations = program ~records:(aliases @ records) ~sums ~effects functions theorems in
+  Core.check_interface
+    {
+      declarations with
+      abstract_types = abstracts @ linked.abstract_types;
+      models = models @ linked.models;
+      module_exports = List.map (fun fn -> fn.name) functions;
+    }
+
+let seal ?(inherited = []) ?required ?(external_ = false) file source unit dependencies =
+  let at = { nowhere with file } in
+  let member_key items =
+    let record_type_count name =
+      let local =
+        List.find_map
+          (function
+            | Abstract_type (member, types, _, _) when member = name -> Some (List.length types)
+            | Public_record record when record.record_name = name ->
+                Some (List.length record.record_types)
+            | _ -> None)
+          items
+      in
+      match local with
+      | Some _ -> local
+      | None ->
+          List.find_map
+            (fun (_, loaded) ->
+              List.find_map
+                (fun record ->
+                  if "$" ^ loaded.metadata.owner ^ "::" ^ record.record_name = name then
+                    Some (List.length record.record_types)
+                  else None)
+                loaded.unit.implementation.records)
+            dependencies
+    in
+    member_key { identity with record_type_count }
+  in
+  let resolve =
+    {
+      identity with
+      lookup_name =
+        (fun location name ->
+          match split_path name with
+          | Some (alias, _)
+            when not (List.exists (fun (import, _) -> import.alias = alias) dependencies) ->
+              name
+          | _ -> external_name dependencies (if location = nowhere then at else location) name);
+    }
+  in
+  let definitions =
+    List.map (fun signature -> (signature.signature_name, signature)) unit.module_signatures
+  in
+  unique at "module signature" (List.map fst definitions);
+  let expanded = Hashtbl.create 8 in
+  let rec expand path name =
+    match Hashtbl.find_opt expanded name with
+    | Some items -> items
+    | None ->
+        let declaration = List.assoc name definitions in
+        if List.mem name path then error declaration.location "cyclic signature include %s" name;
+        let items =
+          List.concat_map
+            (function
+              | Include reference ->
+                  if reference.sharing <> [] then
+                    error reference.location "type sharing requires module ascription";
+                  lookup (name :: path) reference
+              | Public_module (child, reference) ->
+                  if reference.sharing <> [] then
+                    error reference.location "sharing requires a module header";
+                  [ Nested (child, lookup (name :: path) reference) ]
+              | item -> [ map_member resolve item ])
+            declaration.members
+        in
+        unique declaration.location "signature member" (List.map member_name items);
+        List.iter
+          (function
+            | Abstract_type (_, types, dims, location) ->
+                unique location "type binder" (types @ dims)
+            | Public_function fn | Public_model fn ->
+                unique fn.span "signature binding"
+                  (fn.type_parameters @ fn.dimensions @ List.map fst fn.instances
+                 @ List.map fst fn.parameters @ [ fn.result ] @ Option.to_list fn.witness)
+            | Public_theorem lemma ->
+                unique lemma.span "theorem binding"
+                  (lemma.type_parameters @ lemma.dimensions @ List.map fst lemma.parameters)
+            | Public_record record when record.invariants <> [] ->
+                error record.at "record invariants are private"
+            | _ -> ())
+          items;
+        Hashtbl.add expanded name items;
+        items
+  and lookup path (reference : signature_ref) =
+    let missing () = error reference.location "unknown module signature %s" reference.path_name in
+    match String.split_on_char ':' reference.path_name with
+    | [ name ] when List.mem_assoc name definitions -> expand path name
+    | [ name ] when List.mem_assoc name inherited -> List.assoc name inherited
+    | [ alias; ""; name ] -> (
+        let target = dependency dependencies reference.location alias in
+        match List.assoc_opt name target.interfaces with Some items -> items | None -> missing ())
+    | _ -> missing ()
+  in
+  let interfaces = List.map (fun (name, _) -> (name, expand [] name)) definitions in
+  let required =
+    match (required, unit.constraint_) with
+    | Some items, Some reference ->
+        if reference.sharing <> [] then
+          error reference.location "required interface already fixes type identities";
+        if List.map (member_key items) items <> List.map (member_key items) (lookup [] reference)
+        then error at "module ascription conflicts with required interface";
+        Some items
+    | None, Some reference -> Some (lookup [] reference)
+    | other, None -> other
+  in
+  let unit =
+    match required with
+    | Some _ when unit.constraint_ = None ->
+        { unit with constraint_ = Some { location = at; path_name = "$required"; sharing = [] } }
+    | _ -> unit
+  in
+  let unit, members, shared_types =
+    match unit.constraint_ with
+    | None ->
+        ( unit,
+          List.map (map_member resolve)
+            (anonymous_signature unit @ List.map (fun eq -> Manifest eq) unit.equations),
+          [] )
+    | Some reference ->
+        if anonymous_signature unit <> [] then
+          error reference.location "ascribed module cannot redeclare exports";
+        let items = Option.get required in
+        let key = member_key items in
+        let program = unit.implementation in
+        let find name = List.find_opt (fun item -> member_name item = name) items in
+        let shared_types =
+          List.map
+            (fun (name, target) ->
+              let arity =
+                match find name with
+                | Some (Abstract_type (_, types, dims, _)) -> (List.length types, List.length dims)
+                | _ -> error reference.location "sharing requires an abstract type %s" name
+              in
+              let other, member =
+                match split_path target with
+                | Some (alias, path) ->
+                    descend
+                      (dependency dependencies reference.location alias)
+                      reference.location path
+                | None -> error reference.location "sharing requires an imported type"
+              in
+              let matches = function
+                | Abstract_type (_, types, dims, _) -> (List.length types, List.length dims) = arity
+                | Public_record record ->
+                    (List.length record.record_types, List.length record.record_dimensions) = arity
+                | Public_sum sum -> (List.length sum.type_parameters, 0) = arity
+                | _ -> false
+              in
+              if
+                not
+                  (List.exists
+                     (fun item -> member_name item = member && matches item)
+                     other.members)
+              then error reference.location "sharing target must be a public type of matching arity";
+              (name, external_name dependencies reference.location target))
+            reference.sharing
+        in
+        unique reference.location "shared type" (List.map fst shared_types);
+        let declarations =
+          List.map (fun eq -> Manifest eq) unit.equations
+          @ List.map (fun (record : record_decl) -> Public_record record) program.records
+          @ List.map (fun sum -> Public_sum sum) program.sums
+          @ List.map (fun effect -> Public_effect effect) program.effect_declarations
+          @ List.map (fun theorem -> Public_theorem theorem) program.theorems
+          @ List.map
+              (fun fn ->
+                if List.mem fn.name program.models then Public_model fn else Public_function fn)
+              program.functions
+        in
+        let check item =
+          let name = member_name item in
+          let implementation = List.find_opt (fun decl -> member_name decl = name) declarations in
+          let mismatch () =
+            error reference.location "implementation of %s does not match module signature" name
+          in
+          match (item, implementation) with
+          | Nested _, _ -> ()
+          | Public_model _, Some (Public_model _) -> ()
+          | Public_function _, Some (Public_model _) | Public_model _, Some (Public_function _) ->
+              mismatch ()
+          | Abstract_type _, None when List.mem_assoc name shared_types -> ()
+          | _, None -> error reference.location "signature member %s has no implementation" name
+          | _, Some _ when List.mem_assoc name shared_types -> mismatch ()
+          | Abstract_type (_, types, dims, _), Some (Public_record record) ->
+              if
+                List.length record.record_types <> List.length types
+                || List.length record.record_dimensions <> List.length dims
+              then mismatch ()
+          | Abstract_type (_, types, [], _), Some (Public_sum sum) ->
+              if List.length sum.type_parameters <> List.length types then mismatch ()
+          | Public_function _, Some (Public_function _) -> ()
+          | _, Some decl ->
+              let sharing =
+                {
+                  identity with
+                  lookup_name =
+                    (fun _ name -> Option.value (List.assoc_opt name shared_types) ~default:name);
+                }
+              in
+              if key (map_member sharing item) <> key (map_member sharing (map_member resolve decl))
+              then mismatch ()
+        in
+        if not external_ then List.iter check items;
+        let flags name =
+          match find name with
+          | Some (Abstract_type _) -> (true, true)
+          | Some _ -> (true, false)
+          | None -> (false, false)
+        in
+        let records =
+          List.map
+            (fun (record : record_decl) ->
+              let public_, opaque_ = flags record.record_name in
+              { record with public_; opaque_ })
+            program.records
+        in
+        let sums =
+          List.map
+            (fun (sum : sum_decl) ->
+              let public_, opaque_ = flags sum.sum_name in
+              { sum with public_; opaque_ })
+            program.sums
+        in
+        let effect_declarations =
+          List.map
+            (fun (effect : effect_decl) ->
+              { effect with public_ = Option.is_some (find effect.effect_name) })
+            program.effect_declarations
+        in
+        let theorems =
+          List.map
+            (fun (lemma : theorem) ->
+              { lemma with public_ = Option.is_some (find lemma.theorem_name) })
+            program.theorems
+        in
+        let signatures =
+          List.filter_map
+            (function Public_function fn | Public_model fn -> Some fn | _ -> None)
+            items
+        in
+        ( {
+            unit with
+            signatures;
+            implementation = { program with records; sums; effect_declarations; theorems };
+          },
+          items,
+          shared_types )
+  in
+  let owner = Option.value unit.module_name ~default:file in
+  let keys items = List.sort compare (List.map (member_key items) items) in
+  let interface_hash =
+    digest
+      ( owner,
+        keys members,
+        shared_types,
+        List.map (fun (name, items) -> (name, keys items)) interfaces )
+  in
+  let tokens =
+    Array.map (fun (token : Lexer.token) -> (token.kind, token.text)) (Lexer.scan ~file source)
+  in
+  let metadata =
+    {
+      source_file = file;
+      owner;
+      ascription = Option.map (fun reference -> reference.path_name) unit.constraint_;
+      interface_hash;
+      implementation_hash = digest tokens;
+      imports_used =
+        List.map (fun (_, loaded) -> loaded.metadata.owner) dependencies
+        |> List.sort_uniq String.compare;
+    }
+  in
+  {
+    submodules = [];
+    reexports = [];
+    members;
+    file;
+    digest = Digest.to_hex (Digest.string source);
+    unit;
+    dependencies;
+    interfaces;
+    shared_types;
+    metadata;
+  }
 
 let read file =
   let channel = open_in_bin file in
@@ -403,25 +1146,102 @@ let canonical file =
   let absolute = if Filename.is_relative file then Filename.concat (Sys.getcwd ()) file else file in
   try Unix.realpath absolute with Unix.Unix_error _ -> absolute
 
-let load_source ~file source =
+let nested items =
+  List.filter_map (function Nested (name, items) -> Some (name, items) | _ -> None) items
+
+let rec external_unit name items =
+  let unit = Syntax.parse_unit ~file:name "" in
+  let records =
+    List.filter_map
+      (function
+        | Abstract_type (record_name, record_types, record_dimensions, at) ->
+            Some
+              {
+                record_name;
+                record_types;
+                record_dimensions;
+                at;
+                fields = [];
+                public_ = false;
+                opaque_ = true;
+                invariants = [];
+              }
+        | Public_record record -> Some { record with public_ = false }
+        | _ -> None)
+      items
+  in
+  let sums =
+    List.filter_map
+      (function Public_sum sum -> Some { sum with public_ = false } | _ -> None)
+      items
+  in
+  let effects =
+    List.filter_map
+      (function Public_effect effect -> Some { effect with public_ = false } | _ -> None)
+      items
+  in
+  let functions =
+    List.filter_map (function Public_function fn | Public_model fn -> Some fn | _ -> None) items
+  in
+  let theorems =
+    List.filter_map
+      (function Public_theorem lemma -> Some { lemma with public_ = false } | _ -> None)
+      items
+  in
+  let models = List.filter_map (function Public_model fn -> Some fn.name | _ -> None) items in
+  let abstract_types =
+    List.filter_map (function Abstract_type (name, _, _, _) -> Some name | _ -> None) items
+  in
+  let externals =
+    List.map (fun fn -> fn.name) functions @ List.map (fun lemma -> lemma.theorem_name) theorems
+  in
+  {
+    unit with
+    module_name = Some name;
+    equations = equations items;
+    children = List.map (fun (name, items) -> (name, external_unit name items)) (nested items);
+    implementation =
+      {
+        (program ~records ~sums ~effects functions theorems) with
+        models;
+        abstract_types;
+        externals;
+      };
+  }
+
+let rec module_at dependencies at name =
+  match split_path name with
+  | None -> dependency dependencies at name
+  | Some (alias, rest) ->
+      let parent = dependency dependencies at alias in
+      let children =
+        List.map
+          (fun (alias, child) -> ({ alias; at; path = alias; logical = true }, child))
+          parent.submodules
+      in
+      module_at children at rest
+
+let load_source ?(bindings = []) ?(imports = []) ?(separate = false) ?(on_interfaces = ignore) ~file
+    source =
+  let with_imports owner unit =
+    let extra = Option.value (List.assoc_opt owner imports) ~default:[] in
+    let hidden =
+      List.map
+        (fun path -> { path; logical = true; alias = "$use:" ^ path; at = { nowhere with file } })
+        extra
+    in
+    { unit with imports = unit.imports @ hidden }
+  in
+  let assumptions = ref [] in
   let cache = Hashtbl.create 16 and active = Hashtbl.create 16 in
   let names = Hashtbl.create 16 and order = ref [] in
-  let unique at kind entries =
-    let seen = Hashtbl.create 16 in
-    List.iter
-      (fun name ->
-        if Hashtbl.mem seen name then error at "duplicate %s %s" kind name;
-        Hashtbl.add seen name ())
-      entries
-  in
-  let rec load at file source =
-    let file = canonical file in
+  let rec load ?(inherited = []) ?(scope = []) ?required ?(external_ = false) at file source unit =
     if Hashtbl.mem active file then error at "cyclic module import of %s" file;
     match Hashtbl.find_opt cache file with
     | Some loaded -> loaded
     | None ->
         Hashtbl.add active file ();
-        let unit = Syntax.parse_unit ~file source in
+
         let at = { nowhere with file } in
         if unit.module_name = None && unit.signatures <> [] then
           error at "function signatures require a module declaration";
@@ -440,7 +1260,8 @@ let load_source ~file source =
         unique at "record"
           (List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records);
         unique at "declaration"
-          (List.map (fun (f : function_decl) -> f.name) unit.implementation.functions
+          (List.map (fun eq -> eq.alias_name) unit.equations
+          @ List.map (fun (f : function_decl) -> f.name) unit.implementation.functions
           @ List.map (fun (r : record_decl) -> r.record_name) unit.implementation.records
           @ List.map (fun (d : sum_decl) -> d.sum_name) unit.implementation.sums
           @ List.map
@@ -463,111 +1284,266 @@ let load_source ~file source =
                 error at "module name %s is already used by %s" name previous
             | _ -> Hashtbl.replace names name file)
           unit.module_name;
+        let dep alias child = ({ alias; path = alias; logical = true; at }, child) in
         let dependencies =
           List.map
             (fun import ->
-              if
-                import.path = ""
-                || (not (Filename.is_relative import.path))
-                || String.contains import.path '\000'
-              then error import.at "import path must be a nonempty relative path without NUL";
-              let path = canonical (Filename.concat (Filename.dirname file) import.path) in
-              let text =
-                try read path
-                with Sys_error message -> error import.at "cannot read module: %s" message
+              let dependency =
+                if import.logical then (
+                  let items =
+                    match List.assoc_opt import.path bindings with
+                    | Some items -> items
+                    | None ->
+                        error import.at "missing interface for %s; supply --use %s=FILE" import.path
+                          import.path
+                  in
+                  let hash = contract_hash import.path items in
+                  assumptions := (import.path, hash) :: !assumptions;
+                  load ~external_:true ~required:items import.at ("$interface:" ^ import.path) ""
+                    (with_imports import.path (external_unit import.path items)))
+                else (
+                  if separate then error import.at "separate compilation requires logical imports";
+                  if
+                    import.path = ""
+                    || (not (Filename.is_relative import.path))
+                    || String.contains import.path '\000'
+                  then error import.at "import path must be a nonempty relative path without NUL";
+                  let path = canonical (Filename.concat (Filename.dirname file) import.path) in
+                  let text =
+                    try read path
+                    with Sys_error message -> error import.at "cannot read module: %s" message
+                  in
+                  load import.at path text (Syntax.parse_unit ~file:path text))
               in
-              let dependency = load import.at path text in
               if dependency.unit.module_name = None then
                 error import.at "imported source needs a module declaration";
               (import, dependency))
             unit.imports
+          @ scope
         in
-        let loaded = { file; digest = Digest.to_hex (Digest.string source); unit; dependencies } in
+        unique at "module binding"
+          (List.map (fun (import, _) -> import.alias) dependencies
+          @ List.map fst unit.children @ List.map fst unit.aliases);
+        List.iter
+          (fun (fn : function_decl) ->
+            if List.mem fn.name unit.implementation.models then
+              error fn.span "use a model declaration in a named signature")
+          unit.signatures;
+        let loaded = seal ~inherited ?required ~external_ file source unit dependencies in
+        let public_children = nested loaded.members in
+        let scope, children =
+          List.fold_left
+            (fun (scope, children) (name, child) ->
+              let owner =
+                match unit.module_name with None -> name | Some owner -> owner ^ "::" ^ name
+              in
+              let required = List.assoc_opt name public_children in
+              let child =
+                load ~inherited:(loaded.interfaces @ inherited) ~scope ?required ~external_ at
+                  (file ^ "#" ^ name)
+                  source
+                  { child with module_name = Some owner }
+              in
+              (dep name child :: scope, (name, child) :: children))
+            (dependencies, []) unit.children
+        in
+        let scope, children =
+          List.fold_left
+            (fun (scope, children) (alias, path) ->
+              if separate && List.mem_assoc alias public_children then
+                error at "an independent provider needs a definition for public submodule %s" alias;
+              let child = module_at scope at path in
+              (dep alias child :: scope, (alias, child) :: children))
+            (scope, children) unit.aliases
+        in
+        List.iter
+          (fun (name, items) ->
+            match List.assoc_opt name children with
+            | None -> error at "missing submodule %s" name
+            | Some child when contract_hash name items <> contract_hash name child.members ->
+                error at "submodule %s does not match its signature" name
+            | _ -> ())
+          public_children;
+        let opened = List.map (module_at scope at) unit.includes in
+        let included =
+          List.concat_map
+            (fun child ->
+              List.map
+                (fun name -> (name, child))
+                (exported_names child.members @ List.map fst child.reexports))
+            opened
+        in
+        unique at "included binding" (List.map fst included @ exported_names loaded.members);
+        let reexports = if loaded.unit.constraint_ = None then included else [] in
+        let children =
+          if loaded.unit.constraint_ = None then
+            children @ List.concat_map (fun child -> child.submodules) opened
+          else children
+        in
+        unique at "submodule" (List.map fst children);
+        let submodules =
+          List.filter
+            (fun (name, _) -> loaded.unit.constraint_ = None || List.mem_assoc name public_children)
+            children
+        in
+        let imports_used =
+          List.map (fun (_, child) -> child.metadata.owner) scope |> List.sort_uniq String.compare
+        in
+        let children_hash =
+          List.map (fun (name, child) -> (name, child.metadata.interface_hash)) submodules
+        in
+        let included_hash = List.map (fun child -> child.metadata.interface_hash) opened in
+        let interface_hash =
+          if (children_hash = [] && included_hash = []) || loaded.unit.constraint_ <> None then
+            loaded.metadata.interface_hash
+          else digest (loaded.metadata.interface_hash, children_hash, included_hash)
+        in
+        let loaded =
+          {
+            loaded with
+            dependencies = scope;
+            submodules;
+            reexports;
+            metadata = { loaded.metadata with imports_used; interface_hash };
+          }
+        in
         Hashtbl.remove active file;
         Hashtbl.add cache file loaded;
         order := loaded :: !order;
         loaded
   in
-  let root = load { nowhere with file } file source in
-  if root.unit.module_name = None && root.dependencies = [] && root.unit.signatures = [] then
-    root.unit.implementation
+  let file = canonical file in
+  let unit = Syntax.parse_unit ~file source in
+  let required = Option.bind unit.module_name (fun name -> List.assoc_opt name bindings) in
+  let unit = match unit.module_name with Some name -> with_imports name unit | None -> unit in
+  let root = load ?required { nowhere with file } file source unit in
+  on_interfaces root.interfaces;
+  if
+    root.unit.module_name = None && root.dependencies = [] && root.unit.signatures = []
+    && root.interfaces = [] && root.unit.equations = [] && root.unit.includes = []
+  then root.unit.implementation
   else
     let origins = ref [] and exports = ref [] in
     let qualify loaded name =
       if loaded.file = root.file then name else Option.get loaded.unit.module_name ^ "::" ^ name
     in
-    let resolve_name loaded public_only at name =
-      match String.split_on_char ':' name with
-      | [ alias; ""; member ] ->
-          let dependency =
-            match List.find_opt (fun (import, _) -> import.alias = alias) loaded.dependencies with
-            | Some (_, dependency) -> dependency
-            | None -> error at "unknown module alias %s" alias
-          in
+    let included loaded at name =
+      List.filter_map
+        (fun path ->
+          let child = module_at loaded.dependencies at path in
+          let head = match split_path name with Some (head, _) -> head | None -> name in
           if
-            not
-              (List.exists (fun (f : function_decl) -> f.name = member) dependency.unit.signatures
-              || List.exists
-                   (fun (d : effect_decl) -> d.effect_name = member && d.public_)
-                   dependency.unit.implementation.effect_declarations
-              || List.exists
-                   (fun (r : record_decl) -> r.record_name = member && r.public_)
-                   dependency.unit.implementation.records
-              || List.exists
-                   (fun (d : sum_decl) ->
-                     d.public_
-                     && (d.sum_name = member
-                        || ((not d.opaque_) && List.mem_assoc member d.variants)))
-                   dependency.unit.implementation.sums)
-          then error at "%s is not exported by module %s" member alias;
-          qualify dependency member
-      | [ _ ] ->
-          let effect =
-            List.find_opt
-              (fun (d : effect_decl) -> d.effect_name = name)
-              loaded.unit.implementation.effect_declarations
-          in
-          if Option.is_some effect then (
-            if public_only && not (Option.get effect).public_ then
-              error at "module interface cannot expose private effect %s" name;
-            qualify loaded name)
-          else
-            let sum =
-              List.find_opt
-                (fun (d : sum_decl) -> d.sum_name = name || List.mem_assoc name d.variants)
-                loaded.unit.implementation.sums
-            in
-            if Option.is_some sum then (
-              if public_only && not (Option.get sum).public_ then
-                error at "module interface cannot expose private sum %s" name;
-              qualify loaded name)
-            else if
-              List.exists
-                (fun (r : record_decl) -> r.record_name = name)
-                loaded.unit.implementation.records
-            then (
-              if
-                public_only
-                && not
-                     (List.exists
-                        (fun (r : record_decl) -> r.record_name = name && r.public_)
-                        loaded.unit.implementation.records)
-              then error at "module interface cannot expose private record %s" name;
-              qualify loaded name)
-            else if
-              List.exists
-                (fun (f : function_decl) -> f.name = name)
-                loaded.unit.implementation.functions
-            then (
-              if
-                public_only
-                && not
-                     (List.exists (fun (f : function_decl) -> f.name = name) loaded.unit.signatures)
-              then error at "module interface cannot refer to private function %s" name;
-              qualify loaded name)
-            else name
-      | _ -> error at "module reference needs one alias and one member"
+            List.mem head (exported_names child.members)
+            || List.mem_assoc head child.reexports
+            || List.mem_assoc head child.submodules
+          then Some (path ^ "::" ^ name)
+          else None)
+        loaded.unit.includes
     in
+    let resolve_name loaded public_only at name =
+      let name =
+        match included loaded at name with
+        | [] -> name
+        | [ path ] -> path
+        | _ -> error at "ambiguous included binding %s" name
+      in
+      let canonical_name name = String.sub name 1 (String.length name - 1) in
+      if String.starts_with ~prefix:"$" name then canonical_name name
+      else if List.mem_assoc name loaded.shared_types then
+        canonical_name (List.assoc name loaded.shared_types)
+      else
+        match split_path name with
+        | Some (alias, member) ->
+            let dependency =
+              match List.find_opt (fun (import, _) -> import.alias = alias) loaded.dependencies with
+              | Some (_, dependency) -> dependency
+              | None -> error at "unknown module alias %s" alias
+            in
+            if
+              public_only && loaded.unit.constraint_ <> None
+              && (List.mem_assoc alias loaded.unit.children
+                 || List.mem_assoc alias loaded.unit.aliases)
+              && not (List.mem_assoc alias loaded.submodules)
+            then error at "module interface cannot expose private submodule %s" alias;
+            let dependency, member = descend dependency at member in
+            if List.mem_assoc member dependency.shared_types then
+              canonical_name (List.assoc member dependency.shared_types)
+            else (
+              if
+                not
+                  (List.exists
+                     (fun (f : function_decl) -> f.name = member)
+                     dependency.unit.signatures
+                  || List.exists (fun eq -> eq.alias_name = member) (equations dependency.members)
+                  || List.exists
+                       (fun (d : effect_decl) -> d.effect_name = member && d.public_)
+                       dependency.unit.implementation.effect_declarations
+                  || List.exists
+                       (fun (r : record_decl) -> r.record_name = member && r.public_)
+                       dependency.unit.implementation.records
+                  || List.exists
+                       (fun (d : sum_decl) ->
+                         d.public_
+                         && (d.sum_name = member
+                            || ((not d.opaque_) && List.mem_assoc member d.variants)))
+                       dependency.unit.implementation.sums)
+              then error at "%s is not exported by module %s" member alias;
+              qualify dependency member)
+        | None when List.exists (fun eq -> eq.alias_name = name) loaded.unit.equations ->
+            if
+              public_only
+              && not (List.exists (fun eq -> eq.alias_name = name) (equations loaded.members))
+            then error at "module interface cannot expose private type equation %s" name;
+            qualify loaded name
+        | None ->
+            let effect =
+              List.find_opt
+                (fun (d : effect_decl) -> d.effect_name = name)
+                loaded.unit.implementation.effect_declarations
+            in
+            if Option.is_some effect then (
+              if public_only && not (Option.get effect).public_ then
+                error at "module interface cannot expose private effect %s" name;
+              qualify loaded name)
+            else
+              let sum =
+                List.find_opt
+                  (fun (d : sum_decl) -> d.sum_name = name || List.mem_assoc name d.variants)
+                  loaded.unit.implementation.sums
+              in
+              if Option.is_some sum then (
+                if public_only && not (Option.get sum).public_ then
+                  error at "module interface cannot expose private sum %s" name;
+                qualify loaded name)
+              else if
+                List.exists
+                  (fun (r : record_decl) -> r.record_name = name)
+                  loaded.unit.implementation.records
+              then (
+                if
+                  public_only
+                  && not
+                       (List.exists
+                          (fun (r : record_decl) -> r.record_name = name && r.public_)
+                          loaded.unit.implementation.records)
+                then error at "module interface cannot expose private record %s" name;
+                qualify loaded name)
+              else if
+                List.exists
+                  (fun (f : function_decl) -> f.name = name)
+                  loaded.unit.implementation.functions
+              then (
+                if
+                  public_only
+                  && not
+                       (List.exists
+                          (fun (f : function_decl) -> f.name = name)
+                          loaded.unit.signatures)
+                then error at "module interface cannot refer to private function %s" name;
+                qualify loaded name)
+              else name
+    in
+
     let record_type_count name =
       List.find_map
         (fun loaded ->
@@ -579,14 +1555,21 @@ let load_source ~file source =
         !order
     in
     let resolve_reference loaded (reference : proof_reference) =
+      let reference =
+        match included loaded reference.at reference.lemma with
+        | [] -> reference
+        | [ lemma ] -> { reference with lemma }
+        | _ -> error reference.at "ambiguous included theorem %s" reference.lemma
+      in
       let lemma =
-        match String.split_on_char ':' reference.lemma with
-        | [ alias; ""; member ] ->
+        match split_path reference.lemma with
+        | Some (alias, member) ->
             let dependency =
               match List.find_opt (fun (import, _) -> import.alias = alias) loaded.dependencies with
               | Some (_, dependency) -> dependency
               | None -> error reference.at "unknown module alias %s" alias
             in
+            let dependency, member = descend dependency reference.at member in
             if
               not
                 (List.exists
@@ -594,19 +1577,48 @@ let load_source ~file source =
                    dependency.unit.implementation.theorems)
             then error reference.at "%s is not an exported theorem of module %s" member alias;
             qualify dependency member
-        | [ _ ] ->
+        | None ->
             if
               List.exists
                 (fun (t : theorem) -> t.theorem_name = reference.lemma)
                 loaded.unit.implementation.theorems
             then qualify loaded reference.lemma
             else reference.lemma
-        | _ -> error reference.at "theorem reference needs one alias and one member"
       in
+
       { reference with lemma }
     in
+    let all_equations =
+      List.concat_map
+        (fun loaded ->
+          List.map
+            (fun (eq : equation) ->
+              unique eq.location "type binder" eq.binders;
+              let resolve =
+                {
+                  identity with
+                  lookup_name =
+                    (fun at name ->
+                      if List.mem name eq.binders then name else resolve_name loaded true at name);
+                }
+              in
+              {
+                eq with
+                alias_name = qualify loaded eq.alias_name;
+                target = typ resolve [] eq.target;
+              })
+            loaded.unit.equations)
+        !order
+    in
+    List.iter
+      (fun eq ->
+        ignore
+          (expand_equation all_equations [] eq.alias_name
+             (List.map (fun _ -> TypeArgument (Scalar Unit)) eq.binders)))
+      all_equations;
     let resolve loaded public_only =
       {
+        expand_type = expand_equation all_equations [];
         lookup_name = resolve_name loaded public_only;
         record_type_count;
         lookup_proof =
@@ -784,45 +1796,115 @@ let load_source ~file source =
             loaded.unit.implementation.effect_declarations)
         (List.rev !order)
     in
-    {
-      effect_declarations;
-      sums;
-      records;
-      functions;
-      theorems;
-      module_origins = List.rev !origins;
-      module_exports = List.rev !exports;
-      module_refinements = List.rev !refinements;
-      module_aliases =
-        List.concat_map
-          (fun (import, dependency) ->
-            List.map
-              (fun (signature : function_decl) ->
-                (import.alias ^ "::" ^ signature.name, qualify dependency signature.name))
-              dependency.unit.signatures
-            @ List.filter_map
-                (fun (d : effect_decl) ->
-                  if d.public_ then
-                    Some (import.alias ^ "::" ^ d.effect_name, qualify dependency d.effect_name)
-                  else None)
-                dependency.unit.implementation.effect_declarations
-            @ List.filter_map
-                (fun (r : record_decl) ->
-                  if r.public_ then
-                    Some (import.alias ^ "::" ^ r.record_name, qualify dependency r.record_name)
-                  else None)
-                dependency.unit.implementation.records
-            @ List.concat_map
-                (fun (d : sum_decl) ->
-                  if d.public_ then
-                    List.map
-                      (fun n -> (import.alias ^ "::" ^ n, qualify dependency n))
-                      (d.sum_name :: (if d.opaque_ then [] else List.map fst d.variants))
-                  else [])
-                dependency.unit.implementation.sums)
-          root.dependencies;
-      source_files = List.map (fun loaded -> (loaded.file, loaded.digest)) (List.rev !order);
-    }
+    let names field =
+      List.concat_map
+        (fun loaded -> List.map (qualify loaded) (field loaded.unit.implementation))
+        !order
+    in
+    let rec aliases dependencies =
+      List.concat_map
+        (fun (import, child) ->
+          (import, child)
+          :: aliases
+               (List.map
+                  (fun (name, nested) ->
+                    ({ import with alias = import.alias ^ "::" ^ name }, nested))
+                  child.submodules))
+        dependencies
+    in
+    let module_rules =
+      List.map
+        (fun loaded ->
+          let rules =
+            List.concat_map
+              (fun (_, dependency) ->
+                let direct =
+                  List.filter_map
+                    (fun (lemma : theorem) ->
+                      if lemma.public_ && lemma.rewrite then
+                        Some (qualify dependency lemma.theorem_name)
+                      else None)
+                    dependency.unit.implementation.theorems
+                in
+                direct
+                @ List.map
+                    (fun (name, child) ->
+                      let origin, _ = descend child nowhere name in
+                      qualify origin name)
+                    dependency.reexports)
+              (aliases loaded.dependencies)
+          in
+          (loaded.file, List.sort_uniq String.compare rules))
+        !order
+    in
+    let visible =
+      List.filter
+        (fun (import, _) ->
+          root.unit.constraint_ = None
+          || List.mem_assoc import.alias root.submodules
+          || List.exists (fun dep -> dep.alias = import.alias) root.unit.imports)
+        root.dependencies
+    in
+    let linked =
+      {
+        assumptions = List.sort_uniq compare !assumptions;
+        externals = names (fun p -> p.externals);
+        models = names (fun p -> p.models);
+        abstract_types = names (fun p -> p.abstract_types);
+        effect_declarations;
+        sums;
+        records;
+        functions;
+        theorems;
+        module_origins = List.rev !origins;
+        module_rules;
+        module_exports = List.rev !exports;
+        module_refinements = List.rev !refinements;
+        module_interfaces = List.map (fun loaded -> loaded.metadata) (List.rev !order);
+        module_aliases =
+          List.concat_map
+            (fun (import, dependency) ->
+              List.map
+                (fun (name, child) ->
+                  let origin, _ = descend child import.at name in
+                  (import.alias ^ "::" ^ name, qualify origin name))
+                dependency.reexports
+              @ List.map
+                  (fun (name, target) ->
+                    (import.alias ^ "::" ^ name, String.sub target 1 (String.length target - 1)))
+                  dependency.shared_types
+              @ List.map
+                  (fun (signature : function_decl) ->
+                    (import.alias ^ "::" ^ signature.name, qualify dependency signature.name))
+                  dependency.unit.signatures
+              @ List.filter_map
+                  (fun (d : effect_decl) ->
+                    if d.public_ then
+                      Some (import.alias ^ "::" ^ d.effect_name, qualify dependency d.effect_name)
+                    else None)
+                  dependency.unit.implementation.effect_declarations
+              @ List.filter_map
+                  (fun (r : record_decl) ->
+                    if r.public_ then
+                      Some (import.alias ^ "::" ^ r.record_name, qualify dependency r.record_name)
+                    else None)
+                  dependency.unit.implementation.records
+              @ List.concat_map
+                  (fun (d : sum_decl) ->
+                    if d.public_ then
+                      List.map
+                        (fun n -> (import.alias ^ "::" ^ n, qualify dependency n))
+                        (d.sum_name :: (if d.opaque_ then [] else List.map fst d.variants))
+                    else [])
+                  dependency.unit.implementation.sums)
+            (aliases visible);
+        source_files = List.map (fun loaded -> (loaded.file, loaded.digest)) (List.rev !order);
+      }
+    in
+    List.iter
+      (fun loaded -> List.iter (fun (_, items) -> check_signature linked items) loaded.interfaces)
+      !order;
+    linked
 
 let load ~file = load_source ~file (read file)
 
@@ -861,6 +1943,7 @@ let public_name program at name =
 
 let entry program name =
   let resolved = public_name program nowhere name in
+  if List.mem resolved program.models then error nowhere "a model cannot be an entry";
   if program.source_files <> [] && not (List.mem resolved program.module_exports) then
     error nowhere "entry %s is private or absent from the module interface" name;
   resolved
@@ -868,6 +1951,7 @@ let entry program name =
 let argument program value =
   expression
     {
+      identity with
       lookup_name = public_name program;
       lookup_proof = (fun _ name -> name);
       record_type_count =

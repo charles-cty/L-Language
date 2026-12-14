@@ -15,3 +15,6 @@ val end_capture : unit -> unit
 val captured_unsat : unit -> string list
 val use_certificates : directory:string -> unit
 val use_solver : unit -> unit
+val certificate_mode : unit -> bool
+val use_proof_cache : directory:string -> unit
+val proof_cache_hits : unit -> int

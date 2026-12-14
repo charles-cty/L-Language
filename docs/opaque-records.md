@@ -119,5 +119,6 @@ constructor/field/equality access, public specification restrictions, CLI
 adapters and execution policies, replay, and sanitized native execution.
 Independent host values check constructor/observation roundtrips over distinct
 contents. [Opaque sums](opaque-sums.md) provide the corresponding constructor,
-match, and equality boundary for sum types. General abstract type aliases,
-user invariants, and separately compiled interface files require further implementation.
+match, and equality boundary for sum types. [Named signatures](modules.md)
+also support abstract record types and private representation invariants.
+The compiler still checks the complete source graph.

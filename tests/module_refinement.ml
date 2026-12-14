@@ -345,13 +345,7 @@ let () =
   in
   let signature = List.hd template.signatures
   and implementation = List.hd template.implementation.functions in
-  let resolver : L_language.Modules.resolver =
-    {
-      lookup_name = (fun _ name -> name);
-      record_type_count = (fun _ -> None);
-      lookup_proof = (fun _ name -> name);
-    }
-  in
+  let resolver = L_language.Modules.identity in
   let comparison parameter operator bound =
     Syntax.expr signature.span
       (Syntax.Binary

@@ -399,8 +399,9 @@ let () =
         (fun () ->
           write library
             "module Borrow signature fn edit(view:borrow MutSlice[Nat]) end signature fn \
-             grow(output:borrow Buffer[Nat]) end fn edit(xs:borrow MutSlice[Nat]) do fill(xs,17) \
-             end fn grow(target:borrow Buffer[Nat]) do bufferReserve(target,5) assert \
+             grow(output:borrow Buffer[Nat]) requires bufferLength(output)<5 end fn \
+             edit(xs:borrow MutSlice[Nat]) do fill(xs,17) end fn grow(target:borrow Buffer[Nat]) \
+             requires bufferLength(target)<5 do bufferReserve(target,5) assert \
              tryAppend(target,[19]) end";
           write application
             "import \"borrow.l\" as B fn main() returns (r:Nat[3]) do buffer output:Nat capacity 2 \

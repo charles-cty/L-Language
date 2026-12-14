@@ -11,7 +11,7 @@ generator, primitive implementations, and runtime are trusted components.
 
 ## Build and test
 
-Use Linux or WSL with OCaml 5 and Dune 3.16 or later. Install the OCaml package
+Use Linux or WSL with OCaml 5.2 or later and Dune 3.16 or later. Install the OCaml package
 dependencies with opam:
 
 ```sh
@@ -266,11 +266,13 @@ Native tabulation accepts pure function values.
 [Coordinate scatter](docs/scatter.md) accepts fixed-rank arrays
 of Unit, Nat, or product coordinates and preserves the target shape.
 
-[Source modules](docs/modules.md) use relative imports, explicit aliases, and
-checked function signatures. Cross-module proofs use established export
-contracts. The current compiler links source modules into one admitted program;
-opaque records and sums enforce representation access through public functions.
-Separate object compilation and general abstract type aliases remain open.
+[Source modules](docs/modules.md) use relative imports and explicit aliases.
+Named signatures combine abstract types, functions, effects and theorems.
+The [counter example](examples/modules/counter_main.l) uses a sealed module
+through proved contracts and a public theorem. Private record invariants
+stay in the implementation. [Separate compilation](docs/separate-modules.md)
+also supports logical imports, nested modules and verification from
+interfaces alone. Link verified native objects to discharge assumptions.
 
 [Named records](docs/records.md) support dimension parameters, nested values,
 field contracts, and concrete module exports. Shape witnesses pass through

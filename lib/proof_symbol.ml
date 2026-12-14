@@ -65,7 +65,7 @@ type t =
   | `Record of string
   | `Nominal of string
   | `Constructor of string
-  | `Call of Core.function_id * int
+  | `Call of Core.function_id * int * Core.typ list
   | `Parameter of Core.typ
   | `Contract of Core.function_id
   | `Theorem of string
@@ -131,7 +131,11 @@ let name : t -> string = function
   | `Record s -> "record:" ^ s
   | `Nominal s -> "type:" ^ s
   | `Constructor s -> "constructor:" ^ s
-  | `Call (name, site) -> Printf.sprintf "call:%s:%d" name.spelling site
+  | `Call (name, site, types) ->
+      if site >= 0 then Printf.sprintf "call:%s:%d" name.spelling site
+      else
+        Printf.sprintf "observe:%s:%s" name.spelling
+          (String.concat ";" (List.map Core.type_name types))
   | `Parameter typ -> "parameter:" ^ Core.type_name typ
   | `Contract s -> "contract:" ^ s.spelling
   | `Theorem s -> "theorem:" ^ s

@@ -1299,9 +1299,11 @@ let drive state step =
   loop step
 
 let run ?(limits = default_limits) admitted ~entry arguments =
+  if List.mem entry (Core.syntax (Prove.Admission.closed admitted)).models then
+    Diagnostic.error Diagnostic.nowhere "model function cannot be an entry";
   let state =
     {
-      program = Prove.Admission.checked admitted;
+      program = Prove.Admission.closed admitted;
       normalized = Cbpv.normalize (Prove.Admission.checked admitted);
       limits;
       steps = 0;
@@ -1334,7 +1336,7 @@ let run ?(limits = default_limits) admitted ~entry arguments =
 let eval_closed ?(limits = default_limits) admitted term =
   let state =
     {
-      program = Prove.Admission.checked admitted;
+      program = Prove.Admission.closed admitted;
       normalized = Cbpv.normalize (Prove.Admission.checked admitted);
       limits;
       steps = 0;

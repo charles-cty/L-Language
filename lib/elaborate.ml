@@ -36,6 +36,7 @@ let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
     {
       (theorem_declaration theorem) with
       Syntax.name = unused_name 0;
+      total = true;
       result_type = (if discard then Syntax.Scalar Syntax.Unit else result_type);
       body =
         ([
@@ -75,6 +76,10 @@ let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
           program with
           module_origins = origin @ context.module_origins;
           module_exports = context.module_exports;
+          assumptions = context.assumptions;
+          externals = context.externals;
+          models = formula.name :: context.models;
+          abstract_types = context.abstract_types;
         }
   in
   let checked = Core.check program in

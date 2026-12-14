@@ -134,6 +134,7 @@ type record_decl = {
   record_types : string list;
   record_dimensions : string list;
   fields : (string * typ) list;
+  invariants : expr list;
   public_ : bool;
   opaque_ : bool;
   at : span;
@@ -158,23 +159,61 @@ type effect_decl = {
   at : span;
 }
 
+type module_interface = {
+  source_file : string;
+  owner : string;
+  ascription : string option;
+  interface_hash : string;
+  implementation_hash : string;
+  imports_used : string list;
+}
+
 type program = {
+  assumptions : (string * string) list;
+  externals : string list;
+  models : string list;
+  abstract_types : string list;
   effect_declarations : effect_decl list;
   sums : sum_decl list;
   records : record_decl list;
   functions : function_decl list;
   theorems : theorem list;
   module_origins : (string * string) list;
+  module_rules : (string * string list) list;
   module_exports : string list;
   module_aliases : (string * string) list;
   module_refinements : (string * string) list;
+  module_interfaces : module_interface list;
   source_files : (string * string) list;
 }
 
-type import = { path : string; alias : string; at : span }
+type import = { path : string; alias : string; at : span; logical : bool }
+type equation = { alias_name : string; binders : string list; target : typ; location : span }
+type signature_ref = { path_name : string; sharing : (string * string) list; location : span }
+
+type signature_item =
+  | Abstract_type of string * string list * string list * span
+  | Public_record of record_decl
+  | Public_sum of sum_decl
+  | Public_function of function_decl
+  | Public_model of function_decl
+  | Public_module of string * signature_ref
+  | Nested of string * signature_item list
+  | Manifest of equation
+  | Public_theorem of theorem
+  | Public_effect of effect_decl
+  | Include of signature_ref
+
+type module_signature = { signature_name : string; members : signature_item list; location : span }
 
 type compilation_unit = {
+  children : (string * compilation_unit) list;
+  aliases : (string * string) list;
+  includes : string list;
+  equations : equation list;
   module_name : string option;
+  constraint_ : signature_ref option;
+  module_signatures : module_signature list;
   imports : import list;
   signatures : function_decl list;
   implementation : program;
@@ -182,15 +221,21 @@ type compilation_unit = {
 
 let program ?(effects = []) ?(records = []) ?(sums = []) functions theorems =
   {
+    assumptions = [];
+    externals = [];
+    models = [];
+    abstract_types = [];
     effect_declarations = effects;
     sums;
     records;
     functions;
     theorems;
     module_origins = [];
+    module_rules = [];
     module_exports = [];
     module_aliases = [];
     module_refinements = [];
+    module_interfaces = [];
     source_files = [];
   }
 
@@ -402,6 +447,10 @@ let identifier p =
   then error token.at "reserved keyword %s cannot bind a name" token.text;
   token.text
 
+let module_path p =
+  let rec more name = if accept p "::" then more (name ^ "::" ^ identifier p) else name in
+  more (identifier p)
+
 let rec separated p close parse =
   if accept p close then []
   else
@@ -470,8 +519,7 @@ let rec expression ?(fields = true) p minimum =
         let rec arms acc =
           if accept p "end" then List.rev acc
           else
-            let name = identifier p in
-            let name = if accept p "::" then name ^ "::" ^ identifier p else name in
+            let name = module_path p in
             let binder =
               if accept p "(" then (
                 let n = identifier p in
@@ -487,8 +535,7 @@ let rec expression ?(fields = true) p minimum =
     | "handle" ->
         let instance = identifier p in
         expect p ":";
-        let kind = identifier p in
-        let kind = if accept p "::" then kind ^ "::" ^ identifier p else kind in
+        let kind = module_path p in
         let arguments = if accept p "[" then separated p "]" parse_type else [] in
         expect p "in";
         let body = expression p 0 in
@@ -714,8 +761,7 @@ let annotation p = if accept p ":" then Some (parse_type p) else None
 
 let proof_reference p =
   let at = (current p).at in
-  let name = identifier p in
-  let lemma = if accept p "::" then name ^ "::" ^ identifier p else name in
+  let lemma = module_path p in
   let arguments = if accept p "(" then Some (separated p ")" (fun p -> expression p 0)) else None in
   { lemma; arguments; at }
 
@@ -1001,7 +1047,7 @@ let function_decl ?(signature = false) p total =
     span;
   }
 
-let theorem p public_ =
+let theorem ?(signature = false) p public_ =
   let span = (current p).at in
   let rewrite = accept p "rewrite" in
   expect p "theorem";
@@ -1012,8 +1058,12 @@ let theorem p public_ =
   let parameters = separated p ")" parameter in
   expect p ":";
   let proposition = expression p 0 in
-  expect p "proof";
-  let proof = proof_commands p [ "end" ] [] in
+  let proof =
+    if signature then []
+    else (
+      expect p "proof";
+      proof_commands p [ "end" ] [])
+  in
   expect p "end";
   {
     theorem_name;
@@ -1053,8 +1103,19 @@ let record_decl ?(opaque_ = false) p public_ =
   let record_types = List.filter_map (fun (n, d) -> if d then None else Some n) binders in
   let record_dimensions = List.filter_map (fun (n, d) -> if d then Some n else None) binders in
   expect p "do";
-  let fields = separated p "end" parameter in
-  { record_name; record_types; record_dimensions; fields; public_; opaque_; at }
+  let rec fields acc =
+    if peek p = "end" || peek p = "invariant" then List.rev acc
+    else
+      let acc = parameter p :: acc in
+      if accept p "," then fields acc else List.rev acc
+  in
+  let fields = fields [] in
+  let rec clauses acc =
+    if accept p "invariant" then clauses (expression p 0 :: acc) else List.rev acc
+  in
+  let invariants = clauses [] in
+  expect p "end";
+  { record_name; record_types; record_dimensions; fields; invariants; public_; opaque_; at }
 
 let sum_decl ?(opaque_ = false) p public_ =
   let at = (current p).at in
@@ -1115,9 +1176,78 @@ let effect_decl p public_ =
   if operations = [] then error at "effect interface needs at least one operation";
   { effect_name; parameters; operations; public_; at }
 
-let parse_unit ~file source =
-  let p = { tokens = Lexer.scan ~file source; position = 0 } in
-  let module_name = if accept p "module" then Some (identifier p) else None in
+let signature_ref p =
+  let location = (current p).at in
+  let path () = module_path p in
+  let path_name = path () in
+  let rec constraints acc =
+    expect p "type";
+    let name = identifier p in
+    expect p "=";
+    let target = path () in
+    let acc = (name, target) :: acc in
+    if accept p "and" then constraints acc else List.rev acc
+  in
+  let sharing = if accept p "with" then constraints [] else [] in
+  { path_name; sharing; location }
+
+let equation p =
+  let location = (take p).at in
+  expect p "type";
+  let alias_name = identifier p in
+  let binders = if accept p "[" then separated p "]" identifier else [] in
+  expect p "=";
+  let target = parse_type p in
+  { alias_name; binders; target; location }
+
+let module_signature p =
+  let location = (current p).at in
+  let signature_name = identifier p in
+  expect p "do";
+  let rec items acc =
+    if accept p "end" then List.rev acc
+    else
+      let item =
+        match peek p with
+        | "include" ->
+            ignore (take p);
+            Include (signature_ref p)
+        | "record" -> Public_record (record_decl p true)
+        | "alias" -> Manifest (equation p)
+        | "module" ->
+            ignore (take p);
+            let name = identifier p in
+            expect p ":";
+            Public_module (name, signature_ref p)
+        | "model" ->
+            ignore (take p);
+            Public_model (function_decl ~signature:true p true)
+        | "effect" -> Public_effect (effect_decl p true)
+        | "type" ->
+            let start = p.position in
+            let at = (take p).at in
+            let name = identifier p in
+            let types, dimensions, instances = generic_parameters p in
+            if instances <> [] then error at "abstract types cannot bind effect instances";
+            if peek p = "=" then (
+              p.position <- start;
+              Public_sum (sum_decl p true))
+            else Abstract_type (name, types, dimensions, at)
+        | "theorem" | "rewrite" -> Public_theorem (theorem ~signature:true p true)
+        | "fn" | "total" ->
+            let total = accept p "total" in
+            Public_function (function_decl ~signature:true p total)
+        | _ -> error (current p).at "unsupported signature member %s" (peek p)
+      in
+      items (item :: acc)
+  in
+  let members = items [] in
+  { signature_name; members; location }
+
+let rec structure p ~file ~nested module_name constraint_ =
+  let children = ref [] and aliases = ref [] and includes = ref [] in
+  let equations = ref [] and models = ref [] in
+  let module_signatures = ref [] in
   let imports = ref [] and signatures = ref [] in
   let records = ref [] in
   let sums = ref [] in
@@ -1143,15 +1273,58 @@ let parse_unit ~file source =
   in
   let rec declarations fs ts =
     match peek p with
-    | "<eof>" ->
+    | "end" when not nested -> error (current p).at "unexpected end of module"
+    | "<eof>" when nested -> error (current p).at "unterminated module"
+    | "<eof>" | "end" ->
+        if nested then ignore (take p);
+        let module_name =
+          if
+            module_name = None && !module_signatures <> [] && !signatures = [] && fs = [] && ts = []
+            && !children = [] && !aliases = [] && !includes = [] && !equations = [] && !records = []
+            && !sums = [] && !effects = []
+          then Some ("$spec:" ^ file)
+          else module_name
+        in
         {
+          children = List.rev !children;
+          aliases = List.rev !aliases;
+          includes = List.rev !includes;
+          equations = List.rev !equations;
           module_name;
+          constraint_;
+          module_signatures = List.rev !module_signatures;
           imports = List.rev !imports;
           signatures = List.rev !signatures;
           implementation =
-            program ~effects:(List.rev !effects) ~records:(List.rev !records) ~sums:(List.rev !sums)
-              (List.rev fs) (List.rev ts);
+            {
+              (program ~effects:(List.rev !effects) ~records:(List.rev !records)
+                 ~sums:(List.rev !sums) (List.rev fs) (List.rev ts))
+              with
+              models = List.rev !models;
+            };
         }
+    | "module" ->
+        ignore (take p);
+        let name = identifier p in
+        (if accept p "=" then aliases := (name, module_path p) :: !aliases
+         else
+           let constraint_ = if accept p ":" then Some (signature_ref p) else None in
+           expect p "do";
+           let child = structure p ~file ~nested:true (Some name) constraint_ in
+           children := (name, child) :: !children);
+        declarations fs ts
+    | "include" ->
+        ignore (take p);
+        includes := module_path p :: !includes;
+        declarations fs ts
+    | "alias" ->
+        equations := equation p :: !equations;
+        declarations fs ts
+    | "model" ->
+        ignore (take p);
+        let fn = function_decl p true in
+        models := fn.name :: !models;
+        declarations (fn :: fs) ts
     | "record" ->
         records := record_decl p false :: !records;
         declarations fs ts
@@ -1171,21 +1344,26 @@ let parse_unit ~file source =
         declarations fs ts
     | "import" ->
         let at = (take p).at in
-        let token = take p in
-        let path =
-          match token.kind with
-          | Quoted path -> path
-          | _ -> error token.at "import needs a quoted relative file path"
+        let path, logical =
+          match (current p).kind with
+          | Quoted path ->
+              ignore (take p);
+              (path, false)
+          | _ ->
+              ignore (accept p "module");
+              (module_path p, true)
         in
         expect p "as";
         let alias = identifier p in
-        imports := { path; alias; at } :: !imports;
+        imports := { path; alias; at; logical } :: !imports;
         declarations fs ts
     | "signature" ->
         ignore (take p);
-        let total = accept p "total" in
-        let fn = function_decl ~signature:true p total in
-        signatures := fn :: !signatures;
+        if peek p = "fn" || peek p = "total" then
+          let total = accept p "total" in
+          let fn = function_decl ~signature:true p total in
+          signatures := fn :: !signatures
+        else module_signatures := module_signature p :: !module_signatures;
         declarations fs ts
     | "fn" ->
         let f = function_decl p false in
@@ -1204,8 +1382,25 @@ let parse_unit ~file source =
   in
   declarations [] []
 
+let parse_unit ~file source =
+  let p = { tokens = Lexer.scan ~file source; position = 0 } in
+  let name, constraint_ =
+    if accept p "module" then
+      let name = module_path p in
+      let constraint_ = if accept p ":" then Some (signature_ref p) else None in
+      if peek p = "do" || peek p = "=" then (
+        p.position <- 0;
+        (None, None))
+      else (Some name, constraint_)
+    else (None, None)
+  in
+  structure p ~file ~nested:false name constraint_
+
 let parse ~file source =
   let unit = parse_unit ~file source in
-  if unit.module_name <> None || unit.imports <> [] || unit.signatures <> [] then
-    error { nowhere with file } "module sources require the module resolver";
+  if
+    unit.module_name <> None || unit.imports <> [] || unit.signatures <> []
+    || unit.module_signatures <> [] || unit.children <> [] || unit.aliases <> []
+    || unit.equations <> [] || unit.includes <> []
+  then error { nowhere with file } "module sources require the module resolver";
   unit.implementation

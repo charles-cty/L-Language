@@ -121,19 +121,34 @@ type safety_obligation = private {
 }
 
 type t
+
+type record_invariant = private {
+  record : string;
+  fields : binding list;
+  dimensions : binding list;
+  clauses : term list;
+}
+
+val record_invariants : t -> record_invariant list
+val constructions : t -> (int * Diagnostic.span) list
+
 type proof_obligation = private { at : Diagnostic.span; caller : function_id; claim : term }
 
 val proofs : t -> proof_obligation list
+val record_paths : t -> string -> (int list * int) list
 val dimension_path : int -> typ -> (int list * int) option
 val array_element : typ -> typ option
 val source_type : Diagnostic.span -> typ -> Syntax.typ
 val check : Syntax.program -> t
+val check_interface : Syntax.program -> unit
 val functions : t -> function_decl list
+val reachable : t -> entry:string -> function_decl list
 val function_by_id : t -> function_id -> function_decl
 val syntax : t -> Syntax.program
 val guards : t -> guard list
 val calls : t -> call_obligation list
 val call_types : t -> term -> typ list
+val call_substitution : t -> term -> typ -> typ
 val call_instances : t -> term -> binding list
 val proof_application : t -> term -> binding list * binding list * term list * term
 val map_dimensions : (dim -> dim) -> typ -> typ

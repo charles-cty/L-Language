@@ -1,6 +1,9 @@
 _build/
 *.exe
 *.o
+*.lmi
+*.lmo
+*.lmo.lmv
 *.a
 *.cm*
 *.opam.locked

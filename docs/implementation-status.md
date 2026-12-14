@@ -32,7 +32,7 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-64`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-66`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
 - `Prove.Admission.check` issues an abstract execution token for the checked
@@ -129,8 +129,13 @@ The wider plan is not complete. These items need further implementation:
   dimension witnesses, and mask runtime result printing.
   [Opaque sum exports](opaque-sums.md) now hide constructors, matching, and
   representation equality; they preserve private payload types, generic
-  applications, and masked output. General abstract type aliases and module
-  invariants remain open.
+  applications, and masked output.
+  [Named module signatures](modules.md) support separate declarations,
+  inclusion, abstract types, type sharing, sealing, private record
+  invariants, proved public theorems and incremental proof reuse.
+  [Static modules](separate-modules.md) support nested structures, logical
+  imports, proof-only models, conditional verification, independent objects
+  and link-time discharge of interface assumptions.
   [Generic sums](sums.md) now support nominal type applications, constructors,
   exhaustive matches, active-payload shape guards, value promotion, and concrete exports.
   [Value arrays](value-arrays.md) now admit products, records, sums, closures,

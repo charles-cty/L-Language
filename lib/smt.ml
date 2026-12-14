@@ -15,6 +15,32 @@ let use_certificates ~directory =
   replay_queries := Some (Scripts.of_list (Certificate.load ~directory))
 
 let use_solver () = replay_queries := None
+let certificate_mode () = Option.is_some !replay_queries || Option.is_some !capture
+let proof_cache = ref None
+let cache_hits = ref 0
+let proof_cache_hits () = !cache_hits
+
+let use_proof_cache ~directory =
+  if not (Sys.file_exists directory) then Unix.mkdir directory 0o700;
+  if not (Sys.is_directory directory) then failwith "proof cache must be a directory";
+  cache_hits := 0;
+  proof_cache := Some directory
+
+let cached_query script =
+  match !proof_cache with
+  | None -> None
+  | Some directory ->
+      let key = Certificate.query_digest (Certificate.rewrite_rules_version ^ ":" ^ script) in
+      Some (Filename.concat directory key)
+
+let checked_query directory script =
+  try
+    Certificate.read (Filename.concat directory (Certificate.query_name 0 ".smt2")) = script
+    && Certificate.read (Filename.concat directory "rewrites.rare") = Certificate.rewrites
+    &&
+    (Certificate.check ~directory 0;
+     true)
+  with Failure _ | Sys_error _ | Unix.Unix_error _ -> false
 
 let captured_unsat () =
   match !capture with
@@ -54,14 +80,28 @@ let with_cache action =
   cache := Some (Hashtbl.create 128);
   Fun.protect ~finally:(fun () -> cache := previous) action
 
+let solve_query script =
+  match cached_query script with
+  | Some directory when checked_query directory script ->
+      incr cache_hits;
+      Unsat
+  | path ->
+      let result = solver_check script in
+      (match (path, result) with
+      | Some directory, Unsat when not (Sys.file_exists directory) -> (
+          try ignore (Certificate.export ~directory `Null [ script ])
+          with Failure _ | Sys_error _ | Unix.Unix_error _ -> ())
+      | _ -> ());
+      result
+
 let solve script =
   match !cache with
-  | None -> solver_check script
+  | None -> solve_query script
   | Some table -> (
       match Hashtbl.find_opt table script with
       | Some answer -> answer
       | None ->
-          let answer = solver_check script in
+          let answer = solve_query script in
           (match answer with Sat | Unsat -> Hashtbl.add table script answer | Unknown _ -> ());
           answer)
 

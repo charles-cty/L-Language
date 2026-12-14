@@ -15,6 +15,8 @@ typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_ST
 typedef struct LHandler LHandler;
 typedef struct LArena LArena;
 typedef struct LValue LValue;
+typedef struct LContext LContext;
+typedef LValue (*LDispatch)(LContext *, LArena *, LValue, LValue);
 struct LValue {
   LTag tag;
   int64_t number;
@@ -26,6 +28,7 @@ struct LValue {
   const char *field_names;
   LHandler *handler;
   LArena *owner;
+  LDispatch dispatch;
 };
 typedef struct LAllocation LAllocation;
 struct LAllocation { LAllocation *previous; LValue *items; };
@@ -38,15 +41,23 @@ struct LHandler {
   size_t count;
   LArena *destination;
 };
-static LArena *l_active_arenas;
+#ifdef L_PROVIDER
+extern LArena *l_active_arenas;
+#else
+LArena *l_active_arenas;
+#endif
 typedef struct LFile LFile;
 struct LFile { FILE *handle; LFile *previous; };
-static LFile *l_active_files;
-typedef struct {
+#ifdef L_PROVIDER
+extern LFile *l_active_files;
+#else
+LFile *l_active_files;
+#endif
+struct LContext {
   size_t steps, allocated, step_limit, element_limit, depth;
   LHandler *pending;
   LValue payload;
-} LContext;
+};
 typedef enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_LT, OP_LE, OP_GT, OP_GE,
   OP_EQ, OP_MAX, OP_MIN, OP_AND, OP_OR } LOp;
 
@@ -101,6 +112,7 @@ static size_t l_rank(LValue value) {
   return value.tag==L_VECTOR ? 1 : value.rank;
 }
 static size_t l_axis(LValue value, size_t axis) {
+  if(value.tag==L_RECORD && axis<value.rank) return (size_t)value.shape[axis].number;
   if (axis>=l_rank(value)) l_fail("ShapeMismatch");
   return value.tag==L_VECTOR ? value.length : (size_t)value.shape[axis].number;
 }
@@ -167,7 +179,8 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
   result.tag=value.tag; result.number=value.number;result.rank=value.rank;
   result.record_name=value.record_name;
   result.field_names=value.field_names;
-  if(value.tag==L_MATRIX) {
+  result.dispatch=value.dispatch;
+  if(value.tag==L_MATRIX || (value.tag==L_RECORD && value.rank)) {
     LValue shape=l_array(ctx,dst,value.rank,false);
     for(size_t i=0;i<value.rank;i++) shape.items[i]=value.shape[i];
     result.rank=value.rank; result.shape=shape.items;
@@ -180,8 +193,8 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
 static LValue l_copy(LContext *ctx, LArena *dst, LValue value) {
   return l_copy_depth(ctx,dst,value,0);
 }
-static LValue l_effect(LHandler *handler, size_t operations) {
-  return (LValue){.tag=L_EFFECT,.handler=handler,.length=operations};
+static LValue l_effect(LHandler *handler, size_t operations, LDispatch dispatch) {
+  return (LValue){.tag=L_EFFECT,.handler=handler,.length=operations,.dispatch=dispatch};
 }
 static LValue l_effect_operation(LValue evidence, size_t operation) {
   if(evidence.tag!=L_EFFECT || operation>=evidence.length) l_fail("invalid effect operation");
@@ -226,10 +239,14 @@ static LValue l_effect_take(LContext *ctx, LValue evidence) {
   ctx->payload=l_unit();
   return payload;
 }
-static LValue l_closure(LContext *ctx, LArena *arena, int64_t code, size_t arity, LValue captures) {
+static LValue l_closure(LContext *ctx, LArena *arena, int64_t code, size_t arity, LValue captures, LDispatch dispatch) {
   LValue result=l_copy(ctx,arena,captures);
-  result.tag=L_CLOSURE;result.number=code;result.rank=arity;
+  result.tag=L_CLOSURE;result.dispatch=dispatch;result.number=code;result.rank=arity;
   return result;
+}
+static LValue l_dispatch(LContext *ctx, LArena *dst, LValue target, LValue arguments) {
+  if(!target.dispatch) l_fail("missing function or handler");
+  return target.dispatch(ctx,dst,target,arguments);
 }
 static void l_check_call(LValue closure, LValue arguments) {
   if(closure.tag!=L_CLOSURE || arguments.tag!=L_VECTOR || closure.rank!=arguments.length)

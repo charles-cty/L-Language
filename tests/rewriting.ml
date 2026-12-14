@@ -201,7 +201,17 @@ let modules () =
         export rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
         proof assume x<=0 show max(x,0)==0 by auto end
       |};
-      check (load ()) "exported rule unavailable")
+      check (load ()) "exported rule unavailable";
+      Certificate.write library
+        {|
+        module Rules : Empty
+        signature Empty do end
+        module Private do
+          export rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
+          proof assume x<=0 show max(x,0)==0 by auto end
+        end
+      |};
+      check (not (load ())) "private submodule rule escaped")
 
 let () =
   local_rules ();

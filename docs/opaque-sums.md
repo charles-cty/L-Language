@@ -85,8 +85,8 @@ Reports use [the current rules](implementation-status.md#proof-rules) and list `
 the declaration and its module origins. Replay rejects older rule versions
 and reruns the trusted verifier. These checks enforce the source interface;
 Core dumps, generated code, and trusted host APIs retain the representation.
-General abstract aliases, module invariants, independent certificates, and
-Lean/Rocq mechanization remain further work or deferred work.
+[Named signatures](modules.md) can hide a sum behind an abstract type.
+Representation invariants currently apply only to records.
 
 Run the [example](../examples/modules/opaque_sum_main.l):
 

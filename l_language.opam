@@ -3,7 +3,7 @@ opam-version: "2.0"
 synopsis:
   "An experimental array language with checked execution and contracts"
 depends: [
-  "ocaml" {>= "5.0"}
+  "ocaml" {>= "5.2"}
   "dune" {>= "3.16"}
   "zarith"
   "yojson"
