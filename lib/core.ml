@@ -191,6 +191,21 @@ type t = {
 }
 
 let functions p = Array.to_list p.functions
+
+let function_at program (at : Diagnostic.span) =
+  let closest =
+    Array.fold_left
+      (fun previous fn ->
+        let start = fn.source.span in
+        if start.file <> at.file || start.start > at.start then previous
+        else
+          match previous with
+          | Some prior when prior.source.span.start >= start.start -> previous
+          | _ -> Some fn)
+      None program.functions
+  in
+  Option.fold ~none:"" ~some:(fun fn -> " in " ^ fn.source.name) closest
+
 let function_by_id p id = p.functions.(id.slot)
 let syntax p = p.syntax
 let guards p = p.guards

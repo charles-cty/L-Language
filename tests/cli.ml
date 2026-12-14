@@ -146,7 +146,22 @@ do return xs[0] end|};
           ensure (status = Unix.WEXITED 1) "scoped report is not a whole-program proof";
           with_file ".exe" (fun exe ->
               let status, _, errors = lc [ "build"; source; "--reachable-only"; "-o"; exe ] in
-              ensure (status = Unix.WEXITED 0) ("skip unreachable native Integer: " ^ errors));
+              ensure (status = Unix.WEXITED 0) ("skip unreachable native Integer: " ^ errors);
+              write source
+                "fn main() returns(r:Nat) do var i:Nat=0 while i<2 do i:=i+1 end return i end";
+              let status, _, errors = lc [ "run"; source; "--steps"; "1" ] in
+              ensure
+                (status = Unix.WEXITED 2 && contains errors source && contains errors "step budget"
+               && contains errors "in main"
+                && not (contains errors "<internal>"))
+                "interpreter step location";
+              let status, _, errors = lc [ "build"; source; "--steps"; "1"; "-o"; exe ] in
+              ensure (status = Unix.WEXITED 0) errors;
+              let status, _, errors = execute exe [] in
+              ensure
+                (status = Unix.WEXITED 2 && contains errors source && contains errors "limit 1"
+               && contains errors "in main")
+                ("native step location: " ^ errors));
           write source
             (unused
            ^ "fn middle() returns(r:Integer) do return unused() end fn main() returns(r:Integer) \

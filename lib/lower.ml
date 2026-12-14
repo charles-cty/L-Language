@@ -444,7 +444,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
       ([], []) xs
   and compute (t : Cbpv.computation) =
     ensure_type t.span t.typ;
-    let tick = Eval (call "l_tick" [ ctx ]) in
+    let site = Diagnostic.location t.span ^ Core.function_at p t.span in
+    let tick = Eval (call "l_tick_at" [ ctx; Text site ]) in
     let stmts, result =
       match t.operation with
       | Return v -> operand v

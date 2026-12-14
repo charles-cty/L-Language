@@ -93,7 +93,8 @@ proof backend. It is not independent certificate checking.
 cumulative logical array allocation, including snapshots; it is not a bound on
 all host memory. Step budgets measure work in the selected backend and need not
 expire at the same point across backends. Native and interpreted results are
-compared under sufficient resources. Allocation failure is always explicit.
+compared under sufficient resources. A step limit failure reports the
+limit and source location in both backends. Allocation failure is always explicit.
 
 Optional [SMT certificate bundles](docs/smt-certificates.md) use cvc5 Alethe
 proofs and Carcara. `prove FILE --certificates DIRECTORY` exports and checks

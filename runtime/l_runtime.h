@@ -55,6 +55,7 @@ LFile *l_active_files;
 #endif
 struct LContext {
   size_t steps, allocated, step_limit, element_limit, depth;
+  const char *step_site;
   LHandler *pending;
   LValue payload;
 };
@@ -86,8 +87,15 @@ static void l_fail(const char *message) {
   exit(2);
 }
 static void l_tick(LContext *ctx) {
-  if (ctx->steps == ctx->step_limit) l_fail("ResourceExhausted: step budget");
+  if (ctx->steps == ctx->step_limit) {
+    fprintf(stderr, "ResourceExhausted: step budget (limit %zu) at ", ctx->step_limit);
+    l_fail(ctx->step_site ? ctx->step_site : "native entry");
+  }
   ctx->steps++;
+}
+static void l_tick_at(LContext *ctx, const char *site) {
+  ctx->step_site = site;
+  l_tick(ctx);
 }
 static void l_enter(LContext *ctx) {
   if (ctx->depth>=128) l_fail("ResourceExhausted: native call depth");

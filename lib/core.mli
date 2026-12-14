@@ -142,6 +142,7 @@ val source_type : Diagnostic.span -> typ -> Syntax.typ
 val check : Syntax.program -> t
 val check_interface : Syntax.program -> unit
 val functions : t -> function_decl list
+val function_at : t -> Diagnostic.span -> string
 val reachable : t -> entry:string -> function_decl list
 val function_by_id : t -> function_id -> function_decl
 val syntax : t -> Syntax.program

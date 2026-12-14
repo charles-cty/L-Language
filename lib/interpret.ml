@@ -39,7 +39,9 @@ exception Failure of failure
 
 let fail at message = raise (Failure { at; message })
 
-type step = Done of value | More of (unit -> step)
+type step = Done of value | More of Diagnostic.span * (unit -> step)
+
+let more at next = More (at, next)
 
 type handler = {
   instance : int;
@@ -360,9 +362,8 @@ let rec eval state env old (t : term) continuation =
   compute state env old (Cbpv.find state.normalized t) continuation
 
 and compute state env old (c : Cbpv.computation) continuation =
-  let k value = More (fun () -> continuation value) in
-  More
-    (fun () ->
+  let k value = more c.span (fun () -> continuation value) in
+  more c.span (fun () ->
       let at = c.span in
       let value = eval_value env at in
       match c.operation with
@@ -413,8 +414,7 @@ and compute state env old (c : Cbpv.computation) continuation =
       | Quantify (q, b, domain, body) ->
           let xs = vector at (value domain) in
           let rec loop i =
-            More
-              (fun () ->
+            more at (fun () ->
                 if i = Array.length xs then k (Bool (q = `Forall))
                 else
                   compute state
@@ -695,8 +695,7 @@ and rank_apply state env at ranks parameters result_type callback arguments k =
       inputs
   in
   let rec loop index =
-    More
-      (fun () ->
+    more at (fun () ->
         if index = frames then k (array_value output_shape output)
         else
           apply state at callback (cell_arguments index) (fun result ->
@@ -810,8 +809,7 @@ and primitive state env at typ name args k =
             Tuple xs
       in
       let rec loop i =
-        More
-          (fun () ->
+        more at (fun () ->
             if i = size then k (array_value shape output)
             else
               apply state at callback
@@ -949,15 +947,13 @@ and primitive state env at typ name args k =
       let length = Z.of_int (Array.length parent) in
       let valid index = Z.sign index >= 0 && Z.lt index length in
       let rec validate i =
-        More
-          (fun () ->
+        more at (fun () ->
             if i = Array.length parent then
               traverse start (if name = `Ancestor then length else last)
             else if valid (number at parent.(i)) then validate (i + 1)
             else fail at "BoundsError")
       and traverse current remaining =
-        More
-          (fun () ->
+        more at (fun () ->
             if name = `Ancestor && Z.equal current last then k (Bool true)
             else if Z.equal remaining Z.zero then
               k (if name = `Ancestor then Bool false else Num (Syntax.Nat, current))
@@ -990,8 +986,7 @@ and primitive state env at typ name args k =
       allocate state at (Array.length xs);
       let output = Array.make (Array.length xs) Unit in
       let rec loop i =
-        More
-          (fun () ->
+        more at (fun () ->
             if i = Array.length xs then k (Vector output)
             else
               apply state at fn
@@ -1007,8 +1002,7 @@ and primitive state env at typ name args k =
       if name = `Scanl then allocate state at (n + 1);
       let output = if name = `Scanl then Array.make (n + 1) seed else [||] in
       let rec loop i acc =
-        More
-          (fun () ->
+        more at (fun () ->
             if i = n then k (if name = `Scanl then Vector output else acc)
             else
               let args = if name = `Foldr then [ xs.(n - 1 - i); acc ] else [ acc; xs.(i) ] in
@@ -1052,18 +1046,19 @@ and permute_array state at value order k =
   in
   k (array_value output_shape output)
 
-and block state env old stmts k finish =
+and block state env old at stmts k finish =
   let rec executable = function
     | { operation = Have _ | HaveBlock _; _ } :: rest -> executable rest
     | statements -> statements
   in
   let stmts = executable stmts in
-  More
+  more
+    (match stmts with [] -> at | statement :: _ -> statement.span)
     (fun () ->
       match stmts with
       | [] -> finish ()
       | statement :: rest -> (
-          let next env = block state env old rest k finish in
+          let next env = block state env old statement.span rest k finish in
           match statement.operation with
           | Bind (b, x) ->
               eval state env old x (fun v ->
@@ -1092,20 +1087,20 @@ and block state env old stmts k finish =
           | Eval x -> eval state env old x (fun _ -> next env)
           | Branch (c, a, b) ->
               eval state env old c (fun c ->
-                  block state env old
+                  block state env old statement.span
                     (if boolean statement.span c then a else b)
                     k
                     (fun () -> next env))
           | Loop (c, _, _, body) ->
               let rec loop () =
-                More
-                  (fun () ->
+                more c.span (fun () ->
                     eval state env old c (fun c ->
-                        if boolean statement.span c then block state env old body k loop
+                        if boolean statement.span c then
+                          block state env old statement.span body k loop
                         else next env))
               in
               loop ()
-          | Region (_, body) -> block state env old body k (fun () -> next env)
+          | Region (_, body) -> block state env old statement.span body k (fun () -> next env)
           | BufferScope (b, capacity, body) ->
               eval state env old capacity (fun capacity ->
                   let capacity = count statement.span (number statement.span capacity) in
@@ -1116,7 +1111,7 @@ and block state env old stmts k finish =
                   let release () = owned.active <- false in
                   let outer = state.cleanups in
                   state.cleanups <- release :: outer;
-                  block state (bind env b (Buffer owned)) old body
+                  block state (bind env b (Buffer owned)) old statement.span body
                     (fun value ->
                       unwind state outer;
                       k value)
@@ -1141,7 +1136,7 @@ and block state env old stmts k finish =
               let outer = state.cleanups in
               state.cleanups <- restore :: outer;
               owned.borrowed <- true;
-              block state (bind env view (Slice borrowed)) old body
+              block state (bind env view (Slice borrowed)) old statement.span body
                 (fun value ->
                   unwind state outer;
                   k value)
@@ -1196,7 +1191,7 @@ and block state env old stmts k finish =
                   let outer = state.cleanups in
                   state.cleanups <- restore :: outer;
                   suspend ();
-                  block state child_env old body
+                  block state child_env old statement.span body
                     (fun value ->
                       unwind state outer;
                       k value)
@@ -1205,8 +1200,7 @@ and block state env old stmts k finish =
                       next env))))
 
 and invoke ?(instances = []) ?(external_entry = false) state at (fn : Core.function_decl) args k =
-  More
-    (fun () ->
+  more at (fun () ->
       if List.length args <> List.length fn.parameters then fail at "entry argument count mismatch";
       if List.length instances <> List.length fn.instances then
         fail at "entry requires effect instances";
@@ -1270,7 +1264,7 @@ and invoke ?(instances = []) ?(external_entry = false) state at (fn : Core.funct
       let old = snapshot env in
       let rec preconditions = function
         | [] ->
-            block state env old fn.body
+            block state env old fn.source.span fn.body
               (fun value ->
                 let result_dims =
                   match (fn.witness, value) with
@@ -1290,9 +1284,11 @@ and invoke ?(instances = []) ?(external_entry = false) state at (fn : Core.funct
 let drive state step =
   let rec loop = function
     | Done value -> value
-    | More next ->
+    | More (at, next) ->
         if state.steps >= state.limits.steps then
-          fail Diagnostic.nowhere "ResourceExhausted: step budget";
+          fail at
+            (Printf.sprintf "ResourceExhausted: step budget (limit %d)%s" state.limits.steps
+               (Core.function_at state.program at));
         state.steps <- state.steps + 1;
         loop (next ())
   in
@@ -1326,7 +1322,7 @@ let run ?(limits = default_limits) admitted ~entry arguments =
              | None -> fail Diagnostic.nowhere ("unknown entry " ^ entry)
            in
            drive state
-             (invoke ~external_entry:true state Diagnostic.nowhere fn arguments (fun value ->
+             (invoke ~external_entry:true state fn.source.span fn arguments (fun value ->
                   Done value))))
   with
   | Failure failure -> Error failure
