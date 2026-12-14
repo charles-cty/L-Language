@@ -111,6 +111,10 @@ The fixed example prints
 
 The source invariants prove parser buffer capacity and loop termination. The
 encoder's loop measures and nested boundary invariants prove termination.
+The encoder bounds each row end by the number of fields and each field
+end by the data length. Its field helper requires a valid field index.
+These bounds preserve the offsets of parser-produced tables and let the
+verifier check indexing without assuming a global layout invariant.
 Reports use [the current rules](implementation-status.md#proof-rules). The scalar VC encoder treats each dynamic vector
 length as a distinct nonnegative symbol, including projections from records.
 It retains dimension-binder substitution where an explicit witness exists.

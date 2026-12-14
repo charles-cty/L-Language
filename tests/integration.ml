@@ -176,6 +176,65 @@ let () =
   check
     (not (Prove.success (Prove.run undefined)))
     "out-of-range contract slice was proved by reflexivity";
+  (* Check that each negative example fails on execution safety itself. *)
+  List.iter
+    (fun text ->
+      let report = Prove.run (source text) in
+      check
+        (List.exists
+           (fun goal -> Prove.goal_kind goal = "runtime_check" && not (Prove.proved goal))
+           report.goals)
+        ("missing runtime check: " ^ text))
+    [
+      "total fn inc(x:I64) returns(r:I64) ensures r>x do return x+1 end";
+      "total fn main() returns(r:I64) do return minimum([]) end";
+      "total fn main() returns(r:I64) do return foldl(add,0,[9223372036854775807,1,-1]) end";
+      "total fn main() do var a:I64[2]=[1,2] a:=compress([true,false],a) end";
+      "fn inc(x:I64) returns(r:I64) ensures r>x do return x+1 end total fn main() returns(r:I64) \
+       do return inc(9223372036854775807) end";
+      "total fn main() returns(r:I64) ensures r==7 do let a:I64[1]=[7] let b=a[1] return 7 end";
+      "total fn main() do var n:Nat=0 n:=n-1 end";
+      "total fn main() returns(r:I64) do return -9223372036854775808 / -1 end";
+      "total fn main() returns(r:I64) do return 1/0 end";
+      "total fn main() returns(r:I64) do return sum([-1,9223372036854775807,1]) end";
+      "total fn main() returns(r:I64) do return product([0,9223372036854775807,2]) end";
+      "total fn main() returns(r:I64[3]) do return sums([9223372036854775807,1,-1]) end";
+      "total fn main() returns(r:I64[1]) do return [9223372036854775807]+1 end";
+      "total fn main() do let x:I64[2]=take(1,[1,2]) end";
+      "total fn main() do buffer b:Nat capacity 1 do bufferTruncate(b,1) end end";
+      "total fn main() do buffer b:Nat capacity 1 do borrow splitMutChecked(b,1) as (a,c) do \
+       fill(a,7) end end end";
+      "total fn main() do buffer b:Nat capacity 1 do borrow bufferView(b) as v do viewWrite(v,0,7) \
+       end end end";
+      "total fn f[e:Fail[I64]]() returns(r:I64) effects { e } fails x:I64 ensures true do return \
+       perform e.fail(9223372036854775807+1) end";
+      "total fn main() do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i do let a:I64[1]=[7] \
+       let b=a[i+1] i:=i+1 end end";
+      "fn f[n:Nat](a:I64[n],b:I64[n])do end total fn main() do f(take(1,[1,2]),[1,2]) end";
+      "total fn main() do let a:I64[1]=[7] let b=if false then 1 else a[1] end end";
+      "total fn main() returns(r:I64) do return 9223372036854775807+1-1 end";
+      "total fn main() returns(r:I64[2]) do return compress([true,false],[1,2]) end";
+    ];
+  List.iter
+    (fun text -> check (Prove.success (Prove.run (source text))) ("unproved: " ^ text))
+    [
+      "fn inc(x:I64) returns(r:I64) ensures r>x do return x+1 end";
+      "total fn inc(x:I64) returns(r:I64) requires x<9223372036854775807 ensures r>x do return x+1 \
+       end";
+      "total fn f[n:Nat](a:I64[n],i:Nat) returns(r:I64) do if i<n then return a[i] else return 0 \
+       end end";
+      "total fn f(x:I64,y:I64) returns(r:I64) requires y!=0 requires y!=-1 do return x/y end";
+      "total fn main() returns(r:I64) do return sum([9223372036854775807,1,-1]) end";
+      "total fn main() returns(r:I64) do return foldr(add,0,[9223372036854775807,1,-1]) end";
+      "total fn main() returns(r:Bool) do return true or (1/0==0) end";
+      "total fn f[e:Fail[I64]]() returns(r:I64) effects { e } ensures false fails x:I64 ensures \
+       x==1 do return perform e.fail(1) end";
+      "total fn main() do buffer b:Nat capacity 1 do bufferTruncate(b,0) end end";
+      "total fn main() do buffer b:Nat capacity 1 do borrow splitMutChecked(b,0) as (a,c) do \
+       fill(a,7) end end end";
+      "total fn main() do let x:I64[1]=take(1,[1,2]) end";
+      "fn f[n:Nat](a:I64[n],b:I64[n])do end total fn main() do f(take(2,[1,2]),[1,2]) end";
+    ];
   let counted =
     source
       "total fn count(n:Nat) returns (r:Nat) ensures r==n do var i:Nat=0 while i<n invariant i<=n \

@@ -16,9 +16,9 @@ let usage ?(status = 64) () =
   print_endline "         --proof-cache DIRECTORY (prove; recheck cached SMT proofs)";
   print_endline "         --verbose | --debug (prove)";
   print_endline "         --reachable-only (run, build, prove or replay)";
-  print_endline "run and build require functional proofs by default.";
+  print_endline "run and build require all proof obligations by default.";
   print_endline "--development warns about deferred goals and keeps all runtime guards.";
-  print_endline "--reachable-only limits functional goals to the entry and its callees.";
+  print_endline "--reachable-only limits proof goals to the entry and its callees.";
   exit status
 
 let resource name fallback =
@@ -281,7 +281,7 @@ let () =
       if not !development then (
         save_report ();
         failwith
-          "functional proofs remain; use --development to retain guards and run with unproved goals"));
+          "proof obligations remain; use --development to retain guards and run with unproved goals"));
     (match command with
     | "compile" ->
         if not (Prove.success (Lazy.force report)) then (

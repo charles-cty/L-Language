@@ -15,8 +15,9 @@ remaining requirements. [README](../README.md) contains build and use commands.
 | Stage 5 | Structured proof records with assumptions and instantiated goals, dependency reporting, source/rule version checks, replay by the trusted verifier, entry feasibility audits, and optional cvc5 Alethe/Carcara checking for captured residual SMT queries |
 
 Execution admission is required by the interpreter and native build paths.
-Development mode can defer functional proof goals and retains safety guards.
-Call preconditions and split boundaries must be established. The current code
+Development mode can defer contracts, termination and runtime-check proofs.
+It retains safety guards. Call preconditions and static `splitMut` boundaries
+must be established. The current code
 does not use user axioms or unproved callee postconditions for admission.
 Established function contracts can support caller proofs. A callee contract is
 exported only after its generated obligations pass.
@@ -32,9 +33,15 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-66`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-67`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
+- `total fn` adds termination and runtime-check goals for the function and
+  its transitive callees. Expression checks use the state at evaluation,
+  including short-circuit paths and the selected arms of conditionals.
+  For `I64` reductions the verifier checks right-fold intermediates on
+  explicit vectors of up to 64 elements, including each prefix of `sums`.
+  Larger or symbolic reductions can remain unproved.
 - `Prove.Admission.check` issues an abstract execution token for the checked
   program. It joins call and erased-claim evidence by Core node ID. Each
   visited path must pass. Calls without a symbolic path need a direct proof

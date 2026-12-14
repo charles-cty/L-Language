@@ -148,14 +148,22 @@ Failed functional reports add `diagnostics` and give unresolved goals an
 `outcome`. Static admission failures write a rejection record with
 `status: "rejected"` and a diagnostic instead of a proof report. Diagnostic
 records include a code, severity, outcome, primary location, message,
-related labels, notes and suggestions. Successful whole-program reports
-retain their previous format. Scoped reports carry `reachable_from` and
-require the same entry selection at replay.
+related labels, notes and suggestions. Scoped reports carry `reachable_from`
+and require the same entry selection at replay.
+
+Each goal has a `kind` of `precondition`, `postcondition`,
+`failure_postcondition`, `runtime_check`, `termination`, `invariant` or
+`proof`. The `domain` flag identifies checks of expression definedness.
+The runtime-check count includes executable assertions and generated
+execution-domain obligations. It overlaps the domain count. A proved
+postcondition applies to normal returns. A failed runtime check in a
+`total fn` or one of its helpers leaves the overall proof incomplete even
+when all normal postconditions and loop measures pass.
 
 The code families identify preconditions (`E2001`), postconditions
 (`E2101`), invariants (`E2201`), assertions (`E2301`), proof steps
 (`E2401`), expression and safety checks (`E2501`) and other obligations
-(`E2601`). `W2001` identifies deferred functional proofs.
+(`E2601`). `W2001` identifies deferred proofs.
 
 Borrowing and cleanup rules remain enforced by checked Core. The proof
 statement neither acquires a permission nor extends a resource lifetime.

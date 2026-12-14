@@ -49,8 +49,25 @@ Omitting a failure clause supplies no fact about that exit. `fails e:E ensures
 false` rules out an explicit escaping `Fail[E]` request when its generated
 obligations pass. Other failures remain subject to their own rules. A function
 can have a false normal postcondition when it always exits through Fail.
-`total fn` checks termination, including finite abortive exits. Unknown Reader
-protocols and recursive call graphs retain unresolved termination obligations.
+
+## Total functions
+
+Under the function's preconditions, a `total fn` must prove termination
+and the safety of evaluated operations. The verifier checks ordinary helpers
+reachable from a total function under each helper's own preconditions.
+Checks cover unused bindings, assignments, guards, arguments, return values
+and failure payloads. A skipped short-circuit operand generates no check.
+For example, `perform errors.fail(x+1)` must establish that an `I64` addition
+fits before the failure contract can describe the payload.
+
+An explicit abortive exit counts as termination. Unknown Reader protocols and
+recursive call graphs retain unresolved termination obligations. A proved call
+graph alone says nothing about bounds or overflow. The guarantee assumes
+sufficient resources and valid external contracts. Allocation, stack, step
+budgets and backend representation limits remain runtime concerns. In
+particular, source `Nat` arithmetic checks nonnegativity while the native
+backend also enforces a machine upper bound. Development mode can defer these
+proofs and keeps the runtime checks.
 
 ## Calls, handlers, and state
 

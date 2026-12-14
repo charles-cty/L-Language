@@ -110,12 +110,13 @@ end
 
 total fn encodeField(table:Table,field:Nat,begin:Nat,first:Bool,output:borrow Buffer[Nat])
     returns(result:Result[Nat,Nat])
+    requires field<size(table.fieldEnds)
 do
     if not first then
         if not tryAppend(output,[44]) then return Err(bufferLength(output)+1) end
     end
     if not tryAppend(output,[34]) then return Err(bufferLength(output)+1) end
-    let finish=table.fieldEnds[field]
+    let finish=min(table.fieldEnds[field],size(table.data))
     var cursor:Nat=begin
     while cursor<finish
         decreases finish-min(cursor,finish)
@@ -140,7 +141,7 @@ total fn encode(table:Table,limit:Nat) returns(result:Result[Bytes,Nat]) do
         while row<size(table.rowEnds)
             decreases size(table.rowEnds)-min(row,size(table.rowEnds))
         do
-            let last=table.rowEnds[row]
+            let last=min(table.rowEnds[row],size(table.fieldEnds))
             var first:Bool=true
             while field<last
                 invariant row<size(table.rowEnds)

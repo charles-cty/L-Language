@@ -20,13 +20,14 @@ let describe (goal : Prove.evidence) =
         | Failure_postcondition -> "fails"
         | Assertion -> "assert"
         | Requirement _ -> "requires"
-        | Evaluation -> "expression"
+        | Evaluation -> "runtime check"
         | Proof_step "proof closes the theorem" -> "proof"
         | Proof_step label -> label
       in
-      (if origin.domain then "domain of " else "")
-      ^ prefix ^ " "
-      ^ Core.diagnostic_term origin.condition
+      let prefix =
+        if origin.domain && origin.site <> Evaluation then "domain of " ^ prefix else prefix
+      in
+      prefix ^ " " ^ Core.diagnostic_term origin.condition
 
 let rec subgoals depth rule =
   let children =
@@ -83,6 +84,11 @@ let print ~subject ~verbose ~debug (report : Prove.report) =
                 (Yojson.Basic.to_string (Prove.derivation_json rule)))
             goal.rule)))
     report.goals;
+  let runtime = List.filter (fun goal -> Prove.goal_kind goal = "runtime_check") report.goals in
+  if runtime <> [] then
+    Printf.printf "%d/%d runtime checks proved\n"
+      (List.length (List.filter Prove.proved runtime))
+      (List.length runtime);
   let count = List.length report.goals in
   Printf.printf "%d/%d obligations proved (%d domain checks, %d unproved)\n%!" (count - !failures)
     count !domains !failures
@@ -99,8 +105,8 @@ let failures ~development program (report : Prove.report) =
   (if development then
      let count = List.length failed in
      Printf.eprintf
-       "warning[W2001]: --development defers %d unproved functional obligation%s. Runtime guards \
-        remain enabled.\n\
+       "warning[W2001]: --development defers %d unproved proof obligation%s. Runtime guards remain \
+        enabled.\n\
         %!"
        count
        (if count = 1 then "" else "s"));

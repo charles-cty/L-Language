@@ -267,6 +267,47 @@ let () =
       ensure (status = Unix.WEXITED 0) "CLI proof replay");
   with_file ".l" (fun source ->
       with_file ".out" (fun output ->
+          write source
+            {|total fn main() returns(r:I64) ensures r==7 do
+    let a:I64[1]=[7]
+    let unused=a[1]
+    return 7
+end|};
+          with_file ".json" (fun report ->
+              let status, summary, errors = lc [ "prove"; source; "--json"; report ] in
+              ensure
+                (status = Unix.WEXITED 1
+                && contains summary "1/2 runtime checks proved"
+                && contains errors ":3:16: runtime check unproved"
+                && contains errors "E2501")
+                ("total bounds diagnostic: " ^ errors);
+              let open Yojson.Basic.Util in
+              let goals = Yojson.Basic.from_file report |> member "goals" |> to_list in
+              let has kind status =
+                List.exists
+                  (fun goal ->
+                    goal |> member "kind" |> to_string = kind
+                    && goal |> member "status" |> to_string = status)
+                  goals
+              in
+              ensure
+                (has "runtime_check" "unproved" && has "postcondition" "proved"
+               && has "termination" "proved")
+                "independent proof outcomes");
+          List.iter
+            (fun arguments ->
+              let status, _, errors = lc arguments in
+              ensure
+                (status = Unix.WEXITED 1 && contains errors "E2501")
+                "unproved total runtime check must block normal execution")
+            [
+              [ "run"; source ];
+              [ "build"; source; "--runtime"; "../runtime/l_runtime.h"; "-o"; output ];
+            ];
+          let status, _, errors = lc [ "run"; source; "--development" ] in
+          ensure
+            (status = Unix.WEXITED 2 && contains errors "W2001" && contains errors "BoundsError")
+            "deferred bounds proof retains the runtime guard";
           write source "fn main() returns (r:I64) ensures r==2 do return 1 end";
           let status, _, _ = lc [ "prove"; source ] in
           ensure (status = Unix.WEXITED 1) "false contract should remain unproved";

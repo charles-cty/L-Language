@@ -35,6 +35,19 @@ type evidence = {
 let proved evidence = Option.is_some evidence.rule
 let status_name evidence = if proved evidence then "proved" else "unproved"
 
+let goal_kind evidence =
+  match evidence.origin with
+  (* Only structural termination and loop measures have no source predicate. *)
+  | None -> "termination"
+  | Some { site; _ } -> (
+      match site with
+      | Evaluation | Assertion -> "runtime_check"
+      | Requirement _ -> "precondition"
+      | Postcondition -> "postcondition"
+      | Failure_postcondition -> "failure_postcondition"
+      | Entry | Preservation _ -> "invariant"
+      | Proof_step _ -> "proof")
+
 let rule_name evidence =
   Option.fold evidence.rule ~none:"remaining mathematical obligation" ~some:Proof_rule.name
 
@@ -376,6 +389,8 @@ let rec expression_with override t =
       | Unary (op, x) -> Op ((op :> Proof_symbol.t), [ expression x ])
       | Primitive ((`Fill | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate), _) ->
           Unknown t.id
+      (* Core accepts independent only for live slices on disjoint paths of
+         the same borrow tree. SCI has already established this fact. *)
       | Primitive (`Independent, _) -> B true
       | Primitive (name, args) -> Op ((name :> Proof_symbol.t), List.map expression args)
       | Index (array, index) -> (
@@ -3398,6 +3413,11 @@ let rec value_shape_goals env expected actual value =
     let pending () = [ Op (`ValueShape, [ value ]) ] in
     let project index = normalize (Op (`Projection, [ value; N (Z.of_int index) ])) in
     match (expected, actual) with
+    | Array (wanted, dimensions), Array (element, axes)
+      when List.length dimensions = List.length axes
+           && List.for_all (function Dynamic _ -> true | _ -> false) dimensions
+           && not (needs_shape_check wanted element) ->
+        []
     | Array (wanted, dimensions), Array (element, axes) -> (
         match array_shape value with
         | Some shape when List.length shape = List.length dimensions ->
@@ -3446,38 +3466,44 @@ let rec value_shape_goals env expected actual value =
         | _ -> pending ())
     | _ -> pending ()
 
-let rec domain_goals ?(translate = expression) ?entry_translate env context t =
+let rec domain_goals ?(translate = expression) ?entry_translate ?evaluated env context t =
   let expression = translate in
   let entry_translate = Option.value entry_translate ~default:translate in
   let value = substitute env (expression t) in
-  if List.mem (Op (`Defined, [ value ])) context then []
+  if Option.is_none evaluated && List.mem (Op (`Defined, [ value ])) context then []
   else
-    let domains x = domain_goals ~translate ~entry_translate env context x in
+    (* Execution checks each operand in its own pre-state. Reuse the resulting
+       value here, including when a later operand has changed the state. *)
+    let domains x =
+      match evaluated with
+      | Some ids when List.mem_assoc x.id ids -> []
+      | _ -> domain_goals ~translate ~entry_translate env context x
+    in
+    (* Normalization may equate the result with an already evaluated operand.
+       This does not establish the safety of an unsupported operation. *)
+    let unresolved () =
+      match evaluated with Some _ -> [ Unknown t.id ] | None -> [ Op (`Defined, [ value ]) ]
+    in
     let shape_domains a b =
       match (a.typ, b.typ) with
       | Array (_, ds), Array (_, es) when ds <> es ->
           [ Op (`SameShape, [ substitute env (expression a); substitute env (expression b) ]) ]
       | _ -> []
     in
+    let i64_bounds x =
+      [
+        Op (`Ge, [ x; N (Z.of_int64 Int64.min_int) ]); Op (`Le, [ x; N (Z.of_int64 Int64.max_int) ]);
+      ]
+    in
     let arithmetic () =
       match Core.element t.typ with
       | Some Syntax.I64 -> (
           match t.typ with
-          | Scalar _ ->
-              [
-                Op (`Ge, [ value; N (Z.of_string "-9223372036854775808") ]);
-                Op (`Le, [ value; N (Z.of_string "9223372036854775807") ]);
-              ]
+          | Scalar _ -> i64_bounds value
           | _ ->
               [
                 forall_cells value (fun index ->
-                    let element = Op (`Index, [ value; index ]) in
-                    Op
-                      ( `And,
-                        [
-                          Op (`Ge, [ element; N (Z.of_string "-9223372036854775808") ]);
-                          Op (`Le, [ element; N (Z.of_string "9223372036854775807") ]);
-                        ] ));
+                    Op (`And, i64_bounds (Op (`Index, [ value; index ]))));
               ])
       | Some Syntax.Nat -> (
           match t.typ with
@@ -3658,9 +3684,30 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
     | Binary ((`Plus | `Minus | `Times), a, b) ->
         domains a @ domains b @ shape_domains a b @ arithmetic ()
     | Binary (`Divide, a, b) ->
-        domains a @ domains b
-        @ [ Op (`NotEqual, [ substitute env (expression b); N Z.zero ]) ]
-        @ arithmetic ()
+        let left = substitute env (expression a) and right = substitute env (expression b) in
+        let valid x y =
+          let nonzero = Op (`NotEqual, [ y; N Z.zero ]) in
+          if Core.element t.typ <> Some Syntax.I64 then nonzero
+          else
+            Op
+              ( `And,
+                [
+                  nonzero;
+                  Op
+                    ( `Or,
+                      [
+                        Op (`NotEqual, [ x; N (Z.of_int64 Int64.min_int) ]);
+                        Op (`NotEqual, [ y; N Z.minus_one ]);
+                      ] );
+                ] )
+        in
+        let at typ v i = match typ with Array _ -> Op (`Index, [ v; i ]) | _ -> v in
+        let check =
+          match t.typ with
+          | Array _ -> forall_cells value (fun i -> valid (at a.typ left i) (at b.typ right i))
+          | _ -> valid left right
+        in
+        domains a @ domains b @ shape_domains a b @ [ check ]
     | Binary ((`Equal | `NotEqual), a, b) -> domains a @ domains b
     | Binary (_, a, b) -> domains a @ domains b @ shape_domains a b
     | Conditional (c, a, b) ->
@@ -3700,7 +3747,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                        [ Op (`Ge, [ coordinate; N Z.zero ]); Op (`Lt, [ coordinate; extent ]) ])
                      coordinates
                      (extents array (Core.dimensions_of x.typ)))
-            | None -> [ Op (`Defined, [ value ]) ])
+            | None -> unresolved ())
         | Some (Index_array dimensions) ->
             [
               quantify_shape ~reserved:(array :: context) `Forall index (extents index dimensions)
@@ -3718,9 +3765,36 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         if match t.node with Primitive (`Ancestor, _) -> true | _ -> false then
           [ range_condition (substitute env (expression last)) (Op (`Size, [ parent_value ])) ]
         else []
-    | Primitive ((`Sum | `Product | `Sums), xs) ->
-        List.concat_map domains xs
-        @ if Core.element t.typ = Some Syntax.I64 then [ Op (`Defined, [ value ]) ] else []
+    | Primitive (((`Sum | `Product | `Sums) as op), [ x ]) -> (
+        domains x
+        @
+        if Core.element t.typ <> Some Syntax.I64 then []
+        else
+          (* The runtime folds from the right, once per prefix for sums.
+             Checking the normalized result would miss intermediate overflow. *)
+          let step, seed = if op = `Product then (`Times, Z.one) else (`Plus, Z.zero) in
+          let reduction reversed =
+            let _, checks =
+              List.fold_left
+                (fun (acc, checks) item ->
+                  let next = normalize (Op (step, [ item; acc ])) in
+                  (next, i64_bounds next @ checks))
+                (N seed, []) reversed
+            in
+            checks
+          in
+          match explicit_elements (normalize (substitute env (expression x))) with
+          | Some elements when List.length elements <= 64 ->
+              if op <> `Sums then reduction (List.rev elements)
+              else
+                let rec prefixes prefix = function
+                  | [] -> []
+                  | item :: rest ->
+                      let prefix = item :: prefix in
+                      reduction prefix @ prefixes prefix rest
+                in
+                prefixes [] elements
+          | _ -> [ Unknown t.id ])
     | Primitive ((`Minimum | `Maximum), [ x ]) ->
         domains x @ [ Op (`Gt, [ Op (`Size, [ substitute env (expression x) ]); N Z.zero ]) ]
     | Primitive (`Reshape, [ ({ node = Vector dimensions; _ } as shape); input ]) ->
@@ -3763,7 +3837,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               match (parameter, x.typ) with
               | Scalar _, _ -> []
               | _, Array (element, _) when rank = 0 ->
-                  if needs_shape_check parameter element then [ Op (`Defined, [ value ]) ] else []
+                  if needs_shape_check parameter element then unresolved () else []
               | Array (_, cell), Array (_, ds) when List.length cell <= List.length ds ->
                   let actual =
                     List.filteri (fun i _ -> i >= List.length ds - List.length cell) ds
@@ -3778,7 +3852,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               | _ -> [ Op (`RankCellShape, [ value ]) ]
             in
             domains callback @ domains x @ cell_domains
-        | _ -> [ Op (`Defined, [ value ]) ])
+        | _ -> unresolved ())
     | Rank (ranks, callback, arguments) -> (
         match callback.typ with
         | Function (parameters, result) when rank_value_type result -> (
@@ -3786,7 +3860,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
               List.map (fun argument -> substitute env (expression argument)) arguments
             in
             match rank_cells ~context ~goal:value ranks arrays with
-            | None -> [ Op (`Defined, [ value ]) ]
+            | None -> unresolved ()
             | Some (frame, frame_index, cells, contents) ->
                 let reserved =
                   (frame_index :: contents)
@@ -3854,12 +3928,13 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                 in
                 domains callback @ List.concat_map domains arguments @ shape_domains
                 @ List.map (bind_coordinates `Forall indices frame) callback_domains)
-        | _ -> [ Op (`Defined, [ value ]) ])
+        | _ -> unresolved ())
     | Primitive (`Update, [ x; i; v ]) -> (
         domains x @ domains i @ domains v
-        @ (if needs_shape_check (Option.get (Core.array_element x.typ)) v.typ then
-             [ Op (`Defined, [ value ]) ]
-           else [])
+        @ value_shape_goals env
+            (Option.get (Core.array_element x.typ))
+            v.typ
+            (substitute env (expression v))
         @
         match (x.typ, i.typ) with
         | Array (_, [ _ ]), Scalar _ ->
@@ -3870,7 +3945,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
                   [ substitute env (expression i); Op (`Size, [ substitute env (expression x) ]) ]
                 );
             ]
-        | _ -> [ Op (`Defined, [ value ]) ])
+        | _ -> unresolved ())
     | Primitive (`Scatter, [ x; indices; replacements ]) ->
         let operands = domains x @ domains indices @ domains replacements in
         let rank = List.length (Core.dimensions_of x.typ) in
@@ -3899,7 +3974,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
             needs_shape_check
               (Option.get (Core.array_element x.typ))
               (Option.get (Core.array_element replacements.typ))
-          then [ Op (`Defined, [ value ]) ]
+          then unresolved ()
           else []
         in
         let coordinate_goals =
@@ -4020,7 +4095,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
           needs_shape_check
             (Option.get (Core.array_element a.typ))
             (Option.get (Core.array_element b.typ))
-        then [ Op (`Defined, [ value ]) ]
+        then unresolved ()
         else []
     | Primitive ((`Max | `Min | `Eq | `BoolAnd | `BoolOr), [ a; b ]) ->
         domains a @ domains b @ shape_domains a b
@@ -4028,12 +4103,13 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
         domains a @ domains b @ shape_domains a b @ arithmetic ()
     | Primitive
         ( ( `Size | `ViewLength | `BufferLength | `BufferCapacity | `BufferValues | `All | `Any
-          | `Sort | `Grade | `Reverse | `Sorted | `ToInteger | `Transpose | `PermuteAxes ),
+          | `BoolNot | `Sort | `Grade | `Reverse | `Sorted | `ToInteger | `Transpose | `PermuteAxes
+            ),
           xs ) ->
         List.concat_map domains xs
     | ProofApply _ -> invalid_arg "theorem in logical value"
     | Call (_, arguments) -> List.concat_map domains arguments @ [ Op (`Defined, [ value ]) ]
-    | Primitive _ | Perform _ | Handle _ -> [ Op (`Defined, [ value ]) ]
+    | Primitive _ | Perform _ | Handle _ -> unresolved ()
 
 and callback_domain_goals ~entry_translate env context callback arguments result_type =
   let callback = callable_value callback in
@@ -5020,9 +5096,10 @@ let simple_predicate condition =
   | Binary ((`Gt | `Ge | `Lt | `Le | `Equal | `NotEqual), left, right) -> atom left && atom right
   | _ -> atom condition
 
-let prove_function ~establish ?(observed = []) ?(termination = false) ?(contracts = [])
+let prove_function ~establish ?(observed = []) ?(total = false) ?(contracts = [])
     ?(on_call = fun _ _ -> ()) ?(on_proof = fun _ _ -> ()) ?(theorems = []) p
     (fn : Core.function_decl) =
+  let total = fn.source.total || total in
   let goals = ref [] and fresh = ref (-1) in
   let proof_results = ref [] and call_results = ref [] in
   let loop_checks = Hashtbl.create 8 in
@@ -5197,6 +5274,13 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
   in
   let emit ?origin label context proposition =
     ignore (emit_result ?origin label context proposition)
+  in
+  let runtime_check t context =
+    emit ~origin:(obligation ~domain:true Evaluation t) ("domain of " ^ Core.term_string t) context
+  in
+  let check_shape env context expected (actual : term) value =
+    if total then
+      List.iter (runtime_check actual context) (value_shape_goals env expected actual.typ value)
   in
   let emit_term ?(prefix = "") ?(site = Postcondition) ?(on_failure = fun _ -> ()) env context goal
       =
@@ -5413,6 +5497,10 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
     let name = symbol.spelling in
     (* Resource observations occur after all operands have completed. *)
     let before = instantiate callee (List.map2 (snapshot env) arguments values) in
+    List.iter2
+      (fun (parameter : binding) (argument, value) ->
+        check_shape before context parameter.typ argument value)
+      callee.parameters (List.combine arguments values);
     let translate goal = contract_expression ~reduce:false ~entry:before before (expression goal) in
     let preconditions =
       List.concat_map
@@ -5599,7 +5687,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
             (Core.effect_operations formal.typ))
       callee.instances (Core.call_instances p t)
   in
-  let rec evaluate ?(verify = false) ?(handlers = []) env context (t : term) finish =
+  let rec evaluate ?(verify = total) ?(handlers = []) env context (t : term) finish =
     let context = buffer_facts env @ context in
     let source_value = logical_raw env (expression t) in
     let done_ env context value =
@@ -5638,12 +5726,15 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
               finish (forget_buffers env) context (fresh_value response)
           | _ -> finish (forget_buffers env) context (Unknown t.id))
     in
+    let branch arm env context =
+      recurse env context arm (fun env context value ->
+          check_shape env context t.typ arm value;
+          done_ env context value)
+    in
     match t.node with
     | Conditional (c, a, b) ->
         recurse env context c (fun env context condition ->
-            choose env context condition
-              (fun env context -> recurse env context a finish)
-              (fun env context -> recurse env context b finish))
+            choose env context condition (branch a) (branch b))
     | Binary (((`And | `Or | `Implies) as op), a, b) ->
         recurse env context a (fun env context condition ->
             let yes env context =
@@ -5707,7 +5798,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                   [ Op (`Ge, [ length; N Z.zero ]); Op (`Le, [ length; Op (`Size, [ contents ]) ]) ]
                 )
             in
-            if verify then emit "buffer truncate boundary" context valid;
+            if verify then runtime_check t context valid;
             choose env context valid
               (fun env context ->
                 let state = Op (`BufferState, [ capacity; Op (`Take, [ length; contents ]) ]) in
@@ -5736,19 +5827,21 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                   | `Values, [] -> done_ env context observed
                   | `ViewAt, [ index ] ->
                       if verify then (
-                        emit "view index nonnegative" context (Op (`Ge, [ index; N Z.zero ]));
-                        emit "view index upper bound" context (Op (`Lt, [ index; length ])));
+                        runtime_check t context (Op (`Ge, [ index; N Z.zero ]));
+                        runtime_check t context (Op (`Lt, [ index; length ])));
                       done_ env context (Op (`Index, [ contents; Op (`Plus, [ offset; index ]) ]))
                   | `Fill, [ value ] ->
                       update (Op (`SegmentFill, [ contents; offset; length; value ]))
                   | `ViewWrite, [ index; value ] ->
                       if verify then (
-                        emit "view index nonnegative" context (Op (`Ge, [ index; N Z.zero ]));
-                        emit "view index upper bound" context (Op (`Lt, [ index; length ])));
+                        runtime_check t context (Op (`Ge, [ index; N Z.zero ]));
+                        runtime_check t context (Op (`Lt, [ index; length ])));
                       update
                         (Op (`SegmentWrite, [ contents; Op (`Plus, [ offset; index ]); value ]))
                   | _ -> assert false)
-              | None -> done_ (forget_buffers env) context (Unknown t.id))
+              | None ->
+                  if verify then runtime_check t context (Unknown t.id);
+                  done_ (forget_buffers env) context (Unknown t.id))
         in
         operands env context [] arguments
     | Lambda _ -> done_ env context (logical_raw env (expression t))
@@ -5773,7 +5866,10 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
               match operation with
               | File _ -> done_ (forget_buffers env) context (Unknown t.id)
               | Scoped_operation ordinal ->
-                  let name, _, _ = List.nth (Core.effect_operations instance.typ) ordinal in
+                  let name, payload, _ = List.nth (Core.effect_operations instance.typ) ordinal in
+                  (match (arguments, values) with
+                  | [ argument ], [ value ] -> check_shape env context payload argument value
+                  | _ -> ());
                   request env context instance name (List.rev values) done_)
           | argument :: rest ->
               recurse env context argument (fun env context value ->
@@ -5797,15 +5893,19 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                   | _ -> assert false
                 in
                 evaluate ~verify ~handlers env context clause (fun env context value ->
-                    if snd (Option.get (Core.effect_signature instance.typ operation)) = Abort then
-                      done_ env context value
-                    else resume env context value)
+                    match snd (Option.get (Core.effect_signature instance.typ operation)) with
+                    | Abort ->
+                        check_shape env context t.typ clause value;
+                        done_ env context value
+                    | Tail_once response ->
+                        check_shape env context response clause value;
+                        resume env context value)
               in
               ((instance.uid, operation), handler))
             clauses
         in
         evaluate ~verify ~handlers:(installed @ handlers) env context body (fun env context value ->
-            evaluate ~verify ~handlers (IntMap.add result.uid value env) context returned done_)
+            branch returned (IntMap.add result.uid value env) context)
     | MatchSum _ | MatchResult _ ->
         let subject, nominal, arms =
           match t.node with
@@ -5840,7 +5940,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                      (fun condition -> normalize (rewrite_value value representation condition))
                      context
               in
-              recurse env context body done_
+              branch body env context
             in
             match known_constructor context nominal value with
             | Some (tag, payload) ->
@@ -5853,27 +5953,29 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                       (List.map (fun (b : binding) -> fresh_value b.typ) (Option.to_list binder)))
                   arms)
     | Quantify _ when Core.term_has_effects t ->
-        if fn.failures <> [] || handlers <> [] then
-          emit "failure paths through this expression require a protocol" context (B false);
+        if total then runtime_check t context (Unknown t.id)
+        else if fn.failures <> [] || handlers <> [] then
+          emit
+            ~origin:(obligation Failure_postcondition t)
+            "failure paths through this expression require a protocol" context (B false);
         done_ (forget_buffers env) context (Unknown t.id)
     | _ ->
         let children = match t.node with Quantify _ -> [] | _ -> Core.children t in
         let rec operands env context replacements = function
           | [] ->
-              let translated = expression_with (fun t -> List.assoc_opt t.id replacements) t in
+              let translate t =
+                expression_with (fun child -> List.assoc_opt child.id replacements) t
+              in
+              let translated = translate t in
               let value =
                 match t.typ with
                 | Function _ | Ranked _ -> logical_raw env translated
                 | _ -> logical env translated
               in
               if verify then
-                List.iter
-                  (emit
-                     ~origin:(obligation ~domain:true Evaluation t)
-                     ("domain of " ^ Core.term_string t)
-                     context)
-                  (domain_goals
-                     ~translate:(fun t -> logical_raw env (expression t))
+                List.iter (runtime_check t context)
+                  (domain_goals ~evaluated:replacements
+                     ~translate:(fun t -> logical_raw env (translate t))
                      ~entry_translate:(fun t -> logical_raw initial_env (expression t))
                      IntMap.empty context t);
               let env =
@@ -5995,17 +6097,20 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
               else context
             in
             walk env context rest finish
-        | Bind (b, x) ->
+        | Bind (b, x) | Set (b, x) ->
             evaluate env context x (fun env context value ->
+                check_shape env context b.typ x value;
+                (match (s.operation, b.typ) with
+                | Set _, Array (_, [ Dynamic _ ]) when total ->
+                    let previous = logical env (V (b.uid, b.typ)) in
+                    runtime_check x context (Op (`SameShape, [ previous; value ]))
+                | _ -> ());
                 walk (IntMap.add b.uid value env) context rest finish)
         | Unpack (witness, b, x) ->
             evaluate env context x (fun env context value ->
                 walk
                   (IntMap.add witness.uid (Op (`Size, [ value ])) (IntMap.add b.uid value env))
                   context rest finish)
-        | Set (b, x) ->
-            evaluate env context x (fun env context value ->
-                walk (IntMap.add b.uid value env) context rest finish)
         | Assert x ->
             evaluate ~verify:true env context x (fun env context value ->
                 emit
@@ -6013,9 +6118,8 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                   (Core.term_string x) context value;
                 (* Runtime assertions are checked on the success edge. *)
                 walk env (value :: context) rest finish)
-        | Return value ->
-            evaluate env context value (fun env context result ->
-                let value = result in
+        | Return x ->
+            evaluate env context x (fun env context value ->
                 let context = Op (`Defined, [ value ]) :: context in
                 let env = IntMap.add fn.result.uid value env in
                 let env =
@@ -6023,6 +6127,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                   | Some b -> IntMap.add b.uid (Op (`Size, [ value ])) env
                   | None -> env
                 in
+                check_shape env context fn.result.typ x value;
                 List.iter (emit_term env context) fn.ensures)
         | Branch (c, a, b) ->
             evaluate env context c (fun env context condition ->
@@ -6066,10 +6171,9 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
             let frame = if IntMap.is_empty env then [] else [ Op (`LoopFrame, []) ] in
             let loop_context = induction @ invs @ frame @ context in
             let old_decrease = Option.map (fun d -> logical_raw env (expression d)) decrease in
-            evaluate ~verify:(fn.source.total || termination) env loop_context condition
-              (fun env loop_context condition ->
+            evaluate env loop_context condition (fun env loop_context condition ->
                 let active = condition :: loop_context in
-                (if fn.source.total || termination then
+                (if total then
                    match old_decrease with
                    | Some d -> emit "nonnegative loop measure" active (Op (`Ge, [ d; N Z.zero ]))
                    | None -> emit "loop needs a decreasing measure" [] (B false));
@@ -6077,7 +6181,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                     let next = check_invariants (Preservation body) after body_context invariants in
                     if Option.is_none !failure then failure := next;
                     dependencies := induction_dependencies body_context @ !dependencies;
-                    if fn.source.total || termination then
+                    if total then
                       Option.iter
                         (fun old ->
                           let next = logical_raw after (expression (Option.get decrease)) in
@@ -6094,9 +6198,11 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
               induction
         | Borrow (parent, cut, left, right, body)
           when match parent.typ with Array _ -> true | _ -> false ->
-            evaluate env context cut (fun env context cut ->
+            evaluate env context cut (fun env context boundary ->
                 let contents = logical env (V (parent.uid, parent.typ)) in
                 let length = normalize (Op (`Size, [ contents ])) in
+                if total then runtime_check cut context (Op (`Le, [ boundary; length ]));
+                let cut = boundary in
                 let root = !fresh in
                 decr fresh;
                 let aliases = Option.value (Hashtbl.find_opt root_aliases parent.uid) ~default:[] in
@@ -6123,7 +6229,7 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
           when match parent.typ with
                | Buffer _ -> true
                | _ -> Option.is_some (view_state env parent) ->
-            evaluate env context cut (fun env context cut ->
+            evaluate env context cut (fun env context boundary ->
                 let root, offset, length =
                   match view_state env parent with
                   | Some (root, _, _, offset, length) -> (root, offset, length)
@@ -6131,6 +6237,8 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                       let state = IntMap.find parent.uid env in
                       (parent.uid, N Z.zero, normalize (Op (`BufferLength, [ state ])))
                 in
+                if total then runtime_check cut context (Op (`Le, [ boundary; length ]));
+                let cut = boundary in
                 let view offset length = Op (`ViewState, [ N (Z.of_int root); offset; length ]) in
                 let env =
                   IntMap.add left.uid (view offset cut)
@@ -6143,7 +6251,8 @@ let prove_function ~establish ?(observed = []) ?(termination = false) ?(contract
                     walk
                       (IntMap.remove left.uid (IntMap.remove right.uid after))
                       context rest finish))
-        | Borrow (parent, _, _, _, body) ->
+        | Borrow (parent, cut, _, _, body) ->
+            if total then runtime_check cut context (Unknown cut.id);
             walk (forget_buffers env) initial_context body (fun after _ ->
                 walk (havoc after [ parent ]) initial_context rest finish)
         | Eval x -> evaluate env context x (fun env context _ -> walk env context rest finish))
@@ -6377,7 +6486,7 @@ end = struct
         let goals =
           Smt.with_purpose fn.source.name (fun () ->
               prove_function ~observed ~establish:(solver fn.source.name)
-                ~termination:(List.mem fn.symbol total_dependencies)
+                ~total:(List.mem fn.symbol total_dependencies)
                 ~on_call:(fun (term : term) valid -> calls := (term.id, valid) :: !calls)
                 ~on_proof:(fun (claim : term) valid -> proofs := (claim.id, valid) :: !proofs)
                 ~theorems ~contracts:!contracts p fn)
@@ -6466,7 +6575,7 @@ let proof_diagnostic outcome { condition; site; domain; bindings } =
     | Postcondition -> ("postcondition", "", [])
     | Failure_postcondition -> ("failure postcondition", "", [])
     | Assertion -> ("assertion", "", [])
-    | Evaluation -> ("expression", "", [])
+    | Evaluation -> ("runtime check", "", [])
     | Requirement _ -> ("precondition", "", [])
     | Proof_step label -> (label, "", [])
   in
@@ -6490,7 +6599,7 @@ let proof_diagnostic outcome { condition; site; domain; bindings } =
   in
   let message =
     Printf.sprintf "%s%s %s%s: %s" what
-      (if domain then " domain" else "")
+      (if domain && site <> Evaluation then " domain" else "")
       (if outcome = Diagnostic.Disproved then "is false" else "unproved")
       phase original
   in
@@ -6781,7 +6890,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-66"
+let rules_version = "l-rules-67"
 
 let sort_json (id, sort) =
   let dimension = function
@@ -7036,6 +7145,8 @@ let admitted_json admitted report =
                  @ [
                      ("subject", `String e.subject);
                      ("goal", `String e.goal);
+                     ("kind", `String (goal_kind e));
+                     ("domain", `Bool (Option.fold ~none:false ~some:(fun o -> o.domain) e.origin));
                      ("status", `String (status_name e));
                      ("rule", `String (rule_name e));
                      ("derivation", Option.fold ~none:`Null ~some:derivation_json e.rule);

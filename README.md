@@ -63,11 +63,20 @@ dune exec lc -- run examples/recoverable_copy.l --entry tryCopy --arg '"input.bi
 ```
 
 `check` checks the source types and mandatory admission obligations.
-`run` and `build` also require functional proofs. With `--development` they
-print a warning and the number of deferred obligations to standard error
-before execution or compilation. A failed call precondition, an unproved
-erased claim or a failed safety obligation still prevents execution.
-Program output stays on standard output.
+`prove`, `run` and `build` require all proof goals in scope by default.
+With `--development`, `run` and `build` report deferred proofs on standard
+error and keep runtime guards. Program output stays on standard output.
+Mandatory admission checks such as call preconditions and erased claims
+still apply.
+
+An ordinary `fn` can satisfy `ensures` on normal returns and still encounter
+a runtime error. For a [`total fn`](docs/failure-contracts.md#total-functions),
+the verifier also requires proofs of termination and source-level runtime
+safety throughout the call graph. For example, returning `x+1` for an `I64`
+input needs a bound such as
+`requires x<9223372036854775807`. Explicit `Fail` exits have separate contracts.
+These proofs assume sufficient resources and exclude backend representation
+limits.
 
 `prove` groups repeated checks at each source location and counts all
 obligations. `--verbose` expands checks, rules and dependencies. `--debug`
@@ -76,9 +85,9 @@ distinct SMT queries. Debug output and diagnostics can contain input data.
 See [proof diagnostics](docs/function-proofs.md#diagnostic-results) for
 result codes and JSON output.
 
-By default, functional verification covers the whole program. Add
+By default, verification covers the whole program. Add
 `--reachable-only` to `run`, `build`, `prove` or `replay` to require the
-functional obligations of the selected entry and its transitive callees.
+proof obligations of the selected entry and its transitive callees.
 The entry defaults to `main`. Admission still checks the whole program.
 The verifier can inspect other functions and theorems to establish facts.
 Native compilation omits unreachable functions in this mode. Replay a
