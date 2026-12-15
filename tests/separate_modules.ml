@@ -1,10 +1,5 @@
 open L_language
-
-let checks = ref 0
-
-let ensure ok message =
-  incr checks;
-  if not ok then failwith message
+open Harness
 
 let () =
   let directory = Temp.file "separate-" "" in

@@ -1,52 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let checked source =
-  try Elaborate.parse_and_check ~file:"inductive-proofs.l" source
-  with Diagnostic.Error (_, message) as error ->
-    Printf.eprintf "%s\n%s\n%!" message source;
-    raise error
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let write path source =
-  let channel = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel source)
-
-let with_file suffix action =
-  let path = Temp.file "l-inductive-proof-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let execute executable arguments =
-  with_file ".out" (fun output ->
-      with_file ".err" (fun errors ->
-          let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
-          and stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close stdout;
-                Unix.close stderr)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin stdout stderr
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, read output, read errors)))
+let checked = parse_and_check ~file:"inductive-proofs.l"
 
 let good =
   [

@@ -1,16 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let checked source =
-  try Elaborate.parse_and_check ~file:"ordering.l" source
-  with Diagnostic.Error (_, message) as error ->
-    Printf.eprintf "%s\n%s\n%!" message source;
-    raise error
+let checked = parse_and_check ~file:"ordering.l"
 
 let prove source =
   let program = checked source in
@@ -71,38 +62,6 @@ let bad =
     "fun shadow[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n])ensures sorted(r)do let sort=fun(x:Array[I64,n])=>x \
      return sort(xs)end";
   ]
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let with_file suffix action =
-  let path = Temp.file "l-ordering-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let execute executable arguments =
-  with_file ".out" (fun output ->
-      with_file ".err" (fun errors ->
-          let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
-          and stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close stdout;
-                Unix.close stderr)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin stdout stderr
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, String.trim (read output), String.trim (read errors))))
 
 let independent_models () =
   let runtime =

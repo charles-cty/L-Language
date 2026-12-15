@@ -1,26 +1,5 @@
 open L_language
-
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let read path =
-  let input = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in input)
-    (fun () -> really_input_string input (in_channel_length input))
-
-let write path contents =
-  let output = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out output) (fun () -> output_string output contents)
-
-let with_file suffix action =
-  let path = Temp.file "l-csv-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
+open Harness
 
 exception Parse_error of string * int
 

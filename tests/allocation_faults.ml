@@ -1,26 +1,5 @@
 open L_language
-
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let write path contents =
-  let channel = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel contents)
-
-let with_file suffix action =
-  let path = Temp.file "l-allocation-faults-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
+open Harness
 
 let execute ?(allocation = 0) ?(close = 0) executable arguments =
   with_file ".out" (fun output ->
@@ -169,8 +148,6 @@ let adapter (syntax : Syntax.program) entry arguments =
     }
   in
   Elaborate.check { syntax with functions = syntax.functions @ [ native_entry ] } |> Prove.admit
-
-let describe = function Ok value -> value | Error message -> message
 
 let outcome admitted =
   match Interpret.run admitted ~entry:"faultEntry" [] with

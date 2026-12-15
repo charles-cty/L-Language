@@ -1,12 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let checked source = Elaborate.parse_and_check ~file:"generic-theorems.l" source
+let checked = parse_and_check ~file:"generic-theorems.l"
 
 let prove source =
   let program = checked source in
@@ -87,42 +82,6 @@ let unproved =
     "theorem wrong[A,n:Nat](xs:Array[A,n]):size(xs)>n proof show size(xs)>n by arithmetic end fun \
      caller(xs:Array[Nat,0])do have size(xs)>0 by wrong(xs)end";
   ]
-
-let with_file suffix action =
-  let path = Temp.file "l-generic-theorem-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let execute executable arguments =
-  with_file ".out" (fun output ->
-      with_file ".err" (fun errors ->
-          let out = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
-          and err = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close out;
-                Unix.close err)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin out err
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, String.trim (read output), String.trim (read errors))))
-
-let write path text =
-  let channel = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel text)
 
 let () =
   List.iter (fun source -> ignore (prove source)) good;

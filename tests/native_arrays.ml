@@ -1,10 +1,5 @@
 open L_language
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
+open Harness
 
 let cases =
   [

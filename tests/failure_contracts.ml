@@ -1,68 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let checked text = Elaborate.parse_and_check ~file:"failure-contracts.l" text
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let write path text =
-  let channel = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel text)
-
-let with_file suffix action =
-  let path = Temp.file "l-failure-contracts-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let execute executable arguments =
-  with_file ".out" (fun output ->
-      with_file ".err" (fun errors ->
-          let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
-          and stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close stdout;
-                Unix.close stderr)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin stdout stderr
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, String.trim (read output), String.trim (read errors))))
-
-let interpreted program =
-  match Interpret.run program ~entry:"main" [] with
-  | Ok value -> Ok (Interpret.display value)
-  | Error failure -> Error failure.message
-
-let native program =
-  with_file "" (fun executable ->
-      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output:executable ~sanitize:true program
-        ~entry:"main";
-      match execute executable [] with
-      | Unix.WEXITED 0, value, "" -> Ok value
-      | Unix.WEXITED 2, "", error -> Error error
-      | _, out, err -> failwith ("native failure-contracts: " ^ out ^ err))
-
-let matches expected actual =
-  match (expected, actual) with
-  | Ok a, Ok b -> a = b
-  | Error prefix, Error message -> String.starts_with ~prefix message
-  | _ -> false
+let checked = parse_and_check ~file:"failure-contracts.l"
 
 let good =
   [

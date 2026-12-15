@@ -1,28 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let with_file suffix action =
-  let path = Temp.file "l-ranked-values-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let checked source = Elaborate.parse_and_check ~file:"ranked-values.l" source
-
-let write path text =
-  let channel = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel text)
+let checked = parse_and_check ~file:"ranked-values.l"
 
 let interpreted ?(elements = 10000) program =
   match Interpret.run ~limits:{ Interpret.steps = 100000; elements } program ~entry:"main" [] with
@@ -59,12 +38,6 @@ let native ?(elements = 10000) ?(steps = 100000) ?(sanitize = true) ?address_spa
               | Unix.WEXITED 0 when read errors = "" -> Ok (String.trim (read output))
               | Unix.WEXITED 2 when read output = "" -> Error (String.trim (read errors))
               | _ -> failwith ("native ranked value: " ^ read output ^ read errors))))
-
-let matches expected actual =
-  match (expected, actual) with
-  | Ok a, Ok b -> a = b
-  | Error prefix, Error message -> String.starts_with ~prefix message
-  | _ -> false
 
 let describe = function Ok v -> v | Error message -> message
 

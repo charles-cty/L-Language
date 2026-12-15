@@ -1,24 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let checked source = Elaborate.parse_and_check ~file:"stable-selection.l" source
-
-let read path =
-  let input = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in input)
-    (fun () -> really_input_string input (in_channel_length input))
-
-let with_file suffix action =
-  let path = Temp.file "l-stable-selection-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
+let checked = parse_and_check ~file:"stable-selection.l"
 
 let native admitted =
   with_file "" (fun executable ->

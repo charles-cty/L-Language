@@ -1,70 +1,11 @@
 open L_language
+open Harness
 
-let checks = ref 0
+let checked = parse_and_check ~file:"structured-tabulation.l"
 
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
+let successful source = proved (checked source)
 
-let checked source =
-  try Elaborate.parse_and_check ~file:"structured-tabulation.l" source
-  with Diagnostic.Error (_, message) as error ->
-    Printf.eprintf "%s\n%s\n%!" message source;
-    raise error
-
-let successful source =
-  let program = checked source in
-  let report = Prove.run program in
-  if not (Prove.success report) then
-    List.iter
-      (fun (goal : Prove.evidence) ->
-        if not (Prove.proved goal) then Printf.eprintf "%s\n%!" goal.goal)
-      report.goals;
-  ensure (Prove.success report) source;
-  Prove.admit program
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let with_file suffix action =
-  let path = Temp.file "l-structured-tabulation-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let execute executable arguments =
-  with_file ".out" (fun output ->
-      with_file ".err" (fun errors ->
-          let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
-          and stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close stdout;
-                Unix.close stderr)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin stdout stderr
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, String.trim (read output), String.trim (read errors))))
-
-let native admitted expected =
-  with_file "" (fun output ->
-      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true admitted ~entry:"main";
-      let status, result, errors = execute output [] in
-      ensure
-        (match expected with
-        | Ok value -> status = Unix.WEXITED 0 && result = value && errors = ""
-        | Error prefix ->
-            status = Unix.WEXITED 2 && result = "" && String.starts_with ~prefix errors)
-        ("structured tabulation native: " ^ result ^ errors))
+let native admitted expected = expected_native ~expected admitted
 
 let good =
   [

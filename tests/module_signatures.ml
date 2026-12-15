@@ -1,10 +1,5 @@
 open L_language
-
-let checks = ref 0
-
-let ensure result message =
-  incr checks;
-  if not result then failwith message
+open Harness
 
 let reject source =
   match Elaborate.parse_and_check ~file:"bad.l" source |> Prove.admit with

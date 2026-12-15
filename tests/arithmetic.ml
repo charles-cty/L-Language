@@ -1,6 +1,6 @@
 open L_language
+open Harness
 
-let ensure condition message = if not condition then failwith message
 let parse = Elaborate.parse_and_check ~file:"arithmetic.l"
 
 let canonical_queries () =

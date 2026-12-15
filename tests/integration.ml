@@ -1,4 +1,5 @@
 open L_language
+open Harness
 
 let count = ref 0
 
@@ -30,12 +31,6 @@ let fails text expected =
   match run text with
   | Error failure -> check (String.starts_with ~prefix:expected failure.message) failure.message
   | Ok _ -> failwith "expected runtime failure"
-
-let read path =
-  let ch = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in ch)
-    (fun () -> really_input_string ch (in_channel_length ch))
 
 let () =
   result "fun main() => (r: I64) do return 10-3-1 end" "6";

@@ -1,10 +1,5 @@
 open L_language
-
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
+open Harness
 
 let cases =
   [
@@ -149,54 +144,8 @@ let cases =
       100 );
   ]
 
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let with_file suffix action =
-  let path = Temp.file "l-rank-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
 let native ?(sanitize = true) ?address_space admitted limits =
-  with_file "" (fun executable ->
-      with_file ".stdout" (fun output ->
-          with_file ".stderr" (fun errors ->
-              Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output:executable ~sanitize ~limits
-                admitted ~entry:"main";
-              let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-              let stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-              let status =
-                Fun.protect
-                  ~finally:(fun () ->
-                    Unix.close stdout;
-                    Unix.close stderr)
-                  (fun () ->
-                    let command, arguments =
-                      match address_space with
-                      | None -> (executable, [| executable |])
-                      | Some bytes ->
-                          ( "prlimit",
-                            [|
-                              "prlimit"; Printf.sprintf "--as=%d:%d" bytes bytes; "--"; executable;
-                            |] )
-                    in
-                    let pid = Unix.create_process command arguments Unix.stdin stdout stderr in
-                    snd (Unix.waitpid [] pid))
-              in
-              match status with
-              | Unix.WEXITED 0 when read errors = "" -> Ok (String.trim (read output))
-              | Unix.WEXITED 2 when read output = "" -> Error (String.trim (read errors))
-              | _ -> failwith ("native rank failure: " ^ read errors))))
-
-let matches expected actual =
-  match (expected, actual) with
-  | Ok a, Ok b -> a = b
-  | Error prefix, Error message -> String.starts_with ~prefix message
-  | _ -> false
+  native ~sanitize ?address_space ~limits admitted
 
 let () =
   List.iteri

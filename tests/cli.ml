@@ -1,46 +1,5 @@
 open L_language
-
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let write path text =
-  let channel = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel text)
-
-let with_file suffix action =
-  let path = Temp.file "l-cli-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let execute executable arguments =
-  with_file ".stdout" (fun output ->
-      with_file ".stderr" (fun errors ->
-          let out = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let err = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close out;
-                Unix.close err)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin out err
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, read output, read errors)))
+open Harness
 
 let lc arguments = execute "../bin/main.exe" arguments
 

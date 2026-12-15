@@ -1,10 +1,5 @@
 open L_language
-
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
+open Harness
 
 let cases =
   [
@@ -52,47 +47,6 @@ let cases =
       Ok "7" );
   ]
 
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let with_file suffix action =
-  let path = Temp.file "l-regions-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let execute executable arguments =
-  with_file ".stdout" (fun output ->
-      with_file ".stderr" (fun errors ->
-          let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close stdout;
-                Unix.close stderr)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin stdout stderr
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          match status with
-          | Unix.WEXITED 0 when read errors = "" -> Ok (String.trim (read output))
-          | Unix.WEXITED 2 when read output = "" -> Error (String.trim (read errors))
-          | _ -> failwith ("region native execution: " ^ read errors)))
-
-let matches expected actual =
-  match (expected, actual) with
-  | Ok a, Ok b -> a = b
-  | Error prefix, Error message -> String.starts_with ~prefix message
-  | _ -> false
-
 let () =
   List.iteri
     (fun index (text, expected) ->
@@ -104,12 +58,9 @@ let () =
         | Error f -> Error f.message
       in
       ensure (matches expected actual) (Printf.sprintf "region interpreter case %d" index);
-      with_file "" (fun executable ->
-          Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output:executable ~sanitize:true admitted
-            ~entry:"main";
-          ensure
-            (matches expected (execute executable []))
-            (Printf.sprintf "region native case %d" index)))
+      ensure
+        (matches expected (native admitted))
+        (Printf.sprintf "region native case %d" index))
     cases;
   List.iter
     (fun text ->
@@ -168,7 +119,9 @@ let () =
       Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output:executable ~limits reclamation
         ~entry:"main";
       ensure
-        (execute "prlimit" [ "--as=67108864:67108864"; "--"; executable ] = Ok "2560000")
+        (match execute "prlimit" [ "--as=67108864:67108864"; "--"; executable ] with
+        | Unix.WEXITED 0, output, "" -> String.trim output = "2560000"
+        | _ -> false)
         "lexical regions must reclaim temporary storage under a 64 MiB address-space limit");
   Printf.printf "%d lexical-region, lifetime, cleanup, and native reclamation checks passed\n"
     !checks

@@ -1,12 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let checked source = Elaborate.parse_and_check ~file:"analysis.l" source
+let checked = parse_and_check ~file:"analysis.l"
 
 let tuples relation facts =
   List.filter_map

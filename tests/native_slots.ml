@@ -1,11 +1,6 @@
 open L_language
+open Harness
 open Lower
-
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
 
 let int n = Int (Z.of_int n)
 let number n = Call ("l_number", [ Id "L_NAT"; int n ])
@@ -13,18 +8,6 @@ let read_number name = Field (Id name, "number")
 let add a b = Call ("l_binary", [ Id "ctx"; Address (Id "scratch"); Id "OP_ADD"; a; b ])
 let copy name value = Declare ("LValue", name, Some value)
 let eq a b = Binary (`Equal, a, b)
-
-let read path =
-  let input = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in input)
-    (fun () -> really_input_string input (in_channel_length input))
-
-let with_file suffix action =
-  let path = Temp.file "l-native-slots-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
 
 let native program =
   with_file ".c" (fun source ->

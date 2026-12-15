@@ -1,12 +1,7 @@
 open L_language
+open Harness
 
 let checked name = Elaborate.parse_and_check ~file:name
-
-let read path =
-  let ch = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in ch)
-    (fun () -> really_input_string ch (in_channel_length ch))
 
 let run admitted entry arguments =
   match Interpret.run admitted ~entry arguments with

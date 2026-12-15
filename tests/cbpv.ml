@@ -1,4 +1,5 @@
 open L_language
+open Harness
 
 (* These cases distinguish lazy branches from eager evaluation and left-to-right
    computation from argument reordering. Scalar results isolate allocation in
@@ -61,18 +62,6 @@ let cases =
     ("fun main() => (r:Bool) do return exists x in [0,1]. x==0 or (1/x==0) end", Ok "true", 2);
     ("fun main() => (r:Bool) do return forall x in [0,1]. x!=0 and (1/x==0) end", Ok "false", 2);
   ]
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let matches expected actual =
-  match (expected, actual) with
-  | Ok a, Ok b -> a = b
-  | Error prefix, Error message -> String.starts_with ~prefix message
-  | _ -> false
 
 let () =
   List.iteri

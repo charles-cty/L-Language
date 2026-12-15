@@ -1,64 +1,12 @@
 open L_language
+open Harness
 
-let checks = ref 0
+let checked = parse_and_check ~file:"callback-contracts.l"
 
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let checked source = Elaborate.parse_and_check ~file:"callback-contracts.l" source
-
-let successful program =
-  let report = Prove.run program in
-  if not (Prove.success report) then
-    List.iter
-      (fun (goal : Prove.evidence) ->
-        if not (Prove.proved goal) then
-          Printf.eprintf "%s: %s: %s\n%!" goal.subject goal.goal
-            (Yojson.Basic.to_string (Prove.expression_json goal.proposition)))
-      report.goals;
-  ensure (Prove.success report) "callback proof failed";
-  Prove.admit program
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let with_file suffix action =
-  let path = Temp.file "l-callback-contracts-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let execute executable arguments =
-  with_file ".out" (fun output ->
-      with_file ".err" (fun errors ->
-          let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
-          and stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close stdout;
-                Unix.close stderr)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin stdout stderr
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, String.trim (read output), String.trim (read errors))))
+let successful = proved
 
 let native ?(entry = "main") admitted expected =
-  with_file "" (fun output ->
-      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true admitted ~entry;
-      let status, result, errors = execute output [] in
-      ensure
-        (status = Unix.WEXITED 0 && result = expected && errors = "")
-        ("callback native result: " ^ result ^ errors))
+  expected_native ~entry ~expected:(Ok expected) admitted
 
 let good =
   [

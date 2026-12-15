@@ -1,61 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let read path =
-  let input = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in input)
-    (fun () -> really_input_string input (in_channel_length input))
-
-let write path source =
-  let output = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out output) (fun () -> output_string output source)
-
-let with_file suffix action =
-  let path = Temp.file "l-generic-effects-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let checked source = Elaborate.parse_and_check ~file:"generic-effects.l" source
-
-let execute executable arguments =
-  with_file ".out" (fun output ->
-      with_file ".err" (fun errors ->
-          let stdout = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
-          and stderr = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close stdout;
-                Unix.close stderr)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin stdout stderr
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, String.trim (read output), String.trim (read errors))))
-
-let native ?(entry = "main") program =
-  with_file "" (fun output ->
-      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true program ~entry;
-      match execute output [] with
-      | Unix.WEXITED 0, value, "" -> Ok value
-      | Unix.WEXITED 2, "", error -> Error error
-      | _, value, error -> failwith ("generic effects native: " ^ value ^ error))
-
-let interpreted ?(entry = "main") program =
-  match Interpret.run program ~entry [] with
-  | Ok value -> Ok (Interpret.display value)
-  | Error error -> Error error.message
+let checked = parse_and_check ~file:"generic-effects.l"
 
 let good =
   [

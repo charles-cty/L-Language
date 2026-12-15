@@ -1,12 +1,7 @@
 open L_language
+open Harness
 
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let checked source = Elaborate.parse_and_check ~file:"reversal.l" source
+let checked = parse_and_check ~file:"reversal.l"
 
 let prove source =
   let program = checked source in
@@ -57,48 +52,7 @@ let bad =
     "fun wrong()ensures reverse(reverse(tabulate([1],fun(i:Nat)=>1/0)))==[0]do end";
   ]
 
-let with_file suffix action =
-  let path = Temp.file "l-reversal-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let execute executable arguments =
-  with_file ".out" (fun output ->
-      with_file ".err" (fun errors ->
-          let out = Unix.openfile output [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600
-          and err = Unix.openfile errors [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let status =
-            Fun.protect
-              ~finally:(fun () ->
-                Unix.close out;
-                Unix.close err)
-              (fun () ->
-                let pid =
-                  Unix.create_process executable
-                    (Array.of_list (executable :: arguments))
-                    Unix.stdin out err
-                in
-                snd (Unix.waitpid [] pid))
-          in
-          (status, String.trim (read output), String.trim (read errors))))
-
-let native ?(limits = Interpret.default_limits) admitted expected =
-  with_file "" (fun output ->
-      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true ~limits admitted
-        ~entry:"main";
-      let status, value, errors = execute output [] in
-      ensure
-        (match expected with
-        | Ok result -> status = Unix.WEXITED 0 && value = result && errors = ""
-        | Error prefix -> status = Unix.WEXITED 2 && value = "" && String.starts_with ~prefix errors)
-        ("native reversal: " ^ value ^ errors))
+let native ?limits admitted expected = expected_native ?limits ~expected admitted
 
 let () =
   List.iter (fun source -> ignore (prove source)) good;

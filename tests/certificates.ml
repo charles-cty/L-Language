@@ -1,10 +1,5 @@
 open L_language
-
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
+open Harness
 
 let rejected action message =
   let failed =

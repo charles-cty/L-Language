@@ -1,4 +1,5 @@
 open L_language
+open Harness
 
 let source =
   "fun read(path:String) => (r:Result[Bytes,String]) effects { files } do return perform \
@@ -25,34 +26,6 @@ let argument_expression = function
   | Path path -> expression (Syntax.StringLiteral path)
   | Bytes bytes ->
       expression (Syntax.Vector (List.map (fun n -> expression (Syntax.Number (Z.of_int n))) bytes))
-
-let checks = ref 0
-
-let ensure condition message =
-  incr checks;
-  if not condition then failwith message
-
-let read path =
-  let channel = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in channel)
-    (fun () -> really_input_string channel (in_channel_length channel))
-
-let with_file suffix action =
-  let path = Temp.file "l-io-" suffix in
-  Fun.protect
-    ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
-    (fun () -> action path)
-
-let write path contents =
-  let channel = open_out_bin path in
-  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel contents)
-
-let matches expected actual =
-  match (expected, actual) with
-  | Ok a, Ok b -> a = b
-  | Error prefix, Error message -> String.starts_with ~prefix message
-  | _ -> false
 
 let compare ?(limits = Interpret.default_limits) (syntax : Syntax.program) entry arguments expected
     =
