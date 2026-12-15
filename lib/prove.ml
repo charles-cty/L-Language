@@ -390,6 +390,12 @@ let rec free_subterms value =
   | Op (_, args) -> value :: List.concat_map free_subterms args
   | _ -> [ value ]
 
+(* A stage derives the facts of one term once. The marker says the term has
+   been handled, and [opaque_head] keeps a later stage from deriving facts
+   from inside the marker itself. *)
+let record_once context marker facts =
+  if List.mem marker context then context else marker :: (facts @ context)
+
 let has_rank = exists_expression (function Op (`Rank, _) -> true | _ -> false)
 
 let has_axis_permutation =
@@ -2060,16 +2066,18 @@ let extrema_extension ~check context goal =
                 fresh_symbol context (Op (`ExtremumGoal, [ goal; extremum ])) (Scalar Syntax.Nat)
               in
               let selected = Op (`Index, [ array; index ]) in
-              marker
-              :: Op
-                   ( `Forall,
-                     [
-                       index;
-                       Op (`Iota, [ length ]);
-                       Op ((if operation = `Minimum then `Le else `Ge), [ extremum; selected ]);
-                     ] )
-              :: Op (`Exists, [ index; Op (`Iota, [ length ]); Op (`Equal, [ selected; extremum ]) ])
-              :: context
+              record_once context marker
+                [
+                  Op
+                    ( `Forall,
+                      [
+                        index;
+                        Op (`Iota, [ length ]);
+                        Op ((if operation = `Minimum then `Le else `Ge), [ extremum; selected ]);
+                      ] );
+                  Op
+                    (`Exists, [ index; Op (`Iota, [ length ]); Op (`Equal, [ selected; extremum ]) ]);
+                ]
         | _ -> context)
     context extrema
 
@@ -2094,9 +2102,9 @@ let ordering_extension context goal =
   let collect value = List.filter ordered_vector (free_subterms value) in
   List.fold_left
     (fun context array ->
-      let marker = Op (`OrderingEvidence, [ array ]) in
-      if List.mem marker context then context
-      else marker :: ordering_formula context goal array :: context)
+      record_once context
+        (Op (`OrderingEvidence, [ array ]))
+        [ ordering_formula context goal array ])
     context
     (List.sort_uniq compare (List.concat_map collect (goal :: context)))
 
