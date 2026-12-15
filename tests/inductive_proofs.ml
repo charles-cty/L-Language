@@ -118,10 +118,7 @@ let () =
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Elaborate.parse_and_check ~file:"rejected-induction.l" source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Elaborate.parse_and_check ~file:"rejected-induction.l" source))
         source)
     rejected;
   let p, report = prove (read "../examples/inductive_proofs.l") in

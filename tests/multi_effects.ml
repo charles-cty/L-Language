@@ -139,10 +139,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         (Printf.sprintf "invalid multi-operation protocol %d" index))
     bad;
   List.iteri
@@ -322,10 +319,7 @@ let () =
             (fun source ->
               write library source;
               ensure
-                (try
-                   ignore (L_language.Modules.load ~file:application |> Elaborate.check);
-                   false
-                 with Diagnostic.Error _ -> true)
+                (rejects (fun () -> L_language.Modules.load ~file:application |> Elaborate.check))
                 "private secondary operation type or family accepted")
             [
               "module Service effect Mixed[A] do get:() -> A resume tail_once stop:A -> ! \

@@ -212,10 +212,7 @@ let () =
   List.iteri
     (fun i text ->
       ensure
-        (try
-           ignore (checked text);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked text))
         (Printf.sprintf "value array rejection %d" i))
     rejected;
   let budget =
@@ -393,10 +390,7 @@ let () =
              (r:Array[Hidden,0]) end fun expose() => (r:Array[Hidden,0]) do return [] end";
           write application "import \"shapes.l\" as S fun main() => (r:()) do return () end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:application);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:application))
             "private array element type leaked through signature"));
   Printf.printf "%d general value-array, shape, lifetime, and sanitized native checks passed\n"
     !checks

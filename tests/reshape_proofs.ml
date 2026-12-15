@@ -117,10 +117,7 @@ let () =
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         "incorrect expected permutation shape accepted")
     [
       "fun matrix(xs:Array[I64,2,3]) => (r:Array[I64,2,3])do return xs end fun main() => (r:Array[I64,2,3])do \

@@ -208,10 +208,7 @@ let () =
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Prove.admit (checked source));
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit (checked source)))
         ("undefined precondition admitted: " ^ source))
     rejected_calls;
   with_file ".l" (fun path ->
@@ -232,12 +229,8 @@ let () =
               [ "build"; path; "--development"; "-o"; output ];
             ]));
   ensure
-    (try
-       ignore
-         (Elaborate.parse_and_check ~file:"quantifier-scope.l"
-            "fun bad(n:Nat) ensures (forall i in iota(n). i<n) and old(i)==0 do end");
-       false
-     with Diagnostic.Error _ -> true)
+    (rejects (fun () -> Elaborate.parse_and_check ~file:"quantifier-scope.l"
+            "fun bad(n:Nat) ensures (forall i in iota(n). i<n) and old(i)==0 do end"))
     "logical binder escaped its quantifier";
   let example = check_report (read "../examples/pointwise_proofs.l") in
   let report = Prove.run example in

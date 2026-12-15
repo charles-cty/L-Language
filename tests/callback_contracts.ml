@@ -148,10 +148,7 @@ let () =
     (fun source ->
       let program = checked source in
       ensure
-        (try
-           ignore (Prove.admit program);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit program))
         "invalid concrete callback admitted")
     rejected_calls;
   independent_model ();

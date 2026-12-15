@@ -247,10 +247,7 @@ let () =
              induct n do case zero do show false by arithmetic end case successor do show false by \
              arithmetic end end end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:application |> Elaborate.check |> Prove.admit);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:application |> Elaborate.check |> Prove.admit))
             "unproved guarded export admitted have"));
   Printf.printf "%d guarded induction, premise, array prefix, domain, and native checks passed\n"
     !checks

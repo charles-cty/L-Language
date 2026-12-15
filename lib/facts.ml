@@ -410,6 +410,16 @@ let project program =
         | _ -> ());
         term.id
   in
+  (* Carries the value versions reached inside a nested block back out. *)
+  let merge before after =
+    {
+      before with
+      values =
+        IntMap.mapi
+          (fun uid value -> Option.value (IntMap.find_opt uid after.values) ~default:value)
+          before.values;
+    }
+  in
   let rec block scope state body =
     match body with
     | [] -> state
@@ -501,14 +511,7 @@ let project program =
               note region.uid "region" region.name statement.span;
               add "RegionParent" [ region.uid; scope.region ];
               let after = block { scope with region = region.uid } state body in
-              {
-                state with
-                values =
-                  IntMap.mapi
-                    (fun uid before ->
-                      Option.value (IntMap.find_opt uid after.values) ~default:before)
-                    state.values;
-              }
+              merge state after
           | BufferScope (buffer, capacity, body) ->
               ignore (visit scope state capacity);
               let region = fresh "region" (buffer.name ^ ".buffer") statement.span in
@@ -526,14 +529,7 @@ let project program =
                 }
               in
               let after = block { scope with region } inner body in
-              {
-                state with
-                values =
-                  IntMap.mapi
-                    (fun uid before ->
-                      Option.value (IntMap.find_opt uid after.values) ~default:before)
-                    state.values;
-              }
+              merge state after
           | BufferView (parent, view, body) ->
               let region = fresh "region" (parent.name ^ ".view") statement.span in
               add "RegionParent" [ region; scope.region ];
@@ -551,14 +547,7 @@ let project program =
               in
               let after = block { scope with region } inner body in
               let state =
-                {
-                  state with
-                  values =
-                    IntMap.mapi
-                      (fun uid before ->
-                        Option.value (IntMap.find_opt uid after.values) ~default:before)
-                      state.values;
-                }
+                merge state after
               in
               version scope state statement.span parent
                 (fresh "value" "buffer view result" statement.span)
@@ -589,14 +578,7 @@ let project program =
               in
               let after = block { scope with region } inner body in
               let state =
-                {
-                  state with
-                  values =
-                    IntMap.mapi
-                      (fun uid before ->
-                        Option.value (IntMap.find_opt uid after.values) ~default:before)
-                      state.values;
-                }
+                merge state after
               in
               write scope parent.uid;
               let unknown = fresh "value" "borrow result" statement.span in

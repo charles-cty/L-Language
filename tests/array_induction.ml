@@ -219,19 +219,13 @@ let () =
       ensure (not (Prove.success (Prove.run program))) source;
       if Core.proofs program <> [] then
         ensure
-          (try
-             ignore (Prove.admit program);
-             false
-           with Diagnostic.Error _ -> true)
+          (rejects (fun () -> Prove.admit program))
           ("unproved array induction admitted: " ^ source))
     bad;
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Elaborate.parse_and_check ~file:"rejected-array-induction.l" source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Elaborate.parse_and_check ~file:"rejected-array-induction.l" source))
         source)
     rejected;
   let program = good_program (read "../examples/array_induction.l") in
@@ -370,10 +364,7 @@ let () =
           let changed = L_language.Modules.load ~file:main |> Elaborate.check in
           ensure (not (Prove.replay changed record)) "changed vector induction replayed";
           ensure
-            (try
-               ignore (Prove.admit changed);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> Prove.admit changed))
             "failed imported induction supplied erased evidence"));
   let plain =
     checked

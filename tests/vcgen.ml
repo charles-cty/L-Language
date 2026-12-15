@@ -1,4 +1,5 @@
 open L_language
+open Harness
 
 let check ok message = if not ok then failwith message
 let program source = Elaborate.parse_and_check ~file:"vcgen.l" source
@@ -93,10 +94,7 @@ do if m>0 then return lex(n,m-1) else if n>0 then return lex(n-1,3) else return 
     "missing recursive contract dependency";
   let reject source =
     check
-      (try
-         ignore (Prove.admit (program source));
-         false
-       with Diagnostic.Error _ -> true)
+      (rejects (fun () -> Prove.admit (program source)))
       "a dependent obligation passed admission without its required proof"
   in
   let guarded =

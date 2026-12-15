@@ -146,10 +146,7 @@ let () =
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Prove.admit (checked source));
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit (checked source)))
         ("state precondition admitted: " ^ source))
     inadmissible;
   ensure

@@ -149,10 +149,7 @@ let () =
        result==7 by arithmetic return result end"
   in
   ensure
-    (try
-       ignore (Prove.admit unproved);
-       false
-     with Diagnostic.Error _ -> true)
+    (rejects (fun () -> Prove.admit unproved))
     "unproved failure contract supplied an erased claim";
   let example = read "../examples/failure_contracts.l" |> checked in
   let report = Prove.run example in

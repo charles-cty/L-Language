@@ -173,10 +173,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source |> Prove.admit);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source |> Prove.admit))
         (Printf.sprintf "view rejection %d" index))
     rejected;
   let no_allocation =

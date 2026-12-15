@@ -348,19 +348,13 @@ fun dynamic(x:Bytes,ids:Bytes) => (r:Bytes) do return x[ids] end
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Prove.admit (checked source));
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit (checked source)))
         ("unproved have admitted: " ^ source))
     unsafe_proofs;
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Elaborate.parse_and_check ~file:"rejected-have.l" source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Elaborate.parse_and_check ~file:"rejected-have.l" source))
         source)
     rejected;
   let p = check_good (read "../examples/function_proofs.l") in
@@ -480,10 +474,7 @@ fun dynamic(x:Bytes,ids:Bytes) => (r:Bytes) do return x[ids] end
              show x>=0 by arithmetic end";
           let changed = L_language.Modules.load ~file:application |> Elaborate.check in
           ensure
-            (try
-               ignore (Prove.admit changed);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> Prove.admit changed))
             "failed imported theorem supplied function evidence"));
   let with_proof =
     check_good

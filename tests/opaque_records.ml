@@ -132,19 +132,13 @@ let () =
       List.iteri
         (fun index application ->
           ensure
-            (try
-               ignore (load library application);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> load library application))
             (Printf.sprintf "opaque representation access accepted %d" index))
         bad;
       List.iter
         (fun library ->
           ensure
-            (try
-               ignore (load library "import \"library.l\" as S fun main() do return () end");
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> load library "import \"library.l\" as S fun main() do return () end"))
             "public representation contract accepted")
         [
           "module Sealed export opaque record Counter do value:Nat end signature fun \

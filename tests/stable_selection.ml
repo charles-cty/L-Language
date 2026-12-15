@@ -141,10 +141,7 @@ let () =
   in
   ensure (not (Prove.success (Prove.run wrong))) "wrong selected value preserved invariant";
   ensure
-    (try
-       ignore (Prove.admit wrong);
-       false
-     with Diagnostic.Error _ -> true)
+    (rejects (fun () -> Prove.admit wrong))
     "false selection invariant admitted an erased claim";
   let admitted = Prove.admit program in
   List.iter

@@ -190,10 +190,7 @@ let () =
        have bufferValues(b)==iota(i) by reflexivity end end end"
   in
   ensure
-    (try
-       ignore (Prove.admit unsafe);
-       false
-     with Diagnostic.Error _ -> true)
+    (rejects (fun () -> Prove.admit unsafe))
     "false content invariant admitted erased claim";
   with_file ".l" (fun path ->
       write path (read "../examples/content_loops.l");

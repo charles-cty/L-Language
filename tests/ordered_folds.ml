@@ -191,10 +191,7 @@ let () =
       ensure (not (Prove.success (Prove.run program))) source;
       if Core.proofs program <> [] then
         ensure
-          (try
-             ignore (Prove.admit program);
-             false
-           with Diagnostic.Error _ -> true)
+          (rejects (fun () -> Prove.admit program))
           ("undefined fold claim admitted: " ^ source))
     bad;
   let program = good_program (read "../examples/ordered_folds.l") in

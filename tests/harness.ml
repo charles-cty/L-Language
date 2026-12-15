@@ -21,6 +21,13 @@ let matches expected actual =
   | Error prefix, Error message -> String.starts_with ~prefix message
   | _ -> false
 
+(* True when [action] is rejected with a diagnostic. *)
+let rejects action =
+  try
+    ignore (action ());
+    false
+  with Diagnostic.Error _ -> true
+
 let describe = function Ok value -> value | Error message -> message
 
 let read path =

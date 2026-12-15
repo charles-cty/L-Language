@@ -135,10 +135,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         (Printf.sprintf "generic effect type/protocol rejection %d" index))
     bad;
   List.iteri
@@ -269,10 +266,7 @@ let () =
             (fun source ->
               write library source;
               ensure
-                (try
-                   ignore (L_language.Modules.load ~file:library |> Elaborate.check);
-                   false
-                 with Diagnostic.Error _ -> true)
+                (rejects (fun () -> L_language.Modules.load ~file:library |> Elaborate.check))
                 "private or misordered generic effect signature accepted")
             [
               "module Service record Secret do value:Nat end export effect Query[A,B] do ask:A -> \

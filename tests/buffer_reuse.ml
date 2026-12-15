@@ -146,19 +146,13 @@ let () =
       ensure (not (Prove.success (Prove.run program))) source;
       if Core.proofs program <> [] then
         ensure
-          (try
-             ignore (Prove.admit program);
-             false
-           with Diagnostic.Error _ -> true)
+          (rejects (fun () -> Prove.admit program))
           ("stale truncate claim admitted: " ^ source))
     bad;
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Elaborate.parse_and_check ~file:"rejected-buffer-reuse.l" source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Elaborate.parse_and_check ~file:"rejected-buffer-reuse.l" source))
         source)
     rejected;
   let example = checked (read "../examples/buffer_reuse.l") in
@@ -389,10 +383,7 @@ let () =
           let changed = L_language.Modules.load ~file:main |> Elaborate.check in
           ensure (not (Prove.replay changed saved)) "changed truncate implementation replayed";
           ensure
-            (try
-               ignore (Prove.admit changed);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> Prove.admit changed))
             "unproved truncate contract admitted append capacity"));
   with_file ".l" (fun source ->
       write source

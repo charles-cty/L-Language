@@ -181,10 +181,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         (Printf.sprintf "generic record rejection %d" index))
     rejected;
   let budget =
@@ -358,10 +355,7 @@ let () =
              return Marker{} end";
           write application "import \"boxes.l\" as B fun main() => (r:()) do return () end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:application);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:application))
             "private type leaked through phantom generic argument"));
   Printf.printf "%d generic record, parameter identity, shape, and sanitized native checks passed\n"
     !checks

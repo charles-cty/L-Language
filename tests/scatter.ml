@@ -137,10 +137,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         (Printf.sprintf "scatter rejection %d" index))
     rejected;
   let budget =

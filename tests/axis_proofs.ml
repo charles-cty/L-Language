@@ -168,10 +168,7 @@ let () =
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Elaborate.parse_and_check ~file:"bad-axis.l" source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Elaborate.parse_and_check ~file:"bad-axis.l" source))
         "invalid source permutation accepted")
     [
       "fun bad(xs:Array[I64,2,3])do permuteAxes([0,0],xs)end";

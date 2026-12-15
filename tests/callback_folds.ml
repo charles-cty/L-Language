@@ -326,10 +326,7 @@ let () =
       let program = checked source in
       ensure (not (Prove.success (Prove.run program))) "bad callback fold call proved";
       ensure
-        (try
-           ignore (Prove.admit program);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit program))
         "bad callback fold call admitted")
     rejected;
   List.iter

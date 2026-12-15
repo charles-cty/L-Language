@@ -326,10 +326,7 @@ let () =
           write path invalid;
           let program = L_language.Modules.load ~file:path |> Elaborate.check in
           ensure
-            (try
-               ignore (Prove.admit program);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> Prove.admit program))
             "invalid forest certificate admitted";
           with_file ".native" (fun output ->
               List.iter

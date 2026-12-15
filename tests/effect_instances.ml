@@ -197,10 +197,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source |> Prove.admit);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source |> Prove.admit))
         (Printf.sprintf "effect rejection %d" index))
     rejected;
   let budget =
@@ -390,10 +387,7 @@ let () =
             (fun source ->
               write library source;
               ensure
-                (try
-                   ignore (load ());
-                   false
-                 with Diagnostic.Error _ -> true)
+                (rejects (fun () -> load ()))
                 "effect module mismatched interface accepted")
             [
               "module Configuration signature fun get[c:Reader[Nat]]() => (r:Nat) effects {c} \

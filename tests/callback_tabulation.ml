@@ -219,10 +219,7 @@ let () =
       let program = checked source in
       ensure (not (Prove.success (Prove.run program))) "bad tabulation contract proved";
       ensure
-        (try
-           ignore (Prove.admit program);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit program))
         "bad tabulation contract admitted";
       with_file ".l" (fun path ->
           let channel = open_out_bin path in

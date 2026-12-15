@@ -88,10 +88,7 @@ let () =
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         source)
     rejected;
   List.iter
@@ -100,10 +97,7 @@ let () =
       ensure (not (Prove.success (Prove.run program))) source;
       if Core.proofs program <> [] then
         ensure
-          (try
-             ignore (Prove.admit program);
-             false
-           with Diagnostic.Error _ -> true)
+          (rejects (fun () -> Prove.admit program))
           "unproved generic theorem reached execution admission")
     unproved;
   let program = L_language.Modules.load ~file:"../examples/generic_theorems.l" |> Elaborate.check in
@@ -203,10 +197,7 @@ let () =
             "module Generic export theorem length[A,n:Nat](xs:Array[A,n]):size(xs)==n proof have \
              false by arithmetic show size(xs)==n by arithmetic end";
           ensure
-            (try
-               ignore (Prove.admit (load ()));
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> Prove.admit (load ())))
             "unproved exported generic theorem reached admission"));
   Printf.printf
     "%d generic theorem, type instance, module, admission, replay, and native checks passed\n"

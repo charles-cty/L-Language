@@ -186,10 +186,7 @@ let () =
           "import \"library.l\" as R fun main() => (r:Nat) do return R::id(1) end"
       in
       ensure
-        (try
-           ignore (Prove.admit strengthened);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit strengthened))
         "strengthened implementation precondition admitted";
       with_file ".native" (fun output ->
           List.iter
@@ -210,10 +207,7 @@ let () =
            by arithmetic return value end"
       in
       ensure
-        (try
-           ignore (Prove.admit invalid);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit invalid))
         "unproved refinement supplied evidence to erased claim";
       with_file ".native" (fun output ->
           List.iter

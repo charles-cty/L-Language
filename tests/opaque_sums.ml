@@ -147,19 +147,13 @@ let () =
           List.iteri
             (fun index application ->
               ensure
-                (try
-                   ignore (load library application);
-                   false
-                 with Diagnostic.Error _ -> true)
+                (rejects (fun () -> load library application))
                 (Printf.sprintf "opaque sum access accepted %d" index))
             bad;
           List.iter
             (fun source ->
               ensure
-                (try
-                   ignore (load source "import \"library.l\" as S fun main() do return () end");
-                   false
-                 with Diagnostic.Error _ -> true)
+                (rejects (fun () -> load source "import \"library.l\" as S fun main() do return () end"))
                 "public sum representation exposed")
             [
               "module Sealed export opaque type Choice=Empty|Set(Nat) signature fun read(x:Choice) \
@@ -172,12 +166,8 @@ let () =
               "module Sealed record Private do value:Nat end export type Choice=Empty|Set(Private)";
             ];
           ensure
-            (try
-               ignore
-                 (Elaborate.parse_and_check ~file:"unowned.l"
-                    "export opaque type Choice=Empty|Set(Nat)");
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> Elaborate.parse_and_check ~file:"unowned.l"
+                    "export opaque type Choice=Empty|Set(Nat)"))
             "opaque sum without module accepted";
           let application =
             "import \"library.l\" as S fun main() => (r:S::Choice) do return S::make(19) end"

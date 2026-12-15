@@ -56,12 +56,8 @@ let () =
     good;
   List.iter (fun source -> ensure (not (Prove.success (Prove.run (checked source)))) source) bad;
   ensure
-    (try
-       ignore
-         (Elaborate.parse_and_check ~file:"rank-shape-rejection.l"
-            "fun shape(xs:Array[Integer,0,3])ensures size(rank(fun(x:Array[Integer,2])=>sum(x),1)(xs))==0 do end");
-       false
-     with Diagnostic.Error _ -> true)
+    (rejects (fun () -> Elaborate.parse_and_check ~file:"rank-shape-rejection.l"
+            "fun shape(xs:Array[Integer,0,3])ensures size(rank(fun(x:Array[Integer,2])=>sum(x),1)(xs))==0 do end"))
     "constant empty-frame cell mismatch rejected";
   let rows = checked (read "../examples/row_totals.l") in
   let report = Prove.run rows in

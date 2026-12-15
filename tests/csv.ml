@@ -479,10 +479,7 @@ let () =
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Elaborate.parse_and_check ~file:"../examples/csv-client.l" source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Elaborate.parse_and_check ~file:"../examples/csv-client.l" source))
         "CSV table representation access")
     no_access;
   Printf.printf "%d CSV grammar, model, capacity, file, and native checks passed\n" !checks

@@ -257,10 +257,7 @@ let () =
       let program = checked source in
       ensure (not (Prove.success (Prove.run program))) "bad rank precondition proved";
       ensure
-        (try
-           ignore (Prove.admit program);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Prove.admit program))
         "bad rank precondition admitted";
       with_file ".l" (fun path ->
           let channel = open_out_bin path in

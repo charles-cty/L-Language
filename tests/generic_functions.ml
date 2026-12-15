@@ -169,10 +169,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source |> Prove.admit);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source |> Prove.admit))
         (Printf.sprintf "generic function rejection %d" index))
     rejected;
   ensure
@@ -328,10 +325,7 @@ let () =
             (fun source ->
               write library source;
               ensure
-                (try
-                   ignore (load ());
-                   false
-                 with Diagnostic.Error _ -> true)
+                (rejects (fun () -> load ()))
                 "generic module mismatched signature accepted")
             [
               "module Generic signature fun identity[A](x:A) => (r:A) end fun identity(x:Nat) \

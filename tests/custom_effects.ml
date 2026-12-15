@@ -142,10 +142,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         (Printf.sprintf "invalid custom effect accepted %d" index))
     bad;
   List.iteri
@@ -259,10 +256,7 @@ let () =
             (fun source ->
               write library source;
               ensure
-                (try
-                   ignore (L_language.Modules.load ~file:application |> Elaborate.check);
-                   false
-                 with Diagnostic.Error _ -> true)
+                (rejects (fun () -> L_language.Modules.load ~file:application |> Elaborate.check))
                 "private or mismatched custom effect interface accepted")
             [
               "module Service effect Ask[A] do ask:A -> A resume tail_once end signature fun \

@@ -116,10 +116,7 @@ let () =
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (Elaborate.parse_and_check ~file:"rejected-proof.l" source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> Elaborate.parse_and_check ~file:"rejected-proof.l" source))
         source)
     rejected;
   let p, report = prove (read "../examples/structured_proofs.l") in
@@ -192,10 +189,7 @@ let () =
             "import \"lemmas.l\" as L theorem client(y:Integer):y==y proof show y==y by \
              L::privateIdentity(y) end";
           ensure
-            (try
-               ignore (load ());
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> load ()))
             "private theorem exported";
           write application
             "import \"lemmas.l\" as L theorem client(y:Integer): y>=0 implies y+1>0 proof assume \
@@ -216,10 +210,7 @@ let () =
              leak(x:Integer):hidden(x)==hidden(x) proof show hidden(x)==hidden(x) by reflexivity \
              end";
           ensure
-            (try
-               ignore (load ());
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> load ()))
             "public theorem exposed a private function"));
   with_file ".l" (fun source ->
       write source

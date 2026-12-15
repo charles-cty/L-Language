@@ -333,28 +333,19 @@ let () =
             "import \"shapes.l\" as S fun main() => (r:S::Secret) do return S::Secret{token=3} \
              end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:application);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:application))
             "imported private record was visible";
           write library
             "module Shapes record Secret do token:I64 end signature fun expose() => (r:Secret) \
              end fun expose() => (r:Secret) do return Secret{token=3} end";
           write application "import \"shapes.l\" as S fun main() => (r:()) do return () end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:application);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:application))
             "private record leaked through a function signature";
           write library
             "module Shapes record Secret do token:I64 end export record Public do secret:Secret end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:application);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:application))
             "private record leaked through an exported record"));
   Printf.printf "%d record construction, dimension, lifetime, and sanitized native checks passed\n"
     !checks

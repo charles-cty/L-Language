@@ -178,10 +178,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         (Printf.sprintf "sum rejection %d" index))
     rejected;
   let budget =
@@ -356,18 +353,12 @@ let () =
           write application
             "import \"options.l\" as O fun main() => (r:O::Hidden) do return O::Secret end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:application);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:application))
             "imported private sum was visible";
           write library "module Options type Hidden = Secret export type Public = Expose(Hidden)";
           write application "import \"options.l\" as O fun main() => (r:()) do return () end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:application);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:application))
             "private type leaked through an exported sum"));
   Printf.printf "%d generic sum, exhaustive match, lifetime, and sanitized native checks passed\n"
     !checks

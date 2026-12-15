@@ -79,64 +79,6 @@ let binary_of_token : string -> binary option = function
   | "iff" -> Some `Iff
   | _ -> None
 
-let builtin_of_name : string -> builtin option = function
-  | "add" -> Some `Add
-  | "all" -> Some `All
-  | "ancestor" -> Some `Ancestor
-  | "ancestorAt" -> Some `AncestorAt
-  | "any" -> Some `Any
-  | "boolAnd" -> Some `BoolAnd
-  | "boolNot" -> Some `BoolNot
-  | "boolOr" -> Some `BoolOr
-  | "bufferCapacity" -> Some `BufferCapacity
-  | "bufferLength" -> Some `BufferLength
-  | "bufferReserve" -> Some `BufferReserve
-  | "bufferTruncate" -> Some `BufferTruncate
-  | "bufferValues" -> Some `BufferValues
-  | "compress" -> Some `Compress
-  | "concat" -> Some `Concat
-  | "drop" -> Some `Drop
-  | "eq" -> Some `Eq
-  | "fill" -> Some `Fill
-  | "foldl" -> Some `Foldl
-  | "foldr" -> Some `Foldr
-  | "grade" -> Some `Grade
-  | "independent" -> Some `Independent
-  | "iota" -> Some `Iota
-  | "map" -> Some `Map
-  | "max" -> Some `Max
-  | "maximum" -> Some `Maximum
-  | "min" -> Some `Min
-  | "minimum" -> Some `Minimum
-  | "mul" -> Some `Mul
-  | "permuteAxes" -> Some `PermuteAxes
-  | "product" -> Some `Product
-  | "rank" -> Some `Rank
-  | "rankOf" -> Some `RankOf
-  | "reshape" -> Some `Reshape
-  | "reverse" -> Some `Reverse
-  | "scanl" -> Some `Scanl
-  | "scatter" -> Some `Scatter
-  | "select" -> Some `Select
-  | "shape" -> Some `Shape
-  | "size" -> Some `Size
-  | "sort" -> Some `Sort
-  | "sorted" -> Some `Sorted
-  | "sub" -> Some `Sub
-  | "sum" -> Some `Sum
-  | "sums" -> Some `Sums
-  | "tabulate" -> Some `Tabulate
-  | "take" -> Some `Take
-  | "toInteger" -> Some `ToInteger
-  | "transpose" -> Some `Transpose
-  | "tryAppend" -> Some `TryAppend
-  | "update" -> Some `Update
-  | "values" -> Some `Values
-  | "viewLength" -> Some `ViewLength
-  | "viewWrite" -> Some `ViewWrite
-  | "length" -> Some `Size
-  | _ -> None
-
 let name : [< t ] -> string = function
   | `Lt -> "<"
   | `Le -> "<="
@@ -213,6 +155,24 @@ let name : [< t ] -> string = function
   | `RankValue -> "rankValue"
   | `RankCallback -> "rankCallback"
   | `ViewAt -> "viewAt"
+
+(* Every builtin reachable from source spelling. [name] gives the spelling. *)
+let builtins : builtin list =
+  [
+    `Add; `All; `Ancestor; `AncestorAt; `Any; `BoolAnd;
+    `BoolNot; `BoolOr; `BufferCapacity; `BufferLength; `BufferReserve; `BufferTruncate;
+    `BufferValues; `Compress; `Concat; `Drop; `Eq; `Fill;
+    `Foldl; `Foldr; `Grade; `Independent; `Iota; `Map;
+    `Max; `Maximum; `Min; `Minimum; `Mul; `PermuteAxes;
+    `Product; `Rank; `RankOf; `Reshape; `Reverse; `Scanl;
+    `Scatter; `Select; `Shape; `Size; `Sort; `Sorted;
+    `Sub; `Sum; `Sums; `Tabulate; `Take; `ToInteger;
+    `Transpose; `TryAppend; `Update; `Values; `ViewLength; `ViewWrite;
+  ]
+
+let builtin_of_name spelling =
+  if spelling = "length" then Some `Size
+  else List.find_opt (fun builtin -> name builtin = spelling) builtins
 
 let is_callback name =
   match builtin_of_name name with

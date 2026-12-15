@@ -1,4 +1,5 @@
 open L_language
+open Harness
 
 let check condition message = if not condition then failwith message
 let program source = Elaborate.parse_and_check ~file:"rewriting.l" source
@@ -226,10 +227,7 @@ let replacement_theory () =
   let args = [ V (123, Core.Scalar Syntax.Integer); N Z.zero ] in
   check (invalid (`Min, 2) (Op (`Min, args)) = []) "unrelated proof forced";
   check
-    (try
-       ignore (invalid (`Max, 2) (Op (`Max, args)));
-       false
-     with Diagnostic.Error _ -> true)
+    (rejects (fun () -> invalid (`Max, 2) (Op (`Max, args))))
     "unproved replacement entered the theory";
   let derived =
     load
@@ -241,16 +239,10 @@ let replacement_theory () =
   |}
   in
   check
-    (try
-       ignore (derived (`Max, 2) (Op (`Max, args)));
-       false
-     with Diagnostic.Error _ -> true)
+    (rejects (fun () -> derived (`Max, 2) (Op (`Max, args))))
     "unproved dependency entered the theory";
   check
-    (try
-       ignore ((load "fun unchecked() ensures false do end") (`Max, 2) (Op (`Max, args)));
-       false
-     with Diagnostic.Error _ -> true)
+    (rejects (fun () -> (load "fun unchecked() ensures false do end") (`Max, 2) (Op (`Max, args))))
     "unchecked code in implicit import"
 
 let () =
@@ -338,15 +330,11 @@ let () =
        (Prove.run invalid).goals)
     "unverified theorem entered the theory";
   check
-    (try
-       ignore
-         (proves
+    (rejects (fun () -> proves
             {|
     rewrite theorem free(x:Integer,y:Integer): y==x implies max(x,x)==y
     proof assume y==x show max(x,x)==y by auto end
-  |});
-       false
-     with Diagnostic.Error _ -> true)
+  |}))
     "unbound parameter accepted";
   let loops =
     program

@@ -187,19 +187,13 @@ let () =
       ensure (not (Prove.success (Prove.run p))) source;
       if (Core.syntax p).functions <> [] then
         ensure
-          (try
-             ignore (Prove.admit p);
-             false
-           with Diagnostic.Error _ -> true)
+          (rejects (fun () -> Prove.admit p))
           ("unproved block admitted: " ^ source))
     unproved;
   List.iter
     (fun source ->
       ensure
-        (try
-           ignore (checked source);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source))
         source)
     rejected;
   with_file ".l" (fun source ->
@@ -303,18 +297,12 @@ let () =
           let changed = L_language.Modules.load ~file:main |> Elaborate.check in
           ensure (not (Prove.replay changed record)) "changed nested proof replayed";
           ensure
-            (try
-               ignore (Prove.admit changed);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> Prove.admit changed))
             "failed imported nested proof supplied evidence";
           write library
             "module Lemmas theorem nonnegative(n:Nat):n>=0 proof show n>=0 by arithmetic end";
           ensure
-            (try
-               ignore (L_language.Modules.load ~file:main);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> L_language.Modules.load ~file:main))
             "private theorem resolved inside block"));
   let with_proof =
     good_program

@@ -164,10 +164,7 @@ let () =
       ensure (not (Prove.success (Prove.run p))) source;
       if Core.proofs p <> [] then
         ensure
-          (try
-             ignore (Prove.admit p);
-             false
-           with Diagnostic.Error _ -> true)
+          (rejects (fun () -> Prove.admit p))
           ("existential premise admitted a false erased claim: " ^ source))
     bad;
   with_file ".l" (fun source ->
@@ -305,10 +302,7 @@ let () =
           let changed = L_language.Modules.load ~file:main |> Elaborate.check in
           ensure (not (Prove.replay changed proof)) "changed existential module replayed";
           ensure
-            (try
-               ignore (Prove.admit changed);
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> Prove.admit changed))
             "failed existential theorem supplied erased fact"));
   Printf.printf
     "%d bounded existential elimination, scope, state, replay, and native checks passed\n" !checks

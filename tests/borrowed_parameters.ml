@@ -179,10 +179,7 @@ let () =
   List.iteri
     (fun index source ->
       ensure
-        (try
-           ignore (checked source |> Prove.admit);
-           false
-         with Diagnostic.Error _ -> true)
+        (rejects (fun () -> checked source |> Prove.admit))
         (Printf.sprintf "borrow parameter rejection %d" index))
     rejected;
   let model =
@@ -379,10 +376,7 @@ end|}
             "module Borrow signature fun edit(view:borrow MutSlice[Nat]) end fun edit(view:borrow \
              MutSlice[I64]) do fill(view,0) end";
           ensure
-            (try
-               ignore (load ());
-               false
-             with Diagnostic.Error _ -> true)
+            (rejects (fun () -> load ()))
             "borrowed interface scalar mismatch accepted"));
   with_file ".facts" (fun directory ->
       Sys.remove directory;
