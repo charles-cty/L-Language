@@ -61,6 +61,7 @@ and node = private
   | MatchResult of term * binding * term * binding * term
   | Variant of string * term option
   | MatchSum of term * (string * binding option * term) list
+  | Block of statement list
 
 and statement = private { operation : operation; span : Diagnostic.span }
 
@@ -113,6 +114,7 @@ type call_obligation = private {
 }
 
 type safety_obligation = private {
+  site : int;
   at : Diagnostic.span;
   caller : function_id;
   reason : string;

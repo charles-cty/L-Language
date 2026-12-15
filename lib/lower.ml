@@ -458,6 +458,28 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           let code, result = compute body in
           temporaries := outer;
           (before @ declaration @ code, result)
+      | Block body ->
+          let declaration, out = value unit in
+          let finished = temporary "blockDone" in
+          let destination = !arena and stack = !scope_cleanups in
+          let rec cleanups = function
+            | current when current == stack -> []
+            | cleanup :: rest -> cleanup :: cleanups rest
+            | [] -> assert false
+          in
+          let return x =
+            let code, result = compute x in
+            let checks = shape_check t.typ result in
+            let promote, result =
+              if !arena = destination then ([], result)
+              else value (call "l_copy" [ ctx; destination; result ])
+            in
+            code @ checks @ promote
+            @ [ Assign (out, result) ]
+            @ cleanups !scope_cleanups @ [ Goto finished ]
+          in
+          let body = statements ~return body in
+          (declaration @ [ Scope body; Goto finished; Label finished ], out)
       | Snapshot _ -> Diagnostic.error t.span "old is restricted to specifications in native code"
       | Handle (instance, body, result, returned, clauses) ->
           let declaration, out = value unit in
@@ -1218,9 +1240,14 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | _ ->
         ignore unary;
         Diagnostic.error t.span "native primitive %s is unsupported" (Operator.name name)
-  and statements body =
+  and function_return x =
+    let code, x = compute x in
+    let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
+    code @ shape_check !result_type x @ copy @ !scope_cleanups
+    @ [ Eval (call "l_leave" [ ctx ]); Return result ]
+  and statements ~return body =
     List.concat_map
-      (fun (s : Cbpv.Block.statement) ->
+      (fun (s : Cbpv.statement) ->
         match s.operation with
         | Bind (b, x) ->
             Hashtbl.replace binding_arenas b.uid !arena;
@@ -1253,11 +1280,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
               if home b = !arena then ([], x) else value (call "l_copy" [ ctx; home b; x ])
             in
             code @ checks @ check @ promote @ [ Assign (id (binding_name b), x) ]
-        | Return x ->
-            let code, x = compute x in
-            let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
-            code @ shape_check !result_type x @ copy @ !scope_cleanups
-            @ [ Eval (call "l_leave" [ ctx ]); Return result ]
+        | Return x -> return x
         | Assert x ->
             let code, x = compute x in
             code @ [ If (Not (truth x), [ fail "AssertionFailed" ], []) ]
@@ -1267,17 +1290,20 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             code @ [ Eval (Void result) ]
         | Branch (c, a, b) ->
             let code, c = compute c in
-            code @ [ If (truth c, statements a, statements b) ]
+            code @ [ If (truth c, statements ~return a, statements ~return b) ]
         | Loop (c, _, _, body) ->
             let code, c = compute c in
-            [ While (id "true", code @ [ If (Not (truth c), [ Break ], []) ] @ statements body) ]
+            [
+              While
+                (id "true", code @ [ If (Not (truth c), [ Break ], []) ] @ statements ~return body);
+            ]
         | Region (region, body) ->
             let name = "region" ^ string_of_int region.uid in
             let local = Address (id name) in
             let outer = !arena and stack = !scope_cleanups in
             arena := local;
             scope_cleanups := Eval (call "l_arena_clear" [ local ]) :: stack;
-            let body = statements body in
+            let body = statements ~return body in
             arena := outer;
             scope_cleanups := stack;
             [
@@ -1293,7 +1319,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             let outer = !arena and stack = !scope_cleanups in
             arena := local;
             scope_cleanups := Eval (call "l_arena_clear" [ local ]) :: stack;
-            let body = statements body in
+            let body = statements ~return body in
             arena := outer;
             scope_cleanups := stack;
             before
@@ -1327,7 +1353,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             in
             let stack = !scope_cleanups in
             scope_cleanups := cleanup @ stack;
-            let body = statements body in
+            let body = statements ~return body in
             scope_cleanups := stack;
             code @ allocation
             @ [
@@ -1346,7 +1372,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             let cleanup = Eval (call "l_buffer_restore" [ parent_value ]) in
             let stack = !scope_cleanups in
             scope_cleanups := cleanup :: stack;
-            let body = statements body in
+            let body = statements ~return body in
             scope_cleanups := stack;
             [ Declare ("LValue", binding_name view, Some (call "l_buffer_view" [ parent_value ])) ]
             @ body @ [ cleanup ])
@@ -1416,7 +1442,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 Eval (call "l_arena_open" [ !arena ]);
               ]
               @ dimension_decls @ argument_checks
-              @ statements (Cbpv.body normalized fn.symbol)
+              @ statements ~return:function_return (Cbpv.body normalized fn.symbol)
               @ [
                   Eval (call "l_arena_clear" [ !arena ]); Eval (call "l_leave" [ ctx ]); Return unit;
                 ];

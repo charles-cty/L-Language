@@ -97,6 +97,7 @@ let project program =
     | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
     | Quantify (_, _, d, p) -> [ d; p ]
     | Handle (_, a, _, b, clauses) -> a :: b :: List.map (fun (_, _, c) -> c) clauses
+    | Block _ -> []
   in
   let rec type_variables bound = function
     | Array (element, ds) ->
@@ -131,6 +132,7 @@ let project program =
     let union xs = List.fold_left IntSet.union IntSet.empty xs in
     let syntax_variables =
       match term.node with
+      | Block body -> free_block bound body
       | MatchSum (x, arms) ->
           union
             (free x
@@ -171,18 +173,60 @@ let project program =
       | _ -> union (List.map free (children term))
     in
     IntSet.union (type_variables bound term.typ) syntax_variables
+  and free_block bound = function
+    | [] -> IntSet.empty
+    | s :: rest ->
+        let free = free_variables bound in
+        let add (b : binding) = IntSet.add b.uid bound in
+        let used, next =
+          match s.operation with
+          | Bind (b, x) -> (IntSet.union (free x) (type_variables bound b.typ), add b)
+          | Unpack (w, b, x) -> (free x, IntSet.add w.uid (add b))
+          | Set (b, x) -> (IntSet.union (free x) (IntSet.diff (IntSet.singleton b.uid) bound), bound)
+          | Return x | Assert x | Eval x -> (free x, bound)
+          | Branch (c, a, b) ->
+              (IntSet.union (free c) (IntSet.union (free_block bound a) (free_block bound b)), bound)
+          | Loop (c, _, _, body) -> (IntSet.union (free c) (free_block bound body), bound)
+          | Region (_, body) -> (free_block bound body, bound)
+          | BufferScope (b, c, body) -> (IntSet.union (free c) (free_block (add b) body), bound)
+          | Borrow (p, c, a, b, body) ->
+              ( IntSet.union
+                  (IntSet.diff (IntSet.singleton p.uid) bound)
+                  (IntSet.union (free c) (free_block (IntSet.add a.uid (add b)) body)),
+                bound )
+          | BufferView (p, b, body) ->
+              ( IntSet.union (IntSet.diff (IntSet.singleton p.uid) bound) (free_block (add b) body),
+                bound )
+          | Have _ | HaveBlock _ -> (IntSet.empty, bound)
+        in
+        IntSet.union used (free_block next rest)
   in
-  let rec assigned body =
+  let rec assigned_term term =
+    match term.node with
+    | Block body -> assigned body
+    | Lambda _ -> IntSet.empty
+    | _ ->
+        List.fold_left
+          (fun ids t -> IntSet.union ids (assigned_term t))
+          IntSet.empty (children term)
+  and assigned body =
     List.fold_left
       (fun ids statement ->
-        match statement.operation with
-        | Set (b, _) -> IntSet.add b.uid ids
-        | Borrow (b, _, _, _, body) | BufferView (b, _, body) ->
-            IntSet.add b.uid (IntSet.union ids (assigned body))
-        | Branch (_, a, b) -> IntSet.union ids (IntSet.union (assigned a) (assigned b))
-        | Loop (_, _, _, body) | Region (_, body) | BufferScope (_, _, body) ->
-            IntSet.union ids (assigned body)
-        | _ -> ids)
+        let used =
+          match statement.operation with
+          | Set (b, x) -> IntSet.add b.uid (assigned_term x)
+          | Borrow (b, c, _, _, body) ->
+              IntSet.add b.uid (IntSet.union (assigned_term c) (assigned body))
+          | BufferView (b, _, body) -> IntSet.add b.uid (assigned body)
+          | Branch (c, a, b) ->
+              IntSet.union (assigned_term c) (IntSet.union (assigned a) (assigned b))
+          | Loop (c, _, _, body) | BufferScope (_, c, body) ->
+              IntSet.union (assigned_term c) (assigned body)
+          | Region (_, body) -> assigned body
+          | Bind (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> assigned_term x
+          | Have _ | HaveBlock _ -> IntSet.empty
+        in
+        IntSet.union ids used)
       IntSet.empty body
   in
   let value state (b : binding) =
@@ -224,6 +268,41 @@ let project program =
     | Variant _ -> 22
     | MatchSum _ -> 23
     | Rank _ -> 24
+    | Block _ -> 25
+  in
+  (* Carries the value versions reached inside a nested block back out. *)
+  let merge before after =
+    {
+      before with
+      values =
+        IntMap.mapi
+          (fun uid value -> Option.value (IntMap.find_opt uid after.values) ~default:value)
+          before.values;
+    }
+  in
+  let join scope span before states =
+    {
+      before with
+      values =
+        IntMap.mapi
+          (fun uid value ->
+            let inputs =
+              List.map
+                (fun state -> Option.value (IntMap.find_opt uid state.values) ~default:value)
+                states
+              |> List.sort_uniq Int.compare
+            in
+            match inputs with
+            | [] -> value
+            | [ value ] -> value
+            | _ ->
+                let merged = fresh "merge" "branch" span in
+                List.iter (fun input -> add "ValueFlow" [ merged; input ]) inputs;
+                if IntMap.mem uid before.resources then
+                  add "ValueVersion" [ merged; uid; scope.region; merged ];
+                merged)
+          before.values;
+    }
   in
   let rec visit scope state (term : Core.term) =
     point scope term.id (kind term) term.span;
@@ -232,23 +311,34 @@ let project program =
       (children term);
     let visit_child = visit scope state in
     match term.node with
+    | Block body ->
+        let exits = ref [] in
+        let yield value state =
+          add "ValueFlow" [ term.id; value ];
+          exits := state :: !exits
+        in
+        let after = block ~yield_to:yield ~parent:(term.id, 0) scope state body in
+        (join scope term.span state (after :: !exits), term.id)
     | MatchSum (x, arms) ->
-        let input = visit_child x in
-        List.iter
-          (fun (_, b, t) ->
-            let branch =
-              List.fold_left
-                (fun state b ->
-                  binding b;
-                  add "Def" [ b.uid; input ];
-                  add "ValueFlow" [ b.uid; input ];
-                  { state with values = IntMap.add b.uid input state.values })
-                state (Option.to_list b)
-            in
-            let output = visit scope branch t in
-            add "ValueFlow" [ term.id; output ])
-          arms;
-        term.id
+        let state, input = visit_child x in
+        let states =
+          List.map
+            (fun (_, b, t) ->
+              let branch =
+                List.fold_left
+                  (fun state b ->
+                    binding b;
+                    add "Def" [ b.uid; input ];
+                    add "ValueFlow" [ b.uid; input ];
+                    { state with values = IntMap.add b.uid input state.values })
+                  state (Option.to_list b)
+              in
+              let after, output = visit scope branch t in
+              add "ValueFlow" [ term.id; output ];
+              after)
+            arms
+        in
+        (join scope term.span state states, term.id)
     | Variable b ->
         binding b;
         add "Use" [ term.id; b.uid ];
@@ -256,7 +346,7 @@ let project program =
         add "ValueFlow" [ term.id; current ];
         add "Equivalent" [ term.id; current ];
         if b.mutable_ then read scope b.uid;
-        current
+        (state, current)
     | Lambda (parameters, body) ->
         add "Function" [ term.id ];
         add "Closure" [ term.id; term.id ];
@@ -274,7 +364,7 @@ let project program =
               (fun resource -> add "Capture" [ term.id; resource ])
               (IntMap.find_opt uid state.resources))
           (free_variables IntSet.empty term);
-        let state =
+        let body_state =
           List.fold_left
             (fun state (ordinal, b) ->
               binding b;
@@ -287,14 +377,14 @@ let project program =
             state
             (List.mapi (fun i b -> (i, b)) parameters)
         in
-        let result = visit { scope with owner = term.id } state body in
+        let _, result = visit { scope with owner = term.id } body_state body in
         add "ReturnValue" [ term.id; result ];
-        term.id
+        (state, term.id)
     | Old _ ->
         (* Ghost snapshots cannot add execution effects or a current-state
            equality. Their expression is retained by the checked Core. *)
         add "SpecificationOnly" [ term.id ];
-        term.id
+        (state, term.id)
     | Handle (instance, body, result, returned, clauses) ->
         binding instance;
         let region = fresh "region" (instance.name ^ ".handler") term.span in
@@ -306,48 +396,65 @@ let project program =
         let inner =
           { state with resources = IntMap.add instance.uid instance.uid state.resources }
         in
-        let body_value = visit nested inner body in
+        let after_body, body_value = visit nested inner body in
         binding result;
         add "Def" [ result.uid; term.id ];
-        let normal_state = { state with values = IntMap.add result.uid body_value state.values } in
-        let normal = visit scope normal_state returned in
+        let normal_state =
+          { state with values = IntMap.add result.uid body_value after_body.values }
+        in
+        let after_return, normal = visit scope normal_state returned in
         add "ValueFlow" [ term.id; normal ];
-        List.iter
-          (fun (operation, argument, clause) ->
-            let clause_state =
-              match argument with
-              | None -> state
-              | Some b ->
-                  binding b;
-                  add "Def" [ b.uid; term.id ];
-                  { state with values = IntMap.add b.uid b.uid state.values }
-            in
-            let clause_value = visit scope clause_state clause in
-            if snd (Option.get (Core.effect_signature instance.typ operation)) = Core.Abort then
-              add "ValueFlow" [ term.id; clause_value ])
-          clauses;
+        let after_clauses =
+          List.map
+            (fun (operation, argument, clause) ->
+              let clause_state =
+                match argument with
+                | None -> merge state after_body
+                | Some b ->
+                    binding b;
+                    add "Def" [ b.uid; term.id ];
+                    { state with values = IntMap.add b.uid b.uid after_body.values }
+              in
+              let after, clause_value = visit scope clause_state clause in
+              if snd (Option.get (Core.effect_signature instance.typ operation)) = Core.Abort then
+                add "ValueFlow" [ term.id; clause_value ];
+              after)
+            clauses
+        in
         add "Handler" [ term.id; instance.uid ];
-        term.id
+        (join scope term.span state (after_return :: after_clauses), term.id)
     | Quantify (_, b, domain, body) ->
-        ignore (visit_child domain);
+        let state, _ = visit_child domain in
         binding b;
         add "Def" [ b.uid; term.id ];
-        ignore (visit scope { state with values = IntMap.add b.uid b.uid state.values } body);
-        term.id
+        let after, _ =
+          visit scope { state with values = IntMap.add b.uid b.uid state.values } body
+        in
+        (join scope term.span state [ state; after ], term.id)
     | MatchResult (x, a, yes, b, no) ->
-        let input = visit_child x in
+        let state, input = visit_child x in
         let branch bound term =
           binding bound;
           add "Def" [ bound.uid; input ];
           add "ValueFlow" [ bound.uid; input ];
           visit scope { state with values = IntMap.add bound.uid bound.uid state.values } term
         in
-        let a = branch a yes and b = branch b no in
+        let after_yes, a = branch a yes and after_no, b = branch b no in
         add "ValueFlow" [ term.id; a ];
         add "ValueFlow" [ term.id; b ];
-        term.id
+        (join scope term.span state [ after_yes; after_no ], term.id)
+    | Conditional (c, a, b) ->
+        let state, _ = visit_child c in
+        let after_a, a = visit scope state a and after_b, b = visit scope state b in
+        add "ValueFlow" [ term.id; a ];
+        add "ValueFlow" [ term.id; b ];
+        (join scope term.span state [ after_a; after_b ], term.id)
+    | Binary ((`And | `Or | `Implies), a, b) ->
+        let state, _ = visit_child a in
+        let after, _ = visit scope state b in
+        (join scope term.span state [ state; after ], term.id)
     | _ ->
-        let values = List.map visit_child (children term) in
+        let state, values = List.fold_left_map (visit scope) state (children term) in
         (match (term.node, values) with
         | Primitive ((`RankValue | `RankCallback), _), [ callback ] ->
             add "ValueFlow" [ term.id; callback ]
@@ -395,9 +502,6 @@ let project program =
         | Perform (_, File (`Write | `TryWrite), _), _ -> write scope (-1)
         | Perform (instance, Scoped_operation _, _), _ ->
             add "EffectRequest" [ scope.owner; instance.uid ]
-        | Conditional _, [ _; a; b ] ->
-            add "ValueFlow" [ term.id; a ];
-            add "ValueFlow" [ term.id; b ]
         | Constructor _, [ x ] | Projection _, [ x ] -> add "ValueFlow" [ term.id; x ]
         | Variant _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | Tuple _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
@@ -408,29 +512,19 @@ let project program =
         | Primitive ((`Apply | `Map | `Foldl | `Foldr | `Scanl | `Tabulate | `Rank), _) ->
             add "CallResult" [ term.id; term.id ]
         | _ -> ());
-        term.id
-  in
-  (* Carries the value versions reached inside a nested block back out. *)
-  let merge before after =
-    {
-      before with
-      values =
-        IntMap.mapi
-          (fun uid value -> Option.value (IntMap.find_opt uid after.values) ~default:value)
-          before.values;
-    }
-  in
-  let rec block scope state body =
+        (state, term.id)
+  and block ?yield_to ?parent scope state body =
     match body with
     | [] -> state
     | (statement : Core.statement) :: rest ->
         let id = fresh "statement" "statement" statement.span in
         point scope id 20 statement.span;
+        Option.iter (fun (node, ordinal) -> add "Child" [ node; ordinal; id ]) parent;
         let state =
           match statement.operation with
           | Have _ | HaveBlock _ -> state
           | Bind (b, x) ->
-              let input = visit scope state x in
+              let state, input = visit scope state x in
               binding b;
               add "Def" [ b.uid; id ];
               if b.mutable_ then (
@@ -441,46 +535,30 @@ let project program =
                 version scope state statement.span b input)
               else { state with values = IntMap.add b.uid input state.values }
           | Unpack (w, b, x) ->
-              let input = visit scope state x in
+              let state, input = visit scope state x in
               binding w;
               binding b;
               add "Def" [ w.uid; id ];
               add "Def" [ b.uid; id ];
               { state with values = IntMap.add b.uid input (IntMap.add w.uid w.uid state.values) }
           | Set (b, x) ->
-              let input = visit scope state x in
+              let state, input = visit scope state x in
               add "Def" [ b.uid; id ];
               write scope b.uid;
               version scope state statement.span b input
           | Return x ->
-              let input = visit scope state x in
-              add "ReturnValue" [ scope.owner; input ];
+              let state, input = visit scope state x in
+              (match yield_to with
+              | Some yield -> yield input state
+              | None -> add "ReturnValue" [ scope.owner; input ]);
               state
-          | Assert x | Eval x ->
-              ignore (visit scope state x);
-              state
+          | Assert x | Eval x -> fst (visit scope state x)
           | Branch (c, a, b) ->
-              ignore (visit scope state c);
-              let yes = block scope state a and no = block scope state b in
-              {
-                state with
-                values =
-                  IntMap.mapi
-                    (fun uid before ->
-                      let a = Option.value (IntMap.find_opt uid yes.values) ~default:before in
-                      let b = Option.value (IntMap.find_opt uid no.values) ~default:before in
-                      if a = b then a
-                      else
-                        let merged = fresh "merge" "branch" statement.span in
-                        add "ValueFlow" [ merged; a ];
-                        add "ValueFlow" [ merged; b ];
-                        if IntMap.mem uid state.resources then
-                          add "ValueVersion" [ merged; uid; scope.region; merged ];
-                        merged)
-                    state.values;
-              }
+              let state, _ = visit scope state c in
+              let yes = block ?yield_to scope state a and no = block ?yield_to scope state b in
+              join scope statement.span state [ yes; no ]
           | Loop (c, _, _, body) ->
-              let changed = assigned body in
+              let changed = IntSet.union (assigned_term c) (assigned body) in
               let loop_state =
                 {
                   state with
@@ -496,8 +574,8 @@ let project program =
                       state.values;
                 }
               in
-              ignore (visit scope loop_state c);
-              let after = block scope loop_state body in
+              let head, _ = visit scope loop_state c in
+              let after = block ?yield_to scope head body in
               IntSet.iter
                 (fun uid ->
                   match
@@ -510,10 +588,10 @@ let project program =
           | Region (region, body) ->
               note region.uid "region" region.name statement.span;
               add "RegionParent" [ region.uid; scope.region ];
-              let after = block { scope with region = region.uid } state body in
+              let after = block ?yield_to { scope with region = region.uid } state body in
               merge state after
           | BufferScope (buffer, capacity, body) ->
-              ignore (visit scope state capacity);
+              let state, _ = visit scope state capacity in
               let region = fresh "region" (buffer.name ^ ".buffer") statement.span in
               add "RegionParent" [ region; scope.region ];
               binding buffer;
@@ -528,7 +606,7 @@ let project program =
                   resources = IntMap.add buffer.uid buffer.uid state.resources;
                 }
               in
-              let after = block { scope with region } inner body in
+              let after = block ?yield_to { scope with region } inner body in
               merge state after
           | BufferView (parent, view, body) ->
               let region = fresh "region" (parent.name ^ ".view") statement.span in
@@ -545,14 +623,12 @@ let project program =
                   resources = IntMap.add view.uid view.uid state.resources;
                 }
               in
-              let after = block { scope with region } inner body in
-              let state =
-                merge state after
-              in
+              let after = block ?yield_to { scope with region } inner body in
+              let state = merge state after in
               version scope state statement.span parent
                 (fresh "value" "buffer view result" statement.span)
           | Borrow (parent, cut, left, right, body) ->
-              ignore (visit scope state cut);
+              let state, _ = visit scope state cut in
               read scope parent.uid;
               let region = fresh "region" (parent.name ^ ".borrow") statement.span in
               add "RegionParent" [ region; scope.region ];
@@ -576,15 +652,14 @@ let project program =
                     IntMap.add left.uid left.uid (IntMap.add right.uid right.uid state.values);
                 }
               in
-              let after = block { scope with region } inner body in
-              let state =
-                merge state after
-              in
+              let after = block ?yield_to { scope with region } inner body in
+              let state = merge state after in
               write scope parent.uid;
               let unknown = fresh "value" "borrow result" statement.span in
               version scope state statement.span parent unknown
         in
-        block scope state rest
+        let parent = Option.map (fun (node, ordinal) -> (node, ordinal + 1)) parent in
+        block ?yield_to ?parent scope state rest
   in
   List.iter
     (fun (fn, scope) ->
@@ -696,7 +771,6 @@ let project program =
     owners;
   { facts = List.sort_uniq compare !rows; symbols = List.sort_uniq compare !symbols }
 
-
 let schemas =
   [
     ("Node", 2);
@@ -748,7 +822,6 @@ let schemas =
     ("EffectRequest", 2);
     ("Handler", 2);
   ]
-
 
 let write directory program =
   if not (Sys.file_exists directory) then Unix.mkdir directory 0o700;

@@ -33,6 +33,7 @@ and expr_node =
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
   | Match of expr * (string * string option * expr) list
+  | Block of stmt list
 
 and typ =
   | Scalar of scalar
@@ -475,6 +476,27 @@ let binding_power = function
 
 let is_comparison = function `Equal | `NotEqual | `Lt | `Le | `Gt | `Ge -> true | _ -> false
 
+let rec yield_tail = function
+  | [] -> []
+  | [ { statement = Eval value; span } ] -> [ { statement = Return value; span } ]
+  | [ { statement = Branch (condition, yes, no); span } ] ->
+      [ { statement = Branch (condition, yield_tail yes, yield_tail no); span } ]
+  | [ { statement = Region (name, body); span } ] ->
+      [ { statement = Region (name, yield_tail body); span } ]
+  | [ { statement = Buffer (name, element, capacity, body); span } ] ->
+      [ { statement = Buffer (name, element, capacity, yield_tail body); span } ]
+  | [ { statement = Borrow (checked, parent, cut, left, right, body); span } ] ->
+      [ { statement = Borrow (checked, parent, cut, left, right, yield_tail body); span } ]
+  | [ { statement = BufferView (parent, view, body); span } ] ->
+      [ { statement = BufferView (parent, view, yield_tail body); span } ]
+  | first :: rest -> first :: yield_tail rest
+
+let rec logical_block = function
+  | [] | [ { statement = Return _; _ } ] -> true
+  | { statement = Let (false, _, _, _); _ } :: rest -> logical_block rest
+  | [ { statement = Branch (_, a, b); _ } ] -> logical_block a && logical_block b
+  | _ -> false
+
 let rec expression ?(fields = true) p minimum =
   let token = take p in
   let make = expr token.at in
@@ -491,10 +513,16 @@ let rec expression ?(fields = true) p minimum =
         let c = expression p 0 in
         expect p "then";
         let a = expression p 0 in
-        expect p "else";
-        let b = expression p 0 in
+        let b = if accept p "else" then expression p 0 else make (Tuple []) in
         expect p "end";
         make (If (c, a, b))
+    | "do" ->
+        let body = statements p [ "end" ] in
+        expect p "end";
+        make (Block (yield_tail body))
+    | "while" | "borrow" | "region" | "buffer" ->
+        p.position <- p.position - 1;
+        make (Block (yield_tail [ statement p ]))
     | "fun" ->
         expect p "(";
         let params = separated p ")" parameter in
@@ -686,9 +714,7 @@ and parse_type p =
     Result (ok, err))
   else if accept p "!" then Never
   else if accept p "(" then
-    match separated p ")" parse_type with
-    | [] -> Scalar Unit
-    | ts -> Product ts
+    match separated p ")" parse_type with [] -> Scalar Unit | ts -> Product ts
   else
     let token = take p in
     let scalar =
@@ -733,49 +759,15 @@ and parameter p =
   let ty = parse_type p in
   (name, ty)
 
-let dimensions p =
-  if accept p "[" then
-    separated p "]" (fun p ->
-        let name = identifier p in
-        expect p ":";
-        expect p "Nat";
-        name)
-  else []
+and annotation p = if accept p ":" then Some (parse_type p) else None
 
-let generic_parameters p =
-  let at = (current p).at in
-  let binders =
-    if accept p "[" then
-      separated p "]" (fun p ->
-          let name = identifier p in
-          let annotation =
-            if accept p ":" then if accept p "Nat" then `Dimension else `Instance (parse_type p)
-            else `Type
-          in
-          (name, annotation))
-    else []
-  in
-  let seen_dimension = ref false in
-  List.iter
-    (fun (_, annotation) ->
-      match annotation with
-      | `Dimension | `Instance _ -> seen_dimension := true
-      | `Type ->
-          if !seen_dimension then error at "type parameters must precede dimensions and instances")
-    binders;
-  ( List.filter_map (function n, `Type -> Some n | _ -> None) binders,
-    List.filter_map (function n, `Dimension -> Some n | _ -> None) binders,
-    List.filter_map (function n, `Instance t -> Some (n, t) | _ -> None) binders )
-
-let annotation p = if accept p ":" then Some (parse_type p) else None
-
-let proof_reference p =
+and proof_reference p =
   let at = (current p).at in
   let lemma = module_path p in
   let arguments = if accept p "(" then Some (separated p ")" (fun p -> expression p 0)) else None in
   { lemma; arguments; at }
 
-let rec proof_commands p stops acc =
+and proof_commands p stops acc =
   match peek p with
   | token when List.mem token stops -> List.rev acc
   | "assume" ->
@@ -856,7 +848,7 @@ let rec proof_commands p stops acc =
       proof_commands p stops (Calc (first, steps []) :: acc)
   | _ -> error (current p).at "expected a proof command or its closing delimiter"
 
-let rec statements p stops =
+and statements p stops =
   if List.mem (peek p) stops then []
   else if peek p = "<eof>" then error (current p).at "unterminated block"
   else
@@ -979,6 +971,40 @@ and statement p =
     | _ -> Eval (expression p 0)
   in
   { statement; span = at }
+
+let dimensions p =
+  if accept p "[" then
+    separated p "]" (fun p ->
+        let name = identifier p in
+        expect p ":";
+        expect p "Nat";
+        name)
+  else []
+
+let generic_parameters p =
+  let at = (current p).at in
+  let binders =
+    if accept p "[" then
+      separated p "]" (fun p ->
+          let name = identifier p in
+          let annotation =
+            if accept p ":" then if accept p "Nat" then `Dimension else `Instance (parse_type p)
+            else `Type
+          in
+          (name, annotation))
+    else []
+  in
+  let seen_dimension = ref false in
+  List.iter
+    (fun (_, annotation) ->
+      match annotation with
+      | `Dimension | `Instance _ -> seen_dimension := true
+      | `Type ->
+          if !seen_dimension then error at "type parameters must precede dimensions and instances")
+    binders;
+  ( List.filter_map (function n, `Type -> Some n | _ -> None) binders,
+    List.filter_map (function n, `Dimension -> Some n | _ -> None) binders,
+    List.filter_map (function n, `Instance t -> Some (n, t) | _ -> None) binders )
 
 let function_decl ?(signature = false) p total =
   let span = (current p).at in

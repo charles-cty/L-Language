@@ -106,6 +106,7 @@ and node =
   | MatchResult of term * binding * term * binding * term
   | Variant of string * term option
   | MatchSum of term * (string * binding option * term) list
+  | Block of statement list
 
 and statement = { operation : operation; span : span }
 
@@ -158,6 +159,7 @@ type call_obligation = {
 }
 
 type safety_obligation = {
+  site : int;
   at : span;
   caller : function_id;
   reason : string;
@@ -470,8 +472,74 @@ let rec map_term_types transform (t : term) =
     | MatchSum (x, arms) ->
         MatchSum
           (term x, List.map (fun (name, b, body) -> (name, Option.map binding b, term body)) arms)
+    | Block body -> Block (map_block_types transform body)
   in
   { t with typ = transform t.typ; node }
+
+and map_block_types transform statements =
+  let term = map_term_types transform in
+  let binding (b : binding) = { b with typ = transform b.typ } in
+  let block = map_block_types transform in
+  List.map
+    (fun (s : statement) ->
+      let operation =
+        match s.operation with
+        | Bind (b, x) -> Bind (binding b, term x)
+        | Set (b, x) -> Set (binding b, term x)
+        | Return x -> Return (term x)
+        | Assert x -> Assert (term x)
+        | Have (x, reference, application) ->
+            Have
+              ( term x,
+                reference,
+                Option.map
+                  (fun (ps, ds, args, formula) ->
+                    (List.map binding ps, List.map binding ds, List.map term args, term formula))
+                  application )
+        | HaveBlock (x, proof) ->
+            HaveBlock
+              ( term x,
+                {
+                  proof with
+                  formulas = List.map (fun (source, value) -> (source, term value)) proof.formulas;
+                  applications =
+                    List.map
+                      (fun (reference, (ps, ds, args, formula)) ->
+                        ( reference,
+                          ( List.map binding ps,
+                            List.map binding ds,
+                            List.map term args,
+                            term formula ) ))
+                      proof.applications;
+                  bindings = List.map binding proof.bindings;
+                } )
+        | Eval x -> Eval (term x)
+        | Unpack (a, b, x) -> Unpack (binding a, binding b, term x)
+        | Branch (c, a, b) -> Branch (term c, block a, block b)
+        | Loop (c, invs, measure, body) ->
+            Loop (term c, List.map term invs, Option.map term measure, block body)
+        | Borrow (b, cut, a, c, body) ->
+            Borrow (binding b, term cut, binding a, binding c, block body)
+        | Region (b, body) -> Region (binding b, block body)
+        | BufferScope (b, capacity, body) -> BufferScope (binding b, term capacity, block body)
+        | BufferView (parent, view, body) -> BufferView (binding parent, binding view, block body)
+      in
+      { s with operation })
+    statements
+
+let rec statement_terms statements =
+  List.concat_map
+    (fun s ->
+      match s.operation with
+      | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) | Have (x, _, _)
+        ->
+          [ x ]
+      | HaveBlock (x, proof) -> x :: List.map snd proof.formulas
+      | Branch (c, yes, no) -> c :: (statement_terms yes @ statement_terms no)
+      | Loop (c, invs, measure, body) -> (c :: invs) @ Option.to_list measure @ statement_terms body
+      | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) -> cut :: statement_terms body
+      | Region (_, body) | BufferView (_, _, body) -> statement_terms body)
+    statements
 
 let children t =
   match t.node with
@@ -487,6 +555,24 @@ let children t =
   | Handle (_, c, _, a, clauses) -> c :: a :: List.map (fun (_, _, b) -> b) clauses
   | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
   | MatchSum (x, arms) -> x :: List.map (fun (_, _, body) -> body) arms
+  | Block body -> statement_terms body
+
+let rec block_writes statements =
+  List.concat_map
+    (fun s ->
+      match s.operation with
+      | Set (b, _) -> [ b ]
+      | Branch (_, a, b) -> block_writes a @ block_writes b
+      | Borrow (b, _, _, _, body) | BufferView (b, _, body) -> b :: block_writes body
+      | Loop (_, _, _, body) | Region (_, body) | BufferScope (_, _, body) -> block_writes body
+      | _ -> [])
+    statements
+
+let rec logical_block = function
+  | [] | [ { operation = Return _; _ } ] -> true
+  | { operation = Bind (b, _); _ } :: rest -> (not b.mutable_) && logical_block rest
+  | [ { operation = Branch (_, a, b); _ } ] -> logical_block a && logical_block b
+  | _ -> false
 
 let rec term_has_effects term =
   match term.node with
@@ -496,7 +582,30 @@ let rec term_has_effects term =
         | `BufferValues | `BufferLength | `BufferCapacity ),
         _ ) ->
       true
+  | Block body when not (logical_block body) -> true
   | _ -> List.exists term_has_effects (children term)
+
+let rec cannot_fall_through = function
+  | [] -> false
+  | { operation = Return _; _ } :: _ -> true
+  | { operation = Eval x | Bind (_, x) | Set (_, x) | Assert x | Loop (x, _, _, _); _ } :: _
+    when x.typ = Bottom ->
+      true
+  | { operation = Branch (c, a, b); _ } :: rest ->
+      c.typ = Bottom || (cannot_fall_through a && cannot_fall_through b) || cannot_fall_through rest
+  | { operation = Borrow (_, x, _, _, _) | BufferScope (_, x, _); _ } :: _ when x.typ = Bottom ->
+      true
+  | {
+      operation =
+        ( Region (_, body)
+        | Borrow (_, _, _, _, body)
+        | BufferScope (_, _, body)
+        | BufferView (_, _, body) );
+      _;
+    }
+    :: rest ->
+      cannot_fall_through body || cannot_fall_through rest
+  | _ :: rest -> cannot_fall_through rest
 
 let check_program ~interface_only (syntax : Syntax.program) =
   let next = ref 0 in
@@ -532,6 +641,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
   let resource_calls = ref [] in
   let handler_clauses = Hashtbl.create 16 in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
+  let resumptions = ref [] in
   let proof_obligations = ref [] in
   let constructions = ref [] in
   let specification = ref false in
@@ -853,6 +963,16 @@ let check_program ~interface_only (syntax : Syntax.program) =
   in
   let type_environments = Hashtbl.create 16 in
   let effect_environments = Hashtbl.create 16 in
+  let record_resumptions at caller instances =
+    if Hashtbl.length frozen <> 0 then
+      let suspended = Hashtbl.fold (fun uid () ids -> uid :: ids) frozen [] in
+      let parameters = Hashtbl.find effect_environments caller in
+      List.iter
+        (fun (instance : binding) ->
+          if not (List.exists (fun (b : binding) -> b.uid = instance.uid) parameters) then
+            resumptions := (at, suspended, instance) :: !resumptions)
+        instances
+  in
   let interfaces =
     List.map
       (fun (source : Syntax.function_decl) ->
@@ -1175,6 +1295,17 @@ let check_program ~interface_only (syntax : Syntax.program) =
       | _ -> false
     else true
   in
+  let proof_templates = Hashtbl.create 16 in
+  let proof_application id =
+    let theorem_name, instances, arguments = List.assoc id !theorem_calls in
+    let parameters, dimensions, formula = Hashtbl.find proof_templates theorem_name in
+    let typ =
+      map_type_parameters (fun uid name ->
+          Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, name)))
+    in
+    let binding (b : binding) = { b with typ = typ b.typ } in
+    (List.map binding parameters, dimensions, arguments, map_term_types typ formula)
+  in
   let rec infer env context caller ?expected (e : Syntax.expr) =
     let expected = Option.map resolve_type expected in
     let make = term e.span in
@@ -1408,6 +1539,43 @@ let check_program ~interface_only (syntax : Syntax.program) =
           | _ -> error e.span "product projection is out of range or not a product"
         in
         make typ (Projection (x, index))
+    | Syntax.Block body ->
+        require e.span
+          ((not !specification) || Syntax.logical_block body)
+          "specification blocks require immutable bindings and a result";
+        let result = ref expected and returned = ref false in
+        let local_dimensions = Hashtbl.create 4 in
+        let export_type =
+          map_dimensions (function
+            | Symbol (uid, _) when not (List.exists (fun (_, b) -> b.uid = uid) env) -> (
+                match Hashtbl.find_opt local_dimensions uid with
+                | Some dimension -> dimension
+                | None ->
+                    let dimension = Dynamic (fresh ()) in
+                    Hashtbl.add local_dimensions uid dimension;
+                    dimension)
+            | dim -> dim)
+        in
+        let register typ =
+          if typ <> Bottom then (
+            returned := true;
+            if Option.is_none !result then result := Some (export_type typ))
+        in
+        let rec stable t =
+          match t.node with
+          | Variable b -> (not b.mutable_) && not (contains_permission b.typ)
+          | Call _ | Perform _ | Handle _ | Block _ -> false
+          | _ -> List.for_all stable (children t)
+        in
+        let premises = List.filter stable context in
+        let body, _ = check_block caller premises (fun () -> !result) register env premises body in
+        let typ =
+          if cannot_fall_through body then if !returned then Option.get !result else Bottom
+          else (
+            Option.iter (fun typ -> compatible e.span typ unit) !result;
+            unit)
+        in
+        make typ (Block body)
     | Syntax.Match (x, arms) -> (
         let x = recurse x in
         unique e.span (List.map (fun (n, _, _) -> n) arms);
@@ -1549,6 +1717,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
             "operation on an instance parameter requires its declared effect";
           match (instance.typ, operation, args) with
           | Capability (Reader payload), "get", [] ->
+              record_resumptions e.span caller [ instance ];
               make payload (Perform (instance, Scoped_operation 0, []))
           | Capability (Fail payload), "fail", [ argument ] ->
               let argument = recurse ~expected:payload argument in
@@ -1574,9 +1743,14 @@ let check_program ~interface_only (syntax : Syntax.program) =
                     [ argument ]
                 | _ -> error e.span "operation expects one request value (unit may be omitted)"
               in
-              make
-                (match response with Abort -> Bottom | Tail_once t -> t)
-                (Perform (instance, Scoped_operation ordinal, arguments))
+              let result =
+                match response with
+                | Abort -> Bottom
+                | Tail_once t ->
+                    record_resumptions e.span caller [ instance ];
+                    t
+              in
+              make result (Perform (instance, Scoped_operation ordinal, arguments))
           | _ -> error e.span "operation does not match its effect instance")
     | Syntax.Handle (name, kind, arguments, body, result, returned, clauses) ->
         require e.span (not !specification) "handlers cannot occur in a specification";
@@ -1669,7 +1843,12 @@ let check_program ~interface_only (syntax : Syntax.program) =
         in
         let rec captures_mutable t =
           match t.node with
-          | Variable b -> b.mutable_
+          | Variable b -> b.mutable_ && List.exists (fun (_, a) -> a.uid = b.uid) env
+          | Block body ->
+              List.exists
+                (fun b -> List.exists (fun (_, a) -> a.uid = b.uid) env)
+                (block_writes body)
+              || List.exists captures_mutable (statement_terms body)
           | Call (name, xs) ->
               let source, _, _, _, _ = find_function e.span name.spelling in
               source.effects <> [] || List.exists captures_mutable xs
@@ -1989,6 +2168,12 @@ let check_program ~interface_only (syntax : Syntax.program) =
     in
     distinct resources;
     resource_calls := (e.span, resources, supplied_instances) :: !resource_calls;
+    record_resumptions e.span caller
+      (List.filter_map
+         (fun ((formal : binding), (actual : binding)) ->
+           if List.mem formal.name source.effects && resumable_effect actual.typ then Some actual
+           else None)
+         (List.combine formal_instances supplied_instances));
     let substitutions = ref [] in
     List.iter2
       (fun typ (a : term) ->
@@ -2653,6 +2838,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
           | Binary (_, a, b) -> total a && total b
           | Primitive (name, xs) -> Operator.total_primitive name && List.for_all total xs
           | Conditional (c, a, b) -> total c && total a && total b
+          | Block body -> total_block t.typ body
           | Lambda _ -> true
           | Projection (x, _) -> total x
           | Constructor (ok, x) -> (
@@ -2683,6 +2869,14 @@ let check_program ~interface_only (syntax : Syntax.program) =
                     (fun (n, x) -> total x && shapes_established (List.assoc n types) x.typ)
                     fields
               | _ -> false)
+          | _ -> false
+        and total_block expected = function
+          | [] -> expected = unit
+          | { operation = Bind (b, x); _ } :: rest when not b.mutable_ ->
+              shapes_established b.typ x.typ && total x && total_block expected rest
+          | [ { operation = Return x; _ } ] -> shapes_established expected x.typ && total x
+          | [ { operation = Branch (c, a, b); _ } ] ->
+              total c && total_block expected a && total_block expected b
           | _ -> false
         in
         require f.span
@@ -2805,6 +2999,348 @@ let check_program ~interface_only (syntax : Syntax.program) =
             List.iter2 (compatible at) ps parameters;
             f
         | _ -> error at "function argument has incompatible type")
+  and check_block caller requires return_type register_result =
+    let rec check env context stmts =
+      match stmts with
+      | [] -> ([], env)
+      | (s : Syntax.stmt) :: rest ->
+          let operation, env', context' =
+            match s.statement with
+            | Syntax.Let (mutable_, name, annotation, x) ->
+                let expected = Option.map (translate_local caller env s.span) annotation in
+                let x = infer env context caller ?expected x in
+                require s.span
+                  (not (contains_permission x.typ))
+                  "borrowed permissions cannot be copied into a value";
+                Option.iter (fun t -> compatible s.span t x.typ) expected;
+                let b = bind ~mutable_ name (Option.value expected ~default:x.typ) in
+                let context =
+                  if term_has_effects x then requires
+                  else if mutable_ then context
+                  else
+                    term s.span bool (Binary (`Equal, term s.span b.typ (Variable b), x)) :: context
+                in
+                (Bind (b, x), (name, b) :: env, context)
+            | Syntax.Unpack (witness, name, x) ->
+                require s.span (witness <> name)
+                  "existential witness and value must have distinct names";
+                let x = infer env context caller x in
+                let scalar =
+                  match x.typ with
+                  | Array (s, [ _ ]) -> s
+                  | _ -> error s.span "unpack requires a vector result"
+                in
+                let witness = bind witness (Scalar Syntax.Nat) in
+                let value = bind name (Array (scalar, [ Symbol (witness.uid, witness.name) ])) in
+                ( Unpack (witness, value, x),
+                  (value.name, value) :: (witness.name, witness) :: env,
+                  context )
+            | Syntax.Assign (name, x) ->
+                let b = lookup s.span env name in
+                require s.span b.mutable_ "assignment requires a mutable location";
+                let x = infer env context caller ~expected:b.typ x in
+                compatible s.span b.typ x.typ;
+                (Set (b, x), env, requires)
+            | Syntax.Return x ->
+                let expected = return_type () in
+                let x = infer env context caller ?expected x in
+                require s.span
+                  (not (contains_permission x.typ))
+                  "borrowed permissions cannot escape through a return value";
+                Option.iter (fun t -> compatible s.span t x.typ) expected;
+                register_result x.typ;
+                (Return x, env, context)
+            | Syntax.Assert x ->
+                let x = infer env context caller ~expected:bool x in
+                compatible s.span bool x.typ;
+                (* Assertions remain checked at runtime; their success edge supplies the fact. *)
+                guard s.span "assertion";
+                (Assert x, env, if term_has_effects x then requires else x :: context)
+            | Syntax.HaveProof (claim, reference) ->
+                let user =
+                  List.exists
+                    (fun (t : Syntax.theorem) -> t.theorem_name = reference.lemma)
+                    syntax.theorems
+                in
+                require reference.at
+                  (user || Proof_rule.builtin reference.lemma = Some Automatic)
+                  "unknown proof rule or theorem";
+                let claim, application =
+                  in_specification (fun () ->
+                      let claim = infer env context caller ~expected:bool claim in
+                      compatible claim.span bool claim.typ;
+                      let application =
+                        match reference.arguments with
+                        | Some arguments when user ->
+                            Some
+                              (infer env context caller ~expected:bool
+                                 (Syntax.expr reference.at
+                                    (Syntax.TheoremApply (reference.lemma, arguments))))
+                        | Some _ -> error reference.at "builtin proof rules take no arguments"
+                        | None -> None
+                      in
+                      (claim, application))
+                in
+                let application =
+                  Option.map (fun application -> proof_application application.id) application
+                in
+                proof_obligations :=
+                  { at = s.span; caller = symbol caller; claim } :: !proof_obligations;
+                (Have (claim, reference, application), env, claim :: context)
+            | Syntax.HaveBlock (claim, commands) ->
+                let formulas = ref [] and applications = ref [] in
+                let typed ?expected context expression =
+                  let value = infer env context caller ?expected expression in
+                  Option.iter (fun typ -> compatible expression.span typ value.typ) expected;
+                  formulas := (expression, value) :: !formulas;
+                  value
+                in
+                let formula context expression = typed ~expected:bool context expression in
+                let reference context (r : Syntax.proof_reference) =
+                  let user = Hashtbl.mem proof_templates r.lemma in
+                  require r.at
+                    (user || Option.is_some (Proof_rule.builtin r.lemma))
+                    "unknown proof rule or theorem";
+                  match r.arguments with
+                  | Some arguments when user ->
+                      let application =
+                        infer env context caller ~expected:bool
+                          (Syntax.expr r.at (Syntax.TheoremApply (r.lemma, arguments)))
+                      in
+                      applications := (r, proof_application application.id) :: !applications
+                  | Some _ -> error r.at "builtin proof rules take no arguments"
+                  | None -> ()
+                in
+                let rec check context pending commands =
+                  List.fold_left
+                    (fun (context, pending) command ->
+                      match command with
+                      | Syntax.Assume claim ->
+                          let claim = formula context claim in
+                          let pending =
+                            match pending.node with
+                            | Binary (`Implies, _, body) -> body
+                            | _ -> pending
+                          in
+                          (claim :: context, pending)
+                      | Syntax.Have (claim, r) ->
+                          let claim = formula context claim in
+                          reference context r;
+                          (claim :: context, pending)
+                      | Syntax.Subproof (claim, body) ->
+                          let claim = formula context claim in
+                          ignore (check context claim body);
+                          (claim :: context, pending)
+                      | Syntax.Show (claim, r) ->
+                          ignore (formula context claim);
+                          reference context r;
+                          (context, pending)
+                      | Syntax.Cases (condition, yes, no) ->
+                          let condition = formula context condition in
+                          ignore (check (condition :: context) pending yes);
+                          let negative = term condition.span bool (Unary (`Not, condition)) in
+                          ignore (check (negative :: context) pending no);
+                          (context, pending)
+                      | Syntax.Witness value ->
+                          let binder, body =
+                            match pending.node with
+                            | Quantify (`Exists, binder, _, body) -> (binder, body)
+                            | _ -> error value.span "witness needs an existential goal"
+                          in
+                          ignore (typed ~expected:binder.typ context value);
+                          (context, body)
+                      | Syntax.Induct (names, body, at) ->
+                          let _, _, params, _, _ = find_function at caller in
+                          let is_nat name = (lookup at env name).typ = Scalar Syntax.Nat in
+                          (match Syntax.induction_kind ~is_nat names body with
+                          | Natural ->
+                              let parameter = lookup at env (List.hd names) in
+                              require at
+                                (parameter.typ = Scalar Syntax.Nat
+                                && List.exists (fun (b : binding) -> b.uid = parameter.uid) params)
+                                "induction needs a Nat value parameter"
+                          | Vector_family ->
+                              require at
+                                (names <> []
+                                && List.length (List.sort_uniq String.compare names)
+                                   = List.length names)
+                                "array induction needs distinct vector value parameters";
+                              List.iter
+                                (fun name ->
+                                  let parameter = lookup at env name in
+                                  require at
+                                    ((match parameter.typ with
+                                     | Array (_, [ _ ]) -> true
+                                     | _ -> false)
+                                    && List.exists
+                                         (fun (b : binding) -> b.uid = parameter.uid)
+                                         params)
+                                    "array induction needs a vector value parameter")
+                                names);
+                          Syntax.iter_branches
+                            (fun commands -> ignore (check context pending commands))
+                            body;
+                          (context, pending)
+                      | Syntax.Calc (first, steps) ->
+                          let previous = ref first in
+                          List.iter
+                            (fun (step : Syntax.proof_step) ->
+                              ignore
+                                (formula context
+                                   (Syntax.expr step.span
+                                      (Syntax.Binary (step.relation, !previous, step.term))));
+                              reference context step.reference;
+                              previous := step.term)
+                            steps;
+                          (match steps with
+                          | first_step :: _ ->
+                              ignore
+                                (formula context
+                                   (Syntax.expr s.span
+                                      (Syntax.Binary (first_step.relation, first, !previous))))
+                          | [] -> ());
+                          (context, pending))
+                    (context, pending) commands
+                in
+                let claim =
+                  in_specification (fun () ->
+                      let claim = formula context claim in
+                      ignore (check context claim commands);
+                      claim)
+                in
+                proof_obligations :=
+                  { at = s.span; caller = symbol caller; claim } :: !proof_obligations;
+                let proof =
+                  {
+                    commands;
+                    formulas = !formulas;
+                    applications = !applications;
+                    bindings = List.map snd env;
+                  }
+                in
+                (HaveBlock (claim, proof), env, claim :: context)
+            | Syntax.Eval x ->
+                let x = infer env context caller x in
+                (Eval x, env, if term_has_effects x then requires else context)
+            | Syntax.While (c, invs, dec, body) ->
+                let c = infer env context caller ~expected:bool c in
+                compatible s.span bool c.typ;
+                require c.span
+                  (not (term_has_effects c))
+                  "loop guards with effects require explicit sequencing in this subset";
+                let invs =
+                  in_specification (fun () ->
+                      List.map
+                        (fun i ->
+                          let i = infer env context caller ~expected:bool i in
+                          compatible i.span bool i.typ;
+                          i)
+                        invs)
+                in
+                let dec =
+                  in_specification (fun () ->
+                      Option.map
+                        (fun d ->
+                          let d = infer env context caller d in
+                          require d.span (numeric_type d.typ) "decreases requires a number";
+                          d)
+                        dec)
+                in
+                let body, _ = check env (c :: requires) body in
+                (Loop (c, invs, dec, body), env, requires)
+            | Syntax.Branch (c, yes, no) ->
+                let c = infer env context caller ~expected:bool c in
+                compatible c.span bool c.typ;
+                let context = if term_has_effects c then requires else context in
+                let yes, _ = check env (if term_has_effects c then context else c :: context) yes in
+                let not_c = term c.span bool (Unary (`Not, c)) in
+                let no, _ =
+                  check env (if term_has_effects c then context else not_c :: context) no
+                in
+                (Branch (c, yes, no), env, requires)
+            | Syntax.Borrow (checked, name, cut, left, right, body) ->
+                let parent = lookup s.span env name in
+                let scalar, root, path, size =
+                  match parent.typ with
+                  | Array (Scalar scalar, [ _ ]) when parent.mutable_ ->
+                      (scalar, parent.uid, [], `Size)
+                  | Slice (scalar, root, path) -> (scalar, root, path, `ViewLength)
+                  | Buffer scalar when checked -> (scalar, parent.uid, [], `BufferLength)
+                  | _ ->
+                      error s.span
+                        "split borrow requires a mutable vector or view; buffers require \
+                         splitMutChecked"
+                in
+                require s.span
+                  (left <> right && left <> name && right <> name)
+                  "split names must be distinct from the parent";
+                let cut = infer env context caller ~expected:(Scalar Syntax.Nat) cut in
+                compatible cut.span (Scalar Syntax.Nat) cut.typ;
+                let length =
+                  term s.span (Scalar Syntax.Nat)
+                    (Primitive (size, [ term s.span parent.typ (Variable parent) ]))
+                in
+                let proposition = term s.span bool (Binary (`Le, cut, length)) in
+                if not checked then
+                  obligations :=
+                    {
+                      site = cut.id;
+                      at = s.span;
+                      caller = symbol caller;
+                      reason = "splitMut boundary";
+                      proposition;
+                      context;
+                    }
+                    :: !obligations;
+                let fork = fresh () in
+                let left = bind left (Slice (scalar, root, path @ [ (fork, true) ]))
+                and right = bind right (Slice (scalar, root, path @ [ (fork, false) ])) in
+                (match parent.typ with
+                | Array _ -> guard s.span "borrow snapshot allocation"
+                | _ -> ());
+                if checked then guard s.span "checked split boundary before view formation";
+                Hashtbl.add frozen parent.uid ();
+                let body, _ =
+                  Fun.protect
+                    ~finally:(fun () -> Hashtbl.remove frozen parent.uid)
+                    (fun () -> check ((left.name, left) :: (right.name, right) :: env) context body)
+                in
+                (Borrow (parent, cut, left, right, body), env, requires)
+            | Syntax.BufferView (name, view, body) ->
+                let parent = lookup s.span env name in
+                let scalar =
+                  match parent.typ with
+                  | Buffer scalar -> scalar
+                  | _ -> error s.span "bufferView requires a scoped buffer"
+                in
+                require s.span (name <> view) "view name must differ from its buffer";
+                let view = bind view (Slice (scalar, parent.uid, [])) in
+                Hashtbl.add frozen parent.uid ();
+                let body, _ =
+                  Fun.protect
+                    ~finally:(fun () -> Hashtbl.remove frozen parent.uid)
+                    (fun () -> check ((view.name, view) :: env) context body)
+                in
+                (BufferView (parent, view, body), env, requires)
+            | Syntax.Region (name, body) ->
+                let region = bind name (Capability RegionScope) in
+                let body, _ = check env context body in
+                (Region (region, body), env, requires)
+            | Syntax.Buffer (name, scalar, capacity, body) ->
+                require s.span
+                  (numeric scalar || scalar = Syntax.Bool)
+                  "buffers support numeric and Bool elements";
+                let capacity = infer env context caller ~expected:(Scalar Syntax.Nat) capacity in
+                compatible capacity.span (Scalar Syntax.Nat) capacity.typ;
+                let buffer = bind name (Buffer scalar) in
+                guard s.span "buffer capacity and private storage allocation";
+                let body, _ = check ((name, buffer) :: env) context body in
+                (BufferScope (buffer, capacity, body), env, requires)
+          in
+          let rest, env'' = check env' context' rest in
+          ({ operation; span = s.span } :: rest, env'')
+    in
+    check
   in
   let record_invariants =
     List.filter_map
@@ -2866,7 +3402,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
           Some { record = record.record_name; fields; dimensions; clauses })
       syntax.records
   in
-  let proof_templates = Hashtbl.create 16 in
   List.iter
     (fun (t : Syntax.theorem) ->
       let source, dims, parameters, _, _ = find_function t.span t.theorem_name in
@@ -2878,16 +3413,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
       compatible t.span bool formula.typ;
       Hashtbl.add proof_templates t.theorem_name (parameters, dims, formula))
     syntax.theorems;
-  let proof_application id =
-    let theorem_name, instances, arguments = List.assoc id !theorem_calls in
-    let parameters, dimensions, formula = Hashtbl.find proof_templates theorem_name in
-    let typ =
-      map_type_parameters (fun uid name ->
-          Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, name)))
-    in
-    let binding (b : binding) = { b with typ = typ b.typ } in
-    (List.map binding parameters, dimensions, arguments, map_term_types typ formula)
-  in
   let checked_functions =
     List.map
       (fun (source, dims, params, result, witness) ->
@@ -2965,370 +3490,14 @@ let check_program ~interface_only (syntax : Syntax.program) =
           | Array (s, _) when Option.is_some witness -> Array (s, [ Dynamic (fresh ()) ])
           | t -> t
         in
-        let rec block env context stmts =
-          match stmts with
-          | [] -> ([], env)
-          | (s : Syntax.stmt) :: rest ->
-              let operation, env', context' =
-                match s.statement with
-                | Syntax.Let (mutable_, name, annotation, x) ->
-                    let expected = Option.map (translate_local source.name env s.span) annotation in
-                    let x = infer env context source.name ?expected x in
-                    require s.span
-                      (not (contains_permission x.typ))
-                      "borrowed permissions cannot be copied into a value";
-                    Option.iter (fun t -> compatible s.span t x.typ) expected;
-                    let b = bind ~mutable_ name (Option.value expected ~default:x.typ) in
-                    let context =
-                      if term_has_effects x then requires
-                      else if mutable_ then context
-                      else
-                        term s.span bool (Binary (`Equal, term s.span b.typ (Variable b), x))
-                        :: context
-                    in
-                    (Bind (b, x), (name, b) :: env, context)
-                | Syntax.Unpack (witness, name, x) ->
-                    require s.span (witness <> name)
-                      "existential witness and value must have distinct names";
-                    let x = infer env context source.name x in
-                    let scalar =
-                      match x.typ with
-                      | Array (s, [ _ ]) -> s
-                      | _ -> error s.span "unpack requires a vector result"
-                    in
-                    let witness = bind witness (Scalar Syntax.Nat) in
-                    let value =
-                      bind name (Array (scalar, [ Symbol (witness.uid, witness.name) ]))
-                    in
-                    ( Unpack (witness, value, x),
-                      (value.name, value) :: (witness.name, witness) :: env,
-                      context )
-                | Syntax.Assign (name, x) ->
-                    let b = lookup s.span env name in
-                    require s.span b.mutable_ "assignment requires a mutable location";
-                    let x = infer env context source.name ~expected:b.typ x in
-                    compatible s.span b.typ x.typ;
-                    (Set (b, x), env, requires)
-                | Syntax.Return x ->
-                    let x = infer env context source.name ~expected:result_expected x in
-                    require s.span
-                      (not (contains_permission x.typ))
-                      "borrowed permissions cannot escape through a return value";
-                    compatible s.span result_expected x.typ;
-                    (Return x, env, context)
-                | Syntax.Assert x ->
-                    let x = infer env context source.name ~expected:bool x in
-                    compatible s.span bool x.typ;
-                    (* Assertions remain checked at runtime; their success edge supplies the fact. *)
-                    guard s.span "assertion";
-                    (Assert x, env, if term_has_effects x then requires else x :: context)
-                | Syntax.HaveProof (claim, reference) ->
-                    let user =
-                      List.exists
-                        (fun (t : Syntax.theorem) -> t.theorem_name = reference.lemma)
-                        syntax.theorems
-                    in
-                    require reference.at
-                      (user || Proof_rule.builtin reference.lemma = Some Automatic)
-                      "unknown proof rule or theorem";
-                    let claim, application =
-                      in_specification (fun () ->
-                          let claim = infer env context source.name ~expected:bool claim in
-                          compatible claim.span bool claim.typ;
-                          let application =
-                            match reference.arguments with
-                            | Some arguments when user ->
-                                Some
-                                  (infer env context source.name ~expected:bool
-                                     (Syntax.expr reference.at
-                                        (Syntax.TheoremApply (reference.lemma, arguments))))
-                            | Some _ -> error reference.at "builtin proof rules take no arguments"
-                            | None -> None
-                          in
-                          (claim, application))
-                    in
-                    let application =
-                      Option.map (fun application -> proof_application application.id) application
-                    in
-                    proof_obligations :=
-                      { at = s.span; caller = symbol source.name; claim } :: !proof_obligations;
-                    (Have (claim, reference, application), env, claim :: context)
-                | Syntax.HaveBlock (claim, commands) ->
-                    let formulas = ref [] and applications = ref [] in
-                    let typed ?expected context expression =
-                      let value = infer env context source.name ?expected expression in
-                      Option.iter (fun typ -> compatible expression.span typ value.typ) expected;
-                      formulas := (expression, value) :: !formulas;
-                      value
-                    in
-                    let formula context expression = typed ~expected:bool context expression in
-                    let reference context (r : Syntax.proof_reference) =
-                      let user = Hashtbl.mem proof_templates r.lemma in
-                      require r.at
-                        (user || Option.is_some (Proof_rule.builtin r.lemma))
-                        "unknown proof rule or theorem";
-                      match r.arguments with
-                      | Some arguments when user ->
-                          let application =
-                            infer env context source.name ~expected:bool
-                              (Syntax.expr r.at (Syntax.TheoremApply (r.lemma, arguments)))
-                          in
-                          applications := (r, proof_application application.id) :: !applications
-                      | Some _ -> error r.at "builtin proof rules take no arguments"
-                      | None -> ()
-                    in
-                    let rec check context pending commands =
-                      List.fold_left
-                        (fun (context, pending) command ->
-                          match command with
-                          | Syntax.Assume claim ->
-                              let claim = formula context claim in
-                              let pending =
-                                match pending.node with
-                                | Binary (`Implies, _, body) -> body
-                                | _ -> pending
-                              in
-                              (claim :: context, pending)
-                          | Syntax.Have (claim, r) ->
-                              let claim = formula context claim in
-                              reference context r;
-                              (claim :: context, pending)
-                          | Syntax.Subproof (claim, body) ->
-                              let claim = formula context claim in
-                              ignore (check context claim body);
-                              (claim :: context, pending)
-                          | Syntax.Show (claim, r) ->
-                              ignore (formula context claim);
-                              reference context r;
-                              (context, pending)
-                          | Syntax.Cases (condition, yes, no) ->
-                              let condition = formula context condition in
-                              ignore (check (condition :: context) pending yes);
-                              let negative = term condition.span bool (Unary (`Not, condition)) in
-                              ignore (check (negative :: context) pending no);
-                              (context, pending)
-                          | Syntax.Witness value ->
-                              let binder, body =
-                                match pending.node with
-                                | Quantify (`Exists, binder, _, body) -> (binder, body)
-                                | _ -> error value.span "witness needs an existential goal"
-                              in
-                              ignore (typed ~expected:binder.typ context value);
-                              (context, body)
-                          | Syntax.Induct (names, body, at) ->
-                              let is_nat name = (lookup at env name).typ = Scalar Syntax.Nat in
-                              (match Syntax.induction_kind ~is_nat names body with
-                              | Natural ->
-                                  let parameter = lookup at env (List.hd names) in
-                                  require at
-                                    (parameter.typ = Scalar Syntax.Nat
-                                    && List.exists
-                                         (fun (b : binding) -> b.uid = parameter.uid)
-                                         params)
-                                    "induction needs a Nat value parameter"
-                              | Vector_family ->
-                                  require at
-                                    (names <> []
-                                    && List.length (List.sort_uniq String.compare names)
-                                       = List.length names)
-                                    "array induction needs distinct vector value parameters";
-                                  List.iter
-                                    (fun name ->
-                                      let parameter = lookup at env name in
-                                      require at
-                                        ((match parameter.typ with
-                                         | Array (_, [ _ ]) -> true
-                                         | _ -> false)
-                                        && List.exists
-                                             (fun (b : binding) -> b.uid = parameter.uid)
-                                             params)
-                                        "array induction needs a vector value parameter")
-                                    names);
-                              Syntax.iter_branches
-                                (fun commands -> ignore (check context pending commands))
-                                body;
-                              (context, pending)
-                          | Syntax.Calc (first, steps) ->
-                              let previous = ref first in
-                              List.iter
-                                (fun (step : Syntax.proof_step) ->
-                                  ignore
-                                    (formula context
-                                       (Syntax.expr step.span
-                                          (Syntax.Binary (step.relation, !previous, step.term))));
-                                  reference context step.reference;
-                                  previous := step.term)
-                                steps;
-                              (match steps with
-                              | first_step :: _ ->
-                                  ignore
-                                    (formula context
-                                       (Syntax.expr s.span
-                                          (Syntax.Binary (first_step.relation, first, !previous))))
-                              | [] -> ());
-                              (context, pending))
-                        (context, pending) commands
-                    in
-                    let claim =
-                      in_specification (fun () ->
-                          let claim = formula context claim in
-                          ignore (check context claim commands);
-                          claim)
-                    in
-                    proof_obligations :=
-                      { at = s.span; caller = symbol source.name; claim } :: !proof_obligations;
-                    let proof =
-                      {
-                        commands;
-                        formulas = !formulas;
-                        applications = !applications;
-                        bindings = List.map snd env;
-                      }
-                    in
-                    (HaveBlock (claim, proof), env, claim :: context)
-                | Syntax.Eval x ->
-                    let x = infer env context source.name x in
-                    (Eval x, env, if term_has_effects x then requires else context)
-                | Syntax.While (c, invs, dec, body) ->
-                    let c = infer env context source.name ~expected:bool c in
-                    compatible s.span bool c.typ;
-                    require c.span
-                      (not (term_has_effects c))
-                      "loop guards with effects require explicit sequencing in this subset";
-                    let invs =
-                      in_specification (fun () ->
-                          List.map
-                            (fun i ->
-                              let i = infer env context source.name ~expected:bool i in
-                              compatible i.span bool i.typ;
-                              i)
-                            invs)
-                    in
-                    let dec =
-                      in_specification (fun () ->
-                          Option.map
-                            (fun d ->
-                              let d = infer env context source.name d in
-                              require d.span (numeric_type d.typ) "decreases requires a number";
-                              d)
-                            dec)
-                    in
-                    let body, _ = block env (c :: requires) body in
-                    (Loop (c, invs, dec, body), env, requires)
-                | Syntax.Branch (c, yes, no) ->
-                    let c = infer env context source.name ~expected:bool c in
-                    compatible c.span bool c.typ;
-                    let context = if term_has_effects c then requires else context in
-                    let yes, _ =
-                      block env (if term_has_effects c then context else c :: context) yes
-                    in
-                    let not_c = term c.span bool (Unary (`Not, c)) in
-                    let no, _ =
-                      block env (if term_has_effects c then context else not_c :: context) no
-                    in
-                    (Branch (c, yes, no), env, requires)
-                | Syntax.Borrow (checked, name, cut, left, right, body) ->
-                    let parent = lookup s.span env name in
-                    let scalar, root, path, size =
-                      match parent.typ with
-                      | Array (Scalar scalar, [ _ ]) when parent.mutable_ ->
-                          (scalar, parent.uid, [], `Size)
-                      | Slice (scalar, root, path) -> (scalar, root, path, `ViewLength)
-                      | Buffer scalar when checked -> (scalar, parent.uid, [], `BufferLength)
-                      | _ ->
-                          error s.span
-                            "split borrow requires a mutable vector or view; buffers require \
-                             splitMutChecked"
-                    in
-                    require s.span
-                      (left <> right && left <> name && right <> name)
-                      "split names must be distinct from the parent";
-                    let cut = infer env context source.name ~expected:(Scalar Syntax.Nat) cut in
-                    compatible cut.span (Scalar Syntax.Nat) cut.typ;
-                    let length =
-                      term s.span (Scalar Syntax.Nat)
-                        (Primitive (size, [ term s.span parent.typ (Variable parent) ]))
-                    in
-                    let proposition = term s.span bool (Binary (`Le, cut, length)) in
-                    if not checked then
-                      obligations :=
-                        {
-                          at = s.span;
-                          caller = symbol source.name;
-                          reason = "splitMut boundary";
-                          proposition;
-                          context;
-                        }
-                        :: !obligations;
-                    let fork = fresh () in
-                    let left = bind left (Slice (scalar, root, path @ [ (fork, true) ]))
-                    and right = bind right (Slice (scalar, root, path @ [ (fork, false) ])) in
-                    (match parent.typ with
-                    | Array _ -> guard s.span "borrow snapshot allocation"
-                    | _ -> ());
-                    if checked then guard s.span "checked split boundary before view formation";
-                    Hashtbl.add frozen parent.uid ();
-                    let body, _ =
-                      Fun.protect
-                        ~finally:(fun () -> Hashtbl.remove frozen parent.uid)
-                        (fun () ->
-                          block ((left.name, left) :: (right.name, right) :: env) context body)
-                    in
-                    (Borrow (parent, cut, left, right, body), env, requires)
-                | Syntax.BufferView (name, view, body) ->
-                    let parent = lookup s.span env name in
-                    let scalar =
-                      match parent.typ with
-                      | Buffer scalar -> scalar
-                      | _ -> error s.span "bufferView requires a scoped buffer"
-                    in
-                    require s.span (name <> view) "view name must differ from its buffer";
-                    let view = bind view (Slice (scalar, parent.uid, [])) in
-                    Hashtbl.add frozen parent.uid ();
-                    let body, _ =
-                      Fun.protect
-                        ~finally:(fun () -> Hashtbl.remove frozen parent.uid)
-                        (fun () -> block ((view.name, view) :: env) context body)
-                    in
-                    (BufferView (parent, view, body), env, requires)
-                | Syntax.Region (name, body) ->
-                    let region = bind name (Capability RegionScope) in
-                    let body, _ = block env context body in
-                    (Region (region, body), env, requires)
-                | Syntax.Buffer (name, scalar, capacity, body) ->
-                    require s.span
-                      (numeric scalar || scalar = Syntax.Bool)
-                      "buffers support numeric and Bool elements";
-                    let capacity =
-                      infer env context source.name ~expected:(Scalar Syntax.Nat) capacity
-                    in
-                    compatible capacity.span (Scalar Syntax.Nat) capacity.typ;
-                    let buffer = bind name (Buffer scalar) in
-                    guard s.span "buffer capacity and private storage allocation";
-                    let body, _ = block ((name, buffer) :: env) context body in
-                    (BufferScope (buffer, capacity, body), env, requires)
-              in
-              let rest, env'' = block env' context' rest in
-              ({ operation; span = s.span } :: rest, env'')
+        let source_body =
+          if result.typ = unit then source.body else Syntax.yield_tail source.body
         in
-        let body, _ = block env requires source.body in
-        let rec cannot_fall_through = function
-          | [] -> false
-          | { operation = Return _; _ } :: _ -> true
-          | { operation = Eval x | Bind (_, x) | Set (_, x); _ } :: _ when x.typ = Bottom -> true
-          | { operation = Branch (_, a, b); _ } :: rest ->
-              (cannot_fall_through a && cannot_fall_through b) || cannot_fall_through rest
-          | {
-              operation =
-                ( Region (_, body)
-                | Borrow (_, _, _, _, body)
-                | BufferScope (_, _, body)
-                | BufferView (_, _, body) );
-              _;
-            }
-            :: rest ->
-              cannot_fall_through body || cannot_fall_through rest
-          | _ :: rest -> cannot_fall_through rest
+        let body, _ =
+          check_block source.name requires
+            (fun () -> Some result_expected)
+            (fun _ -> ())
+            env requires source_body
         in
         if
           (not interface_only)
@@ -3368,6 +3537,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
     match t.node with
     | Variable b ->
         Some (if match b.typ with Slice _ | Buffer _ -> true | _ -> b.mutable_ then [ b ] else [])
+    | Block body ->
+        let writes = block_writes body in
+        combine [ Some writes; descend (statement_terms body) ]
     | Call (_, args) ->
         let instances = List.assoc t.id !instance_calls in
         combine
@@ -3378,10 +3550,10 @@ let check_program ~interface_only (syntax : Syntax.program) =
                  | typ when resumable_effect typ -> Some (reader_captures visiting b)
                  | _ -> None)
                instances)
-    | Perform (b, _, args) -> (
-        match b.typ with
-        | typ when resumable_effect typ -> combine [ descend args; reader_captures visiting b ]
-        | _ -> descend args)
+    | Perform (b, Scoped_operation ordinal, args) -> (
+        match List.nth (effect_operations b.typ) ordinal with
+        | _, _, Tail_once _ -> combine [ descend args; reader_captures visiting b ]
+        | _, _, Abort -> descend args)
     | _ -> descend (children t)
   in
   List.iter
@@ -3408,6 +3580,15 @@ let check_program ~interface_only (syntax : Syntax.program) =
             | _ -> ())
           instances)
     !resource_calls;
+  List.iter
+    (fun (at, suspended, instance) ->
+      match reader_captures [] instance with
+      | None -> error at "resuming handler capture footprint is unknown inside this borrow"
+      | Some captured ->
+          require at
+            (List.for_all (fun (b : binding) -> not (List.mem b.uid suspended)) captured)
+            "resuming handler captures a parent permission suspended by a borrow")
+    !resumptions;
   let checked_type typ =
     let typ = resolve_type typ in
     ignore
@@ -3420,54 +3601,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
   in
   let binding (b : binding) = { b with typ = checked_type b.typ } in
   let term = map_term_types checked_type in
-  let rec block statements =
-    List.map
-      (fun (s : statement) ->
-        let operation =
-          match s.operation with
-          | Bind (b, x) -> Bind (binding b, term x)
-          | Set (b, x) -> Set (binding b, term x)
-          | Return x -> Return (term x)
-          | Assert x -> Assert (term x)
-          | Have (x, reference, application) ->
-              Have
-                ( term x,
-                  reference,
-                  Option.map
-                    (fun (ps, ds, args, formula) ->
-                      (List.map binding ps, List.map binding ds, List.map term args, term formula))
-                    application )
-          | HaveBlock (x, proof) ->
-              HaveBlock
-                ( term x,
-                  {
-                    proof with
-                    formulas = List.map (fun (source, value) -> (source, term value)) proof.formulas;
-                    applications =
-                      List.map
-                        (fun (reference, (ps, ds, args, formula)) ->
-                          ( reference,
-                            ( List.map binding ps,
-                              List.map binding ds,
-                              List.map term args,
-                              term formula ) ))
-                        proof.applications;
-                    bindings = List.map binding proof.bindings;
-                  } )
-          | Eval x -> Eval (term x)
-          | Unpack (a, b, x) -> Unpack (binding a, binding b, term x)
-          | Branch (c, a, b) -> Branch (term c, block a, block b)
-          | Loop (c, invs, measure, body) ->
-              Loop (term c, List.map term invs, Option.map term measure, block body)
-          | Borrow (b, cut, a, c, body) ->
-              Borrow (binding b, term cut, binding a, binding c, block body)
-          | Region (b, body) -> Region (binding b, block body)
-          | BufferScope (b, capacity, body) -> BufferScope (binding b, term capacity, block body)
-          | BufferView (parent, view, body) -> BufferView (binding parent, binding view, block body)
-        in
-        { s with operation })
-      statements
-  in
+  let block = map_block_types checked_type in
   let functions =
     List.map
       (fun f ->
@@ -3586,6 +3720,7 @@ let rec print_term ~ids ~value fmt t =
   | Variant (name, None) -> pp_print_string fmt name
   | Variant (name, Some payload) -> fprintf fmt "%s(%a)" name format_term payload
   | MatchSum (x, _) -> fprintf fmt "match %a" format_term x
+  | Block _ -> fprintf fmt "do … end"
 
 let format_term = print_term ~ids:true ~value:(fun _ -> None)
 let term_string t = Format.asprintf "%a" format_term t

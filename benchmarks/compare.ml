@@ -122,8 +122,28 @@ let rec expression_json (e : Syntax.expr) =
                    [ `String n; (match b with None -> `Null | Some n -> `String n); recurse t ])
                arms);
         ]
+  | Block body -> `List [ `String "block"; block_json body ]
   | Perform _ | Handle _ ->
       Diagnostic.error e.span "effectful expressions cannot occur in module interfaces"
+
+and block_json body =
+  `List
+    (List.map
+       (fun (s : Syntax.stmt) ->
+         match s.statement with
+         | Let (false, name, annotation, value) ->
+             `List
+               [
+                 `String "let";
+                 `String name;
+                 (match annotation with None -> `Null | Some t -> type_json t);
+                 expression_json value;
+               ]
+         | Return value -> `List [ `String "return"; expression_json value ]
+         | Branch (condition, yes, no) ->
+             `List [ `String "if"; expression_json condition; block_json yes; block_json no ]
+         | _ -> Diagnostic.error s.span "effectful statements cannot occur in module interfaces")
+       body)
 
 and type_json (ty : Syntax.typ) =
   match ty with

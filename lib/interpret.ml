@@ -391,6 +391,12 @@ and compute state env old (c : Cbpv.computation) continuation =
           | ResultValue (false, v) -> compute state (bind env err v) old no k
           | _ -> fail at "match requires a Result")
       | Snapshot body -> compute state old old body k
+      | Block body ->
+          block state env old at body
+            (fun v ->
+              validate_local env at c.typ v;
+              k v)
+            (fun () -> k Unit)
       | Handle (instance, body, result, returned, clauses) ->
           let identity = state.next_instance in
           state.next_instance <- identity + 1;
@@ -1038,7 +1044,7 @@ and permute_array state at value order k =
   k (array_value output_shape output)
 
 and block state env old at stmts k finish =
-  let rec executable (xs : Cbpv.Block.statement list) =
+  let rec executable (xs : Cbpv.statement list) =
     match xs with
     | { operation = Have _ | HaveBlock _; _ } :: rest -> executable rest
     | statements -> statements

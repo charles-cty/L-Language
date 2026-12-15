@@ -1,3 +1,26 @@
+module Block : sig
+  type 'a statement = private { operation : 'a operation; span : Diagnostic.span }
+
+  and 'a operation = private
+    | Bind of Core.binding * 'a
+    | Set of Core.binding * 'a
+    | Return of 'a
+    | Assert of 'a
+    | Have of
+        Core.term
+        * Syntax.proof_reference
+        * (Core.binding list * Core.binding list * Core.term list * Core.term) option
+    | HaveBlock of Core.term * Core.proof_block
+    | Loop of 'a * Core.term list * Core.term option * 'a statement list
+    | Branch of 'a * 'a statement list * 'a statement list
+    | Eval of 'a
+    | Borrow of Core.binding * 'a * Core.binding * Core.binding * 'a statement list
+    | BufferView of Core.binding * Core.binding * 'a statement list
+    | Region of Core.binding * 'a statement list
+    | BufferScope of Core.binding * 'a * 'a statement list
+    | Unpack of Core.binding * Core.binding * 'a
+end
+
 type dispatch = private
   | External_file of Operator.file
   | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
@@ -29,6 +52,7 @@ and operation = private
   | MatchResult of value * Core.binding * computation * Core.binding * computation
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
+  | Block of computation Block.statement list
   | Snapshot of computation
   | Handle of
       Core.binding
@@ -54,34 +78,14 @@ and instruction = private
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
   | Perform of Core.binding * dispatch * value list
 
-module Block : sig
-  type statement = private { operation : operation; span : Diagnostic.span }
-
-  and operation = private
-    | Bind of Core.binding * computation
-    | Set of Core.binding * computation
-    | Return of computation
-    | Assert of computation
-    | Have of
-        Core.term
-        * Syntax.proof_reference
-        * (Core.binding list * Core.binding list * Core.term list * Core.term) option
-    | HaveBlock of Core.term * Core.proof_block
-    | Loop of computation * Core.term list * Core.term option * statement list
-    | Branch of computation * statement list * statement list
-    | Eval of computation
-    | Borrow of Core.binding * computation * Core.binding * Core.binding * statement list
-    | BufferView of Core.binding * Core.binding * statement list
-    | Region of Core.binding * statement list
-    | BufferScope of Core.binding * computation * statement list
-    | Unpack of Core.binding * Core.binding * computation
-end
-
+type statement = computation Block.statement
 type t
 
-val body : t -> Core.function_id -> Block.statement list
+val body : t -> Core.function_id -> statement list
 val operands : instruction -> value list
 val children : computation -> computation list
+val block_roots : statement list -> computation list
+val logical_block : statement list -> bool
 val has_effects : computation -> bool
 
 (* Logical terms use the same normalization with erased call metadata. *)

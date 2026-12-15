@@ -71,6 +71,7 @@ let rec expression resolve bound (e : expr) =
                     (List.map (fun n -> (n, n)) (Option.to_list binder) @ bound)
                     body ))
               arms )
+    | Block body -> Block (block resolve bound body)
   in
   { e with node }
 
@@ -97,7 +98,7 @@ and typ resolve bound = function
            ds)
   | (Scalar _ | Bytes | Never | Borrowed _) as t -> t
 
-let rec proof_block resolve bound commands =
+and proof_block resolve bound commands =
   let expr = expression resolve bound in
   let reference (r : proof_reference) =
     {
@@ -127,7 +128,7 @@ let rec proof_block resolve bound commands =
                 steps ))
     commands
 
-let rec block resolve bound = function
+and block resolve bound = function
   | [] -> []
   | (s : stmt) :: rest ->
       let expr = expression resolve bound in
@@ -273,9 +274,24 @@ let rec expression_key (e : expr) =
     | Lambda (ps, body) -> Lambda (List.map (fun (n, t) -> (n, type_key t)) ps, recurse body)
     | Quantify (q, n, d, p) -> Quantify (q, n, recurse d, recurse p)
     | Match (x, arms) -> Match (recurse x, List.map (fun (n, b, t) -> (n, b, recurse t)) arms)
+    | Block body -> Block (block_key body)
     | Perform _ | Handle _ -> error e.span "effectful expressions cannot occur in module interfaces"
   in
   expr nowhere node
+
+and block_key body =
+  List.map
+    (fun (s : stmt) ->
+      let statement =
+        match s.statement with
+        | Let (false, name, annotation, value) ->
+            Let (false, name, Option.map type_key annotation, expression_key value)
+        | Return value -> Return (expression_key value)
+        | Branch (condition, a, b) -> Branch (expression_key condition, block_key a, block_key b)
+        | _ -> error s.span "specification blocks require immutable bindings and a result"
+      in
+      { statement; span = nowhere })
+    body
 
 and type_key = function
   | (Borrowed _ | Scalar _ | Bytes | Never) as t -> t

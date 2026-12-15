@@ -9,7 +9,6 @@ type context = expression list
 type predicate = env -> context -> unit
 type post = env -> context -> expression -> unit
 type transformer = post -> predicate
-type statement = predicate -> predicate
 type mode = WP | WLP
 
 (* A sequent exists independently of its proof. Keep the source site and
@@ -17,7 +16,7 @@ type mode = WP | WLP
 module Source = struct
   type proof_site =
     | Entry
-    | Preservation of Cbpv.Block.statement list
+    | Preservation of Cbpv.statement list
     | Postcondition
     | Failure_postcondition
     | Assertion
@@ -54,9 +53,6 @@ let clause ~subject ~site ~bindings ~label ~domain_label ~domains ~condition fac
     sequent ~origin:(Source.obligation ~domain ~bindings site condition) subject label facts
   in
   List.map (make true domain_label) domains @ [ make false label claim ]
-
-let sequence (step : 'a -> statement) statements (post : predicate) : predicate =
-  List.fold_left (fun rest s -> step s rest) post (List.rev statements)
 
 let assertion check (post : predicate) env facts proposition =
   check env facts proposition;
@@ -328,6 +324,18 @@ and reify temps (c : Cbpv.computation) =
           nominal x.typ :: v x :: List.map (fun (n, b, t) -> arm (`Constructor n) b t) arms )
   | Quantify (q, b, x, body) -> Op ((q :> Proof_symbol.t), [ variable b; v x; term body ])
   | Snapshot x -> Op (`Old, [ term x ])
+  | Block body when Cbpv.logical_block body ->
+      let rec block env = function
+        | [] -> Op (`Tuple, [])
+        | { Cbpv.Block.operation = Bind (b, x); _ } :: rest ->
+            block (IntMap.add b.uid (substitute env (term x)) env) rest
+        | [ { operation = Return x; _ } ] -> substitute env (term x)
+        | [ { operation = Branch (c, yes, no); _ } ] ->
+            Op (`If, [ substitute env (term c); block env yes; block env no ])
+        | _ -> assert false
+      in
+      block IntMap.empty body
+  | Block _ -> Unknown c.source
   | Handle _ -> Unknown c.source
   | Execute ins -> (
       match ins with
@@ -378,7 +386,7 @@ and reify temps (c : Cbpv.computation) =
 let rec for_all_roots ~bind term body =
   let block = for_all_roots ~bind term in
   List.for_all
-    (fun (statement : Cbpv.Block.statement) ->
+    (fun (statement : Cbpv.statement) ->
       match statement.operation with
       | Have _ | HaveBlock _ -> true
       | Bind (b, x) ->
@@ -403,6 +411,11 @@ let local_thunks body =
         locals := IntMap.add b.uid v !locals
     | _ -> ()
   in
+  let rec collect (c : Cbpv.computation) =
+    match c.operation with
+    | Block body -> for_all_roots ~bind collect body
+    | _ -> List.for_all collect (Cbpv.children c)
+  in
   let rec escape (v : Cbpv.value) =
     match v.form with
     | Variable b -> locals := IntMap.remove b.uid !locals
@@ -420,11 +433,13 @@ let local_thunks body =
     | MatchSum (v, _)
     | Quantify (_, _, v, _) ->
         escape v
-    | Bind _ | Handle _ | Snapshot _ -> ());
+    | Bind _ | Block _ | Handle _ | Snapshot _ -> ());
     List.iter (inspect direct) (Cbpv.children c)
   in
+  ignore (for_all_roots ~bind collect body);
   ignore
-    (for_all_roots ~bind
+    (for_all_roots
+       ~bind:(fun _ _ -> ())
        (fun c ->
          inspect true c;
          true)

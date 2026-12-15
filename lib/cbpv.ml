@@ -1,3 +1,26 @@
+module Block = struct
+  type 'a statement = { operation : 'a operation; span : Diagnostic.span }
+
+  and 'a operation =
+    | Bind of Core.binding * 'a
+    | Set of Core.binding * 'a
+    | Return of 'a
+    | Assert of 'a
+    | Have of
+        Core.term
+        * Syntax.proof_reference
+        * (Core.binding list * Core.binding list * Core.term list * Core.term) option
+    | HaveBlock of Core.term * Core.proof_block
+    | Loop of 'a * Core.term list * Core.term option * 'a statement list
+    | Branch of 'a * 'a statement list * 'a statement list
+    | Eval of 'a
+    | Borrow of Core.binding * 'a * Core.binding * Core.binding * 'a statement list
+    | BufferView of Core.binding * Core.binding * 'a statement list
+    | Region of Core.binding * 'a statement list
+    | BufferScope of Core.binding * 'a * 'a statement list
+    | Unpack of Core.binding * Core.binding * 'a
+end
+
 type dispatch =
   | External_file of Operator.file
   | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
@@ -28,6 +51,7 @@ and operation =
   | MatchResult of value * Core.binding * computation * Core.binding * computation
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
+  | Block of computation Block.statement list
   | Snapshot of computation
   | Handle of
       Core.binding
@@ -53,32 +77,11 @@ and instruction =
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
   | Perform of Core.binding * dispatch * value list
 
-module Block = struct
-  type statement = { operation : operation; span : Diagnostic.span }
-
-  and operation =
-    | Bind of Core.binding * computation
-    | Set of Core.binding * computation
-    | Return of computation
-    | Assert of computation
-    | Have of
-        Core.term
-        * Syntax.proof_reference
-        * (Core.binding list * Core.binding list * Core.term list * Core.term) option
-    | HaveBlock of Core.term * Core.proof_block
-    | Loop of computation * Core.term list * Core.term option * statement list
-    | Branch of computation * statement list * statement list
-    | Eval of computation
-    | Borrow of Core.binding * computation * Core.binding * Core.binding * statement list
-    | BufferView of Core.binding * Core.binding * statement list
-    | Region of Core.binding * statement list
-    | BufferScope of Core.binding * computation * statement list
-    | Unpack of Core.binding * Core.binding * computation
-end
+type statement = computation Block.statement
 
 type t = {
   terms : (int, computation) Hashtbl.t;
-  blocks : (Core.function_id, Block.statement list) Hashtbl.t;
+  blocks : (Core.function_id, statement list) Hashtbl.t;
 }
 
 let body program symbol = Hashtbl.find program.blocks symbol
@@ -93,13 +96,32 @@ let operands = function
   | Rank (_, f, args) -> f :: args
 
 (* Immediate computations, excluding latent thunk bodies. *)
+let rec block_roots body =
+  List.concat_map
+    (fun (s : statement) ->
+      match s.operation with
+      | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> [ x ]
+      | Branch (c, yes, no) -> c :: (block_roots yes @ block_roots no)
+      | Loop (c, _, _, body) | Borrow (_, c, _, _, body) | BufferScope (_, c, body) ->
+          c :: block_roots body
+      | Region (_, body) | BufferView (_, _, body) -> block_roots body
+      | Have _ | HaveBlock _ -> [])
+    body
+
 let children c =
   match c.operation with
   | Bind (_, a, b) | Case (_, _, a, b) | MatchResult (_, _, a, _, b) -> [ a; b ]
   | MatchSum (_, arms) -> List.map (fun (_, _, b) -> b) arms
   | Handle (_, body, _, ret, clauses) -> body :: ret :: List.map (fun (_, _, b) -> b) clauses
   | Snapshot b | Quantify (_, _, _, b) -> [ b ]
+  | Block body -> block_roots body
   | Return _ | Execute _ -> []
+
+let rec logical_block = function
+  | [] | [ { Block.operation = Return _; _ } ] -> true
+  | { Block.operation = Bind (b, _); _ } :: rest -> (not b.Core.mutable_) && logical_block rest
+  | [ { Block.operation = Branch (_, a, b); _ } ] -> logical_block a && logical_block b
+  | _ -> false
 
 (* Conservative boundary for pure denotation of bounded predicates. *)
 let rec has_effects c =
@@ -115,6 +137,7 @@ let rec has_effects c =
       true
   | Execute ins -> List.exists latent (operands ins)
   | Return v -> latent v
+  | Block body when not (logical_block body) -> true
   | _ -> List.exists has_effects (children c)
 
 module Temps = Map.Make (Int)
@@ -180,6 +203,7 @@ let validate root =
     | Unit -> require (v.typ = Core.unit)
   and computation scope (c : computation) =
     match c.operation with
+    | Block body -> List.iter (computation scope) (block_roots body)
     | MatchSum (v, arms) ->
         value scope v;
         let variants =
@@ -443,6 +467,7 @@ let normalizer ~terms ~call =
           | Core.MatchSum (x, arms) ->
               unary x (fun v ->
                   make (MatchSum (v, List.map (fun (n, b, t) -> (n, b, term t)) arms)))
+          | Core.Block body -> make (Block (block body))
           | Core.Old x -> make (Snapshot (term x))
           | Core.Quantify (q, b, domain, body) ->
               unary domain (fun v -> make (Quantify (q, b, v, term body)))
@@ -457,56 +482,60 @@ let normalizer ~terms ~call =
         in
         Hashtbl.add terms t.id c;
         c
+  and block body =
+    List.map
+      (fun (s : Core.statement) ->
+        let open Block in
+        let operation =
+          match s.operation with
+          | Core.Bind (b, x) -> Bind (b, term x)
+          | Core.Set (b, x) -> Set (b, term x)
+          | Core.Return x -> Return (term x)
+          | Core.Assert x -> Assert (term x)
+          | Core.Eval x -> Eval (term x)
+          | Core.Unpack (w, b, x) -> Unpack (w, b, term x)
+          | Core.Have (x, r, a) -> Have (x, r, a)
+          | Core.HaveBlock (x, proof) -> HaveBlock (x, proof)
+          | Core.Loop (c, invariants, decreases, body) ->
+              List.iter (fun t -> ignore (term t)) invariants;
+              Option.iter (fun t -> ignore (term t)) decreases;
+              Loop (term c, invariants, decreases, block body)
+          | Core.Branch (c, a, b) -> Branch (term c, block a, block b)
+          | Core.Borrow (p, c, l, r, b) -> Borrow (p, term c, l, r, block b)
+          | Core.Region (r, b) -> Region (r, block b)
+          | Core.BufferView (p, v, b) -> BufferView (p, v, block b)
+          | Core.BufferScope (b, c, xs) -> BufferScope (b, term c, block xs)
+        in
+        { operation; span = s.span })
+      body
   in
-  fun t ->
+  let computation t =
     let c = term t in
     validate c;
     c
+  in
+  (computation, block)
 
 (* Standalone theorem and proof terms have no program call table. Their
    observations record actual argument types. Only normalize can construct
    executable blocks, where calls also carry instances and formal guards. *)
 let specification t =
   let call _ name vs = Call (name, [], List.map (fun (v : value) -> v.typ) vs, vs) in
-  normalizer ~terms:(Hashtbl.create 8) ~call t
+  let computation, _ = normalizer ~terms:(Hashtbl.create 8) ~call in
+  computation t
 
 let normalize program =
   let terms = Hashtbl.create 128 and blocks = Hashtbl.create 32 in
   let call t name vs = Call (name, Core.call_instances program t, Core.call_types program t, vs) in
-  let computation = normalizer ~terms ~call in
+  let computation, block = normalizer ~terms ~call in
   let expression t = ignore (computation t) in
-  let rec block body =
-    List.map
-      (fun (s : Core.statement) ->
-        let open Block in
-        let operation =
-          match s.operation with
-          | Core.Bind (b, x) -> Bind (b, computation x)
-          | Core.Set (b, x) -> Set (b, computation x)
-          | Core.Return x -> Return (computation x)
-          | Core.Assert x -> Assert (computation x)
-          | Core.Eval x -> Eval (computation x)
-          | Core.Unpack (w, b, x) -> Unpack (w, b, computation x)
-          | Core.Have (x, r, a) -> Have (x, r, a)
-          | Core.HaveBlock (x, proof) -> HaveBlock (x, proof)
-          | Core.Loop (c, invariants, decreases, body) ->
-              List.iter expression invariants;
-              Option.iter expression decreases;
-              Loop (computation c, invariants, decreases, block body)
-          | Core.Branch (c, a, b) -> Branch (computation c, block a, block b)
-          | Core.Borrow (p, c, l, r, b) -> Borrow (p, computation c, l, r, block b)
-          | Core.Region (r, b) -> Region (r, block b)
-          | Core.BufferView (p, v, b) -> BufferView (p, v, block b)
-          | Core.BufferScope (b, c, xs) -> BufferScope (b, computation c, block xs)
-        in
-        { operation; span = s.span })
-      body
-  in
   List.iter
     (fun (f : Core.function_decl) ->
       List.iter expression (f.requires @ f.ensures);
       List.iter (fun (_, term) -> expression term) f.failures;
-      Hashtbl.add blocks f.symbol (block f.body))
+      let body = block f.body in
+      List.iter validate (block_roots body);
+      Hashtbl.add blocks f.symbol body)
     (Core.functions program);
   { terms; blocks }
 
@@ -579,6 +608,7 @@ let captures ?(types = []) parameters body =
         value bound domain;
         computation (bind bound b) body
     | Snapshot body -> computation bound body
+    | Block body -> block bound body
     | Handle (instance, body, result, returned, clauses) ->
         computation (bind bound instance) body;
         computation (bind bound result) returned;
@@ -605,6 +635,54 @@ let captures ?(types = []) parameters body =
         | Binary (_, a, b) | Index (a, b) ->
             value bound a;
             value bound b)
+  and block bound = function
+    | [] -> ()
+    | (s : statement) :: rest ->
+        let expression = computation bound in
+        let bound_after =
+          match s.operation with
+          | Bind (b, x) ->
+              expression x;
+              typ bound b.typ;
+              bind bound b
+          | Unpack (w, b, x) ->
+              expression x;
+              bind (bind bound w) b
+          | Set (b, x) ->
+              binding bound b;
+              expression x;
+              bound
+          | Return x | Assert x | Eval x ->
+              expression x;
+              bound
+          | Branch (c, a, b) ->
+              expression c;
+              block bound a;
+              block bound b;
+              bound
+          | Loop (c, _, _, body) ->
+              expression c;
+              block bound body;
+              bound
+          | Region (_, body) ->
+              block bound body;
+              bound
+          | Borrow (p, c, a, b, body) ->
+              expression c;
+              binding bound p;
+              block (bind (bind bound a) b) body;
+              bound
+          | BufferScope (b, c, body) ->
+              expression c;
+              block (bind bound b) body;
+              bound
+          | BufferView (p, b, body) ->
+              binding bound p;
+              block (bind bound b) body;
+              bound
+          | Have _ | HaveBlock _ -> bound
+        in
+        block bound_after rest
   in
   List.iter (typ Temps.empty) types;
   thunk Temps.empty parameters body;
@@ -645,6 +723,10 @@ and format fmt (c : computation) =
   | Quantify (q, b, v, c) ->
       fprintf fmt "%s %s in %a. (%a)" (Operator.name q) b.name format_value v format c
   | Snapshot c -> fprintf fmt "snapshot (%a)" format c
+  | Block body ->
+      fprintf fmt "@[<v 2>do@,%a@]@,end"
+        (pp_print_list ~pp_sep:(fun fmt () -> fprintf fmt "@,") format_statement)
+        body
   | Handle (b, c, r, ret, clauses) ->
       fprintf fmt "handle %s#%d (%a) return %s => (%a)" b.name b.uid format c r.name format ret;
       List.iter
@@ -691,3 +773,25 @@ and format fmt (c : computation) =
                 name
           in
           fprintf fmt "perform %s#%d.%s(%a)" b.name b.uid op values vs)
+
+and format_statement fmt (s : statement) =
+  let open Format in
+  let body = pp_print_list ~pp_sep:(fun fmt () -> fprintf fmt "@,") format_statement in
+  let named action (b : Core.binding) x =
+    fprintf fmt "%s %s#%d (%a)" action b.name b.uid format x
+  in
+  match s.operation with
+  | Bind (b, x) -> named (if b.mutable_ then "var" else "let") b x
+  | Set (b, x) -> named "set" b x
+  | Return x -> fprintf fmt "yield (%a)" format x
+  | Assert x -> fprintf fmt "assert (%a)" format x
+  | Eval x -> format fmt x
+  | Have _ | HaveBlock _ -> fprintf fmt "have …"
+  | Unpack (w, b, x) -> named ("unpack " ^ w.name) b x
+  | Branch (c, a, b) -> fprintf fmt "if (%a) { %a } else { %a }" format c body a body b
+  | Loop (c, _, _, xs) -> fprintf fmt "while (%a) { %a }" format c body xs
+  | Region (b, xs) -> fprintf fmt "region %s { %a }" b.name body xs
+  | BufferScope (b, c, xs) -> fprintf fmt "buffer %s (%a) { %a }" b.name format c body xs
+  | BufferView (b, v, xs) -> fprintf fmt "borrow %s as %s { %a }" b.name v.name body xs
+  | Borrow (p, c, a, b, xs) ->
+      fprintf fmt "split %s (%a) as %s,%s { %a }" p.name format c a.name b.name body xs
