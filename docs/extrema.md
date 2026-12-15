@@ -29,7 +29,9 @@ proof
 end
 ```
 
-For exact `Integer` arithmetic, normalization supports:
+For exact `Integer` arithmetic the [rewrite library](../stdlib/rewrite.l)
+proves both orientations of the following translations from the attained
+bounds above.
 
 ```text
 minimum(offset+input) == offset+minimum(input)

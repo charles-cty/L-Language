@@ -60,13 +60,23 @@ let rec first_order = function
   | Gather (x, i) -> first_order x && first_order i
   | _ -> false
 
+(* A quantified side condition is discharged as a whole, never matched
+   under a binder. The caller alpha-renames it before instantiation. *)
+let rec premise = function
+  | Op ((`Forall | `Exists), [ V _; domain; body ]) -> first_order domain && premise body
+  | p -> first_order p
+
 let compile ~name ~parameters ~dimensions ~dependencies formula =
   let rec split guards = function
     | Op (`Implies, [ p; q ]) -> split (p :: guards) q
     | Op ((`Equal | `Iff), [ (Op (head, args) as lhs); rhs ]) ->
         let ids = variables IntSet.empty lhs in
         let bound (b : Core.binding) = IntSet.mem b.uid ids in
-        if not (first_order formula && List.for_all bound parameters) then None
+        if
+          not
+            (first_order lhs && first_order rhs && List.for_all premise guards
+           && List.for_all bound parameters)
+        then None
         else
           let permutative =
             match rhs with

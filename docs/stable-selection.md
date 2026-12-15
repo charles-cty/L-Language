@@ -40,8 +40,10 @@ L expands a successor prefix into the preceding prefix and one element.
 The append equation for `compress` then produces a conditional. The loop
 branch establishes its test or its negation.
 Source domain obligations still check both take bounds and mask/data shape
-agreement. The length bound uses matching vector shapes and a nonnegative
-extent. Collection stops at quantifier and lambda binders; later proof steps
+agreement. The [library theorem](../stdlib/rewrite.l) `selectionLength`
+proves the length bound by simultaneous induction. Its application requires
+matching vector shapes and a nonnegative extent. The witness mapping selected
+positions to strictly increasing source indices remains primitive. Collection stops at quantifier and lambda binders; later proof steps
 instantiate their scoped variables before they use the rules.
 
 These rules extend the [buffer content rules](content-loops.md). Established

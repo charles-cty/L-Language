@@ -33,7 +33,11 @@ An invalid index reports `BoundsError`; an exhausted budget reports
 
 ## Powers and uniform jump tables
 
-The trusted finite rules establish range preservation and function composition:
+The primitive model supplies the zero and successor equations and reachability.
+The [rewrite library](../stdlib/rewrite.l) proves the index bound `stepRange`
+by induction on the number of steps. The proof uses the whole-vector domain
+to bound the next parent. The rule `composeSteps` invokes that theorem and
+inducts on the second step count.
 
 ```text
 ancestorAt(parent,ancestorAt(parent,i,a),b) == ancestorAt(parent,i,a+b)
@@ -85,6 +89,9 @@ valid result indices, `parent[roots]==roots`, and the result's ancestry in the
 original parent vector. Returning `iota(n)` fails this contract on a general
 forest. Empty forests and singleton roots need no loop iterations.
 
+The library also proves `strictlyBelow` by induction on the step count.
+The finite saturation bound and jump-table interpretation remain trusted.
+
 ## Renumbering
 
 Let f map valid old indices to valid new indices. If both parent vectors are
@@ -100,8 +107,9 @@ then repeated lookup commutes with f:
 f[ancestorAt(parent,i,k)] == ancestorAt(newParent,f[i],k)
 ```
 
-The rule checks f's full source length, target range, both parent domains, the
-same step count, and the exact square. Injectivity is unnecessary for this
+The checked induction theorem `renameSteps` requires f's full source length,
+target range, both parent domains, the same step count, and the exact square.
+The source and target may have different sizes. Injectivity is unnecessary for this
 forward simulation. Inverse renumbering, node identity preservation, and
 deletion of intermediate nodes need additional premises and rules.
 

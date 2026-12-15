@@ -151,6 +151,21 @@ let () =
     (fun index source ->
       let program = checked source in
       let report = Prove.run program in
+      List.iter
+        (fun (subject, lemma) ->
+          if List.exists (fun (e : Prove.evidence) -> e.subject = subject) report.goals then
+            ensure
+              (List.exists
+                 (fun (e : Prove.evidence) ->
+                   e.subject = subject && List.mem ("theorem:" ^ lemma) e.dependencies)
+                 report.goals)
+              ("missing checked library dependency " ^ lemma))
+        [
+          ("descent", "strictlyBelow");
+          ("rename", "renameSteps");
+          ("compose", "composeSteps");
+          ("range", "stepRange");
+        ];
       ensure (Prove.success report)
         (Printf.sprintf "parent vector positive %d: %s" index
            (Yojson.Basic.to_string (Prove.json program report))))

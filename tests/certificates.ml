@@ -329,7 +329,7 @@ let () =
         "../examples/balance.l";
         "../examples/pointwise_proofs.l";
         "../examples/callback_contracts.l";
-        "../examples/callback_tabulation.l";
+        "../stdlib/rewrite.l";
         "../examples/borrowed_contracts.l";
         "../examples/failure_contracts.l";
         "../examples/positive_sorted.l";
@@ -361,7 +361,7 @@ let () =
               (manifest |> member "certificate_checked" |> to_bool |> not)
               "a solver-free proof must retain unchecked certificate status"))
       [
-        "../stdlib/rewrite.l";
+        "../examples/callback_tabulation.l";
         "../examples/array_layout.l";
         "../examples/generic_theorems.l";
         "../examples/callback_folds.l";

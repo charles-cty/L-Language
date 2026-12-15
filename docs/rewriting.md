@@ -29,7 +29,9 @@ available for explicit use with `by`.
 - The left side must be a first-order application. All value parameters
   must occur on the left. Use primitive value operations and scalar or
   vector parameters. Rules cannot bind callbacks, cross quantifiers,
-  unfold named calls or rewrite state observations.
+  unfold named calls or rewrite state observations. A premise may itself
+  be a bounded quantifier. Its local variables are freshened before
+  substitution and the whole premise must be proved.
 - L checks the original theorem and its source domains before registering
   the rule. The theorem cannot use itself. Theorems can use rules already
   established during dependency traversal. Functions can use the resulting
@@ -118,8 +120,24 @@ length. The remaining proof can compare selected values with another array
 at a single arbitrary coordinate. In particular, strict and inclusive
 filters can yield equal sums and different lengths.
 
-The verifier checks the standard theory in isolation on demand. It records
-the source digest when it uses a rule. Dune installs the file at
+The same library proves reversal, repeated prefixes, filtered length bounds,
+translations of integer extrema and [parent vector laws](parent-vectors.md).
+The step theorems use the proved range lemma `stepRange`. For vectors of
+natural numbers, `extendIota` establishes the append equation by array
+extensionality. The rule `sumStep` proves the symbolic recurrence
+`sum(iota(n+1))==sum(iota(n))+n` using the ordinary theorem `equalSums` and
+the append equation for sums. Concrete arithmetic evaluation remains built in.
+
+An arithmetic goal may need a bound on a filtered length. The verifier can
+suggest that bound, then applies a checked rule and records the premise
+proofs before adding it to the arithmetic context.
+
+The implicit import accepts theorem declarations only. Pattern lookup selects
+which proofs to check. Before use, the verifier runs the ordinary theorem
+checker in isolation, with the implicit import disabled. Explicit dependencies
+are checked first. Client assumptions cannot enter these proofs. The library
+is cached within one verification and its source digest accompanies uses.
+Dune installs the file at
 `share/l_language/rewrite.l` under the installation prefix. Set `L_STDLIB`
 to a directory containing `rewrite.l` to select a different checked theory.
 

@@ -33,7 +33,7 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-68`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-69`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
 - The [hybrid VC generator](vcgen.md) composes WP and WLP on normalized blocks.
@@ -43,6 +43,9 @@ The following checks apply to both execution modes.
   calls in WP mode check lexicographic descent on scalar Nat parameters.
   Failed loop inductions still block dependent evidence. Total loops check
   the domain of their measure before the body and on normal back edges.
+- The [rewrite library](rewriting.md) proves selection length, extrema
+  translations, `iota` extension and summation, ancestor index bounds, step
+  composition, renumbering and strict descent in L.
 - `total fn` adds termination and runtime-check goals for the function and
   its transitive callees. Expression checks use the state at evaluation,
   including short-circuit paths and the selected arms of conditionals.

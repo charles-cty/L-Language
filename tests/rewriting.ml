@@ -213,7 +213,48 @@ let modules () =
       |};
       check (not (load ())) "private submodule rule escaped")
 
+let replacement_theory () =
+  let load text = Prove.checked_rewrites ~file:"untrusted.l" text in
+  let invalid =
+    load
+      {|
+    rewrite theorem invalid(x:Integer): max(x,0)==0
+    proof show max(x,0)==0 by auto end
+  |}
+  in
+  let open Logic_term in
+  let args = [ V (123, Core.Scalar Syntax.Integer); N Z.zero ] in
+  check (invalid (`Min, 2) (Op (`Min, args)) = []) "unrelated proof forced";
+  check
+    (try
+       ignore (invalid (`Max, 2) (Op (`Max, args)));
+       false
+     with Diagnostic.Error _ -> true)
+    "unproved replacement entered the theory";
+  let derived =
+    load
+      {|
+    theorem falseLemma(x:Integer): max(x,0)==0
+    proof show max(x,0)==0 by auto end
+    rewrite theorem derived(x:Integer): max(x,0)==0
+    proof show max(x,0)==0 by falseLemma(x) end
+  |}
+  in
+  check
+    (try
+       ignore (derived (`Max, 2) (Op (`Max, args)));
+       false
+     with Diagnostic.Error _ -> true)
+    "unproved dependency entered the theory";
+  check
+    (try
+       ignore ((load "fn unchecked() ensures false do end") (`Max, 2) (Op (`Max, args)));
+       false
+     with Diagnostic.Error _ -> true)
+    "unchecked code in implicit import"
+
 let () =
+  replacement_theory ();
   local_rules ();
   let library = program (L_language.Modules.read "../stdlib/rewrite.l") in
   let report = Prove.run library in
@@ -225,6 +266,23 @@ let () =
     "standard theorem cited itself";
   let obligations, _ = Prove.prove_theorems ~base:Prove.no_rules library in
   check (obligations <> [] && List.for_all Prove.proved obligations) "standard theory needs itself";
+  let ranges =
+    program
+      {|
+    fn useSum(n:Nat) ensures sum(iota(n+1))==sum(iota(n))+n do end
+    fn useAppend(n:Nat) ensures concat(iota(n),[n])==iota(n+1) do end
+  |}
+  in
+  let report = Prove.run ranges in
+  check (Prove.success report) "range laws";
+  List.iter
+    (fun name ->
+      check
+        (List.exists
+           (fun (e : Prove.evidence) -> List.mem ("theorem:" ^ name) e.dependencies)
+           report.goals)
+        ("missing checked range law " ^ name))
+    [ "sumStep"; "extendIota" ];
   let syntax = Syntax.parse ~file:"guarded.l" guarded in
   let ordinary =
     List.map (fun (t : Syntax.theorem) -> { t with rewrite = false }) syntax.theorems

@@ -121,6 +121,15 @@ let () =
   let report = Prove.run program in
   ensure (Prove.success report) "stable loop exact content and length";
   ensure (Smt.query_count () > before) "measured SMT query count";
+  List.iter
+    (fun subject ->
+      ensure
+        (List.exists
+           (fun (e : Prove.evidence) ->
+             e.subject = subject && List.mem "theorem:selectionLength" e.dependencies)
+           report.goals)
+        ("bypassed selection length proof in " ^ subject))
+    [ "selectLoop"; "selectArray" ];
   ensure
     (List.exists
        (fun (e : Prove.evidence) -> List.mem "trusted stable selection rules" e.dependencies)
