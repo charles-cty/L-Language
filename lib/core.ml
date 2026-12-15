@@ -505,6 +505,25 @@ let check_program ~interface_only (syntax : Syntax.program) =
     incr next;
     id
   in
+  (* A dimension the declaration does not bind becomes a fresh dynamic
+     dimension, reused consistently for the same symbol. *)
+  let resolve_dimensions env substitutions typ =
+    let unknowns = Hashtbl.create 4 in
+    map_dimensions
+      (function
+        | Symbol (uid, _) when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env) -> (
+            match List.assoc_opt uid !substitutions with
+            | Some d -> d
+            | None -> (
+                match Hashtbl.find_opt unknowns uid with
+                | Some d -> d
+                | None ->
+                    let d = Dynamic (fresh ()) in
+                    Hashtbl.add unknowns uid d;
+                    d))
+        | d -> d)
+      typ
+  in
   let guards = ref [] and calls = ref [] in
   let typed_calls = ref [] in
   let call_substitutions = ref [] in
@@ -1206,24 +1225,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
         List.iter
           (fun (n, x) -> match_dimensions x.span substitutions (List.assoc n fields) x.typ)
           members;
-        let unknowns = Hashtbl.create 4 in
-        let record_type =
-          map_dimensions
-            (function
-              | Symbol (uid, _) when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env)
-                -> (
-                  match List.assoc_opt uid !substitutions with
-                  | Some d -> d
-                  | None -> (
-                      match Hashtbl.find_opt unknowns uid with
-                      | Some d -> d
-                      | None ->
-                          let d = Dynamic (fresh ()) in
-                          Hashtbl.add unknowns uid d;
-                          d))
-              | d -> d)
-            record_type
-        in
+        let record_type = resolve_dimensions env substitutions record_type in
         guard e.span "record field allocation and complete initialization";
         let result = make (resolve_type record_type) (RecordLiteral (name, members)) in
         if
@@ -1303,24 +1305,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
           "resource permissions cannot be stored in an array";
         let substitutions = ref [] in
         List.iter (fun x -> match_dimensions x.span substitutions s x.typ) xs;
-        let unknowns = Hashtbl.create 4 in
-        let s =
-          map_dimensions
-            (function
-              | Symbol (uid, _) when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env)
-                -> (
-                  match List.assoc_opt uid !substitutions with
-                  | Some d -> d
-                  | None -> (
-                      match Hashtbl.find_opt unknowns uid with
-                      | Some d -> d
-                      | None ->
-                          let d = Dynamic (fresh ()) in
-                          Hashtbl.add unknowns uid d;
-                          d))
-              | d -> d)
-            s
-        in
+        let s = resolve_dimensions env substitutions s in
         guard e.span "array allocation budget";
         make (resolve_type (Array (s, [ Known (Z.of_int (List.length xs)) ]))) (Vector xs)
     | Syntax.Tuple [] -> make unit (Tuple [])
@@ -2807,23 +2792,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
     (match (wanted, payload) with
     | Some t, Some x -> match_dimensions e.span substitutions t x.typ
     | _ -> ());
-    let unknowns = Hashtbl.create 4 in
-    let typ =
-      map_dimensions
-        (function
-          | Symbol (uid, _) when not (List.exists (fun (_, (b : binding)) -> b.uid = uid) env) -> (
-              match List.assoc_opt uid !substitutions with
-              | Some d -> d
-              | None -> (
-                  match Hashtbl.find_opt unknowns uid with
-                  | Some d -> d
-                  | None ->
-                      let d = Dynamic (fresh ()) in
-                      Hashtbl.add unknowns uid d;
-                      d))
-          | d -> d)
-        typ
-    in
+    let typ = resolve_dimensions env substitutions typ in
     guard e.span "sum construction allocation and payload shape";
     term e.span (resolve_type typ) (Variant (name, payload))
   and function_argument ?result env context caller at e parameters =
