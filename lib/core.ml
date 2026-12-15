@@ -2127,19 +2127,21 @@ let check_program ~interface_only (syntax : Syntax.program) =
     guard e.span "rank frame agreement, cell shapes, callback domain, and result allocation";
     make result (Rank (ranks, callback, arguments))
   and primitive env context caller e spelling args expected =
-    let name =
+    let builtin =
       match Operator.builtin_of_name spelling with
-      | Some op -> (op :> Operator.primitive)
+      | Some op -> op
       | None -> error e.Syntax.span "unsupported primitive %s" spelling
     in
+    let name = (builtin :> Operator.primitive) in
+    let descriptor = Operator.describe builtin in
+    if List.length args <> descriptor.arity then
+      error e.span "%s expects %d arguments" spelling descriptor.arity;
     let make = term e.Syntax.span in
-    let arity n = if List.length args <> n then error e.span "%s expects %d arguments" spelling n in
     let infer_arg ?expected x = infer env context caller ?expected x in
     let vector x =
       match x.typ with Array (s, [ _ ]) -> s | _ -> error x.span "%s requires a vector" spelling
     in
     let unary ?expected f =
-      arity 1;
       let x = infer_arg ?expected (List.hd args) in
       f x
     in
@@ -2163,7 +2165,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
     in
     match name with
     | `Rank ->
-        arity 2;
         let cell_rank (rank : Syntax.expr) =
           match rank.node with
           | Syntax.Number n when Z.sign n >= 0 && Z.fits_int n -> Z.to_int n
@@ -2214,7 +2215,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
             (match x.typ with Array _ -> () | _ -> error x.span "rankOf needs an array");
             make (Scalar Syntax.Nat) (Primitive (name, [ x ])))
     | `Update ->
-        arity 3;
         let x = infer_arg ?expected (List.nth args 0) in
         let scalar, dimensions =
           match x.typ with Array (s, ds) -> (s, ds) | _ -> error x.span "update needs an array"
@@ -2235,7 +2235,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "update coordinate bounds and value allocation";
         make x.typ (Primitive (name, [ x; index; value ]))
     | `Scatter ->
-        arity 3;
         let x = infer_arg ?expected (List.nth args 0) in
         let scalar, dimensions =
           match x.typ with Array (t, ds) -> (t, ds) | _ -> error x.span "scatter needs an array"
@@ -2260,7 +2259,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "scatter shape, bounds, unique indices, and value allocation";
         make x.typ (Primitive (name, [ x; indices; values ]))
     | `Select ->
-        arity 3;
         let mask =
           infer_arg ~expected:(Array (Scalar Syntax.Bool, [ Dynamic (fresh ()) ])) (List.nth args 0)
         in
@@ -2285,7 +2283,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "select shape and result allocation";
         make result (Primitive (name, [ mask; yes; no ]))
     | `Tabulate ->
-        arity 2;
         let shape =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.nth args 0)
         in
@@ -2321,7 +2318,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
             guard e.span "transpose allocation";
             make (Array (scalar, List.rev dimensions)) (Primitive (name, [ x ])))
     | `PermuteAxes ->
-        arity 2;
         let order =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
         in
@@ -2363,7 +2359,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "axis permutation allocation";
         make (Array (scalar, List.map (List.nth dimensions) axes)) (Primitive (name, [ order; x ]))
     | `Reshape ->
-        arity 2;
         let shape =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
         in
@@ -2403,7 +2398,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         require e.span
           ((not !specification) || List.mem name [ `BufferLength; `BufferCapacity; `BufferValues ])
           "buffer mutation cannot occur in a specification";
-        arity (if List.mem name [ `TryAppend; `BufferReserve; `BufferTruncate ] then 2 else 1);
         let buffer = infer_arg (List.hd args) in
         let scalar =
           match (buffer.typ, buffer.node) with
@@ -2446,7 +2440,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         make result (Primitive (name, arguments))
     | `ViewWrite ->
         require e.span (not !specification) "view writes need an execution state";
-        arity 3;
         let view = infer_arg (List.hd args) in
         let scalar =
           match view.typ with
@@ -2461,7 +2454,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         make unit (Primitive (name, [ view; index; value ]))
     | `Fill ->
         require e.span (not !specification) "view writes need an execution state";
-        arity 2;
         let view = infer_arg (List.hd args) in
         let s =
           match view.typ with
@@ -2486,7 +2478,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
             in
             make typ (Primitive (name, [ view ])))
     | `Independent -> (
-        arity 2;
         let xs = List.map infer_arg args in
         let rec separate a b =
           match (a, b) with
@@ -2542,7 +2533,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
               (if name = `Grade then Array (Scalar Syntax.Nat, dimensions_of x.typ) else x.typ)
               (Primitive (name, [ x ])))
     | `AncestorAt | `Ancestor ->
-        arity 3;
         let parent =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
         in
@@ -2565,7 +2555,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
               "sorted requires scalar numeric elements";
             make bool (Primitive (name, [ x ])))
     | `Compress ->
-        arity 2;
         let mask = infer_arg (List.nth args 0) in
         let input_expected =
           match expected with
@@ -2579,7 +2568,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "compress shape and allocation";
         make (Array (vector x, [ Dynamic (fresh ()) ])) (Primitive (name, [ mask; x ]))
     | `Max | `Min | `Add | `Sub | `Mul | `Eq ->
-        arity 2;
         let expected =
           match ((List.nth args 0).Syntax.node, (List.nth args 1).Syntax.node) with
           | Syntax.Number _, Syntax.Name name when List.mem_assoc name env ->
@@ -2621,7 +2609,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "lifted operation domain and allocation";
         make out (Primitive (name, [ a; b ]))
     | `Take | `Drop ->
-        arity 2;
         let k = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 0) in
         compatible e.span (Scalar Syntax.Nat) k.typ;
         let x = infer_arg ?expected (List.nth args 1) in
@@ -2629,7 +2616,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "slice bounds and allocation";
         make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ k; x ]))
     | `Concat ->
-        arity 2;
         let b = infer_arg ?expected (List.nth args 1) in
         let a = infer_arg ~expected:b.typ (List.nth args 0) in
         let s = vector a in
@@ -2637,7 +2623,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "concat allocation";
         make (Array (s, [ Dynamic (fresh ()) ])) (Primitive (name, [ a; b ]))
     | `Map ->
-        arity 2;
         let input_expected =
           match (List.hd args).Syntax.node with
           | Syntax.Lambda ([ (_, t) ], _) ->
@@ -2666,11 +2651,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
               | Number n -> Z.sign n <> 0 && element t.typ = Some Syntax.Integer
               | _ -> false)
           | Binary (_, a, b) -> total a && total b
-          | Primitive
-              ( ( `Max | `Min | `Eq | `ToInteger | `BoolNot | `BoolAnd | `BoolOr | `Size | `Shape
-                | `RankOf ),
-                xs ) ->
-              List.for_all total xs
+          | Primitive (name, xs) -> Operator.total_primitive name && List.for_all total xs
           | Conditional (c, a, b) -> total c && total a && total b
           | Lambda _ -> true
           | Projection (x, _) -> total x
@@ -2712,7 +2693,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         guard e.span "map allocation";
         make (Array (out, dimensions_of x.typ)) (Primitive (name, [ f; x ]))
     | `Foldl | `Foldr | `Scanl ->
-        arity 3;
         let seed_expected =
           if name = `Scanl then Option.bind expected array_element else expected
         in
@@ -2750,7 +2730,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
             require e.span (element x.typ = Some Syntax.Bool) "boolNot requires Bool";
             make x.typ (Primitive (name, [ x ])))
     | `BoolAnd | `BoolOr ->
-        arity 2;
         let xs = List.map infer_arg args in
         let a = List.hd xs and b = List.nth xs 1 in
         require e.span

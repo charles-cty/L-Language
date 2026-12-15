@@ -75,7 +75,8 @@
   callback_rank
   certificates
   generic_theorems
-  reversal)
+  reversal
+  operator_table)
  (libraries l_language unix)
  (deps
   ../bin/main.exe
