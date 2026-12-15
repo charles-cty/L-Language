@@ -23,16 +23,10 @@ and expr_node =
   | Lambda of (string * typ) list * expr
   | Quantify of Operator.quantifier * string * expr * expr
   | Old of expr
-  | Resume of string * expr
+  | Resume of expr
   | Perform of string * string * expr list
   | Handle of
-      string
-      * string
-      * typ list
-      * expr
-      * string
-      * expr
-      * (string * string option * expr * string option) list
+      string * string * typ list * expr * string * expr * (string * string option * expr) list
   | Projection of expr * int
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
@@ -566,11 +560,12 @@ let rec expression ?(fields = true) p minimum =
         expect p ")";
         make (Old x)
     | "resume" ->
-        let continuation = if peek p = "(" then "$resume" else identifier p in
+        if peek p <> "(" then
+          error (current p).at "named resumptions have been removed; use resume(value)";
         expect p "(";
         let value = expression p 0 in
         expect p ")";
-        make (Resume (continuation, value))
+        make (Resume value)
     | "perform" ->
         let instance = identifier p in
         expect p ".";
@@ -620,10 +615,12 @@ let rec expression ?(fields = true) p minimum =
                 expect p ")";
                 Some name
             in
-            let continuation = if accept p "resume" then Some (identifier p) else None in
+            if peek p = "resume" then
+              error (current p).at
+                "handler continuation binders have been removed; use resume(value) in the clause";
             expect p "=>";
             let clause = expression p 0 in
-            clauses ((operation, argument, clause, continuation) :: acc)
+            clauses ((operation, argument, clause) :: acc)
         in
         make (Handle (instance, kind, arguments, body, result, returned, clauses []))
     | _ -> (

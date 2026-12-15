@@ -1853,12 +1853,14 @@ let check_program ~interface_only (syntax : Syntax.program) =
         in
         let x = infer entry_env [] caller ?expected x in
         make x.typ (Old x)
-    | Syntax.Resume (name, value) ->
+    | Syntax.Resume value ->
         require e.span (not !specification) "resume cannot occur in a specification";
-        let continuation = lookup e.span env name in
-        require e.span
-          (Hashtbl.mem continuations continuation.uid)
-          "resume must name an affine continuation";
+        let continuation =
+          match List.assoc_opt "$resume" env with
+          | Some continuation -> continuation
+          | None ->
+              error e.span "resume requires an enclosing operation clause that does not return !"
+        in
         let response, result = Hashtbl.find continuations continuation.uid in
         let value = recurse ~expected:response value in
         compatible value.span response value.typ;
@@ -1950,9 +1952,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
         require e.span (name <> "files") "files is a reserved external capability";
         let arguments = List.map (translate_local caller env e.span) arguments in
         let typ = effect_type env (Hashtbl.find type_environments caller) e.span kind arguments in
-        unique e.span (List.map (fun (op, _, _, _) -> op) clauses);
+        unique e.span (List.map (fun (op, _, _) -> op) clauses);
         require e.span
-          (List.sort compare (List.map (fun (op, _, _, _) -> op) clauses)
+          (List.sort compare (List.map (fun (op, _, _) -> op) clauses)
           = List.sort compare (List.map (fun (op, _, _) -> op) (effect_operations typ)))
           "handler must cover each operation exactly once";
         let instance = bind name typ in
@@ -1971,29 +1973,27 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let result_type = ref returned.typ in
         let clauses =
           List.map
-            (fun (operation, argument, clause, continuation_name) ->
+            (fun (operation, argument, clause) ->
               let request, response = Option.get (effect_signature typ operation) in
               require e.span
                 (Option.is_some argument || request = unit)
                 "handler clause needs its request binder";
               let argument = Option.map (fun name -> bind name request) argument in
-              let clause_env = List.map (fun b -> (b.name, b)) (Option.to_list argument) @ env in
+              (* Each operation clause starts a new lexical resume scope, including
+                 abortive clauses: they must not expose an outer continuation. *)
+              let clause_env =
+                List.map (fun b -> (b.name, b)) (Option.to_list argument)
+                @ List.remove_assoc "$resume" env
+              in
               let continuation =
                 match response with
-                | Abort ->
-                    require e.span (continuation_name = None)
-                      "an operation returning ! has no continuation";
-                    None
+                | Abort -> None
                 | Once response ->
                     let result =
                       if !result_type = Bottom then Option.value expected ~default:Bottom
                       else !result_type
                     in
-                    let k =
-                      bind
-                        (Option.value continuation_name ~default:"$resume")
-                        (Function ([ response ], result, Effect_row.empty))
-                    in
+                    let k = bind "$resume" (Function ([ response ], result, Effect_row.empty)) in
                     Hashtbl.add continuations k.uid (response, result);
                     Some k
               in
@@ -4014,7 +4014,7 @@ let rec print_term ~ids ~value fmt t =
   | Quantify (q, b, d, p) ->
       fprintf fmt "%s %s in %a. %a" (Operator.name q) b.name format_term d format_term p
   | Old x -> fprintf fmt "old(%a)" format_term x
-  | Resume (b, x) -> fprintf fmt "resume %s(%a)" b.name format_term x
+  | Resume (_, x) -> fprintf fmt "resume(%a)" format_term x
   | ResumeScope (_, x) -> format_term fmt x
   | Perform (b, op, args) ->
       let name =

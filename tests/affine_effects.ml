@@ -3,6 +3,17 @@ open Harness
 
 let cases =
   [
+    ( "nearest lexical continuation",
+      "fun main() => (r:Nat) do return handle outer:Reader[Nat] in perform outer.get()+1 with \
+       return x=>x get()=>do let nested:Nat=handle inner:Reader[Bool] in perform inner.get() with \
+       return b=>if b then 8 else 10 end get()=>resume(true)+2 end return resume(nested)+3 end end \
+       end",
+      "14" );
+    ( "outer continuation after abortive clause",
+      "fun main() => (r:Nat) do return handle outer:Reader[Nat] in perform outer.get()+1 with \
+       return x=>x get()=>do let nested:Nat=handle stop:Fail[Nat] in perform stop.fail(3) with \
+       return x=>0 fail(n)=>n+4 end return resume(nested)+2 end end end",
+      "10" );
     ( "handler inside callback",
       "fun main() => (r:Nat) do let f=fun()=>handle e:Reader[Nat] in perform e.get()+2 with return \
        x=>x*3 get()=>resume(5)+1 end return f() end",
@@ -106,7 +117,7 @@ let bad =
     "effect Ask do ask:() -> Nat end fun main() => (r:Nat) do return handle e:Ask in perform \
      e.ask() with return x=>x ask()=>resume(1)+resume(2) end end";
     "effect Ask do ask:() -> Nat end fun main() => (r:Nat) do return handle e:Ask in perform \
-     e.ask() with return x=>x ask() resume k=>do let saved=k return 7 end end end";
+     e.ask() with return x=>x ask()=>do let saved=resume return 7 end end end";
     "effect Ask do ask:() -> Nat end fun main() => (r:Nat) do return handle e:Ask in perform \
      e.ask() with return x=>x ask()=>resume(true) end end";
     "effect Stop do stop:() -> ! end fun main() => (r:Nat) do return handle e:Stop in perform \
@@ -115,7 +126,37 @@ let bad =
      e.ask() with return x=>x ask()=>do let f=fun()=>resume(1) return f() end end end";
   ]
 
+let scope_rejections =
+  [
+    ( "removed continuation binder",
+      "fun main() => (r:Nat) do return handle e:Reader[Nat] in perform e.get() with return x=>x \
+       get() resume k=>resume(1) end end",
+      "handler continuation binders have been removed; use resume(value) in the clause" );
+    ( "removed named resume",
+      "fun main() => (r:Nat) do return handle e:Reader[Nat] in perform e.get() with return x=>x \
+       get()=>resume k(1) end end",
+      "named resumptions have been removed; use resume(value)" );
+    ( "resume outside operation clause",
+      "fun main() => (r:Nat) do return resume(1) end",
+      "resume requires an enclosing operation clause that does not return !" );
+    ( "abortive clause masks outer continuation",
+      "fun main() => (r:Nat) do return handle outer:Reader[Nat] in perform outer.get()+1 with \
+       return x=>x get()=>handle stop:Fail[Nat] in perform stop.fail(3) with return x=>0 \
+       fail(n)=>resume(n) end end end",
+      "resume requires an enclosing operation clause that does not return !" );
+  ]
+
 let () =
+  List.iter
+    (fun (label, source, wanted) ->
+      let message =
+        try
+          ignore (parse_and_check source);
+          None
+        with Diagnostic.Error (_, message) -> Some message
+      in
+      ensure (message = Some wanted) label)
+    scope_rejections;
   List.iter
     (fun source -> ensure (rejects (fun () -> parse_and_check source)) "affine rejection")
     bad;

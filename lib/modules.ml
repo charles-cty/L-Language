@@ -34,7 +34,7 @@ let rec expression resolve bound (e : expr) =
     | Quantify (q, name, domain, body) ->
         Quantify (q, name, recurse domain, expression resolve ((name, name) :: bound) body)
     | Old x -> Old (recurse x)
-    | Resume (name, x) -> Resume (name, recurse x)
+    | Resume x -> Resume (recurse x)
     | Perform (instance, op, args) ->
         Perform
           (Option.value (List.assoc_opt instance bound) ~default:instance, op, List.map recurse args)
@@ -48,13 +48,12 @@ let rec expression resolve bound (e : expr) =
             result,
             expression resolve (add result) returned,
             List.map
-              (fun (operation, argument, clause, continuation) ->
+              (fun (operation, argument, clause) ->
                 ( operation,
                   argument,
                   expression resolve
                     (match argument with None -> bound | Some name -> add name)
-                    clause,
-                  continuation ))
+                    clause ))
               clauses )
     | Projection (x, index) -> Projection (recurse x, index)
     | Field (x, name) -> Field (recurse x, name)
