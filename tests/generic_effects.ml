@@ -5,129 +5,118 @@ let checked = parse_and_check ~file:"generic-effects.l"
 
 let good =
   [
-    ( "effect Service[A,B,E] do query:A -> B resume tail_once stop:E -> ! resume never end \
-       record Box[A] do value:A end type Option[A]=None|Some(A) fun \
-       request[A,B,E,e:Service[A,B,E]](input:A) => (r:B) effects {e} do return perform \
-       e.query(input) end fun main() => (r:Nat) do let x:Option[Box[Nat]]=handle \
+    ( "effect Service[A,B,E] do query:A -> B stop:E -> ! end record Box[A] do value:A end type \
+       Option[A]=None|Some(A) fun request[A,B,E,e:Service[A,B,E]](input:A) => (r:B) effects {e} do \
+       return perform e.query(input) end fun main() => (r:Nat) do let x:Option[Box[Nat]]=handle \
        e:Service[String,Option[Box[Nat]],Bool] in request[e](\"request\") with return x=>x \
-       stop(v)=>None query(v) resume k=>resume k(Some(Box{value=19})) end return match x with \
-       None=>0 Some(box)=>box.value end end",
+       stop(v)=>None query(v) =>resume(Some(Box{value=19})) end return match x with None=>0 \
+       Some(box)=>box.value end end",
       "19" );
-    ( "effect Query[A,B] do ask:A -> B resume tail_once end fun request[A,B,e:Query[A,B]](x:A) \
-       => (r:B) effects {e} do return perform e.ask(x) end fun main() => (r:Array[Nat,0]) do \
-       return handle e:Query[Array[Nat,0],Array[Nat,0]] in request[e]([]) with return x=>x ask(v) resume \
-       k=>resume k(v) end end",
+    ( "effect Query[A,B] do ask:A -> B end fun request[A,B,e:Query[A,B]](x:A) => (r:B) effects {e} \
+       do return perform e.ask(x) end fun main() => (r:Array[Nat,0]) do return handle \
+       e:Query[Array[Nat,0],Array[Nat,0]] in request[e]([]) with return x=>x ask(v) =>resume(v) \
+       end end",
       "[]" );
-    ( "effect Query[A,B] do ask:A -> B resume tail_once end fun relay[A,B,e:Query[A,B]](value:A) \
-       => (r:B) effects {e} do return perform e.ask(value) end fun main() => (r:Nat) do \
-       return handle e:Query[(Nat,Nat),Nat] in relay[e]((19,7)) with return x=>x ask(v) resume \
-       k=>resume k(v.0-v.1) end end",
+    ( "effect Query[A,B] do ask:A -> B end fun relay[A,B,e:Query[A,B]](value:A) => (r:B) effects \
+       {e} do return perform e.ask(value) end fun main() => (r:Nat) do return handle \
+       e:Query[(Nat,Nat),Nat] in relay[e]((19,7)) with return x=>x ask(v) =>resume(v.0-v.1) end \
+       end",
       "12" );
-    ( "effect Marker do get:() -> Nat resume tail_once end fun read[e:Marker]() => (r:Nat) \
-       effects {e} do return perform e.get() end fun main() => (r:Nat) do return handle \
-       e:Marker in read[e]()+read[e]() with return x=>x get() resume k=>resume k(19) end end",
+    ( "effect Marker do get:() -> Nat end fun read[e:Marker]() => (r:Nat) effects {e} do return \
+       perform e.get() end fun main() => (r:Nat) do return handle e:Marker in read[e]()+read[e]() \
+       with return x=>x get() =>resume(19) end end",
       "38" );
-    ( "effect Marker[] do get:() -> Nat resume tail_once end fun main() => (r:Nat) do return \
-       handle e:Marker[] in perform e.get() with return x=>x get() resume k=>resume k(7) end end",
+    ( "effect Marker[] do get:() -> Nat end fun main() => (r:Nat) do return handle e:Marker[] in \
+       perform e.get() with return x=>x get() =>resume(7) end end",
       "7" );
-    ( "effect Quit do stop:() -> ! resume never end fun main() => (r:Nat) do return \
-       handle e:Quit in perform e.stop() with return value=>0 stop()=>19 end end",
+    ( "effect Quit do stop:() -> ! end fun main() => (r:Nat) do return handle e:Quit in perform \
+       e.stop() with return value=>0 stop()=>19 end end",
       "19" );
-    ( "effect Mixed[A,B,E] do ask:A -> B resume tail_once stop:E -> ! resume never end fun \
+    ( "effect Mixed[A,B,E] do ask:A -> B stop:E -> ! end fun \
        abort[A,B,E,e:Mixed[A,B,E]](payload:E) => (r:B) effects {e} ensures false fails error:E \
-       ensures true do return perform e.stop(payload) end fun main() => (r:Nat) do return \
-       handle e:Mixed[Bool,Nat,String] in abort[e](\"bad\") with return x=>0 ask(v) resume \
-       k=>resume k(7) stop(error)=>if error==\"bad\" then 19 else 0 end end end",
+       ensures true do return perform e.stop(payload) end fun main() => (r:Nat) do return handle \
+       e:Mixed[Bool,Nat,String] in abort[e](\"bad\") with return x=>0 ask(v) =>resume(7) \
+       stop(error)=>if error==\"bad\" then 19 else 0 end end end",
       "19" );
-    ( "effect Mixed[A,B,E] do ask:A -> B resume tail_once stop:E -> ! resume never end fun \
-       abort[e:Mixed[Nat,String,Nat]](payload:Nat) => (r:String) effects {e} ensures false \
-       fails error:Nat ensures error==payload do return perform e.stop(payload) end fun main() \
-       => (r:Nat) ensures r==26 do return handle e:Mixed[Nat,String,Nat] in abort[e](19) with \
-       return x=>0 stop(v)=>v+7 ask(v) resume k=>resume k(\"response\") end end",
+    ( "effect Mixed[A,B,E] do ask:A -> B stop:E -> ! end fun \
+       abort[e:Mixed[Nat,String,Nat]](payload:Nat) => (r:String) effects {e} ensures false fails \
+       error:Nat ensures error==payload do return perform e.stop(payload) end fun main() => \
+       (r:Nat) ensures r==26 do return handle e:Mixed[Nat,String,Nat] in abort[e](19) with return \
+       x=>0 stop(v)=>v+7 ask(v) =>resume(\"response\") end end",
       "26" );
-    ( "effect Mix[A,B] do first:A -> B resume tail_once second:B -> A resume tail_once end fun \
-       main() => (r:Nat) do return handle outer:Mix[Nat,String] in handle \
-       inner:Mix[String,Nat] in perform inner.first(perform outer.first(7)) with return x=>x \
-       second(v) resume k=>resume k(\"unused\") first(v) resume k=>resume k(19) end with return \
-       x=>x second(v) resume k=>resume k(23) first(v) resume k=>resume k(\"request\") end end",
+    ( "effect Mix[A,B] do first:A -> B second:B -> A end fun main() => (r:Nat) do return handle \
+       outer:Mix[Nat,String] in handle inner:Mix[String,Nat] in perform inner.first(perform \
+       outer.first(7)) with return x=>x second(v) =>resume(\"unused\") first(v) =>resume(19) end \
+       with return x=>x second(v) =>resume(23) first(v) =>resume(\"request\") end end",
       "19" );
-    ( "effect Phantom[A,B] do get:() -> A resume tail_once end fun query[A,B,e:Phantom[A,B]]() \
-       => (r:A) effects {e} do return perform e.get() end fun main() => (r:Nat) do return \
-       handle e:Phantom[Nat,String] in query[e]() with return x=>x get() resume k=>resume k(23) \
-       end end",
+    ( "effect Phantom[A,B] do get:() -> A end fun query[A,B,e:Phantom[A,B]]() => (r:A) effects {e} \
+       do return perform e.get() end fun main() => (r:Nat) do return handle e:Phantom[Nat,String] \
+       in query[e]() with return x=>x get() =>resume(23) end end",
       "23" );
-    ( "effect Query[A,B] do ask:A -> B resume tail_once end fun \
-       request[n:Nat,e:Query[Array[Nat,n],Array[Nat,n]]] (input:Array[Nat,n]) => (r:Array[Nat,n]) effects {e} do \
-       return perform e.ask(input) end fun main() => (r:Array[Nat,2]) do return handle \
-       e:Query[Array[Nat,2],Array[Nat,2]] in request[e]([19,7]) with return x=>x ask(v) resume k=>resume k(v) \
-       end end",
+    ( "effect Query[A,B] do ask:A -> B end fun request[n:Nat,e:Query[Array[Nat,n],Array[Nat,n]]] \
+       (input:Array[Nat,n]) => (r:Array[Nat,n]) effects {e} do return perform e.ask(input) end fun \
+       main() => (r:Array[Nat,2]) do return handle e:Query[Array[Nat,2],Array[Nat,2]] in \
+       request[e]([19,7]) with return x=>x ask(v) =>resume(v) end end",
       "[19,7]" );
-    ( "effect Query[A,B,E] do ask:A -> B resume tail_once stop:E -> ! resume never end fun \
-       abort[e:Query[Nat,String,Bytes]]() => (r:String) effects {e} do region local do buffer \
-       b:Nat capacity 2 do assert tryAppend(b,[19,7]) borrow bufferView(b) as view do return \
-       perform e.stop(values(view)) end end end end fun main() => (r:Bytes) do return handle \
-       e:Query[Nat,String,Bytes] in abort[e]() with return x=>[] stop(v)=>v ask(v) resume \
-       k=>resume k(\"response\") end end",
+    ( "effect Query[A,B,E] do ask:A -> B stop:E -> ! end fun abort[e:Query[Nat,String,Bytes]]() => \
+       (r:String) effects {e} do region local do buffer b:Nat capacity 2 do assert \
+       tryAppend(b,[19,7]) borrow bufferView(b) as view do return perform e.stop(values(view)) end \
+       end end end fun main() => (r:Bytes) do return handle e:Query[Nat,String,Bytes] in \
+       abort[e]() with return x=>[] stop(v)=>v ask(v) =>resume(\"response\") end end",
       "[19,7]" );
   ]
 
 let bad =
   [
-    "effect Query[A,B] do ask:A -> B resume tail_once end effect Other[A,B] do ask:A -> B resume \
-     tail_once end fun request[e:Query[Nat,String]]() => (r:String) effects {e} do return \
-     perform e.ask(7) end fun main() => (r:String) do return handle e:Other[Nat,String] in \
-     request[e]() with return x=>x ask(v) resume k=>resume k(\"response\") end end";
-    "effect Phantom[A,B,C] do get:() -> A resume tail_once end fun \
-     get[e:Phantom[Nat,String,Bool]]() => (r:Nat) effects {e} do return perform e.get() end fun \
-     main() => (r:Nat) do return handle e:Phantom[Nat,Bool,String] in get[e]() with return \
-     x=>x get() resume k=>resume k(19) end end";
+    "effect Query[A,B] do ask:A -> B end effect Other[A,B] do ask:A -> B end fun \
+     request[e:Query[Nat,String]]() => (r:String) effects {e} do return perform e.ask(7) end fun \
+     main() => (r:String) do return handle e:Other[Nat,String] in request[e]() with return x=>x \
+     ask(v) =>resume(\"response\") end end";
+    "effect Phantom[A,B,C] do get:() -> A end fun get[e:Phantom[Nat,String,Bool]]() => (r:Nat) \
+     effects {e} do return perform e.get() end fun main() => (r:Nat) do return handle \
+     e:Phantom[Nat,Bool,String] in get[e]() with return x=>x get() =>resume(19) end end";
     "fun read[e:Reader[Nat,String]]() => (r:Nat) effects {e} do return perform e.get() end";
     "fun main() => (r:Nat) do return handle e:Reader in perform e.get() with return x=>x get() \
-     resume k=>resume k(19) end end";
-    "effect Duplicate[A,A] do get:() -> A resume tail_once end";
-    "effect Wrong[A,Nat] do get:() -> A resume tail_once end";
-    "effect Wrong[A,B] do get:C -> B resume tail_once end";
-    "effect Wrong[A,B] do get:() -> B resume tail_once end fun main() => (r:Nat) do return \
-     handle e:Wrong[Nat] in perform e.get() with return x=>x get() resume k=>resume k(19) end end";
-    "effect Wrong[A] do get:() -> A resume tail_once end fun main() => (r:Nat) do return \
-     handle e:Wrong[Nat,Nat] in perform e.get() with return x=>x get() resume k=>resume k(19) end \
-     end";
-    "effect Wrong do get:() -> Nat resume tail_once end fun read[e:Wrong[Nat]]() effects {e} do \
-     perform e.get() end";
-    "effect Query[A,B] do get:A -> B resume tail_once end fun relay[e:Query[Nat,String]](x:Nat) \
-     => (r:String) effects {e} do return perform e.get(x) end fun main() => (r:Nat) do \
-     return handle e:Query[String,Nat] in relay[e](7) with return x=>19 get(v) resume k=>resume \
-     k(23) end end";
-    "effect Phantom[A,B] do get:() -> A resume tail_once end fun get[e:Phantom[Nat,String]]() \
-     => (r:Nat) effects {e} do return perform e.get() end fun main() => (r:Nat) do return \
-     handle e:Phantom[Nat,Bool] in get[e]() with return x=>x get() resume k=>resume k(19) end end";
-    "effect Reader[A,B] do get:() -> A resume tail_once end";
-    "effect Fail do fail:() -> ! resume never end";
-    "effect Query[A,B] do ask:A -> B resume tail_once end fun bad[A,B,e:Query[A,B]](x:A) \
-     => (r:B) effects {e} do return perform e.ask(true) end";
-    "effect Query[A,B] do ask:A -> B resume tail_once end fun bad[e:Query[Nat,2]]() do return () end";
-    "effect Phantom[A,B] do get:() -> A resume tail_once end fun \
-     bad[e:Phantom[Nat,Reader[Nat]]]() do return () end";
-    "effect Read[A,B] do get:() -> A resume tail_once put:B -> () resume tail_once end fun \
-     use[e:Read[Nat,Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {e} do return perform \
-     e.get() end fun main() => (r:Nat) do buffer b:Nat capacity 1 do return handle \
-     e:Read[Nat,Nat] in use[e](b) with return x=>x get() resume k=>resume k(19) put(v) resume \
-     k=>resume k(if bufferLength(b)>0 then () else () end) end end end";
+     =>resume(19) end end";
+    "effect Duplicate[A,A] do get:() -> A end";
+    "effect Wrong[A,Nat] do get:() -> A end";
+    "effect Wrong[A,B] do get:C -> B end";
+    "effect Wrong[A,B] do get:() -> B end fun main() => (r:Nat) do return handle e:Wrong[Nat] in \
+     perform e.get() with return x=>x get() =>resume(19) end end";
+    "effect Wrong[A] do get:() -> A end fun main() => (r:Nat) do return handle e:Wrong[Nat,Nat] in \
+     perform e.get() with return x=>x get() =>resume(19) end end";
+    "effect Wrong do get:() -> Nat end fun read[e:Wrong[Nat]]() effects {e} do perform e.get() end";
+    "effect Query[A,B] do get:A -> B end fun relay[e:Query[Nat,String]](x:Nat) => (r:String) \
+     effects {e} do return perform e.get(x) end fun main() => (r:Nat) do return handle \
+     e:Query[String,Nat] in relay[e](7) with return x=>19 get(v) =>resume(23) end end";
+    "effect Phantom[A,B] do get:() -> A end fun get[e:Phantom[Nat,String]]() => (r:Nat) effects \
+     {e} do return perform e.get() end fun main() => (r:Nat) do return handle e:Phantom[Nat,Bool] \
+     in get[e]() with return x=>x get() =>resume(19) end end";
+    "effect Reader[A,B] do get:() -> A end";
+    "effect Fail do fail:() -> ! end";
+    "effect Query[A,B] do ask:A -> B end fun bad[A,B,e:Query[A,B]](x:A) => (r:B) effects {e} do \
+     return perform e.ask(true) end";
+    "effect Query[A,B] do ask:A -> B end fun bad[e:Query[Nat,2]]() do return () end";
+    "effect Phantom[A,B] do get:() -> A end fun bad[e:Phantom[Nat,Reader[Nat]]]() do return () end";
+    "effect Read[A,B] do get:() -> A put:B -> () end fun use[e:Read[Nat,Nat]](b:borrow \
+     Buffer[Nat]) => (r:Nat) effects {e} do return perform e.get() end fun main() => (r:Nat) do \
+     buffer b:Nat capacity 1 do return handle e:Read[Nat,Nat] in use[e](b) with return x=>x get() \
+     =>resume(19) put(v) =>resume(if bufferLength(b)>0 then () else () end) end end end";
   ]
 
 let guards =
   [
-    ( "effect Query[A,B] do ask:A -> B resume tail_once end fun main() => (r:Nat) do let \
-       short:Bytes=[7] return handle e:Query[Array[Nat,2],Nat] in perform e.ask(short) with return x=>x \
-       ask(v) resume k=>resume k(19) end end",
+    ( "effect Query[A,B] do ask:A -> B end fun main() => (r:Nat) do let short:Bytes=[7] return \
+       handle e:Query[Array[Nat,2],Nat] in perform e.ask(short) with return x=>x ask(v) \
+       =>resume(19) end end",
       "ShapeMismatch" );
-    ( "effect Query[A,B] do ask:A -> B resume tail_once end fun main() => (r:Array[Nat,2]) do let \
-       short:Bytes=[7] return handle e:Query[Nat,Array[Nat,2]] in perform e.ask(0) with return x=>x \
-       ask(v) resume k=>resume k(short) end end",
+    ( "effect Query[A,B] do ask:A -> B end fun main() => (r:Array[Nat,2]) do let short:Bytes=[7] \
+       return handle e:Query[Nat,Array[Nat,2]] in perform e.ask(0) with return x=>x ask(v) \
+       =>resume(short) end end",
       "ShapeMismatch" );
-    ( "effect Query[A,B,E] do ask:A -> B resume tail_once stop:E -> ! resume never end fun \
-       main() => (r:Nat) do let short:Bytes=[7] return handle e:Query[String,Nat,Array[Nat,2]] in \
-       perform e.stop(short) with return x=>0 stop(v)=>19 ask(v) resume k=>resume k(7) end end",
+    ( "effect Query[A,B,E] do ask:A -> B stop:E -> ! end fun main() => (r:Nat) do let \
+       short:Bytes=[7] return handle e:Query[String,Nat,Array[Nat,2]] in perform e.stop(short) \
+       with return x=>0 stop(v)=>19 ask(v) =>resume(7) end end",
       "ShapeMismatch" );
   ]
 
@@ -163,12 +152,12 @@ let () =
         (not (Prove.success (Prove.run (checked source))))
         "generic effects established a false result or failure claim")
     [
-      "effect Query[A,B,E] do ask:A -> B resume tail_once stop:E -> ! resume never end fun \
-       abort[e:Query[String,Bool,Nat]]() => (r:Bool) effects {e} ensures false fails error:Nat \
-       ensures error==7 do return perform e.stop(19) end";
-      "effect Query[A,B] do ask:A -> B resume tail_once end fun main() => (r:Nat) ensures r==7 \
-       do return handle e:Query[String,Nat] in perform e.ask(\"request\") with return x=>x ask(v) \
-       resume k=>resume k(19) end end";
+      "effect Query[A,B,E] do ask:A -> B stop:E -> ! end fun abort[e:Query[String,Bool,Nat]]() => \
+       (r:Bool) effects {e} ensures false fails error:Nat ensures error==7 do return perform \
+       e.stop(19) end";
+      "effect Query[A,B] do ask:A -> B end fun main() => (r:Nat) ensures r==7 do return handle \
+       e:Query[String,Nat] in perform e.ask(\"request\") with return x=>x ask(v) =>resume(19) end \
+       end";
     ];
   let example = checked (read "../examples/generic_effects.l") in
   let report = Prove.run example in
@@ -203,18 +192,16 @@ let () =
   ensure (interpreted admitted = Ok "(19,\"response\")") "generic example interpreter";
   let named =
     checked
-      "effect Query[A,B,C] do get:A -> B resume tail_once end fun \
-       query[e:Query[Nat,String,Bool]](x:Nat) => (r:String) effects {e} do return perform \
-       e.get(x) end"
+      "effect Query[A,B,C] do get:A -> B end fun query[e:Query[Nat,String,Bool]](x:Nat) => \
+       (r:String) effects {e} do return perform e.get(x) end"
   in
   let instance = List.hd (List.hd (Core.functions named)).Core.instances in
   ensure (Core.type_name instance.typ = "Query[Nat,String,Bool]") "ordered generic effect type name";
   let program =
     checked
-      "effect Routes[A,B] do first:A -> B resume tail_once second:B -> A resume tail_once end fun \
-       route(x:I64,y:I64) => (r:I64) do return handle e:Routes[I64,I64] in perform \
-       e.first(x)-perform e.second(y) with return value=>value second(v) resume k=>resume k(v*3) \
-       first(v) resume k=>resume k(v+7) end end"
+      "effect Routes[A,B] do first:A -> B second:B -> A end fun route(x:I64,y:I64) => (r:I64) do \
+       return handle e:Routes[I64,I64] in perform e.first(x)-perform e.second(y) with return \
+       value=>value second(v) =>resume(v*3) first(v) =>resume(v+7) end end"
     |> Prove.admit
   in
   let random = Random.State.make [| 0x47454e45; 0x46464543 |] in
@@ -236,14 +223,14 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Service export effect Query[A,B] do ask:A -> B resume tail_once end signature \
-             fun query[A,B,e:Query[A,B]](value:A) => (r:B) effects {e} end fun \
+            "module Service export effect Query[A,B] do ask:A -> B end signature fun \
+             query[A,B,e:Query[A,B]](value:A) => (r:B) effects {e} end fun \
              query[X,Y,service:Query[X,Y]](input:X) => (result:Y) effects {service} do return \
              perform service.ask(input) end";
           write main
             "import \"service.l\" as S fun main() => (r:Nat) do return handle \
-             e:S::Query[(Nat,Nat),Nat] in S::query[e]((19,7)) with return x=>x ask(v) resume \
-             k=>resume k(v.0-v.1) end end";
+             e:S::Query[(Nat,Nat),Nat] in S::query[e]((19,7)) with return x=>x ask(v) \
+             =>resume(v.0-v.1) end end";
           let program = L_language.Modules.load ~file:main |> Elaborate.check in
           ensure (Prove.success (Prove.run program)) "generic effect module proof";
           let projection = Facts.project program in
@@ -270,21 +257,20 @@ let () =
                 "private or misordered generic effect signature accepted")
             [
               "module Service record Secret do value:Nat end export effect Query[A,B] do ask:A -> \
-               B resume tail_once hidden:() -> Secret resume tail_once end signature fun \
-               query[A,B,e:Query[A,B]](x:A) => (r:B) effects {e} end fun \
-               query[A,B,e:Query[A,B]](x:A) => (r:B) effects {e} do return perform e.ask(x) \
-               end";
-              "module Service export effect Query[A,B] do ask:A -> B resume tail_once end \
-               signature fun query[A,B,e:Query[A,B]](x:A,y:B) => (r:B) effects {e} end fun \
+               B hidden:() -> Secret end signature fun query[A,B,e:Query[A,B]](x:A) => (r:B) \
+               effects {e} end fun query[A,B,e:Query[A,B]](x:A) => (r:B) effects {e} do return \
+               perform e.ask(x) end";
+              "module Service export effect Query[A,B] do ask:A -> B end signature fun \
+               query[A,B,e:Query[A,B]](x:A,y:B) => (r:B) effects {e} end fun \
                query[A,B,e:Query[B,A]](x:A,y:B) => (r:B) effects {e} do return y end";
             ];
           write library
-            "module Service export effect Marker do get:() -> Nat resume tail_once end signature \
-             fun query[e:Marker]() => (r:Nat) effects {e} end fun query[marker:Marker]() \
-             => (r:Nat) effects {marker} do return perform marker.get() end";
+            "module Service export effect Marker do get:() -> Nat end signature fun \
+             query[e:Marker]() => (r:Nat) effects {e} end fun query[marker:Marker]() => (r:Nat) \
+             effects {marker} do return perform marker.get() end";
           write main
             "import \"service.l\" as S fun main() => (r:Nat) do return handle e:S::Marker in \
-             S::query[e]() with return x=>x get() resume k=>resume k(19) end end";
+             S::query[e]() with return x=>x get() =>resume(19) end end";
           let admitted = L_language.Modules.load ~file:main |> Elaborate.check |> Prove.admit in
           ensure (native admitted = Ok "19") "nullary module native";
           ensure (interpreted admitted = Ok "19") "nullary module interpreter"));

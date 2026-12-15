@@ -9,7 +9,7 @@ type typ =
   | Product of typ list
   | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
-  | Function of typ list * typ
+  | Function of typ list * typ * Effect_row.t
   | Ranked of int list * typ
   | Slice of Syntax.scalar * int * (int * bool) list
   | Capability of capability
@@ -28,7 +28,7 @@ and capability =
       operations : (string * typ * resumption) list;
     }
 
-and resumption = Abort | Tail_once of typ
+and resumption = Abort | Once of typ
 
 type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
 
@@ -40,7 +40,7 @@ let capability_types = function
   | Declared { arguments; operations; _ } ->
       arguments
       @ List.concat_map
-          (function _, request, Abort -> [ request ] | _, request, Tail_once t -> [ request; t ])
+          (function _, request, Abort -> [ request ] | _, request, Once t -> [ request; t ])
           operations
 
 let map_capability f = function
@@ -50,14 +50,14 @@ let map_capability f = function
   | RegionScope -> RegionScope
   | Declared { family; arguments; operations } ->
       let map_operation (name, request, protocol) =
-        let protocol = match protocol with Abort -> Abort | Tail_once t -> Tail_once (f t) in
+        let protocol = match protocol with Abort -> Abort | Once t -> Once (f t) in
         (name, f request, protocol)
       in
       Declared
         { family; arguments = List.map f arguments; operations = List.map map_operation operations }
 
 let effect_operations = function
-  | Capability (Reader payload) -> [ ("get", Scalar Syntax.Unit, Tail_once payload) ]
+  | Capability (Reader payload) -> [ ("get", Scalar Syntax.Unit, Once payload) ]
   | Capability (Fail payload) -> [ ("fail", payload, Abort) ]
   | Capability (Declared { operations; _ }) -> operations
   | _ -> []
@@ -99,6 +99,8 @@ and node =
   | Lambda of binding list * term
   | Quantify of Operator.quantifier * binding * term * term
   | Old of term
+  | Resume of binding * term
+  | ResumeScope of binding * term
   | Perform of binding * operation_ref * term list
   | Handle of binding * term * binding * term * (string * binding option * term) list
   | Constructor of bool * term
@@ -282,7 +284,7 @@ let rec map_dimensions f = function
           List.map (fun (n, t) -> (n, Option.map (map_dimensions f) t)) variants )
   | Result (a, b) -> Result (map_dimensions f a, map_dimensions f b)
   | Capability c -> Capability (map_capability (map_dimensions f) c)
-  | Function (ps, r) -> Function (List.map (map_dimensions f) ps, map_dimensions f r)
+  | Function (ps, r, row) -> Function (List.map (map_dimensions f) ps, map_dimensions f r, row)
   | Ranked (rs, t) -> Ranked (rs, map_dimensions f t)
   | t -> t
 
@@ -312,7 +314,14 @@ let source_type at typ =
         Syntax.Named (name, List.map (fun t -> Syntax.TypeArgument (reify t)) args)
     | Product ts -> Syntax.Product (List.map reify ts)
     | Result (a, b) -> Syntax.Result (reify a, reify b)
-    | Function (ps, r) -> Syntax.Function (List.map reify ps, reify r)
+    | Function (ps, r, row) ->
+        Syntax.Function
+          ( List.map reify ps,
+            reify r,
+            {
+              Syntax.labels = List.map snd (Effect_row.normalize row).labels;
+              tail = Option.map (fun v -> v.Effect_row.name) (Effect_row.normalize row).tail;
+            } )
     | Ranked (rs, t) ->
         Syntax.Ranked (reify t, List.map (fun n -> Syntax.expr at (Syntax.Number (Z.of_int n))) rs)
     | Bottom -> Syntax.Never
@@ -345,8 +354,11 @@ let rec type_name = function
       if arguments = [] then name else name ^ "[" ^ String.concat "," arguments ^ "]"
   | Sum (name, args, _) ->
       if args = [] then name else name ^ "[" ^ String.concat "," (List.map type_name args) ^ "]"
-  | Function (args, r) ->
-      "fn(" ^ String.concat ", " (List.map type_name args) ^ ") -> " ^ type_name r
+  | Function (args, r, row) ->
+      "fn("
+      ^ String.concat ", " (List.map type_name args)
+      ^ ") -> " ^ type_name r
+      ^ if Effect_row.is_empty row then "" else " effects " ^ Effect_row.to_string row
   | Ranked (rs, t) ->
       "Ranked[" ^ type_name t ^ "," ^ String.concat "," (List.map string_of_int rs) ^ "]"
   | Slice (s, r, path) ->
@@ -416,11 +428,42 @@ let rec map_type_parameters f = function
         ( n,
           List.map (map_type_parameters f) args,
           List.map (fun (n, t) -> (n, Option.map (map_type_parameters f) t)) variants )
-  | Function (ps, r) -> Function (List.map (map_type_parameters f) ps, map_type_parameters f r)
+  | Function (ps, r, row) ->
+      Function (List.map (map_type_parameters f) ps, map_type_parameters f r, row)
   | Ranked (rs, t) -> Ranked (rs, map_type_parameters f t)
   | Result (a, b) -> Result (map_type_parameters f a, map_type_parameters f b)
   | Capability c -> Capability (map_capability (map_type_parameters f) c)
   | t -> t
+
+let rec map_effect_rows f = function
+  | Function (ps, r, row) -> Function (List.map (map_effect_rows f) ps, map_effect_rows f r, f row)
+  | Array (t, ds) -> Array (map_effect_rows f t, ds)
+  | Product ts -> Product (List.map (map_effect_rows f) ts)
+  | Result (a, b) -> Result (map_effect_rows f a, map_effect_rows f b)
+  | Ranked (rs, t) -> Ranked (rs, map_effect_rows f t)
+  | Record (n, args, ds, fields) ->
+      Record
+        ( n,
+          List.map (map_effect_rows f) args,
+          ds,
+          List.map (fun (n, t) -> (n, map_effect_rows f t)) fields )
+  | Sum (n, args, variants) ->
+      Sum
+        ( n,
+          List.map (map_effect_rows f) args,
+          List.map (fun (n, t) -> (n, Option.map (map_effect_rows f) t)) variants )
+  | Capability c -> Capability (map_capability (map_effect_rows f) c)
+  | t -> t
+
+let type_uses_instance uid typ =
+  let found = ref false in
+  ignore
+    (map_effect_rows
+       (fun row ->
+         if Effect_row.contains uid row then found := true;
+         row)
+       typ);
+  !found
 
 let call_substitution p term =
   let types, dimensions = List.assoc term.id p.call_substitutions in
@@ -448,6 +491,8 @@ let rec map_term_types transform (t : term) =
         RecordLiteral (name, List.map (fun (n, x) -> (n, term x)) fields)
     | Unary (op, x) -> Unary (op, term x)
     | Old x -> Old (term x)
+    | Resume (b, x) -> Resume (binding b, term x)
+    | ResumeScope (b, x) -> ResumeScope (binding b, term x)
     | Binary (op, a, b) -> Binary (op, term a, term b)
     | Primitive (name, args) -> Primitive (name, List.map term args)
     | Call (name, args) -> Call (name, List.map term args)
@@ -544,7 +589,14 @@ let rec statement_terms statements =
 let children t =
   match t.node with
   | Number _ | Boolean _ | StringLiteral _ | Variable _ -> []
-  | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) -> [ x ]
+  | Resume (_, x)
+  | ResumeScope (_, x)
+  | Unary (_, x)
+  | Old x
+  | Lambda (_, x)
+  | Constructor (_, x)
+  | Projection (x, _) ->
+      [ x ]
   | Binary (_, a, b) | Index (a, b) | Quantify (_, _, a, b) -> [ a; b ]
   | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) | ProofApply (_, xs) | Perform (_, _, xs)
     ->
@@ -576,7 +628,9 @@ let rec logical_block = function
 
 let rec term_has_effects term =
   match term.node with
-  | Perform _ | Handle _ | Call _
+  | Primitive (`Apply, { typ = Function (_, _, row); _ } :: _) when not (Effect_row.is_empty row) ->
+      true
+  | Resume _ | ResumeScope _ | Perform _ | Handle _ | Call _
   | Primitive
       ( ( `Fill | `ViewAt | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate
         | `BufferValues | `BufferLength | `BufferCapacity ),
@@ -606,6 +660,66 @@ let rec cannot_fall_through = function
     :: rest ->
       cannot_fall_through body || cannot_fall_through rest
   | _ :: rest -> cannot_fall_through rest
+
+let check_affine continuation body =
+  let add at a b =
+    if a + b > 1 then error at "affine continuation may be resumed at most once";
+    a + b
+  in
+  let rec count t =
+    let sequence xs = List.fold_left (fun n t -> add t.span n (count t)) 0 xs in
+    match t.node with
+    | Resume (k, x) -> add t.span (count x) (if k.uid = continuation.uid then 1 else 0)
+    | Conditional (c, a, b) | MatchResult (c, _, a, _, b) ->
+        add t.span (count c) (max (count a) (count b))
+    | MatchSum (x, arms) ->
+        add t.span (count x) (List.fold_left (fun n (_, _, b) -> max n (count b)) 0 arms)
+    | (Lambda (_, b) | Quantify (_, _, _, b)) when count b <> 0 ->
+        error t.span "affine continuation cannot escape or be consumed in a repeated computation"
+    | Handle (_, body, _, returned, clauses) ->
+        List.iter
+          (fun (_, _, c) ->
+            if count c <> 0 then
+              error c.span "an outer continuation cannot be captured by a repeated handler clause")
+          clauses;
+        add t.span (count body) (count returned)
+    | Block body ->
+        let fall, exits = block body in
+        max (Option.value fall ~default:0) exits
+    | _ -> sequence (children t)
+  and block = function
+    | [] -> (Some 0, 0)
+    | s :: rest -> (
+        let prepend n (fall, exits) = (Option.map (add s.span n) fall, add s.span n exits) in
+        let fall, exits =
+          match s.operation with
+          | Return t -> (None, count t)
+          | Branch (c, a, b) ->
+              let fa, ea = block a and fb, eb = block b in
+              let fall =
+                match (fa, fb) with None, x | x, None -> x | Some a, Some b -> Some (max a b)
+              in
+              prepend (count c) (fall, max ea eb)
+          | Loop (c, _, _, body) ->
+              let fall, exits = block body in
+              if count c <> 0 || Option.value fall ~default:0 <> 0 then
+                error s.span "affine continuation cannot be consumed on a repeated loop path";
+              (Some 0, exits)
+          | Region (_, body) | BufferView (_, _, body) -> block body
+          | BufferScope (_, c, body) | Borrow (_, c, _, _, body) -> prepend (count c) (block body)
+          | _ ->
+              let uses =
+                List.fold_left (fun n t -> add t.span n (count t)) 0 (statement_terms [ s ])
+              in
+              if cannot_fall_through [ s ] then (None, uses) else (Some uses, 0)
+        in
+        match fall with
+        | None -> (None, exits)
+        | Some n ->
+            let fall, more = block rest in
+            (Option.map (add s.span n) fall, max exits (add s.span n more)))
+  in
+  ignore (count body)
 
 let check_program ~interface_only (syntax : Syntax.program) =
   let next = ref 0 in
@@ -640,6 +754,15 @@ let check_program ~interface_only (syntax : Syntax.program) =
   let instance_calls = ref [] in
   let resource_calls = ref [] in
   let handler_clauses = Hashtbl.create 16 in
+  let row_environments = Hashtbl.create 16 in
+  let function_rows = Hashtbl.create 16 in
+  let active_rows = ref [] in
+  let effect_constraints = ref [] in
+  let effect_escape_checks = ref [] in
+  let inferred_rows = ref [] in
+  let effect_sink = ref None in
+  let handled_effects = ref [] in
+  let continuations = Hashtbl.create 16 in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let resumptions = ref [] in
   let proof_obligations = ref [] in
@@ -723,6 +846,52 @@ let check_program ~interface_only (syntax : Syntax.program) =
     expanding := name :: !expanding;
     Fun.protect ~finally:(fun () -> expanding := List.tl !expanding) action
   in
+  let translate_row env at (row : Syntax.effect_row) =
+    let labels =
+      List.map
+        (fun name ->
+          if name = "files" then (-1, name)
+          else
+            let b = lookup at env name in
+            require at
+              (match b.typ with Capability _ -> true | _ -> false)
+              "effect row must name an effect instance";
+            (b.uid, b.name))
+        row.labels
+    in
+    let tail =
+      match row.tail with
+      | None -> None
+      | Some name -> (
+          match List.assoc_opt name !active_rows with
+          | Some row -> row.Effect_row.tail
+          | None -> error at "unbound effect-row parameter %s" name)
+    in
+    Effect_row.make ?tail labels
+  in
+  let row_check at action =
+    try action () with Effect_row.Mismatch message -> error at "%s" message
+  in
+  let use_row at caller row =
+    let handled = !handled_effects in
+    let actual () =
+      List.fold_left (fun row uid -> Effect_row.remove uid row) (Effect_row.normalize row) handled
+    in
+    if !specification then
+      effect_constraints := (at, actual, Effect_row.empty) :: !effect_constraints
+    else
+      match !effect_sink with
+      | Some sink ->
+          if handled = [] then sink := row :: !sink
+          else
+            let masked = Effect_row.fresh "handled" in
+            inferred_rows := masked :: !inferred_rows;
+            effect_constraints := (at, actual, masked) :: !effect_constraints;
+            sink := masked :: !sink
+      | None ->
+          effect_constraints :=
+            (at, actual, Hashtbl.find function_rows caller) :: !effect_constraints
+  in
   let rec translate_type ?(parameters = []) ?(dimensions = []) env at source =
     let recurse = translate_type ~parameters ~dimensions env at in
     match source with
@@ -793,7 +962,8 @@ let check_program ~interface_only (syntax : Syntax.program) =
     | Syntax.Product ts -> Product (List.map recurse ts)
     | Syntax.Result (a, b) -> Result (recurse a, recurse b)
     | Syntax.Bytes -> Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
-    | Syntax.Function (ps, r) -> Function (List.map recurse ps, recurse r)
+    | Syntax.Function (ps, r, row) ->
+        Function (List.map recurse ps, recurse r, translate_row env at row)
     | Syntax.Ranked (callback, ranks) ->
         let ranks =
           List.map
@@ -805,7 +975,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
         in
         let callback = recurse callback in
         (match callback with
-        | Function (ps, _) when ranks <> [] && List.length ps = List.length ranks ->
+        | Function (ps, _, _) when ranks <> [] && List.length ps = List.length ranks ->
             List.iter2
               (fun rank typ ->
                 require at
@@ -858,7 +1028,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
               ((not (contains_permission request))
               && List.for_all (fun t -> not (contains_permission t)) (Option.to_list response))
               "effect types cannot contain resource permissions";
-            (op.operation, request, match response with None -> Abort | Some t -> Tail_once t))
+            (op.operation, request, match response with None -> Abort | Some t -> Once t))
           declaration.operations
       in
       Capability (Declared { family = kind; arguments; operations })
@@ -976,7 +1146,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
   let interfaces =
     List.map
       (fun (source : Syntax.function_decl) ->
-        unique source.span source.effects;
+        let rows = List.map (fun n -> (n, Effect_row.fresh ~rigid:true n)) source.row_parameters in
+        Hashtbl.add row_environments source.name rows;
+        active_rows := rows;
         List.iter
           (fun effect ->
             require source.span
@@ -984,8 +1156,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
               "effect row must name an instance parameter or files")
           source.effects;
         unique source.span
-          (source.type_parameters @ source.dimensions @ List.map fst source.instances
-         @ List.map fst source.parameters @ [ source.result ] @ Option.to_list source.witness);
+          (source.type_parameters @ source.row_parameters @ source.dimensions
+         @ List.map fst source.instances @ List.map fst source.parameters @ [ source.result ]
+         @ Option.to_list source.witness);
         let dimensions = List.map (fun name -> bind name (Scalar Syntax.Nat)) source.dimensions in
         let type_parameters =
           List.map
@@ -1030,6 +1203,14 @@ let check_program ~interface_only (syntax : Syntax.program) =
             source.instances
         in
         Hashtbl.add effect_environments source.name instances;
+        let env = List.map (fun b -> (b.name, b)) instances @ env in
+        let row =
+          if source.effects_explicit then
+            translate_row env source.span
+              { Syntax.labels = source.effects; tail = source.effect_tail }
+          else Effect_row.fresh (source.name ^ ".effects")
+        in
+        Hashtbl.add function_rows source.name row;
         let parameters =
           List.map
             (fun (name, ty) ->
@@ -1067,6 +1248,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
     List.map
       (fun (t : Syntax.theorem) ->
         let name = t.theorem_name in
+        active_rows := [];
+        Hashtbl.add row_environments name [];
+        Hashtbl.add function_rows name Effect_row.empty;
         if Hashtbl.mem type_environments name then
           error t.span "duplicate theorem or function name %s" name;
         let dims = List.map (fun name -> bind name (Scalar Syntax.Nat)) t.dimensions in
@@ -1126,6 +1310,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
             body = [];
             total = false;
             effects = [];
+            effect_tail = None;
+            row_parameters = [];
+            effects_explicit = true;
             span = t.span;
           }
         in
@@ -1148,6 +1335,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
     | None -> error at "unknown function %s" name
   in
   let translate_local caller env at ty =
+    active_rows := Hashtbl.find row_environments caller;
     translate_type ~parameters:(Hashtbl.find type_environments caller) env at ty
   in
   let inference = Hashtbl.create 16 in
@@ -1211,9 +1399,10 @@ let check_program ~interface_only (syntax : Syntax.program) =
             | None, None -> ()
             | _ -> assert false)
           variants branches
-    | Function (ps, r), Function (qs, s) when List.length ps = List.length qs ->
+    | Function (ps, r, row), Function (qs, s, actual) when List.length ps = List.length qs ->
         List.iter2 (compatible at) qs ps;
-        compatible at r s
+        compatible at r s;
+        row_check at (fun () -> Effect_row.include_ actual row)
     | Ranked (rs, t), Ranked (ss, u) when rs = ss -> compatible at t u
     | Capability (Reader payload), Capability (Reader value) -> compatible at payload value
     | Capability (Fail payload), Capability (Fail value) -> compatible at value payload
@@ -1399,6 +1588,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
     | Syntax.Boolean b -> make bool (Boolean b)
     | Syntax.Name name ->
         let b = lookup e.span env name in
+        require e.span
+          (not (Hashtbl.mem continuations b.uid))
+          "affine continuations can only be consumed by resume";
         (match b.typ with
         | Capability _ -> error e.span "effect instances are used only as operation qualifiers"
         | _ -> ());
@@ -1661,12 +1853,20 @@ let check_program ~interface_only (syntax : Syntax.program) =
         in
         let x = infer entry_env [] caller ?expected x in
         make x.typ (Old x)
+    | Syntax.Resume (name, value) ->
+        require e.span (not !specification) "resume cannot occur in a specification";
+        let continuation = lookup e.span env name in
+        require e.span
+          (Hashtbl.mem continuations continuation.uid)
+          "resume must name an affine continuation";
+        let response, result = Hashtbl.find continuations continuation.uid in
+        let value = recurse ~expected:response value in
+        compatible value.span response value.typ;
+        make result (Resume (continuation, value))
     | Syntax.Perform (name, operation, args) -> (
         require e.span (not !specification) "effect operations cannot occur in a specification";
         if name = "files" then (
-          let source, _, _, _, _ = find_function e.span caller in
-          require e.span (List.mem "files" source.effects)
-            "file operation requires effects { files }";
+          use_row e.span caller (Effect_row.make [ (-1, "files") ]);
           let operation =
             match Operator.file_of_name operation with
             | Some op -> op
@@ -1707,14 +1907,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
           make result_type (Perform (capability, File operation, args)))
         else
           let instance = lookup e.span env name in
-          let source, _, _, _, _ = find_function e.span caller in
-          require e.span
-            ((not
-                (List.exists
-                   (fun (b : binding) -> b.uid = instance.uid)
-                   (Hashtbl.find effect_environments caller)))
-            || List.mem name source.effects)
-            "operation on an instance parameter requires its declared effect";
+          use_row e.span caller (Effect_row.make [ (instance.uid, instance.name) ]);
           match (instance.typ, operation, args) with
           | Capability (Reader payload), "get", [] ->
               record_resumptions e.span caller [ instance ];
@@ -1746,7 +1939,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
               let result =
                 match response with
                 | Abort -> Bottom
-                | Tail_once t ->
+                | Once t ->
                     record_resumptions e.span caller [ instance ];
                     t
               in
@@ -1766,30 +1959,58 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let body_expected =
           match returned.node with Syntax.Name name when name = result -> expected | _ -> None
         in
-        let body = infer ((name, instance) :: env) context caller ?expected:body_expected body in
+        let previous = !handled_effects in
+        handled_effects := instance.uid :: previous;
+        let body =
+          Fun.protect
+            ~finally:(fun () -> handled_effects := previous)
+            (fun () -> infer ((name, instance) :: env) context caller ?expected:body_expected body)
+        in
         let result = bind result body.typ in
         let returned = infer ((result.name, result) :: env) context caller ?expected returned in
         let result_type = ref returned.typ in
         let clauses =
           List.map
-            (fun (operation, argument, clause, abortive) ->
+            (fun (operation, argument, clause, continuation_name) ->
               let request, response = Option.get (effect_signature typ operation) in
-              require e.span
-                (abortive = (response = Abort))
-                "handler resumption protocol does not match its operation";
               require e.span
                 (Option.is_some argument || request = unit)
                 "handler clause needs its request binder";
               let argument = Option.map (fun name -> bind name request) argument in
               let clause_env = List.map (fun b -> (b.name, b)) (Option.to_list argument) @ env in
-              let clause_expected =
+              let continuation =
                 match response with
-                | Tail_once typ -> Some typ
-                | Abort -> if !result_type = Bottom then expected else Some !result_type
+                | Abort ->
+                    require e.span (continuation_name = None)
+                      "an operation returning ! has no continuation";
+                    None
+                | Once response ->
+                    let result =
+                      if !result_type = Bottom then Option.value expected ~default:Bottom
+                      else !result_type
+                    in
+                    let k =
+                      bind
+                        (Option.value continuation_name ~default:"$resume")
+                        (Function ([ response ], result, Effect_row.empty))
+                    in
+                    Hashtbl.add continuations k.uid (response, result);
+                    Some k
               in
+              let clause_env =
+                List.map (fun b -> (b.name, b)) (Option.to_list continuation) @ clause_env
+              in
+              let clause_expected = if !result_type = Bottom then expected else Some !result_type in
               let clause = infer clause_env context caller ?expected:clause_expected clause in
               Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
-              if response = Abort && !result_type = Bottom then result_type := clause.typ;
+              if !result_type = Bottom then result_type := clause.typ;
+              let clause =
+                match continuation with
+                | None -> clause
+                | Some k ->
+                    check_affine k clause;
+                    term clause.span clause.typ (ResumeScope (k, clause))
+              in
               (operation, argument, clause))
             clauses
         in
@@ -1798,6 +2019,10 @@ let check_program ~interface_only (syntax : Syntax.program) =
              (fun (op, _, clause) ->
                if snd (Option.get (effect_signature typ op)) <> Abort then Some clause else None)
              clauses);
+        effect_escape_checks := (e.span, instance.uid, !result_type) :: !effect_escape_checks;
+        require e.span
+          (not (type_uses_instance instance.uid !result_type))
+          "handled effect instance escapes in the result type";
         make !result_type (Handle (instance, body, result, returned, clauses))
     | Syntax.Quantify (q, name, domain, body) ->
         let domain = recurse domain in
@@ -1819,8 +2044,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
     | Syntax.Lambda (params, body) ->
         if
           List.exists
-            (fun (_, (b : binding)) ->
-              match b.typ with Slice _ | Capability _ | Buffer _ -> true | _ -> false)
+            (fun (_, (b : binding)) -> match b.typ with Slice _ | Buffer _ -> true | _ -> false)
             env
         then
           error e.span
@@ -1831,15 +2055,46 @@ let check_program ~interface_only (syntax : Syntax.program) =
         in
         let result_context =
           match expected with
-          | Some (Function (ps, r)) when List.length ps = List.length params ->
+          | Some (Function (ps, r, _)) when List.length ps = List.length params ->
               List.iter2 (fun (p : binding) t -> compatible e.span p.typ t) params ps;
               Some r
           | _ -> None
         in
+        let previous_sink = !effect_sink and previous_handled = !handled_effects in
+        let effects = ref [] in
+        effect_sink := Some effects;
+        handled_effects := [];
         let body =
-          infer
-            (List.map (fun b -> (b.name, b)) params @ env)
-            context caller ?expected:result_context body
+          Fun.protect
+            ~finally:(fun () ->
+              effect_sink := previous_sink;
+              handled_effects := previous_handled)
+            (fun () ->
+              infer
+                (List.map (fun b -> (b.name, b)) params @ env)
+                context caller ?expected:result_context body)
+        in
+        let row =
+          row_check e.span (fun () -> List.fold_left Effect_row.union Effect_row.empty !effects)
+        in
+        let rec captured_instances t =
+          let own =
+            match t.node with
+            | Perform (b, _, _) -> [ b ]
+            | Call _ -> Option.value (List.assoc_opt t.id !instance_calls) ~default:[]
+            | _ -> []
+          in
+          own @ List.concat_map captured_instances (children t)
+        in
+        let scoped =
+          List.filter
+            (fun (b : binding) -> List.exists (fun (_, outer) -> outer.uid = b.uid) env)
+            (captured_instances body)
+        in
+        let row =
+          Effect_row.union row
+            (Effect_row.make
+               (List.sort_uniq compare (List.map (fun (b : binding) -> (b.uid, b.name)) scoped)))
         in
         let rec captures_mutable t =
           match t.node with
@@ -1849,10 +2104,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
                 (fun b -> List.exists (fun (_, a) -> a.uid = b.uid) env)
                 (block_writes body)
               || List.exists captures_mutable (statement_terms body)
-          | Call (name, xs) ->
-              let source, _, _, _, _ = find_function e.span name.spelling in
-              source.effects <> [] || List.exists captures_mutable xs
-          | Perform _ | Handle _ -> true
+          | Call (_, xs) -> List.exists captures_mutable xs
           | _ -> List.exists captures_mutable (children t)
         in
         if captures_mutable body then
@@ -1889,12 +2141,14 @@ let check_program ~interface_only (syntax : Syntax.program) =
                   List.map hide_local_dimensions args,
                   List.map (fun (n, t) -> (n, Option.map hide_local_dimensions t)) variants )
           | Result (a, b) -> Result (hide_local_dimensions a, hide_local_dimensions b)
-          | Function (ps, r) -> Function (List.map hide_local_dimensions ps, hide_local_dimensions r)
+          | Function (ps, r, row) ->
+              Function (List.map hide_local_dimensions ps, hide_local_dimensions r, row)
           | Ranked (rs, t) -> Ranked (rs, hide_local_dimensions t)
           | t -> t
         in
         make
-          (Function (List.map (fun (b : binding) -> b.typ) params, hide_local_dimensions body.typ))
+          (Function
+             (List.map (fun (b : binding) -> b.typ) params, hide_local_dimensions body.typ, row))
           (Lambda (params, body))
     | Syntax.Call ({ node = Syntax.Name (("Ok" | "Err") as constructor); _ }, [ payload ])
       when (not (List.mem_assoc constructor env))
@@ -1938,7 +2192,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
         in
         let hinted_parameters =
           match (known_callback, callback.node) with
-          | Some { typ = Function (ps, _); _ }, _ -> Some ps
+          | Some { typ = Function (ps, _, _); _ }, _ -> Some ps
           | None, Syntax.Lambda (parameters, _) ->
               Some
                 (List.map (fun (_, typ) -> translate_local caller env callback.span typ) parameters)
@@ -2010,7 +2264,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
                 parameter_types
           | Some f -> (
               match f.typ with
-              | Function (ps, _) when List.length ps = List.length parameter_types ->
+              | Function (ps, _, _) when List.length ps = List.length parameter_types ->
                   List.iter2 (compatible e.span) ps parameter_types;
                   f
               | _ -> error e.span "rank callback has incompatible parameters")
@@ -2034,7 +2288,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
               (List.length ranks = List.length args)
               "rank application needs one cell rank per argument";
             let parameters =
-              match callback_type with Function (ps, _) -> ps | _ -> assert false
+              match callback_type with Function (ps, _, _) -> ps | _ -> assert false
             in
             let arguments =
               List.mapi
@@ -2051,7 +2305,8 @@ let check_program ~interface_only (syntax : Syntax.program) =
             in
             let callback = term fn.span callback_type (Primitive (`RankCallback, [ fn ])) in
             ranked_application env e ranks callback arguments
-        | _, Function (ts, out) ->
+        | _, Function (ts, out, row) ->
+            use_row e.span caller row;
             require e.span (List.length ts = List.length args) "lambda argument count mismatch";
             let args = List.map2 (fun expected argument -> recurse ~expected argument) ts args in
             List.iter2 (fun t (a : term) -> compatible e.span t a.typ) ts args;
@@ -2102,9 +2357,30 @@ let check_program ~interface_only (syntax : Syntax.program) =
           | _ -> assert false)
         (Hashtbl.find type_environments name)
     in
-    let instantiate_types =
-      map_type_parameters (fun uid n ->
-          Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, n)))
+    let row_variables =
+      List.map
+        (fun (_, row) ->
+          let v = Option.get row.Effect_row.tail in
+          (v.id, Effect_row.fresh v.name))
+        (Hashtbl.find row_environments name)
+    in
+    let instance_labels =
+      List.map2
+        (fun (formal : binding) (actual : binding) -> (formal.uid, (actual.uid, actual.name)))
+        formal_instances supplied_instances
+    in
+    let instantiate_row row =
+      Effect_row.map_labels
+        (fun ((uid, _) as label) ->
+          Option.value (List.assoc_opt uid instance_labels) ~default:label)
+        (Effect_row.instantiate row_variables row)
+    in
+    let instantiate_types typ =
+      map_effect_rows instantiate_row
+        (map_type_parameters
+           (fun uid n ->
+             Option.value (List.assoc_opt uid instances) ~default:(TypeParameter (uid, n)))
+           typ)
     in
     let formal_types = List.map (fun (b : binding) -> instantiate_types b.typ) parameters in
     require e.span
@@ -2116,26 +2392,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         compatible e.span (instantiate_types formal.typ) actual.typ)
       formal_instances supplied_instances;
     Option.iter (fun expected -> compatible e.span expected result_type) expected;
-    let caller_source, _, _, _, _ = find_function e.span caller in
-    require e.span
-      ((not !specification) || source.effects = [])
-      "effectful functions cannot occur in specifications";
-    require e.span
-      (List.for_all
-         (fun effect ->
-           if effect = "files" then List.mem "files" caller_source.effects
-           else
-             let ordinal =
-               List.find_index (fun (b : binding) -> b.name = effect) formal_instances |> Option.get
-             in
-             let actual = List.nth supplied_instances ordinal in
-             (not
-                (List.exists
-                   (fun (b : binding) -> b.uid = actual.uid)
-                   (Hashtbl.find effect_environments caller)))
-             || List.mem actual.name caller_source.effects)
-         source.effects)
-      "callee effects must be declared by the caller";
     require e.span (List.length args = List.length parameters) "function argument count mismatch";
     let args =
       List.map2
@@ -2145,6 +2401,13 @@ let check_program ~interface_only (syntax : Syntax.program) =
           argument)
         formal_types args
     in
+    List.iter (fun (_, row) -> Effect_row.close row) row_variables;
+    let called_row = Effect_row.fresh (name ^ ".call") in
+    inferred_rows := called_row :: !inferred_rows;
+    effect_constraints :=
+      (e.span, (fun () -> instantiate_row (Hashtbl.find function_rows name)), called_row)
+      :: !effect_constraints;
+    use_row e.span caller called_row;
     let resources =
       List.filter_map
         (fun (typ, (argument : term)) ->
@@ -2167,12 +2430,31 @@ let check_program ~interface_only (syntax : Syntax.program) =
           distinct rest
     in
     distinct resources;
-    resource_calls := (e.span, resources, supplied_instances) :: !resource_calls;
+    let callback_instances = ref [] in
+    List.iter
+      (fun (argument : term) ->
+        ignore
+          (map_effect_rows
+             (fun row ->
+               let row = Effect_row.normalize row in
+               require e.span
+                 (resources = [] || row.tail = None)
+                 "borrowed call needs a known effectful callback capture footprint";
+               List.iter
+                 (fun (uid, _) ->
+                   match List.find_opt (fun (_, b) -> b.uid = uid) env with
+                   | Some (_, b) -> callback_instances := b :: !callback_instances
+                   | None -> ())
+                 row.labels;
+               row)
+             argument.typ))
+      args;
+    resource_calls :=
+      (e.span, resources, supplied_instances @ !callback_instances) :: !resource_calls;
     record_resumptions e.span caller
       (List.filter_map
-         (fun ((formal : binding), (actual : binding)) ->
-           if List.mem formal.name source.effects && resumable_effect actual.typ then Some actual
-           else None)
+         (fun ((_formal : binding), (actual : binding)) ->
+           if resumable_effect actual.typ then Some actual else None)
          (List.combine formal_instances supplied_instances));
     let substitutions = ref [] in
     List.iter2
@@ -2227,7 +2509,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
             ( n,
               List.map instantiate args,
               List.map (fun (n, t) -> (n, Option.map instantiate t)) variants )
-      | Function (ps, r) -> Function (List.map instantiate ps, instantiate r)
+      | Function (ps, r, row) -> Function (List.map instantiate ps, instantiate r, row)
       | Ranked (rs, t) -> Ranked (rs, instantiate t)
       | t -> t
     in
@@ -2282,13 +2564,13 @@ let check_program ~interface_only (syntax : Syntax.program) =
         [] cells_and_frames
     in
     let parameter_types = List.map fst cells_and_frames in
-    let parameters = match callback.typ with Function (ps, _) -> ps | _ -> assert false in
+    let parameters = match callback.typ with Function (ps, _, _) -> ps | _ -> assert false in
     require e.span
       (List.length parameters = List.length parameter_types)
       "rank callback has incompatible parameters";
     List.iter2 (compatible e.span) parameters parameter_types;
     let cell_result =
-      match callback.typ with Function (_, result) -> result | _ -> assert false
+      match callback.typ with Function (_, result, _) -> result | _ -> assert false
     in
     let result =
       match cell_result with
@@ -2363,7 +2645,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let callback_source = List.hd args in
         let callback =
           match expected with
-          | Some (Ranked (wanted, Function (parameters, result))) ->
+          | Some (Ranked (wanted, Function (parameters, result, _))) ->
               require e.span (wanted = ranks) "ranked interface has different cell ranks";
               function_argument ~result env context caller e.span callback_source parameters
           | _ -> (
@@ -2384,7 +2666,8 @@ let check_program ~interface_only (syntax : Syntax.program) =
               | _ -> infer_arg callback_source)
         in
         (match callback.typ with
-        | Function (parameters, _) when List.length parameters = List.length ranks && ranks <> [] ->
+        | Function (parameters, _, _) when List.length parameters = List.length ranks && ranks <> []
+          ->
             List.iter2
               (fun rank parameter ->
                 require e.span
@@ -2484,7 +2767,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
             ?result:(Option.bind expected array_element)
             env context caller e.span (List.nth args 1) [ index_type ]
         in
-        let scalar = match callback.typ with Function (_, s) -> s | _ -> assert false in
+        let scalar = match callback.typ with Function (_, s, _) -> s | _ -> assert false in
         guard e.span "tabulate shape product, initialized construction, and callback domain";
         make (Array (scalar, dimensions)) (Primitive (name, [ shape; callback ]))
     | `Transpose ->
@@ -2883,7 +3166,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
           (match f.node with Lambda (_, body) -> total body | _ -> false)
           "map requires a pure total callback; this callback's domain or termination is not \
            established";
-        let out = match f.typ with Function (_, s) -> s | _ -> assert false in
+        let out = match f.typ with Function (_, s, _) -> s | _ -> assert false in
         guard e.span "map allocation";
         make (Array (out, dimensions_of x.typ)) (Primitive (name, [ f; x ]))
     | `Foldl | `Foldr | `Scanl ->
@@ -2902,7 +3185,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let s = vector x in
         let ts = if name = `Foldr then [ s; seed.typ ] else [ seed.typ; s ] in
         let f = function_argument env context caller e.span (List.hd args) ts in
-        (match f.typ with Function (_, out) -> compatible e.span seed.typ out | _ -> assert false);
+        (match f.typ with
+        | Function (_, out, _) -> compatible e.span seed.typ out
+        | _ -> assert false);
         guard e.span "fold arithmetic and allocation";
         let result = if name = `Scanl then Array (seed.typ, [ Dynamic (fresh ()) ]) else seed.typ in
         make result (Primitive (name, [ f; seed; x ]))
@@ -2976,7 +3261,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
            && not (List.mem_assoc name env) ->
         (match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) runtime_interfaces with
         | Some (source, _, _, _, _) ->
-            require at (source.effects = []) "array callbacks cannot perform external effects";
+            require at
+              (source.effects = [] && source.effect_tail = None)
+              "array callbacks cannot perform external effects";
             require at
               (not
                  (List.exists
@@ -2990,12 +3277,12 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let body =
           infer (List.map (fun b -> (b.name, b)) ps @ env) context caller ?expected:result call
         in
-        term at (Function (parameters, body.typ)) (Lambda (ps, body))
+        term at (Function (parameters, body.typ, Effect_row.empty)) (Lambda (ps, body))
     | _ -> (
-        let expected = Option.map (fun r -> Function (parameters, r)) result in
+        let expected = Option.map (fun r -> Function (parameters, r, Effect_row.empty)) result in
         let f = infer env context caller ?expected e in
         match f.typ with
-        | Function (ps, _) when List.length ps = List.length parameters ->
+        | Function (ps, _, _) when List.length ps = List.length parameters ->
             List.iter2 (compatible at) ps parameters;
             f
         | _ -> error at "function argument has incompatible type")
@@ -3420,7 +3707,8 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let env = List.map (fun b -> (b.name, b)) (instances @ params @ dims) in
         if List.mem source.name syntax.models then
           require source.span
-            (source.total && source.effects = [] && instances = [] && source.requires = []
+            (source.total && source.effects = [] && source.effect_tail = None && instances = []
+           && source.requires = []
             && not (List.exists (fun (param : binding) -> contains_permission param.typ) params))
             "a model must be total, pure and unconditional";
         let requires =
@@ -3552,7 +3840,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
                instances)
     | Perform (b, Scoped_operation ordinal, args) -> (
         match List.nth (effect_operations b.typ) ordinal with
-        | _, _, Tail_once _ -> combine [ descend args; reader_captures visiting b ]
+        | _, _, Once _ -> combine [ descend args; reader_captures visiting b ]
         | _, _, Abort -> descend args)
     | _ -> descend (children t)
   in
@@ -3589,7 +3877,33 @@ let check_program ~interface_only (syntax : Syntax.program) =
             (List.for_all (fun (b : binding) -> not (List.mem b.uid suspended)) captured)
             "resuming handler captures a parent permission suspended by a borrow")
     !resumptions;
+  let constraints = List.rev !effect_constraints in
+  let propagate () =
+    List.iter
+      (fun (at, actual, expected) ->
+        let actual = Effect_row.normalize (actual ()) in
+        let known =
+          match actual.tail with
+          | Some v when not v.rigid -> { actual with tail = None }
+          | _ -> actual
+        in
+        row_check at (fun () -> Effect_row.include_ known expected))
+      constraints
+  in
+  for _ = 0 to List.length constraints do
+    propagate ()
+  done;
+  Hashtbl.iter (fun _ row -> Effect_row.close row) function_rows;
+  List.iter Effect_row.close !inferred_rows;
+  propagate ();
+  List.iter
+    (fun (at, uid, typ) ->
+      require at
+        (not (type_uses_instance uid (resolve_type typ)))
+        "handled effect instance escapes in the result type")
+    !effect_escape_checks;
   let checked_type typ =
+    let typ = map_effect_rows Effect_row.normalize typ in
     let typ = resolve_type typ in
     ignore
       (map_type_parameters
@@ -3605,8 +3919,15 @@ let check_program ~interface_only (syntax : Syntax.program) =
   let functions =
     List.map
       (fun f ->
+        let row = Effect_row.normalize (Hashtbl.find function_rows f.source.name) in
         {
           f with
+          source =
+            {
+              f.source with
+              effects = List.map snd row.labels;
+              effect_tail = Option.map (fun v -> v.Effect_row.name) row.tail;
+            };
           instances = List.map binding f.instances;
           parameters = List.map binding f.parameters;
           dimensions = List.map binding f.dimensions;
@@ -3621,7 +3942,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
   in
   {
     functions = Array.of_list functions;
-    syntax;
+    syntax = { syntax with functions = List.map (fun f -> f.source) functions };
     record_invariants;
     record_paths = !record_paths;
     constructions = List.rev !constructions;
@@ -3693,6 +4014,8 @@ let rec print_term ~ids ~value fmt t =
   | Quantify (q, b, d, p) ->
       fprintf fmt "%s %s in %a. %a" (Operator.name q) b.name format_term d format_term p
   | Old x -> fprintf fmt "old(%a)" format_term x
+  | Resume (b, x) -> fprintf fmt "resume %s(%a)" b.name format_term x
+  | ResumeScope (_, x) -> format_term fmt x
   | Perform (b, op, args) ->
       let name =
         match op with

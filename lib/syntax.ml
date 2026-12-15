@@ -1,6 +1,9 @@
 open Diagnostic
 
 type scalar = Bool | Nat | I64 | Integer | Unit | String
+type effect_row = { labels : string list; tail : string option }
+
+let empty_row = { labels = []; tail = None }
 
 type expr = { node : expr_node; span : span }
 
@@ -20,6 +23,7 @@ and expr_node =
   | Lambda of (string * typ) list * expr
   | Quantify of Operator.quantifier * string * expr * expr
   | Old of expr
+  | Resume of string * expr
   | Perform of string * string * expr list
   | Handle of
       string
@@ -28,7 +32,7 @@ and expr_node =
       * expr
       * string
       * expr
-      * (string * string option * expr * bool) list
+      * (string * string option * expr * string option) list
   | Projection of expr * int
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
@@ -42,7 +46,7 @@ and typ =
   | Result of typ * typ
   | Bytes
   | Never
-  | Function of typ list * typ
+  | Function of typ list * typ * effect_row
   | Ranked of typ * expr list
   | Named of string * type_argument list
   | Borrowed of string * scalar
@@ -116,6 +120,9 @@ type function_decl = {
   body : stmt list;
   total : bool;
   effects : string list;
+  effect_tail : string option;
+  row_parameters : string list;
+  effects_explicit : bool;
   span : span;
 }
 
@@ -497,6 +504,24 @@ let rec logical_block = function
   | [ { statement = Branch (_, a, b); _ } ] -> logical_block a && logical_block b
   | _ -> false
 
+let effect_row p =
+  expect p "{";
+  let rec labels acc =
+    if accept p "}" then { labels = List.rev acc; tail = None }
+    else if accept p "|" then (
+      let tail = identifier p in
+      expect p "}";
+      { labels = List.rev acc; tail = Some tail })
+    else
+      let name = identifier p in
+      if accept p "," then labels (name :: acc)
+      else if peek p = "|" then labels (name :: acc)
+      else (
+        expect p "}";
+        { labels = List.rev (name :: acc); tail = None })
+  in
+  labels []
+
 let rec expression ?(fields = true) p minimum =
   let token = take p in
   let make = expr token.at in
@@ -540,6 +565,12 @@ let rec expression ?(fields = true) p minimum =
         let x = expression p 0 in
         expect p ")";
         make (Old x)
+    | "resume" ->
+        let continuation = if peek p = "(" then "$resume" else identifier p in
+        expect p "(";
+        let value = expression p 0 in
+        expect p ")";
+        make (Resume (continuation, value))
     | "perform" ->
         let instance = identifier p in
         expect p ".";
@@ -589,23 +620,10 @@ let rec expression ?(fields = true) p minimum =
                 expect p ")";
                 Some name
             in
-            let abortive, clause =
-              if accept p "resume" then (
-                let continuation = identifier p in
-                expect p "=>";
-                expect p "resume";
-                let resumed = identifier p in
-                if resumed <> continuation then
-                  error token.at "tail-once handler must resume its own continuation";
-                expect p "(";
-                let value = expression p 0 in
-                expect p ")";
-                (false, value))
-              else (
-                expect p "=>";
-                (true, expression p 0))
-            in
-            clauses ((operation, argument, clause, abortive) :: acc)
+            let continuation = if accept p "resume" then Some (identifier p) else None in
+            expect p "=>";
+            let clause = expression p 0 in
+            clauses ((operation, argument, clause, continuation) :: acc)
         in
         make (Handle (instance, kind, arguments, body, result, returned, clauses []))
     | _ -> (
@@ -679,7 +697,9 @@ and parse_type p =
     expect p "(";
     let parameters = separated p ")" parse_type in
     expect p "->";
-    Function (parameters, parse_type p))
+    let result = parse_type p in
+    let row = if accept p "effects" then effect_row p else empty_row in
+    Function (parameters, result, row))
   else if accept p "borrow" then (
     let family = identifier p in
     if family <> "MutSlice" && family <> "Buffer" then
@@ -988,7 +1008,10 @@ let generic_parameters p =
       separated p "]" (fun p ->
           let name = identifier p in
           let annotation =
-            if accept p ":" then if accept p "Nat" then `Dimension else `Instance (parse_type p)
+            if accept p ":" then
+              if accept p "Nat" then `Dimension
+              else if accept p "Effect" then `Row
+              else `Instance (parse_type p)
             else `Type
           in
           (name, annotation))
@@ -998,19 +1021,20 @@ let generic_parameters p =
   List.iter
     (fun (_, annotation) ->
       match annotation with
-      | `Dimension | `Instance _ -> seen_dimension := true
+      | `Row | `Dimension | `Instance _ -> seen_dimension := true
       | `Type ->
           if !seen_dimension then error at "type parameters must precede dimensions and instances")
     binders;
   ( List.filter_map (function n, `Type -> Some n | _ -> None) binders,
     List.filter_map (function n, `Dimension -> Some n | _ -> None) binders,
-    List.filter_map (function n, `Instance t -> Some (n, t) | _ -> None) binders )
+    List.filter_map (function n, `Instance t -> Some (n, t) | _ -> None) binders,
+    List.filter_map (function n, `Row -> Some n | _ -> None) binders )
 
 let function_decl ?(signature = false) p total =
   let span = (current p).at in
   expect p "fun";
   let name = identifier p in
-  let type_parameters, dimensions, instances = generic_parameters p in
+  let type_parameters, dimensions, instances, row_parameters = generic_parameters p in
   expect p "(";
   let parameters = separated p ")" parameter in
   let witness, result, result_type =
@@ -1030,7 +1054,10 @@ let function_decl ?(signature = false) p total =
       (witness, result, ty))
     else (None, "unit_result", Scalar Unit)
   in
-  let effects = ref [] and failures = ref [] in
+  let effects = ref []
+  and effect_tail = ref None
+  and effects_explicit = ref false
+  and failures = ref [] in
   let rec contracts req ens =
     match peek p with
     | "requires" ->
@@ -1041,8 +1068,11 @@ let function_decl ?(signature = false) p total =
         contracts req (expression p 0 :: ens)
     | "effects" ->
         ignore (take p);
-        expect p "{";
-        effects := !effects @ separated p "}" identifier;
+        if !effects_explicit then error (current p).at "duplicate effect row";
+        effects_explicit := true;
+        let row = effect_row p in
+        effects := row.labels;
+        effect_tail := row.tail;
         contracts req ens
     | "fails" ->
         ignore (take p);
@@ -1080,6 +1110,9 @@ let function_decl ?(signature = false) p total =
     body;
     total;
     effects = !effects;
+    effect_tail = !effect_tail;
+    effects_explicit = signature || !effects_explicit;
+    row_parameters;
     span;
   }
 
@@ -1088,7 +1121,8 @@ let theorem ?(signature = false) p public_ =
   let rewrite = accept p "rewrite" in
   expect p "theorem";
   let theorem_name = identifier p in
-  let type_parameters, dimensions, instances = generic_parameters p in
+  let type_parameters, dimensions, instances, row_parameters = generic_parameters p in
+  if row_parameters <> [] then error span "theorems cannot bind effect rows";
   if instances <> [] then error span "theorem parameters cannot be effect instances";
   expect p "(";
   let parameters = separated p ")" parameter in
@@ -1191,15 +1225,10 @@ let effect_decl p public_ =
       let request = match parse_type p with Product [ request ] -> request | request -> request in
       expect p "->";
       let response = parse_type p in
-      expect p "resume";
-      let grade = take p in
-      let response =
-        match (grade.text, response) with
-        | "never", Never -> None
-        | "tail_once", Never -> error grade.at "tail-once operation needs a response type"
-        | "tail_once", response -> Some response
-        | _ -> error grade.at "operation protocol must be tail_once or ! resume never"
-      in
+      if peek p = "resume" then
+        error (current p).at
+          "operation resumption annotations have been removed; declare the result type only";
+      let response = match response with Never -> None | response -> Some response in
       operations ({ operation; request; response } :: acc)
   in
   let operations = operations [] in
@@ -1257,7 +1286,8 @@ let module_signature p =
             let start = p.position in
             let at = (take p).at in
             let name = identifier p in
-            let types, dimensions, instances = generic_parameters p in
+            let types, dimensions, instances, rows = generic_parameters p in
+            if rows <> [] then error (current p).at "abstract types cannot bind effect rows";
             if instances <> [] then error at "abstract types cannot bind effect instances";
             if peek p = "=" then (
               p.position <- start;

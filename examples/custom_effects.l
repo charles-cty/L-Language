@@ -1,9 +1,9 @@
 effect Ask[A] do
-    ask: A -> A resume tail_once
+    ask: A -> A
 end
 
 effect Stop[E] do
-    stop: E -> ! resume never
+    stop: E -> !
 end
 
 fun request[service:Ask[Nat]](value:Nat) => (result:Nat)
@@ -17,7 +17,7 @@ fun main() => (result:Nat) do
         request[service](19)
     with
         return value=>value
-        ask(input) resume k=>resume k(input+7)
+        ask(input) =>resume(input+7)
     end
     return handle errors:Stop[Nat] in
         perform errors.stop(answer)

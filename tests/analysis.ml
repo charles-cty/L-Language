@@ -194,7 +194,7 @@ let () =
         "recursive call closure must terminate on the finite function domain");
   analyze
     "fun main() => (r:I64) do return handle config:Reader[I64] in perform config.get() with \
-     return value=>value get() resume k=>resume k(5) end end" (fun projection derived ->
+     return value=>value get() =>resume(5) end end" (fun projection derived ->
       ensure
         (tuples "EffectRequest" projection.facts <> [])
         "handler body requests must be recorded";

@@ -162,6 +162,9 @@ let adapter syntax name target arguments =
     failures = [];
     total = false;
     effects = [ "files" ];
+    effect_tail = None;
+    row_parameters = [];
+    effects_explicit = true;
     body = [ { Syntax.statement = Syntax.Return call; span = fn.span } ];
   }
 
@@ -177,8 +180,8 @@ let () =
       let program = Elaborate.parse_and_check ~file:"field-lengths.l" source in
       ensure (Prove.success (Prove.run program) = success) "independent dynamic field lengths")
     [
-      ( "record Data do left:Bytes,right:Bytes end fun length(x:Data) => (r:Nat) ensures r>=0 \
-         do return size(x.left) end",
+      ( "record Data do left:Bytes,right:Bytes end fun length(x:Data) => (r:Nat) ensures r>=0 do \
+         return size(x.left) end",
         true );
       ( "record Data do left:Bytes,right:Bytes end fun equal(x:Data) => (r:Nat) ensures \
          size(x.left)==size(x.right) do return 0 end",

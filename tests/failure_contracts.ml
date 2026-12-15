@@ -57,7 +57,7 @@ let good =
      e:Fail[Nat] in fail[e](13) with return value=>13 fail(error)=>error end end";
     "fun read[c:Reader[Nat]]() => (r:Nat) effects {c} do return perform c.get() end fun main() \
      => (r:Nat) ensures r==7 do return handle c:Reader[Nat] in read[c]() with return value=>7 \
-     get() resume k=>resume k(9) end end";
+     get() =>resume(9) end end";
     "fun direct[e:Fail[Nat]](n:Nat) effects {e} fails error:Nat ensures error==n do if n>0 then \
      perform e.fail(n) else perform e.fail(0) end end";
   ]
@@ -66,11 +66,10 @@ let bad =
   [
     "fun read[c:Reader[Nat]]() => (r:Nat) effects {c} do return perform c.get() end fun \
      indirect[e:Fail[Nat]]() => (r:Nat) effects {e} fails error:Nat ensures false do return \
-     handle c:Reader[Nat] in read[c]() with return value=>value get() resume k=>resume k(perform \
+     handle c:Reader[Nat] in read[c]() with return value=>value get() =>resume(perform \
      e.fail(7)) end end";
     "fun indirect[e:Fail[Nat]]() => (r:Nat) effects {e} fails error:Nat ensures false do \
-     return handle c:Reader[Nat] in perform c.get() with return value=>value get() resume \
-     k=>resume k(perform e.fail(7)) end end";
+     return handle c:Reader[Nat] in perform c.get() with return value=>value get() =>resume(perform e.fail(7)) end end";
     "fun hidden[e:Fail[Nat]](n:Nat) effects {e} fails error:Nat ensures false do let \
      value:Result[Nat,Nat]=Ok(n) match value with Ok(x)=>perform e.fail(x) Err(x)=>0 end end";
     "fun main() => (r:Nat) ensures r==7 do let value:Result[Nat,Nat]=Ok(3) return handle \

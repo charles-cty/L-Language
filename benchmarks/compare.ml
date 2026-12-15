@@ -123,7 +123,7 @@ let rec expression_json (e : Syntax.expr) =
                arms);
         ]
   | Block body -> `List [ `String "block"; block_json body ]
-  | Perform _ | Handle _ ->
+  | Resume _ | Perform _ | Handle _ ->
       Diagnostic.error e.span "effectful expressions cannot occur in module interfaces"
 
 and block_json body =
@@ -174,7 +174,7 @@ and type_json (ty : Syntax.typ) =
   | Product ts -> `List (`String "product" :: List.map type_json ts)
   | Result (a, b) -> `List [ `String "result"; type_json a; type_json b ]
   | Never -> `List [ `String "never" ]
-  | Function (ps, r) -> `List [ `String "function"; `List (List.map type_json ps); type_json r ]
+  | Function (ps, r, _) -> `List [ `String "function"; `List (List.map type_json ps); type_json r ]
   | Ranked (callback, ranks) ->
       `List [ `String "ranked"; type_json callback; `List (List.map expression_json ranks) ]
 

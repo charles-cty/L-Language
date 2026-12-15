@@ -8,7 +8,7 @@ type typ =
   | Product of typ list
   | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
-  | Function of typ list * typ
+  | Function of typ list * typ * Effect_row.t
   | Ranked of int list * typ
   | Slice of Syntax.scalar * int * (int * bool) list
   | Capability of capability
@@ -27,7 +27,7 @@ and capability =
       operations : (string * typ * resumption) list;
     }
 
-and resumption = Abort | Tail_once of typ
+and resumption = Abort | Once of typ
 
 type binding = private { uid : int; name : string; typ : typ; mutable_ : bool }
 type operation_ref = File of Operator.file | Scoped_operation of int
@@ -54,6 +54,8 @@ and node = private
   | Lambda of binding list * term
   | Quantify of Operator.quantifier * binding * term * term
   | Old of term
+  | Resume of binding * term
+  | ResumeScope of binding * term
   | Perform of binding * operation_ref * term list
   | Handle of binding * term * binding * term * (string * binding option * term) list
   | Constructor of bool * term
@@ -154,6 +156,7 @@ val call_types : t -> term -> typ list
 val call_substitution : t -> term -> typ -> typ
 val call_instances : t -> term -> binding list
 val proof_application : t -> term -> binding list * binding list * term list * term
+val map_effect_rows : (Effect_row.t -> Effect_row.t) -> typ -> typ
 val map_dimensions : (dim -> dim) -> typ -> typ
 val map_type_parameters : (int -> string -> typ) -> typ -> typ
 val obligations : t -> safety_obligation list

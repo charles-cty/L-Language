@@ -160,8 +160,7 @@ let executions =
       Ok "[3,7]" );
     ( "fun main() => (r:Nat) ensures r==3 do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[1,2,3]) return handle config:Reader[Result[Nat,String]] in match perform \
-       config.get() with Ok(n)=>n Err(reason)=>0 end with return value=>value get() resume \
-       k=>resume k(Ok(bufferLength(b))) end end end",
+       config.get() with Ok(n)=>n Err(reason)=>0 end with return value=>value get() =>resume(Ok(bufferLength(b))) end end end",
       Ok "3" );
   ]
 

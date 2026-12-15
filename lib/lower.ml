@@ -68,6 +68,34 @@ let truth x = call "l_truth" [ x ]
 let unit = call "l_unit" []
 let fail message = Eval (call "l_fail" [ Text message ])
 
+let capture_references captures body =
+  let rec expression = function
+    | Id n as value -> (
+        match List.assoc_opt n captures with
+        | None -> value
+        | Some reference -> Subscript (Id reference, Int Z.zero))
+    | Call (n, args) -> Call (n, List.map expression args)
+    | Field (v, n) -> Field (expression v, n)
+    | Subscript (v, i) -> Subscript (expression v, expression i)
+    | Address v -> Address (expression v)
+    | Binary (op, a, b) -> Binary (op, expression a, expression b)
+    | Not v -> Not (expression v)
+    | Void v -> Void (expression v)
+    | v -> v
+  in
+  let rec statement = function
+    | Declare (t, n, v) -> Declare (t, n, Option.map expression v)
+    | Assign (a, b) -> Assign (expression a, expression b)
+    | Eval v -> Eval (expression v)
+    | Return v -> Return (expression v)
+    | If (c, a, b) -> If (expression c, List.map statement a, List.map statement b)
+    | While (c, b) -> While (expression c, List.map statement b)
+    | For (n, c, b) -> For (n, expression c, List.map statement b)
+    | Scope b -> Scope (List.map statement b)
+    | s -> s
+  in
+  List.map statement body
+
 let lower ?(reachable_only = false) ?owner admitted ~entry =
   let p =
     match owner with
@@ -81,6 +109,45 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | _ -> name
   in
   let normalized = Cbpv.normalize p in
+  let rec general_continuation (c : Cbpv.computation) =
+    (match c.operation with
+    | ResumeScope _ -> Option.is_none (Cbpv.tail_response c)
+    | Return { form = Thunk (_, body); _ } -> general_continuation body
+    | Execute ins ->
+        List.exists
+          (fun (v : Cbpv.value) ->
+            match v.form with Thunk (_, body) -> general_continuation body | _ -> false)
+          (Cbpv.operands ins)
+    | _ -> false)
+    || List.exists general_continuation (Cbpv.children c)
+  in
+  let rec has_call (c : Cbpv.computation) =
+    (match c.operation with
+    | Execute (Call _ | Primitive (`Apply, _)) -> true
+    | Execute ins ->
+        List.exists
+          (fun (v : Cbpv.value) ->
+            match v.form with Thunk (_, body) -> has_call body | _ -> false)
+          (Cbpv.operands ins)
+    | Return { form = Thunk (_, body); _ } -> has_call body
+    | _ -> false)
+    || List.exists has_call (Cbpv.children c)
+  in
+  let machine =
+    Option.is_some owner
+    || List.exists
+         (fun (fn : Core.function_decl) ->
+           List.exists
+             (fun c -> general_continuation c || has_call c)
+             (Cbpv.block_roots (Cbpv.body normalized fn.symbol)))
+         (Core.functions p)
+  in
+  let tail_resumes =
+    Cbpv.tail_resumptions
+      (List.concat_map
+         (fun (fn : Core.function_decl) -> Cbpv.block_roots (Cbpv.body normalized fn.symbol))
+         (Core.functions p))
+  in
   let arena = ref function_arena in
   let function_cleanup = Eval (call "l_arena_clear" [ function_arena ]) in
   let scope_cleanups = ref [ function_cleanup ] in
@@ -115,7 +182,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           List.iter (fun (_, t) -> check (depth + 1) t) fields
       | Sum (_, args, variants) ->
           List.iter (check (depth + 1)) (args @ List.filter_map snd variants)
-      | Function (ps, result) ->
+      | Function (ps, result, _) ->
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
       | Ranked (_, callback) -> check (depth + 1) callback
@@ -151,67 +218,107 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
   in
   let handlers = ref [] in
   let result_type = ref Core.unit in
+  let machine_shape_checks typ value =
+    let rec checks path typ =
+      let guard axis expected nominal =
+        Eval (call "l_check_path" [ ctx; value; Text path; int axis; expected; nominal ])
+      in
+      let dimension axis = function
+        | Known n -> [ guard axis (Int n) (Id "NULL") ]
+        | Symbol (uid, _) ->
+            [ guard axis (Field (Id ("v" ^ string_of_int uid), "number")) (Id "NULL") ]
+        | Dynamic _ -> []
+      in
+      let project i = path ^ "p" ^ string_of_int i ^ "." in
+      match typ with
+      | Array (element, dimensions) ->
+          guard (-1) (int (List.length dimensions)) (Id "NULL")
+          :: (List.concat (List.mapi dimension dimensions) @ checks (path ^ "a") element)
+      | Product types -> List.concat (List.mapi (fun i typ -> checks (project i) typ) types)
+      | Record (name, _, dimensions, []) when List.mem name syntax.abstract_types ->
+          List.concat (List.mapi dimension dimensions)
+      | Record (_, _, _, fields) ->
+          List.concat (List.mapi (fun i (_, typ) -> checks (project i) typ) fields)
+      | Sum (name, _, variants) ->
+          guard (-2) (int 0) (Text (qualified name))
+          :: List.concat
+               (List.mapi
+                  (fun i (_, typ) ->
+                    match typ with
+                    | None -> []
+                    | Some typ -> checks (path ^ "s" ^ string_of_int i ^ ".p0.") typ)
+                  variants)
+      | Result (ok, err) -> checks (path ^ "op0.") ok @ checks (path ^ "ep0.") err
+      | Bottom -> [ guard (-3) (int 0) (Id "NULL") ]
+      | _ -> []
+    in
+    checks "" typ
+  in
   let rec shape_check typ value =
-    match typ with
-    | Array (element, dimensions) ->
-        let index = temporary "shapeIndex" in
-        let inner = shape_check element (item value (id index)) in
-        Eval (call "l_check_rank" [ value; int (List.length dimensions) ])
-        :: (List.concat
-              (List.mapi
-                 (fun axis dimension ->
-                   let expected =
-                     match dimension with
-                     | Known n -> Some (Int n)
-                     | Symbol (uid, _) -> Some (Field (Id ("v" ^ string_of_int uid), "number"))
-                     | Dynamic _ -> None
-                   in
-                   match expected with
-                   | Some expected -> [ Eval (call "l_check_axis" [ value; int axis; expected ]) ]
-                   | None -> [])
-                 dimensions)
-           @ if inner = [] then [] else [ For (index, length value, inner) ])
-    | Product ts ->
-        List.concat
-          (List.mapi (fun index typ -> shape_check typ (call "l_project" [ value; int index ])) ts)
-    | Record (name, _, dimensions, []) when List.mem name syntax.abstract_types ->
-        List.concat
-          (List.mapi
-             (fun axis dimension ->
-               match dimension with
-               | Dynamic _ -> []
-               | Known size -> [ Eval (call "l_check_axis" [ value; int axis; Int size ]) ]
-               | Symbol (uid, _) ->
-                   [
-                     Eval
-                       (call "l_check_axis"
-                          [ value; int axis; Field (Id ("v" ^ string_of_int uid), "number") ]);
-                   ])
-             dimensions)
-    | Record (_, _, _, fields) ->
-        List.concat
-          (List.mapi (fun i (_, t) -> shape_check t (call "l_project" [ value; int i ])) fields)
-    | Sum (name, _, variants) ->
-        let tag = call "l_variant_tag" [ value; Text (qualified name) ] in
-        Eval tag
-        :: List.concat
-             (List.mapi
-                (fun index (_, payload) ->
-                  match payload with
-                  | None -> []
-                  | Some typ ->
-                      [
-                        If
-                          ( Binary (`Equal, tag, int index),
-                            shape_check typ (call "l_project" [ value; int 0 ]),
-                            [] );
-                      ])
-                variants)
-    | Result (ok, err) ->
-        let payload = call "l_project" [ value; int 0 ] in
-        [ If (call "l_is_ok" [ value ], shape_check ok payload, shape_check err payload) ]
-    | Bottom -> [ fail "value does not inhabit !" ]
-    | _ -> []
+    if machine then machine_shape_checks typ value
+    else
+      match typ with
+      | Array (element, dimensions) ->
+          let index = temporary "shapeIndex" in
+          let inner = shape_check element (item value (id index)) in
+          Eval (call "l_check_rank" [ value; int (List.length dimensions) ])
+          :: (List.concat
+                (List.mapi
+                   (fun axis dimension ->
+                     let expected =
+                       match dimension with
+                       | Known n -> Some (Int n)
+                       | Symbol (uid, _) -> Some (Field (Id ("v" ^ string_of_int uid), "number"))
+                       | Dynamic _ -> None
+                     in
+                     match expected with
+                     | Some expected -> [ Eval (call "l_check_axis" [ value; int axis; expected ]) ]
+                     | None -> [])
+                   dimensions)
+             @ if inner = [] then [] else [ For (index, length value, inner) ])
+      | Product ts ->
+          List.concat
+            (List.mapi
+               (fun index typ -> shape_check typ (call "l_project" [ value; int index ]))
+               ts)
+      | Record (name, _, dimensions, []) when List.mem name syntax.abstract_types ->
+          List.concat
+            (List.mapi
+               (fun axis dimension ->
+                 match dimension with
+                 | Dynamic _ -> []
+                 | Known size -> [ Eval (call "l_check_axis" [ value; int axis; Int size ]) ]
+                 | Symbol (uid, _) ->
+                     [
+                       Eval
+                         (call "l_check_axis"
+                            [ value; int axis; Field (Id ("v" ^ string_of_int uid), "number") ]);
+                     ])
+               dimensions)
+      | Record (_, _, _, fields) ->
+          List.concat
+            (List.mapi (fun i (_, t) -> shape_check t (call "l_project" [ value; int i ])) fields)
+      | Sum (name, _, variants) ->
+          let tag = call "l_variant_tag" [ value; Text (qualified name) ] in
+          Eval tag
+          :: List.concat
+               (List.mapi
+                  (fun index (_, payload) ->
+                    match payload with
+                    | None -> []
+                    | Some typ ->
+                        [
+                          If
+                            ( Binary (`Equal, tag, int index),
+                              shape_check typ (call "l_project" [ value; int 0 ]),
+                              [] );
+                        ])
+                  variants)
+      | Result (ok, err) ->
+          let payload = call "l_project" [ value; int 0 ] in
+          [ If (call "l_is_ok" [ value ], shape_check ok payload, shape_check err payload) ]
+      | Bottom -> [ fail "value does not inhabit !" ]
+      | _ -> []
   in
   let temporaries = ref [] in
   let lifted = ref [] and closures = Hashtbl.create 16 in
@@ -315,36 +422,48 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     let after, result = value (call "l_dispatch" [ ctx; !arena; callback; packed ]) in
     (allocation @ assignments @ after @ propagate (), result)
   and propagate () =
-    let branches =
-      List.map
-        (fun handler ->
-          let rec abandoned = function
-            | cleanups when cleanups == handler.cleanups -> []
-            | cleanup :: rest -> cleanup :: abandoned rest
-            | [] -> invalid_arg "handler arena is outside its native function"
-          in
-          If
-            ( call "l_effect_matches"
-                [
-                  ctx;
-                  call "l_effect_operation"
-                    [ id ("v" ^ string_of_int handler.instance); int handler.ordinal ];
-                ],
-              abandoned !scope_cleanups @ [ Goto handler.label ],
-              [] ))
-        !handlers
-    in
-    [
-      If
-        ( call "l_effect_pending" [ ctx ],
-          branches @ !scope_cleanups @ [ Eval (call "l_leave" [ ctx ]); Return unit ],
-          [] );
-    ]
+    if machine then []
+    else
+      let branches =
+        List.map
+          (fun handler ->
+            let rec abandoned = function
+              | cleanups when cleanups == handler.cleanups -> []
+              | cleanup :: rest -> cleanup :: abandoned rest
+              | [] -> invalid_arg "handler arena is outside its native function"
+            in
+            If
+              ( call "l_effect_matches"
+                  [
+                    ctx;
+                    call "l_effect_operation"
+                      [ id ("v" ^ string_of_int handler.instance); int handler.ordinal ];
+                  ],
+                abandoned !scope_cleanups @ [ Goto handler.label ],
+                [] ))
+          !handlers
+      in
+      [
+        If
+          ( call "l_effect_pending" [ ctx ],
+            branches @ !scope_cleanups @ [ Eval (call "l_leave" [ ctx ]); Return unit ],
+            [] );
+      ]
   and effect_evidence (instance : binding) operation descriptor argument (clause : Cbpv.computation)
       =
     let request, response = Option.get (Core.effect_signature instance.typ operation) in
-    let abortive = response = Abort in
-    let payload = match response with Abort -> request | Tail_once t -> t in
+    let abortive = response = Abort && not machine in
+    let payload =
+      if machine then clause.typ else match response with Abort -> request | Once t -> t
+    in
+    let clause =
+      if abortive || machine then clause
+      else
+        match Cbpv.tail_response clause with
+        | Some response -> response
+        | None ->
+            Diagnostic.error clause.span "native affine continuation lowering is not yet available"
+    in
     let captures =
       if abortive then []
       else Cbpv.captures ~types:[ payload; request ] (Option.to_list argument) clause
@@ -363,15 +482,13 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         List.mapi
           (fun ordinal (uid, typ) ->
             ensure_type clause.span typ;
-            (match typ with
-            | Buffer _ ->
-                Hashtbl.replace binding_arenas uid
-                  (call "l_effect_owner" [ id "evidence"; int ordinal ])
-            | _ -> ());
+            if Hashtbl.mem binding_arenas uid then
+              Hashtbl.replace binding_arenas uid
+                (call "l_effect_owner" [ id "evidence"; int ordinal ]);
             Declare
-              ( "LValue",
-                "v" ^ string_of_int uid,
-                Some (call "l_effect_capture" [ id "evidence"; int ordinal ]) ))
+              ( "LValue *",
+                "capture" ^ string_of_int uid,
+                Some (call "l_effect_reference" [ id "evidence"; int ordinal ]) ))
           captures
       in
       let body, result = compute clause in
@@ -393,7 +510,12 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
               Declare ("LArena", "scratch", None);
               Eval (call "l_arena_open" [ function_arena ]);
             ]
-            @ declarations @ argument_code @ body @ shape_check payload result @ copy
+            @ declarations
+            @ capture_references
+                (List.map
+                   (fun (uid, _) -> ("v" ^ string_of_int uid, "capture" ^ string_of_int uid))
+                   captures)
+                (argument_code @ body @ shape_check payload result @ copy)
             @ [
                 Eval (call "l_arena_clear" [ function_arena ]);
                 Eval (call "l_leave" [ ctx ]);
@@ -417,14 +539,13 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         ]
         @ List.concat
             (List.mapi
-               (fun ordinal (uid, typ) ->
+               (fun ordinal (uid, _typ) ->
                  [
                    Assign
                      (Subscript (id references, int ordinal), Address (id ("v" ^ string_of_int uid)));
                    Assign
                      ( Subscript (id owners, int ordinal),
-                       match typ with Buffer _ -> Hashtbl.find binding_arenas uid | _ -> id "NULL"
-                     );
+                       Option.value (Hashtbl.find_opt binding_arenas uid) ~default:(id "NULL") );
                  ])
                captures)
     in
@@ -436,6 +557,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         Assign (Field (descriptor, "owners"), id (if captures = [] then "NULL" else owners));
         Assign (Field (descriptor, "count"), int (List.length captures));
         Assign (Field (descriptor, "destination"), !arena);
+        Assign (Field (descriptor, "machine_delimiter"), id "NULL");
       ]
   and operands xs =
     List.fold_left
@@ -480,6 +602,11 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           in
           let body = statements ~return body in
           (declaration @ [ Scope body; Goto finished; Label finished ], out)
+      | ResumeScope (binder, body) ->
+          let code, result = compute body in
+          ( Declare ("LValue", binding_name binder, Some (call "l_machine_continuation" [ ctx ]))
+            :: code,
+            result )
       | Snapshot _ -> Diagnostic.error t.span "old is restricted to specifications in native code"
       | Handle (instance, body, result, returned, clauses) ->
           let declaration, out = value unit in
@@ -526,7 +653,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           let failure_code =
             List.concat_map
               (fun (ordinal, _, response, argument, clause, label) ->
-                if response <> Abort then []
+                if response <> Abort || machine then []
                 else
                   let evidence =
                     call "l_effect_operation" [ id (binding_name instance); int ordinal ]
@@ -550,12 +677,37 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           let failure_code =
             if failure_code = [] then [] else (Goto finished :: failure_code) @ [ Label finished ]
           in
-          ( declaration @ evidence @ body_code
-            @ [ Declare ("LValue", binding_name result, Some body_value) ]
-            @ return_code
-            @ [ Assign (out, return_value) ]
-            @ failure_code,
-            out )
+          if machine then
+            let delimiter = temporary "delimiter" in
+            ( declaration @ evidence
+              @ [
+                  Declare ("LMDelimiter", delimiter, None);
+                  Eval
+                    (call "l_machine_handle"
+                       [
+                         ctx;
+                         Address (id delimiter);
+                         id descriptors;
+                         int (List.length operations);
+                         Address out;
+                         Text finished;
+                       ]);
+                ]
+              @ body_code
+              @ [ Declare ("LValue", binding_name result, Some body_value) ]
+              @ return_code
+              @ [
+                  Eval (call "l_machine_result" [ ctx; Address (id delimiter); return_value ]);
+                  Label finished;
+                ],
+              out )
+          else
+            ( declaration @ evidence @ body_code
+              @ [ Declare ("LValue", binding_name result, Some body_value) ]
+              @ return_code
+              @ [ Assign (out, return_value) ]
+              @ failure_code,
+              out )
       | Case (_, condition, yes, no) ->
           let before, condition = operand condition in
           let declaration, out = value unit in
@@ -665,6 +817,19 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                ])
         in
         (before @ checks @ allocation, out)
+    | Resume (binder, argument) ->
+        let before, argument = operand argument in
+        let after, result =
+          value
+            (call
+               (if List.mem t.source tail_resumes then "l_machine_tail_resume"
+                else "l_machine_resume")
+               [ ctx; !arena; id (binding_name binder); argument ])
+        in
+        let response =
+          match binder.typ with Function ([ response ], _, _) -> response | _ -> assert false
+        in
+        (before @ shape_check response argument @ after, result)
     | Read b -> value (id (binding_name b))
     | Text text -> value (call "l_string" [ ctx; !arena; Text text; int (String.length text) ])
     | Perform (_, External_file operation, args) ->
@@ -685,7 +850,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, values = operands args in
         let payload = match values with [] -> unit | [ value ] -> value | _ -> assert false in
         match protocol with
-        | Tail_once _ ->
+        | Once _ ->
             let code, result = value (call "l_dispatch" [ ctx; !arena; evidence; payload ]) in
             ( before @ shape_check request payload @ code @ propagate () @ shape_check t.typ result,
               result )
@@ -811,7 +976,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     in
     match (name, args) with
     | (`RankValue | `RankCallback), [ callback ] -> operand callback
-    | `Rank, ({ Cbpv.typ = Function (parameter_types, cell_result); _ } as callback) :: arguments ->
+    | `Rank, ({ Cbpv.typ = Function (parameter_types, cell_result, _); _ } as callback) :: arguments
+      ->
         let callback_code, callable =
           match callback.form with
           | Thunk _ -> ([], None)
@@ -1020,7 +1186,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, fn = operand callback in
         let arguments_code, values = operands arguments in
         let types, result_type =
-          match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
+          match callback.typ with Function (ps, r, _) -> (ps, r) | _ -> assert false
         in
         let checks = List.concat (List.map2 shape_check types values) in
         let code, result = apply_values fn values in
@@ -1441,6 +1607,14 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 Declare ("LArena", "scratch", None);
                 Eval (call "l_arena_open" [ !arena ]);
               ]
+              @ (if machine then
+                   List.filter_map
+                     (fun (b : binding) ->
+                       match b.typ with
+                       | Slice _ -> Some (Eval (call "l_machine_borrowed" [ Id (binding_name b) ]))
+                       | _ -> None)
+                     fn.parameters
+                 else [])
               @ dimension_decls @ argument_checks
               @ statements ~return:function_return (Cbpv.body normalized fn.symbol)
               @ [
@@ -1536,7 +1710,14 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     }
   in
   {
-    functions = lowered @ snd entry @ List.rev !lifted @ [ dispatcher; effect_dispatcher ];
+    functions =
+      (if machine then
+         List.map
+           (fun fn ->
+             if fn.body = [] then fn
+             else { fn with body = Eval (call "l_machine_mode" []) :: fn.body })
+           (lowered @ snd entry @ List.rev !lifted @ [ dispatcher; effect_dispatcher ])
+       else lowered @ snd entry @ List.rev !lifted @ [ dispatcher; effect_dispatcher ]);
     entry = fst entry;
     stack_required = ((128 + 64) * 8192) + 524288;
   }

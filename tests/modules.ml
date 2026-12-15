@@ -9,8 +9,8 @@ let library =
    return x+1 end fun next(input:I64) => (output:I64) do return privateNext(input) end"
 
 let application =
-  "module Application import \"numbers.l\" as Numbers signature fun main() => (result:I64) \
-   ensures result==4 end fun main() => (answer:I64) do return Numbers::next(3) end"
+  "module Application import \"numbers.l\" as Numbers signature fun main() => (result:I64) ensures \
+   result==4 end fun main() => (answer:I64) do return Numbers::next(3) end"
 
 let () =
   let directory = Temp.file "l-modules-" "" in
@@ -140,58 +140,54 @@ let () =
       reject "import \"numbers.l\" as N fun main() => (r:I64) do return Missing::next(3) end"
         "unknown module alias";
       reject
-        "import \"numbers.l\" as N import \"numbers.l\" as N fun main() => (r:I64) do return 0 \
-         end"
+        "import \"numbers.l\" as N import \"numbers.l\" as N fun main() => (r:I64) do return 0 end"
         "duplicate import alias";
       reject "import \"absent.l\" as Missing fun main() => (r:I64) do return 0 end"
         "cannot read module";
       reject
-        "module Main signature fun missing() => (r:I64) end fun main() => (r:I64) do \
-         return 0 end"
+        "module Main signature fun missing() => (r:I64) end fun main() => (r:I64) do return 0 end"
         "signature missing has no implementation";
       reject "signature fun main() => (r:I64) end fun main() => (r:I64) do return 0 end"
         "function signatures require a module declaration";
       reject
-        "module Main signature fun main(x:I64) => (r:I64) end fun main() => (r:I64) do \
-         return 0 end"
+        "module Main signature fun main(x:I64) => (r:I64) end fun main() => (r:I64) do return 0 end"
         "implementation of main has a different interface arity";
       reject
-        "module Main signature fun main(x:I64) => (r:I64) end fun main(x:Nat) => (r:I64) \
-         do return 0 end"
+        "module Main signature fun main(x:I64) => (r:I64) end fun main(x:Nat) => (r:I64) do return \
+         0 end"
         "implementation of main does not match";
       reject
-        "module Main signature fun main() => (r:I64) end fun main() => (r:I64) effects \
-         {files} do return 0 end"
+        "module Main signature fun main() => (r:I64) end fun main() => (r:I64) effects {files} do \
+         return 0 end"
         "implementation of main does not match";
       reject ~call:"main$implementation"
-        "module Main signature fun main(x:I64) => (r:I64) requires x>=0 end fun main(x:I64) \
-         => (r:I64) requires x>0 do return x end"
+        "module Main signature fun main(x:I64) => (r:I64) requires x>=0 end fun main(x:I64) => \
+         (r:I64) requires x>0 do return x end"
         "precondition unproved: (x > 0)";
       ignore
         (put "main.l"
-           "module Main signature fun main(x:I64) => (r:I64) ensures r==x end fun main(x:I64) \
-            => (r:I64) ensures r==x+1 do return x end");
+           "module Main signature fun main(x:I64) => (r:I64) ensures r==x end fun main(x:I64) => \
+            (r:I64) ensures r==x+1 do return x end");
       ensure (not (Prove.success (Prove.run (load ())))) "false implementation contract accepted";
       ignore
         (put "main.l"
-           "module Main signature fun main() => (r:I64) end total fun main() => (r:I64) do \
-            return 0 end");
+           "module Main signature fun main() => (r:I64) end total fun main() => (r:I64) do return \
+            0 end");
       ensure (Prove.success (Prove.run (load ()))) "total implementation of partial interface";
       reject
-        "module Main signature fun main() => (r:I64) ensures r==private() end fun private() \
-         => (r:I64) do return 3 end fun main() => (r:I64) do return 3 end"
+        "module Main signature fun main() => (r:I64) ensures r==private() end fun private() => \
+         (r:I64) do return 3 end fun main() => (r:I64) do return 3 end"
         "module interface cannot refer to private function";
       reject
-        "module Main signature fun main() => (r:I64) end signature fun main() => (r:I64) \
-         end fun main() => (r:I64) do return 0 end"
+        "module Main signature fun main() => (r:I64) end signature fun main() => (r:I64) end fun \
+         main() => (r:I64) do return 0 end"
         "duplicate signature";
       reject
-        "module Main signature fun main(x:I64,x:I64) => (r:I64) end fun main(a:I64,b:I64) \
-         => (r:I64) do return a end"
+        "module Main signature fun main(x:I64,x:I64) => (r:I64) end fun main(a:I64,b:I64) => \
+         (r:I64) do return a end"
         "duplicate signature binding";
       reject ~call:"Numbers::next"
-        "import \"numbers.l\" as N fun main() => (r:I64) do return N::next(-1) end"
-        "precondition ";
+        "import \"numbers.l\" as N fun main() => (r:I64) do return N::next(-1) end" "precondition ";
       let cycle = put "cycle.l" "module Cycle import \"main.l\" as Main" in
       ignore cycle;
       reject "module Main import \"cycle.l\" as Cycle" "cyclic module import";
@@ -211,28 +207,27 @@ let () =
         "private entry must be rejected";
       ignore
         (put "numbers.l"
-           "module Numbers signature fun value() => (r:I64) end fun value() => (r:I64) do \
-            return 7 end");
+           "module Numbers signature fun value() => (r:I64) end fun value() => (r:I64) do return 7 \
+            end");
       ignore
         (put "main.l"
-           "import \"numbers.l\" as N fun main() => (r:I64) ensures r==7 do return N::value() \
-            end");
+           "import \"numbers.l\" as N fun main() => (r:I64) ensures r==7 do return N::value() end");
       let hidden = load () in
       ensure
         (not (Prove.success (Prove.run hidden)))
         "caller proof unfolded a hidden implementation";
       ignore
         (put "numbers.l"
-           "module Numbers signature fun value() => (r:I64) ensures r==7 end fun value() \
-            => (r:I64) do return 7 end");
+           "module Numbers signature fun value() => (r:I64) ensures r==7 end fun value() => \
+            (r:I64) do return 7 end");
       let established = load () in
       ensure
         (Prove.success (Prove.run established))
         "established export contract unavailable to caller";
       ignore
         (put "numbers.l"
-           "module Numbers signature fun value() => (r:I64) ensures r==7 end fun value() \
-            => (r:I64) do return 3 end");
+           "module Numbers signature fun value() => (r:I64) ensures r==7 end fun value() => \
+            (r:I64) do return 3 end");
       let wrong = load () in
       let wrong_report = Prove.run wrong in
       ensure (not (Prove.success wrong_report)) "unproved exported contract was accepted";
@@ -256,31 +251,31 @@ let () =
             value() => (r:I64) do return N::next(2) end");
       ignore
         (put "main.l"
-           "import \"sub/left.l\" as L import \"sub/right.l\" as R fun main() => (r:I64) do \
-            return L::value()+R::value() end");
+           "import \"sub/left.l\" as L import \"sub/right.l\" as R fun main() => (r:I64) do return \
+            L::value()+R::value() end");
       let diamond = check_run "5" in
       ensure (List.length (Core.syntax diamond).source_files = 4) "diamond dependency loaded twice";
       ignore
         (put "main.l"
-           "import \"numbers.l\" as First import \"./numbers.l\" as Second fun main() => \
-            (r:I64) do return First::next(1)+Second::next(2) end");
+           "import \"numbers.l\" as First import \"./numbers.l\" as Second fun main() => (r:I64) \
+            do return First::next(1)+Second::next(2) end");
       let shared = check_run "5" in
       ensure
         (List.length (Core.syntax shared).source_files = 2)
         "path aliases created duplicate module identity";
       ignore
         (put "numbers.l"
-           "module Numbers signature fun first[n:Nat](x:Array[I64,n]) => (r:I64) requires n>0 end fun \
-            first[m:Nat](values:Array[I64,m]) => (answer:I64) do return values[0] end");
+           "module Numbers signature fun first[n:Nat](x:Array[I64,n]) => (r:I64) requires n>0 end \
+            fun first[m:Nat](values:Array[I64,m]) => (answer:I64) do return values[0] end");
       ignore
         (put "main.l"
            "import \"numbers.l\" as N fun main() => (r:I64) do return N::first([3,7]) end");
       ignore (check_run "3");
       ignore
         (put "numbers.l"
-           "module Numbers signature fun positive[n:Nat](x:Array[I64,n]) => exists k:Nat.(r:Array[I64,k]) \
-            end fun positive[m:Nat](values:Array[I64,m]) => exists count:Nat.(answer:Array[I64,count]) do \
-            return compress(values>0,values) end");
+           "module Numbers signature fun positive[n:Nat](x:Array[I64,n]) => exists \
+            k:Nat.(r:Array[I64,k]) end fun positive[m:Nat](values:Array[I64,m]) => exists \
+            count:Nat.(answer:Array[I64,count]) do return compress(values>0,values) end");
       ignore
         (put "main.l"
            "import \"numbers.l\" as N fun main() => (r:Nat) do let \
@@ -288,8 +283,9 @@ let () =
       ignore (check_run "2");
       ignore
         (put "numbers.l"
-           "module Numbers signature fun identity[n:Nat](x:Array[I64,n]) => (r:Array[I64,n]) ensures r==x \
-            end fun identity[m:Nat](values:Array[I64,m]) => (answer:Array[I64,m]) do return values end");
+           "module Numbers signature fun identity[n:Nat](x:Array[I64,n]) => (r:Array[I64,n]) \
+            ensures r==x end fun identity[m:Nat](values:Array[I64,m]) => (answer:Array[I64,m]) do \
+            return values end");
       let native_source =
         "import \"numbers.l\" as N fun main() => (r:Array[I64,2,2]) do return \
          rank(N::identity,1)(reshape([2,2],[3,7,11,13])) end"
@@ -308,8 +304,8 @@ let () =
             "qualified module callback native execution");
       ignore
         (put "main.l"
-           "import \"numbers.l\" as N fun main() => (r:I64) do let f=fun(x:I64)=>x-1 return \
-            f(7) end");
+           "import \"numbers.l\" as N fun main() => (r:I64) do let f=fun(x:I64)=>x-1 return f(7) \
+            end");
       ignore (check_run "6");
       ignore
         (put "numbers.l"
@@ -318,8 +314,7 @@ let () =
             fun(value:I64)=>value-offset end end theorem same(x:Integer):x==x proof calc x ==x by \
             reflexivity end end");
       ignore
-        (put "main.l"
-           "import \"numbers.l\" as N fun main() => (r:I64) do return N::make(7)(3) end");
+        (put "main.l" "import \"numbers.l\" as N fun main() => (r:I64) do return N::make(7)(3) end");
       let closures = check_run "-4" in
       ensure (Prove.success (Prove.run closures)) "imported theorem or returned closure proof";
       with_file "" (fun executable ->
@@ -334,8 +329,8 @@ let () =
            "module Numbers signature fun write(path:String) effects {files} end fun \
             write(destination:String) effects {files} do perform \
             files.write(destination,[65,0,66]) end");
-      reject "import \"numbers.l\" as N fun main() do N::write(\"output\") end"
-        "callee effects must be declared";
+      reject "import \"numbers.l\" as N fun main() effects {} do N::write(\"output\") end"
+        "effect is not permitted";
       with_file ".bytes" (fun output ->
           ignore
             (put "main.l"

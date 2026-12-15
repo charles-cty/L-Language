@@ -1,7 +1,7 @@
 effect Service[A] do
-    read: () -> A resume tail_once
-    adjust: A -> A resume tail_once
-    stop: A -> ! resume never
+    read: () -> A
+    adjust: A -> A
+    stop: A -> !
 end
 
 fun transact[service:Service[Nat]]() => (result:Nat)
@@ -18,7 +18,7 @@ fun main() => (result:Nat) do
     with
         return value=>value
         stop(error)=>error+1
-        adjust(value) resume k=>resume k(value+7)
-        read() resume k=>resume k(19)
+        adjust(value) =>resume(value+7)
+        read() =>resume(19)
     end
 end

@@ -52,6 +52,7 @@ and operation =
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
   | Block of computation Block.statement list
+  | ResumeScope of Core.binding * computation
   | Snapshot of computation
   | Handle of
       Core.binding
@@ -75,6 +76,7 @@ and instruction =
   | Primitive of Operator.primitive * value list
   | Rank of int list * value * value list
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
+  | Resume of Core.binding * value
   | Perform of Core.binding * dispatch * value list
 
 type statement = computation Block.statement
@@ -90,7 +92,7 @@ let operands = function
   | Read _ | Text _ -> []
   | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, _, _, vs) | Perform (_, _, vs) -> vs
   | Record (_, fields) -> List.map snd fields
-  | Constructor (_, v) | Projection (v, _) | Unary (_, v) -> [ v ]
+  | Resume (_, v) | Constructor (_, v) | Projection (v, _) | Unary (_, v) -> [ v ]
   | Variant (_, v) -> Option.to_list v
   | Binary (_, a, b) | Index (a, b) -> [ a; b ]
   | Rank (_, f, args) -> f :: args
@@ -113,7 +115,7 @@ let children c =
   | Bind (_, a, b) | Case (_, _, a, b) | MatchResult (_, _, a, _, b) -> [ a; b ]
   | MatchSum (_, arms) -> List.map (fun (_, _, b) -> b) arms
   | Handle (_, body, _, ret, clauses) -> body :: ret :: List.map (fun (_, _, b) -> b) clauses
-  | Snapshot b | Quantify (_, _, _, b) -> [ b ]
+  | ResumeScope (_, b) | Snapshot b | Quantify (_, _, _, b) -> [ b ]
   | Block body -> block_roots body
   | Return _ | Execute _ -> []
 
@@ -129,16 +131,49 @@ let rec has_effects c =
   match c.operation with
   | Handle _
   | Execute
-      ( Perform _ | Call _
+      ( Resume _ | Perform _ | Call _
       | Primitive
           ( ( `Fill | `ViewAt | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate
             | `BufferValues | `BufferLength | `BufferCapacity ),
             _ ) ) ->
       true
+  | Execute (Primitive (`Apply, callback :: _))
+    when match callback.typ with
+         | Core.Function (_, _, row) -> not (Effect_row.is_empty row)
+         | _ -> false ->
+      true
   | Execute ins -> List.exists latent (operands ins)
   | Return v -> latent v
   | Block body when not (logical_block body) -> true
   | _ -> List.exists has_effects (children c)
+
+(* A tail resumption is evidence passing: no continuation frame is needed.
+   This transformation is driven by control position, never by a source grade. *)
+let tail_response clause =
+  match clause.operation with
+  | ResumeScope (k, body) ->
+      let response = match k.typ with Core.Function ([ a ], _, _) -> a | _ -> assert false in
+      let rec uses c =
+        (match c.operation with Execute (Resume (b, _)) -> b.uid = k.uid | _ -> false)
+        || List.exists uses (children c)
+      in
+      let rec rewrite c =
+        let result operation = Some { c with typ = response; operation } in
+        match c.operation with
+        | Execute (Resume (b, v)) when b.uid = k.uid -> result (Return v)
+        | Bind (id, producer, rest) when not (uses producer) ->
+            Option.map
+              (fun rest -> { c with typ = response; operation = Bind (id, producer, rest) })
+              (rewrite rest)
+        | Case (tag, test, yes, no) -> (
+            match (rewrite yes, rewrite no) with
+            | Some yes, Some no -> result (Case (tag, test, yes, no))
+            | _ -> None)
+        | _ when c.typ = Core.Bottom && not (uses c) -> Some c
+        | _ -> None
+      in
+      rewrite body
+  | _ -> None
 
 module Temps = Map.Make (Int)
 
@@ -173,7 +208,7 @@ let rec compatible a b =
              &&
              match (t, u) with Some t, Some u -> compatible t u | None, None -> true | _ -> false)
            vs us
-  | Core.Function (ps, r), Core.Function (qs, s) ->
+  | Core.Function (ps, r, _), Core.Function (qs, s, _) ->
       List.length ps = List.length qs && List.for_all2 compatible ps qs && compatible r s
   | Core.Ranked (rs, t), Core.Ranked (ss, u) -> rs = ss && compatible t u
   | Core.Slice (s, _, _), Core.Slice (t, _, _) -> s = t
@@ -190,7 +225,7 @@ let validate root =
     | Variable b -> require ((not b.mutable_) && compatible b.typ v.typ)
     | Thunk (parameters, body) -> (
         match v.typ with
-        | Core.Function (arguments, result) ->
+        | Core.Function (arguments, result, _) ->
             require (List.length parameters = List.length arguments);
             List.iter2
               (fun (b : Core.binding) t -> require (compatible b.typ t))
@@ -254,7 +289,7 @@ let validate root =
         | _ -> require false);
         computation scope body;
         require (compatible Core.bool body.typ && c.typ = Core.bool)
-    | Snapshot body ->
+    | ResumeScope (_, body) | Snapshot body ->
         computation scope body;
         require (compatible c.typ body.typ)
     | Handle (instance, body, result, returned, clauses) ->
@@ -268,19 +303,22 @@ let validate root =
           (fun (operation, argument, clause) ->
             computation scope clause;
             match Core.effect_signature instance.typ operation with
-            | Some (request, response) ->
+            | Some (request, _) ->
                 require
                   (match argument with
                   | None -> request = Core.unit
                   | Some (b : Core.binding) -> compatible request b.typ);
-                require
-                  (compatible
-                     (match response with Core.Abort -> c.typ | Core.Tail_once t -> t)
-                     clause.typ)
+                require (compatible c.typ clause.typ)
             | None -> require false)
           clauses
     | Execute instruction -> (
         match instruction with
+        | Resume (k, v) -> (
+            value scope v;
+            match k.typ with
+            | Core.Function ([ response ], result, _) ->
+                require (compatible response v.typ && compatible result c.typ)
+            | _ -> require false)
         | Variant (name, payload) -> (
             List.iter (value scope) (Option.to_list payload);
             match c.typ with
@@ -359,7 +397,7 @@ let validate root =
                 require
                   (match protocol with
                   | Core.Abort -> c.typ = Core.Bottom
-                  | Core.Tail_once result -> compatible result c.typ))
+                  | Core.Once result -> compatible result c.typ))
         | Primitive (_, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
             value scope v;
@@ -469,6 +507,8 @@ let normalizer ~terms ~call =
                   make (MatchSum (v, List.map (fun (n, b, t) -> (n, b, term t)) arms)))
           | Core.Block body -> make (Block (block body))
           | Core.Old x -> make (Snapshot (term x))
+          | Core.ResumeScope (k, x) -> make (ResumeScope (k, term x))
+          | Core.Resume (k, x) -> unary x (fun v -> execute (Resume (k, v)))
           | Core.Quantify (q, b, domain, body) ->
               unary domain (fun v -> make (Quantify (q, b, v, term body)))
           | Core.Handle (instance, body, result, returned, clauses) ->
@@ -561,7 +601,7 @@ let captures ?(types = []) parameters body =
     | Core.Result (a, b) ->
         typ bound a;
         typ bound b
-    | Core.Function (ps, r) ->
+    | Core.Function (ps, r, _) ->
         List.iter (typ bound) ps;
         typ bound r
     | Core.Ranked (_, t) -> typ bound t
@@ -607,6 +647,7 @@ let captures ?(types = []) parameters body =
     | Quantify (_, b, domain, body) ->
         value bound domain;
         computation (bind bound b) body
+    | ResumeScope (k, body) -> computation (bind bound k) body
     | Snapshot body -> computation bound body
     | Block body -> block bound body
     | Handle (instance, body, result, returned, clauses) ->
@@ -619,6 +660,9 @@ let captures ?(types = []) parameters body =
     | Execute instruction -> (
         match instruction with
         | Variant (_, v) -> List.iter (value bound) (Option.to_list v)
+        | Resume (k, v) ->
+            binding bound k;
+            value bound v
         | Read b -> binding bound b
         | Text _ -> ()
         | Call (_, instances, types, vs) ->
@@ -722,6 +766,7 @@ and format fmt (c : computation) =
         arms
   | Quantify (q, b, v, c) ->
       fprintf fmt "%s %s in %a. (%a)" (Operator.name q) b.name format_value v format c
+  | ResumeScope (k, c) -> fprintf fmt "affine %s (%a)" k.name format c
   | Snapshot c -> fprintf fmt "snapshot (%a)" format c
   | Block body ->
       fprintf fmt "@[<v 2>do@,%a@]@,end"
@@ -739,6 +784,7 @@ and format fmt (c : computation) =
       match i with
       | Variant (name, None) -> pp_print_string fmt name
       | Variant (name, Some payload) -> fprintf fmt "%s(%a)" name format_value payload
+      | Resume (k, v) -> fprintf fmt "resume %s(%a)" k.name format_value v
       | Read b -> fprintf fmt "read %s#%d" b.name b.uid
       | Text s -> fprintf fmt "text %S" s
       | Vector vs -> fprintf fmt "vector [%a]" values vs
@@ -795,3 +841,62 @@ and format_statement fmt (s : statement) =
   | BufferView (b, v, xs) -> fprintf fmt "borrow %s as %s { %a }" b.name v.name body xs
   | Borrow (p, c, a, b, xs) ->
       fprintf fmt "split %s (%a) as %s,%s { %a }" p.name format c a.name b.name body xs
+
+(* Tail position is semantic control position, including administrative binds
+   and source return statements. It is never a programmer-supplied grade. *)
+let tail_resumptions roots =
+  let found = ref [] in
+  let rec computation tail c =
+    match c.operation with
+    | ResumeScope (_, body) -> computation true body
+    | Execute (Resume _) when tail -> found := c.source :: !found
+    | Bind (uid, producer, ({ operation = Return { form = Temporary returned; _ }; _ } as body))
+      when uid = returned ->
+        computation tail producer;
+        computation tail body
+    | Bind (_, a, b) ->
+        computation false a;
+        computation tail b
+    | Case (_, _, a, b) | MatchResult (_, _, a, _, b) ->
+        computation tail a;
+        computation tail b
+    | MatchSum (_, arms) -> List.iter (fun (_, _, b) -> computation tail b) arms
+    | Return { form = Thunk (_, body); _ } -> computation false body
+    | Execute instruction ->
+        List.iter
+          (fun (v : value) ->
+            match v.form with Thunk (_, body) -> computation false body | _ -> ())
+          (operands instruction)
+    | Block body -> block tail body
+    | _ -> List.iter (computation false) (children c)
+  and returns_binding aliases (body : statement list) =
+    match body with
+    | [ { operation = Return { operation = Return { form = Variable b; _ }; _ }; _ } ] ->
+        List.mem b.uid aliases
+    | { operation = Bind (b, { operation = Return { form = Variable source; _ }; typ; _ }); _ }
+      :: rest
+      when List.mem source.uid aliases && b.typ = typ ->
+        returns_binding (b.uid :: aliases) rest
+    | _ -> false
+  and block tail = function
+    | [] -> ()
+    | (s : statement) :: rest ->
+        (match s.operation with
+        | Return c -> computation tail c
+        | Bind (b, c) when b.typ = c.typ && returns_binding [ b.uid ] rest -> computation tail c
+        | Branch (c, a, b) ->
+            computation false c;
+            block tail a;
+            block tail b
+        | Region (_, b) | BufferView (_, _, b) -> block tail b
+        | BufferScope (_, c, b) | Borrow (_, c, _, _, b) ->
+            computation false c;
+            block tail b
+        | Loop (c, _, _, b) ->
+            computation false c;
+            block tail b
+        | _ -> List.iter (computation false) (block_roots [ s ]));
+        block tail rest
+  in
+  List.iter (computation false) roots;
+  List.sort_uniq Int.compare !found

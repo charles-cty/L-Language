@@ -28,6 +28,8 @@ let () =
     "ascription";
   List.iter reject
     [
+      "module Bad : S signature S do fun get[e:Reader[Nat]]() => (r:Nat) end end fun \
+       get[e:Reader[Nat]]() => (r:Nat) do return perform e.get() end";
       "signature S do fun read(value:Missing) end end";
       "signature S do type T type T end";
       "signature S do include S end";
@@ -36,8 +38,8 @@ let () =
       "signature A do type T end signature B do include A type T end";
       "module Bad : S with type T = Nat signature S do type T end";
       "module Bad : S with type T = Base::T signature S do type T[A] end";
-      "signature S do total fun both[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]) => (r:Nat) end theorem \
-       bad[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m]):both(xs,ys)==0 end end";
+      "signature S do total fun both[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]) => (r:Nat) end \
+       theorem bad[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m]):both(xs,ys)==0 end end";
       "signature S do type T fun read(value:T) => (r:Nat) ensures r==value.data end end";
       "module Bad : S signature S do type T end";
       "module Bad : S signature S do type T[A] end record T do end";
@@ -55,8 +57,8 @@ let () =
       "export record Token do value:Nat invariant value>0 end";
       "record Token do value:Nat invariant 1/value==1 end fun bad() => (r:Token) do return \
        Token{value=0} end";
-      "module Bad : S signature S do effect Reader2[A] do get:()->A resume tail_once end end \
-       effect Reader2[A] do get:()->Bool resume tail_once end";
+      "module Bad : S signature S do effect Reader2[A] do get:()->A end end effect Reader2[A] do \
+       get:()->Bool end";
     ];
   let directory = Temp.file "l-signature-" "" in
   Sys.remove directory;
@@ -79,15 +81,15 @@ let () =
         | _ -> failwith ("hidden member available: " ^ text)
       in
       let signature =
-        "signature S do type T total fun read(item:T) => (r:Nat) end total fun make(value:Nat) \
-         => (item:T) ensures read(item)==value end end"
+        "signature S do type T total fun read(item:T) => (r:Nat) end total fun make(value:Nat) => \
+         (item:T) ensures read(item)==value end end"
       in
       ignore (put "api.li" signature);
       let implementation name =
         "module " ^ name
         ^ " : API::S import \"api.li\" as API record T do data:Nat end fun private() do end fun \
-           make(x:Nat) => (r:T) do return T{data=x} end fun read(x:T) => (r:Nat) do return \
-           x.data end"
+           make(x:Nat) => (r:T) do return T{data=x} end fun read(x:T) => (r:Nat) do return x.data \
+           end"
       in
       library (implementation "Library");
       let source = "fun main() => (r:Nat) ensures r==5 do return L::read(L::make(5)) end" in
@@ -150,9 +152,9 @@ let () =
         (not (Prove.replay second (Prove.json first (Prove.run first))))
         "stale report accepted";
       library
-        "module Library : API::S import \"api.li\" as API type T=Some(Nat) fun read(t:T) \
-         => (r:Nat) do return match t with Some(x)=>x end end fun make(x:Nat) => (r:T) do \
-         return Some(x) end";
+        "module Library : API::S import \"api.li\" as API type T=Some(Nat) fun read(t:T) => \
+         (r:Nat) do return match t with Some(x)=>x end end fun make(x:Nat) => (r:T) do return \
+         Some(x) end";
       let alternate = client source in
       ensure (run alternate = "5") "sum implementation";
       ensure ((api first).interface_hash = (api alternate).interface_hash) "representation leaked";
@@ -198,11 +200,11 @@ let () =
         = "9")
         "type sharing";
       library
-        "module Library : S signature S do type Box[A,n:Nat] fun make[A,n:Nat](xs:Array[A,n]) \
-         => (r:Box[A,n]) end fun count[A,n:Nat](x:Box[A,n]) => (r:Nat) ensures r==n end end \
-         record Box[B,m:Nat] do data:Array[B,m] end fun make[B,m:Nat](ys:Array[B,m]) \
-         => (out:Box[B,m]) do return Box{data=ys} end fun count[B,m:Nat](box:Box[B,m]) \
-         => (out:Nat) do return size(box.data) end";
+        "module Library : S signature S do type Box[A,n:Nat] fun make[A,n:Nat](xs:Array[A,n]) => \
+         (r:Box[A,n]) end fun count[A,n:Nat](x:Box[A,n]) => (r:Nat) ensures r==n end end record \
+         Box[B,m:Nat] do data:Array[B,m] end fun make[B,m:Nat](ys:Array[B,m]) => (out:Box[B,m]) do \
+         return Box{data=ys} end fun count[B,m:Nat](box:Box[B,m]) => (out:Nat) do return \
+         size(box.data) end";
       ensure
         (run (client "fun main() => (r:Nat) do return L::count(L::make([1,2])) end") = "2")
         "abstract dimensions";
@@ -217,14 +219,13 @@ let () =
         (run
            (client
               "fun copy[n:Nat](xs:Array[Nat,n]) => (r:Array[Nat,n]) ensures r==xs do return \
-               L::contents(L::make(xs)) end fun main() => (r:Nat) do return size(copy([3,5])) \
-               end")
+               L::contents(L::make(xs)) end fun main() => (r:Nat) do return size(copy([3,5])) end")
         = "2")
         "generic observation";
       library
-        "module Library : S signature S do fun next(x:Nat) => (r:Nat) requires x<=100 ensures \
-         r>x end end fun next(value:Nat) => (out:Nat) requires true ensures out==value+1 do \
-         return value+1 end";
+        "module Library : S signature S do fun next(x:Nat) => (r:Nat) requires x<=100 ensures r>x \
+         end end fun next(value:Nat) => (out:Nat) requires true ensures out==value+1 do return \
+         value+1 end";
       ensure
         (run (client "fun main() => (r:Nat) ensures r>1 do return L::next(1) end") = "2")
         "behavioral matching";
@@ -241,14 +242,13 @@ let () =
       library
         "module Library : S signature S do type T fun make(x:Nat) => (r:T) requires x>0 end fun \
          read(x:T) => (r:Nat) ensures r>0 end end record T do n:Nat invariant n>0 end fun \
-         make(x:Nat) => (r:T) do return T{n=x} end fun read(x:T) => (r:Nat) do return x.n \
-         end";
+         make(x:Nat) => (r:T) do return T{n=x} end fun read(x:T) => (r:Nat) do return x.n end";
       ensure
         (run (client "fun main() => (r:Nat) ensures r>0 do return L::read(L::make(4)) end") = "4")
         "private invariant";
       library
-        "module Library : S signature S do effect Request[A] do get:()->A resume tail_once end \
-         end effect Request[B] do get:()->B resume tail_once end";
+        "module Library : S signature S do effect Request[A] do get:()->A end end effect \
+         Request[B] do get:()->B end";
       ensure (run (client "fun main() => (r:Nat) do return 3 end") = "3") "effect matching";
       library
         {|module Library : S
@@ -268,8 +268,8 @@ let () =
       ensure
         (run
            (client
-              "fun main() => (r:Nat) do let choice:L::Choice=L::OkValue(L::Point{data=6}) \
-               return match choice with L::OkValue(point)=>point.data L::NoValue=>0 end end")
+              "fun main() => (r:Nat) do let choice:L::Choice=L::OkValue(L::Point{data=6}) return \
+               match choice with L::OkValue(point)=>point.data L::NoValue=>0 end end")
         = "6")
         "transparent members");
   Printf.printf "%d named module signature checks passed\n" !checks

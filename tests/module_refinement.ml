@@ -21,8 +21,8 @@ let good =
        => (out:Nat) effects {left,right} ensures out>=value and out>=0 do return \
        max(value,perform left.get()+perform right.get()) end",
       "import \"library.l\" as R fun main() => (r:Nat) do return handle first:Reader[Nat] in \
-       handle second:Reader[Nat] in R::floor[first,second](2) with return x=>x get() resume k=> \
-       resume k(7) end with return y=>y get() resume k=>resume k(3) end end",
+       handle second:Reader[Nat] in R::floor[first,second](2) with return x=>x get() => \
+       resume(7) end with return y=>y get() =>resume(3) end end",
       "10" );
     ( "module R signature fun make(value:Nat) => (result:fn(Nat) -> Nat) requires value>0 end fun \
        make(x:Nat) => (r:fn(Nat) -> Nat) requires true do region scratch do return fun(y:Nat)=>x+y \
@@ -77,7 +77,7 @@ let good =
        fun id[reader:Reader[Nat]](value:Nat) => (result:Nat) ensures result==value do return \
        value end",
       "import \"library.l\" as R fun main() => (r:Nat) do return handle c:Reader[Nat] in \
-       R::id[c](19) with return value=>value get() resume k=>resume k(23) end end",
+       R::id[c](19) with return value=>value get() =>resume(23) end end",
       "19" );
     ( "module R signature fun constant() => (r:Nat) ensures r>0 end total fun constant() \
        => (r:Nat) ensures r==19 do return 19 end",

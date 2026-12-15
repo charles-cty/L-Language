@@ -336,7 +336,7 @@ and reify temps (c : Cbpv.computation) =
       in
       block IntMap.empty body
   | Block _ -> Unknown c.source
-  | Handle _ -> Unknown c.source
+  | ResumeScope _ | Handle _ -> Unknown c.source
   | Execute ins -> (
       match ins with
       | Read b -> variable b
@@ -369,7 +369,7 @@ and reify temps (c : Cbpv.computation) =
           | Some _ -> Op (`Index, [ v x; v i ])
           | None -> assert false)
       | Primitive ((`Fill | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate), _)
-      | Perform _ ->
+      | Resume _ | Perform _ ->
           Unknown c.source
       | Primitive (`Independent, _) -> B true
       | Primitive (op, args) -> Op ((op :> Proof_symbol.t), List.map v args)
@@ -433,7 +433,7 @@ let local_thunks body =
     | MatchSum (v, _)
     | Quantify (_, _, v, _) ->
         escape v
-    | Bind _ | Block _ | Handle _ | Snapshot _ -> ());
+    | ResumeScope _ | Bind _ | Block _ | Handle _ | Snapshot _ -> ());
     List.iter (inspect direct) (Cbpv.children c)
   in
   ignore (for_all_roots ~bind collect body);

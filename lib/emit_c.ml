@@ -75,10 +75,15 @@ let write ~runtime ~output ?(limits = Interpret.default_limits) program =
           signature fmt fn;
           fprintf fmt ";@\n")
         program.functions;
-      List.iter
-        (fun fn ->
-          if fn.body <> [] then fprintf fmt "%a {@\n%a}@\n" signature fn statements fn.body)
-        program.functions;
+      if Native_machine.required program then
+        Native_machine.write ~expression ~statement
+          ~runtime:(read (Filename.concat (Filename.dirname runtime) "l_machine.h"))
+          fmt program
+      else
+        List.iter
+          (fun fn ->
+            if fn.body <> [] then fprintf fmt "%a {@\n%a}@\n" signature fn statements fn.body)
+          program.functions;
       if program.entry <> "" then (
         fprintf fmt
           "int main(void) {@\n\
@@ -101,7 +106,10 @@ let write ~runtime ~output ?(limits = Interpret.default_limits) program =
       pp_print_flush fmt ())
 
 let build ?owner ~runtime ~output ?(sanitize = false) ?limits ?reachable_only admitted ~entry =
-  let program = Native_slots.allocate (Lower.lower ?owner ?reachable_only admitted ~entry) in
+  let program = Lower.lower ?owner ?reachable_only admitted ~entry in
+  let program =
+    if Native_machine.required program then program else Native_slots.allocate program
+  in
   let source = Temp.file "l-native-" ".c" in
   Fun.protect
     ~finally:(fun () -> Sys.remove source)

@@ -18,7 +18,9 @@ type value =
   | Slice of slice
   | Buffer of buffer
   | Instance of int
+  | Continuation of { mutable consumed : bool; invoke : value -> bool -> (value -> step) -> step }
 
+and step = Done of value | More of Diagnostic.span * (unit -> step)
 and environment = value ref IntMap.t
 and slice = { storage : value array; lo : int; hi : int; resource : int; mutable active : bool }
 
@@ -38,10 +40,10 @@ type failure = { at : Diagnostic.span; message : string }
 exception Failure of failure
 
 let fail at message = raise (Failure { at; message })
-
-type step = Done of value | More of Diagnostic.span * (unit -> step)
-
 let more at next = More (at, next)
+
+type cleanup = { action : unit -> unit; mutable live : bool }
+type parked = { instance : int; owned : cleanup list }
 
 type handler = {
   instance : int;
@@ -50,27 +52,45 @@ type handler = {
   old : environment;
   clauses : (string * binding option * Cbpv.computation) list;
   outer : handler list;
-  finish : value -> step;
-  cleanups : (unit -> unit) list;
+  mutable finish : value -> step;
+  cleanups : cleanup list;
 }
 
 type state = {
   program : Core.t;
   normalized : Cbpv.t;
+  tail_resumes : int list;
   limits : limits;
   mutable steps : int;
   mutable allocated : int;
   mutable handlers : handler list;
   mutable next_instance : int;
-  mutable cleanups : (unit -> unit) list;
+  mutable parked : parked list;
+  mutable cleanups : cleanup list;
 }
+
+let release cleanup =
+  if cleanup.live then (
+    cleanup.live <- false;
+    cleanup.action ())
+
+let abandon_parked state suspended target =
+  let rec abandoned = function
+    | [] -> []
+    | (h : handler) :: _ when h.instance = target -> []
+    | h :: rest -> h.instance :: abandoned rest
+  in
+  let ids = abandoned suspended in
+  let dropped, live = List.partition (fun (p : parked) -> List.mem p.instance ids) state.parked in
+  state.parked <- live;
+  List.iter (fun (p : parked) -> List.iter release p.owned) dropped
 
 let unwind state target =
   while state.cleanups != target do
     match state.cleanups with
     | cleanup :: rest ->
         state.cleanups <- rest;
-        cleanup ()
+        release cleanup
     | [] -> invalid_arg "effect cleanup boundary is no longer active"
   done
 
@@ -149,6 +169,7 @@ let rec display = function
   | OpaqueRecord (name, _) -> name ^ "{...}"
   | OpaqueVariantValue (name, _, _) -> name ^ "{...}"
   | Instance _ -> "<effect instance>"
+  | Continuation _ -> "<affine continuation>"
   | VariantValue (_, name, payload) -> (
       match payload with None -> name | Some v -> name ^ "(" ^ display v ^ ")")
   | Num (_, n) -> Z.to_string n
@@ -358,6 +379,168 @@ let eval_value env at (v : Cbpv.value) =
   | Temporary id -> !(IntMap.find id env)
   | Thunk (params, body) -> Closure (params, body, snapshot env)
 
+let rec result_guard = function
+  | Array _ | Bottom -> true
+  | Product ts -> List.exists result_guard ts
+  | Core.Record (_, _, _, fields) -> List.exists (fun (_, t) -> result_guard t) fields
+  | Sum (_, _, variants) ->
+      List.exists (fun (_, t) -> Option.fold ~none:false ~some:result_guard t) variants
+  | Result (a, b) -> result_guard a || result_guard b
+  | _ -> false
+
+type tail_build =
+  | ConcatBuild of value array * bool
+  | DeferredConcatBuild of value array * bool
+  | ValueBuild of int * (value -> value)
+
+type tail_context = {
+  finish_tail : value -> step;
+  mutable tail_checks : (Diagnostic.span * typ) list;
+  mutable tail_cleanup : cleanup list option;
+  mutable tail_builds : (Diagnostic.span * tail_build * (Diagnostic.span * typ) list) list;
+}
+
+let tail_context finish_tail =
+  { finish_tail; tail_checks = []; tail_builds = []; tail_cleanup = None }
+
+let add_tail_check context env at typ =
+  if result_guard typ then
+    let typ =
+      map_dimensions
+        (function
+          | Symbol (uid, _) as d -> (
+              match IntMap.find_opt uid env with Some v -> Known (number at !v) | None -> d)
+          | d -> d)
+        typ
+    in
+    let schema t = map_dimensions (fun _ -> Dynamic 0) t in
+    let rec merge = function
+      | [] -> [ (at, typ) ]
+      | (site, previous) :: rest when schema previous = schema typ ->
+          let dimensions = ref [] in
+          ignore
+            (map_dimensions
+               (fun d ->
+                 dimensions := d :: !dimensions;
+                 d)
+               typ);
+          dimensions := List.rev !dimensions;
+          let merged =
+            map_dimensions
+              (fun d ->
+                let other = List.hd !dimensions in
+                dimensions := List.tl !dimensions;
+                match (d, other) with
+                | Dynamic _, d | d, Dynamic _ -> d
+                | Known a, Known b when not (Z.equal a b) -> Known Z.minus_one
+                | _ -> d)
+              previous
+          in
+          (site, merged) :: rest
+      | x :: rest -> x :: merge rest
+    in
+    context.tail_checks <- merge context.tail_checks
+
+let finish_tail state context value =
+  let check checks value = List.iter (fun (at, typ) -> validate at [] typ value) checks in
+  check context.tail_checks value;
+  let rec build value = function
+    | [] ->
+        Option.iter (unwind state) context.tail_cleanup;
+        context.finish_tail value
+    | (at, constructor, checks) :: rest ->
+        let value =
+          match constructor with
+          | (ConcatBuild (part, suffix) | DeferredConcatBuild (part, suffix)) as builder ->
+              (match builder with
+              | DeferredConcatBuild _ -> allocate state at (Array.length part)
+              | _ -> ());
+              let child = vector at value in
+              allocate state at (Array.length part + Array.length child);
+              Vector (if suffix then Array.append child part else Array.append part child)
+          | ValueBuild (count, build) ->
+              let value = build value in
+              allocate state at count;
+              value
+        in
+        check checks value;
+        build value rest
+  in
+  build value context.tail_builds
+
+let tail_constructor state env at id typ instruction =
+  let shape values build =
+    let holes =
+      List.fold_left
+        (fun count (v : Cbpv.value) ->
+          match v.form with Temporary n when n = id -> count + 1 | _ -> count)
+        0 values
+    in
+    let available (v : Cbpv.value) =
+      match v.form with Temporary n -> n = id || IntMap.mem n env | Thunk _ -> false | _ -> true
+    in
+    if holes <> 1 || not (List.for_all available values) then None
+    else
+      let parts =
+        List.map
+          (fun (v : Cbpv.value) ->
+            match v.form with Temporary n when n = id -> None | _ -> Some (eval_value env at v))
+          values
+      in
+      Some
+        (ValueBuild
+           ( List.length values,
+             fun child ->
+               let value = build (List.map (function None -> child | Some v -> v) parts) in
+               (match instruction with
+               | Cbpv.Vector _ | Record _ | Variant _ -> validate_local env at typ value
+               | _ -> ());
+               value ))
+  in
+  match instruction with
+  | Cbpv.Vector values -> shape values (fun values -> Vector (Array.of_list values))
+  | Tuple values -> shape values (fun values -> Tuple values)
+  | Record (name, fields) ->
+      let opaque =
+        List.exists
+          (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_)
+          (Core.syntax state.program).records
+      in
+      let names = List.map fst fields in
+      shape (List.map snd fields) (fun values ->
+          let fields = List.combine names values in
+          let declared =
+            match typ with Core.Record (_, _, _, fields) -> fields | _ -> assert false
+          in
+          let fields = List.map (fun (name, _) -> (name, List.assoc name fields)) declared in
+          if opaque then OpaqueRecord (name, fields) else Record (name, fields))
+  | Constructor (ok, payload) ->
+      shape [ payload ] (function [ value ] -> ResultValue (ok, value) | _ -> assert false)
+  | Variant (name, Some payload) ->
+      let family = match typ with Sum (name, _, _) -> name | _ -> assert false in
+      let opaque =
+        List.exists
+          (fun (s : Syntax.sum_decl) -> s.sum_name = family && s.opaque_)
+          (Core.syntax state.program).sums
+      in
+      shape [ payload ] (function
+        | [ value ] ->
+            if opaque then OpaqueVariantValue (family, name, Some value)
+            else VariantValue (family, name, Some value)
+        | _ -> assert false)
+  | _ -> None
+
+let rec tail_constructors state env id (body : Cbpv.computation) =
+  let make instruction typ = tail_constructor state env body.span id typ instruction in
+  match body.operation with
+  | Execute instruction -> Option.map (fun c -> [ (body.span, c) ]) (make instruction body.typ)
+  | Bind (next, { operation = Execute instruction; typ; _ }, rest) -> (
+      match (make instruction typ, tail_constructors state env next rest) with
+      | Some c, Some rest -> Some ((body.span, c) :: rest)
+      | _ -> None)
+  | Return { form = Temporary n; _ } when n = id -> Some []
+  | _ -> None
+
 let rec eval state env old (t : term) continuation =
   compute state env old (Cbpv.find state.normalized t) continuation
 
@@ -390,6 +573,7 @@ and compute state env old (c : Cbpv.computation) continuation =
           | ResultValue (true, v) -> compute state (bind env ok v) old yes k
           | ResultValue (false, v) -> compute state (bind env err v) old no k
           | _ -> fail at "match requires a Result")
+      | ResumeScope (_, body) -> compute state env old body k
       | Snapshot body -> compute state old old body k
       | Block body ->
           block state env old at body
@@ -416,7 +600,7 @@ and compute state env old (c : Cbpv.computation) continuation =
           state.handlers <- handler :: outer;
           compute state (bind env instance (Instance identity)) old body (fun v ->
               state.handlers <- outer;
-              compute state (bind env result v) old returned k)
+              compute state (bind env result v) old returned (fun v -> handler.finish v))
       | Quantify (q, b, domain, body) ->
           let xs = vector at (value domain) in
           let rec loop i =
@@ -491,6 +675,13 @@ and execute state env (c : Cbpv.computation) instruction k =
       | (Record (_, fields) | OpaqueRecord (_, fields)) when index < List.length fields ->
           k (snd (List.nth fields index))
       | _ -> fail at "invalid product projection")
+  | Resume (binder, argument) -> (
+      match lookup env at binder with
+      | Continuation continuation ->
+          if continuation.consumed then fail at "ContinuationAlreadyResumed";
+          continuation.consumed <- true;
+          continuation.invoke (value argument) (List.mem c.source state.tail_resumes) k
+      | _ -> fail at "invalid affine continuation")
   | Perform (_, External_file operation, args) -> (
       let args = values args in
       let outcome = file_operation state at operation args in
@@ -532,13 +723,71 @@ and execute state env (c : Cbpv.computation) instruction k =
         compute state clause_env handler.old clause finish
       in
       match (protocol, handler_response) with
-      | Tail_once _, Tail_once handler_response ->
-          run_clause (fun value ->
-              validate_local handler.env at handler_response value;
-              validate_local env at c.typ value;
-              state.handlers <- suspended;
-              k value)
+      | Once _, Once handler_response -> (
+          match Cbpv.tail_response clause with
+          | Some response ->
+              validate_local handler.env at handler_request payload;
+              compute state clause_env handler.old response (fun value ->
+                  validate_local handler.env at handler_response value;
+                  validate_local env at c.typ value;
+                  state.handlers <- suspended;
+                  k value)
+          | None ->
+              let binder, body =
+                match clause.operation with
+                | ResumeScope (binder, body) -> (binder, body)
+                | _ -> fail at "missing affine continuation scope"
+              in
+              let finish = handler.finish in
+              let captured_cleanups = state.cleanups in
+              let resumed = ref false in
+              let continuation =
+                Continuation
+                  {
+                    consumed = false;
+                    invoke =
+                      (fun response tail after ->
+                        resumed := true;
+                        validate_local handler.env at handler_response response;
+                        validate_local env at c.typ response;
+                        if tail then (
+                          unwind state captured_cleanups;
+                          state.handlers <- suspended;
+                          handler.finish <- finish;
+                          k response)
+                        else
+                          let clause_handlers = state.handlers in
+                          let rec prefix = function
+                            | xs when xs == captured_cleanups -> []
+                            | cleanup :: rest -> cleanup :: prefix rest
+                            | [] -> fail at "invalid continuation cleanup boundary"
+                          in
+                          let clause_cleanups = state.cleanups in
+                          let parked =
+                            { instance = handler.instance; owned = prefix clause_cleanups }
+                          in
+                          state.parked <- parked :: state.parked;
+                          state.cleanups <- captured_cleanups;
+                          handler.finish <-
+                            (fun result ->
+                              state.parked <- List.filter (fun p -> p != parked) state.parked;
+                              state.handlers <- clause_handlers;
+                              state.cleanups <- clause_cleanups;
+                              handler.finish <- finish;
+                              after result);
+                          state.handlers <- suspended;
+                          k response);
+                  }
+              in
+              validate_local handler.env at handler_request payload;
+              compute state (bind clause_env binder continuation) handler.old body (fun result ->
+                  if not !resumed then abandon_parked state suspended handler.instance;
+                  unwind state handler.cleanups;
+                  state.handlers <- handler.outer;
+                  handler.finish <- finish;
+                  finish result))
       | Abort, Abort ->
+          abandon_parked state suspended handler.instance;
           unwind state handler.cleanups;
           run_clause handler.finish
       | _ -> fail at "effect resumption protocol mismatch")
@@ -594,13 +843,13 @@ and execute state env (c : Cbpv.computation) instruction k =
           | _ -> k (get i)))
   | Rank (ranks, callback, arguments) ->
       let parameters, result =
-        match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
+        match callback.typ with Function (ps, r, _) -> (ps, r) | _ -> assert false
       in
       rank_apply state env at ranks parameters result (value callback) (values arguments) k
   | Primitive (`Apply, callback :: arguments) ->
       let fn = value callback and arguments = values arguments in
       let parameters, result =
-        match callback.typ with Function (ps, r) -> (ps, r) | _ -> assert false
+        match callback.typ with Function (ps, r, _) -> (ps, r) | _ -> assert false
       in
       List.iter2 (validate_local env at) parameters arguments;
       apply state at fn arguments (fun v ->
@@ -620,12 +869,116 @@ and execute state env (c : Cbpv.computation) instruction k =
           validate_local env at c.typ v;
           k v)
 
-and apply state at fn args k =
+and compute_tail ?tail state env old (c : Cbpv.computation) k =
+  let tail = Option.value tail ~default:(tail_context k) in
+  let finish value = finish_tail state tail value in
+  more c.span (fun () ->
+      match c.operation with
+      | Bind
+          ( id,
+            producer,
+            {
+              operation =
+                Bind
+                  ( piece,
+                    { operation = Execute (Vector values); _ },
+                    { operation = Execute (Primitive (`Concat, [ left; right ])); _ } );
+              _;
+            } )
+        when (match (left.form, right.form) with
+             | Temporary a, Temporary b -> a = id && b = piece
+             | _ -> false)
+             && List.for_all
+                  (fun (v : Cbpv.value) ->
+                    match v.form with
+                    | Temporary n -> n <> id && IntMap.mem n env
+                    | Thunk _ -> false
+                    | _ -> true)
+                  values ->
+          let part = Array.of_list (List.map (eval_value env c.span) values) in
+          tail.tail_builds <-
+            (c.span, DeferredConcatBuild (part, true), tail.tail_checks) :: tail.tail_builds;
+          tail.tail_checks <- [];
+          compute_tail ~tail state env old producer finish
+      | Bind (id, producer, { operation = Execute (Primitive (`Concat, [ left; right ])); _ })
+        when match (left.form, right.form) with
+             | Temporary a, Temporary b -> a = id <> (b = id)
+             | Temporary n, _ | _, Temporary n -> n = id
+             | _ -> false ->
+          let suffix, part =
+            match (left.form, right.form) with
+            | _, Temporary n when n = id -> (false, left)
+            | Temporary n, _ when n = id -> (true, right)
+            | _ -> assert false
+          in
+          (* The other operand must already be a value at the call boundary. *)
+          let part = vector c.span (eval_value env c.span part) in
+          tail.tail_builds <-
+            (c.span, ConcatBuild (part, suffix), tail.tail_checks) :: tail.tail_builds;
+          tail.tail_checks <- [];
+          compute_tail ~tail state env old producer finish
+      | Bind (id, producer, { operation = Return { form = Temporary n; _ }; _ }) when id = n ->
+          compute_tail ~tail state env old producer finish
+      | Bind (id, producer, body) -> (
+          match tail_constructors state env id body with
+          | Some constructors when constructors <> [] ->
+              let rec stages = function
+                | [] -> []
+                | [ (at, c) ] -> [ (at, c, tail.tail_checks) ]
+                | (at, c) :: rest -> (at, c, []) :: stages rest
+              in
+              tail.tail_builds <- stages constructors @ tail.tail_builds;
+              tail.tail_checks <- [];
+              compute_tail ~tail state env old producer finish
+          | _ ->
+              compute state env old producer (fun value ->
+                  compute_tail ~tail state (IntMap.add id (ref value) env) old body finish))
+      | Case (_, condition, yes, no) ->
+          compute_tail ~tail state env old
+            (if boolean c.span (eval_value env c.span condition) then yes else no)
+            finish
+      | MatchResult (x, yes_b, yes, no_b, no) -> (
+          match eval_value env c.span x with
+          | ResultValue (true, v) -> compute_tail ~tail state (bind env yes_b v) old yes finish
+          | ResultValue (false, v) -> compute_tail ~tail state (bind env no_b v) old no finish
+          | _ -> fail c.span "match requires a Result")
+      | MatchSum (x, arms) -> (
+          match eval_value env c.span x with
+          | VariantValue (_, name, payload) | OpaqueVariantValue (_, name, payload) ->
+              let _, binder, body = List.find (fun (n, _, _) -> n = name) arms in
+              let env =
+                match (binder, payload) with
+                | Some b, Some v -> bind env b v
+                | None, None -> env
+                | _ -> fail c.span "invalid sum pattern"
+              in
+              compute_tail ~tail state env old body finish
+          | _ -> fail c.span "match requires a sum")
+      | Execute (Call (symbol, instances, types, args)) ->
+          add_tail_check tail env c.span c.typ;
+          let args = List.map (eval_value env c.span) args in
+          List.iter2 (validate_local env c.span) types args;
+          invoke ~tail
+            ~instances:(List.map (lookup env c.span) instances)
+            state c.span
+            (Core.function_by_id state.program symbol)
+            args finish
+      | Execute (Primitive (`Apply, callback :: args)) ->
+          add_tail_check tail env c.span c.typ;
+          apply ~tail state c.span (eval_value env c.span callback)
+            (List.map (eval_value env c.span) args)
+            finish
+      | Block body ->
+          add_tail_check tail env c.span c.typ;
+          block ~tail state env old c.span body finish (fun () -> finish Unit)
+      | _ -> compute state env old c finish)
+
+and apply ?tail state at fn args k =
   match fn with
   | Closure (params, body, env) when List.length params = List.length args ->
       List.iter2 (fun (b : binding) v -> validate_local env at b.typ v) params args;
       let env = List.fold_left2 bind env params args in
-      compute state env (snapshot env) body k
+      compute_tail ?tail state env (snapshot env) body k
   | _ -> fail at "invalid function application"
 
 and rank_apply state env at ranks parameters result_type callback arguments k =
@@ -1043,7 +1396,7 @@ and permute_array state at value order k =
   in
   k (array_value output_shape output)
 
-and block state env old at stmts k finish =
+and block ?tail state env old at stmts k finish =
   let rec executable (xs : Cbpv.statement list) =
     match xs with
     | { operation = Have _ | HaveBlock _; _ } :: rest -> executable rest
@@ -1056,7 +1409,7 @@ and block state env old at stmts k finish =
       match stmts with
       | [] -> finish ()
       | statement :: rest -> (
-          let next env = block state env old statement.span rest k finish in
+          let next env = block ?tail state env old statement.span rest k finish in
           match statement.operation with
           | Bind (b, x) ->
               compute state env old x (fun v ->
@@ -1076,7 +1429,7 @@ and block state env old at stmts k finish =
                   | _ -> ());
                   cell := v;
                   next env)
-          | Return x -> compute state env old x k
+          | Return x -> compute_tail ?tail state env old x k
           | Assert x ->
               compute state env old x (fun v ->
                   if not (boolean statement.span v) then fail statement.span "AssertionFailed";
@@ -1085,7 +1438,7 @@ and block state env old at stmts k finish =
           | Eval x -> compute state env old x (fun _ -> next env)
           | Branch (c, a, b) ->
               compute state env old c (fun c ->
-                  block state env old statement.span
+                  block ?tail state env old statement.span
                     (if boolean statement.span c then a else b)
                     k
                     (fun () -> next env))
@@ -1098,7 +1451,7 @@ and block state env old at stmts k finish =
                         else next env))
               in
               loop ()
-          | Region (_, body) -> block state env old statement.span body k (fun () -> next env)
+          | Region (_, body) -> block ?tail state env old statement.span body k (fun () -> next env)
           | BufferScope (b, capacity, body) ->
               compute state env old capacity (fun capacity ->
                   let capacity = count statement.span (number statement.span capacity) in
@@ -1108,11 +1461,11 @@ and block state env old at stmts k finish =
                   in
                   let release () = owned.active <- false in
                   let outer = state.cleanups in
-                  state.cleanups <- release :: outer;
-                  block state (bind env b (Buffer owned)) old statement.span body
-                    (fun value ->
-                      unwind state outer;
-                      k value)
+                  state.cleanups <- { action = release; live = true } :: outer;
+                  let tail = Option.value tail ~default:(tail_context k) in
+                  if tail.tail_cleanup = None then tail.tail_cleanup <- Some outer;
+                  block ~tail state (bind env b (Buffer owned)) old statement.span body
+                    (fun value -> finish_tail state tail value)
                     (fun () ->
                       unwind state outer;
                       next env))
@@ -1132,12 +1485,12 @@ and block state env old at stmts k finish =
                 owned.borrowed <- false
               in
               let outer = state.cleanups in
-              state.cleanups <- restore :: outer;
+              state.cleanups <- { action = restore; live = true } :: outer;
               owned.borrowed <- true;
-              block state (bind env view (Slice borrowed)) old statement.span body
-                (fun value ->
-                  unwind state outer;
-                  k value)
+              let tail = Option.value tail ~default:(tail_context k) in
+              if tail.tail_cleanup = None then tail.tail_cleanup <- Some outer;
+              block ~tail state (bind env view (Slice borrowed)) old statement.span body
+                (fun value -> finish_tail state tail value)
                 (fun () ->
                   unwind state outer;
                   next env)
@@ -1187,17 +1540,18 @@ and block state env old at stmts k finish =
                     publish ()
                   in
                   let outer = state.cleanups in
-                  state.cleanups <- restore :: outer;
+                  state.cleanups <- { action = restore; live = true } :: outer;
                   suspend ();
-                  block state child_env old statement.span body
-                    (fun value ->
-                      unwind state outer;
-                      k value)
+                  let tail = Option.value tail ~default:(tail_context k) in
+                  if tail.tail_cleanup = None then tail.tail_cleanup <- Some outer;
+                  block ~tail state child_env old statement.span body
+                    (fun value -> finish_tail state tail value)
                     (fun () ->
                       unwind state outer;
                       next env))))
 
-and invoke ?(instances = []) ?(external_entry = false) state at (fn : Core.function_decl) args k =
+and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Core.function_decl) args
+    k =
   more at (fun () ->
       if List.length args <> List.length fn.parameters then fail at "entry argument count mismatch";
       if List.length instances <> List.length fn.instances then
@@ -1262,17 +1616,19 @@ and invoke ?(instances = []) ?(external_entry = false) state at (fn : Core.funct
       let old = snapshot env in
       let rec preconditions = function
         | [] ->
-            block state env old fn.source.span
-              (Cbpv.body state.normalized fn.symbol)
-              (fun value ->
-                let result_dims =
-                  match (fn.witness, value) with
-                  | Some b, Vector xs -> (b.uid, Z.of_int (Array.length xs)) :: !dims
-                  | _ -> !dims
-                in
-                validate fn.source.span result_dims fn.result.typ value;
-                k value)
-              (fun () -> k Unit)
+            let tail = Option.value tail ~default:(tail_context k) in
+            let result_type =
+              match fn.witness with
+              | None -> fn.result.typ
+              | Some witness ->
+                  map_dimensions
+                    (function Symbol (uid, _) when uid = witness.uid -> Dynamic uid | d -> d)
+                    fn.result.typ
+            in
+            add_tail_check tail env fn.source.span result_type;
+            let finish value = finish_tail state tail value in
+            block ~tail state env old fn.source.span (Cbpv.body state.normalized fn.symbol) finish
+              (fun () -> finish Unit)
         | condition :: rest ->
             eval state env old condition (fun v ->
                 if not (boolean at v) then fail at "PreconditionFailed";
@@ -1300,11 +1656,19 @@ let run ?(limits = default_limits) admitted ~entry arguments =
     {
       program = Prove.Admission.closed admitted;
       normalized = Cbpv.normalize (Prove.Admission.checked admitted);
+      tail_resumes =
+        (let program = Prove.Admission.checked admitted in
+         let normalized = Cbpv.normalize program in
+         Cbpv.tail_resumptions
+           (List.concat_map
+              (fun (fn : Core.function_decl) -> Cbpv.block_roots (Cbpv.body normalized fn.symbol))
+              (Core.functions program)));
       limits;
       steps = 0;
       allocated = 0;
       handlers = [];
       next_instance = 0;
+      parked = [];
       cleanups = [];
     }
   in

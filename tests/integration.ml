@@ -49,10 +49,10 @@ let () =
   result "fun main() do return () end" "()";
   result "fun main() => (r:Array[(),2]) do return [(),()] end" "[(),()]";
   result
-    "record Block[n:Nat] do data:Array[Nat,n] end \
-     fun first[n:Nat](block:Block[n],blocks:Array[Block[n],1]) => (r:Array[Nat,n]) do \
-     return blocks[0].data end fun main() => (r:Array[Nat,2]) do \
-     let block:Block[2]=Block{data=[3,7]} return first(block,[block]) end"
+    "record Block[n:Nat] do data:Array[Nat,n] end fun \
+     first[n:Nat](block:Block[n],blocks:Array[Block[n],1]) => (r:Array[Nat,n]) do return \
+     blocks[0].data end fun main() => (r:Array[Nat,2]) do let block:Block[2]=Block{data=[3,7]} \
+     return first(block,[block]) end"
     "[3,7]";
   rejected "fun main() => (r:I64[1]) do return [7] end";
   rejected "fun main() => (r:I64[]) do return reshape([],[7]) end";
@@ -70,19 +70,21 @@ let () =
   result "fun main() => (r:I64) do let p=(2,5) return p.1-p.0 end" "3";
   result "fun main() => (r:Result[I64,I64]) do return Ok(7) end" "Ok(7)";
   result "fun main() => (r:String) do return \"L语言\\n\" end" "\"L语言\\n\"";
-  rejected "fun main() => (r:Bytes) do return perform files.read(\"input\") end";
+  rejected "fun main() => (r:Bytes) effects {} do return perform files.read(\"input\") end";
   rejected
     "fun read() => (r:Bytes) effects { files } do return perform files.read(\"input\") end fun \
-     main() => (r:Bytes) do return read() end";
+     main() => (r:Bytes) effects {} do return read() end";
   result
     "fun main() => (r:Bool) do let a:Result[I64,I64]=Ok(7) let b:Result[I64,I64]=Err(7) return \
      a==b end"
     "false";
   result
-    "fun main() => (r:Array[I64,2]) do let a:Array[I64,2,0]=reshape([2,0],[]) return rank(sum,1)(a) end"
+    "fun main() => (r:Array[I64,2]) do let a:Array[I64,2,0]=reshape([2,0],[]) return \
+     rank(sum,1)(a) end"
     "[0,0]";
   result
-    "fun main() => (r:Array[I64,0]) do let a:Array[I64,0,3]=reshape([0,3],[]) return rank(sum,1)(a) end"
+    "fun main() => (r:Array[I64,0]) do let a:Array[I64,0,3]=reshape([0,3],[]) return \
+     rank(sum,1)(a) end"
     "[]";
   result "fun main() => (r:I64) do let a:Array[I64,2,2]=reshape([2,2],[1,2,3,4]) return a[1,0] end"
     "3";
@@ -91,28 +93,26 @@ let () =
   fails "fun main() => (r: I64) do return -9223372036854775808 / -1 end" "Overflow";
   fails "fun main() => (r: I64) do let x: Array[I64,0]=[] return x[0] end" "BoundsError";
   fails "fun main() => (r: I64) do return minimum([]) end" "DomainError";
-  fails "fun main() => (r:Array[I64,2]) do let n:Nat=2 let a:Array[I64,n]=[1] return a end" "ShapeMismatch";
+  fails "fun main() => (r:Array[I64,2]) do let n:Nat=2 let a:Array[I64,n]=[1] return a end"
+    "ShapeMismatch";
   fails
-    "fun main() => (r:Array[I64,2]) do var a:Array[I64,2]=[1,2] a:=compress([true,false],a) return a end"
+    "fun main() => (r:Array[I64,2]) do var a:Array[I64,2]=[1,2] a:=compress([true,false],a) return \
+     a end"
     "ShapeMismatch";
   fails "fun main() => (r:Array[I64,2]) do return compress([true,false],[1,2]) end" "ShapeMismatch";
   result "fun main() => (r: I64) do return foldr(add,0,[9223372036854775807,1,-1]) end"
     "9223372036854775807";
-  fails "fun main() => (r: I64) do return foldl(add,0,[9223372036854775807,1,-1]) end"
-    "Overflow";
+  fails "fun main() => (r: I64) do return foldl(add,0,[9223372036854775807,1,-1]) end" "Overflow";
   rejected "fun main() => (r: I64) do let x=1 x := 2 return x end";
   rejected "fun main() => (r: I64) do return missing end";
   rejected "fun main() => (r: Bool) do return 1<2<3 end";
   rejected "fun main() => (r: I64) do let x=1 return α end";
   rejected
-    "fun main() => (r:I64) do var a=[1] borrow splitMut(a,1) as (l,r) do let b=a end return 0 \
-     end";
+    "fun main() => (r:I64) do var a=[1] borrow splitMut(a,1) as (l,r) do let b=a end return 0 end";
   rejected
-    "fun main() => (r:I64) do var a=[1] borrow splitMut(a,2) as (l,r) do fill(l,0) end return \
-     0 end";
+    "fun main() => (r:I64) do var a=[1] borrow splitMut(a,2) as (l,r) do fill(l,0) end return 0 end";
   rejected
-    "fun main() => (r:I64) do var a=[1] borrow splitMut(a,1) as (l,r) do let b=l end return 0 \
-     end";
+    "fun main() => (r:I64) do var a=[1] borrow splitMut(a,1) as (l,r) do let b=l end return 0 end";
   rejected
     "fun first[n: Nat](x:Array[I64,n]) => (r:I64) requires n>0 do return x[0] end fun main() => \
      (r:I64) do return first([]) end";
@@ -129,14 +129,15 @@ let () =
       ("../examples/row_totals.l", "[5,0]");
     ];
   result
-    "fun positives[n:Nat](x:Array[I64,n]) => exists k:Nat.(r:Array[I64,k]) do return compress(x>0,x) end \
-     fun main() => (r:Nat) do let unpack (k,r)=positives([1,-1,2]) return k end"
+    "fun positives[n:Nat](x:Array[I64,n]) => exists k:Nat.(r:Array[I64,k]) do return \
+     compress(x>0,x) end fun main() => (r:Nat) do let unpack (k,r)=positives([1,-1,2]) return k \
+     end"
     "2";
   rejected "fun main() => (r:I64) do var x:I64=1 let f=fun(y:I64)=>x+y return f(2) end";
   result "fun main() => (r:I64) do let map=fun(x:I64)=>x+1 return map(2) end" "3";
   result
-    "fun apply(f:fn(Integer) -> Integer,x:Integer) => (r:Integer) do return f(x) end fun main() \
-     => (r:Integer) do return apply(fun(x:Integer)=>x+1,2) end"
+    "fun apply(f:fn(Integer) -> Integer,x:Integer) => (r:Integer) do return f(x) end fun main() => \
+     (r:Integer) do return apply(fun(x:Integer)=>x+1,2) end"
     "3";
   result "fun main() => (r:Integer) do return (fun(x:Integer)=>x+1)(2) end" "3";
   let correct = source "fun twice(x:Integer) => (r:Integer) ensures r==2*x do return x+x end" in
@@ -170,23 +171,23 @@ let () =
   check (not (Prove.success (Prove.run wrong))) "wrong contract was proved";
   let dimensions =
     source
-      "fun length[n:Nat](x:Array[I64,n]) => (r:Nat) do return n end fun main() => (r:Bool) \
-       ensures r==true do return length([1])==length([1,2]) end"
+      "fun length[n:Nat](x:Array[I64,n]) => (r:Nat) do return n end fun main() => (r:Bool) ensures \
+       r==true do return length([1])==length([1,2]) end"
   in
   check (not (Prove.success (Prove.run dimensions))) "dimension instances were conflated";
   let effects =
     source
-      "fun pick(x:I64) => (r:I64) do return handle config:Reader[I64] in perform config.get() \
-       with return value=>value get() resume k=>resume k(x) end end fun main() => (r:Bool) \
-       ensures r==true do return pick(1)==pick(2) end"
+      "fun pick(x:I64) => (r:I64) do return handle config:Reader[I64] in perform config.get() with \
+       return value=>value get() =>resume(x) end end fun main() => (r:Bool) ensures r==true do \
+       return pick(1)==pick(2) end"
   in
   check (not (Prove.success (Prove.run effects))) "unsupported effect results were conflated";
   let undefined = source "fun unchanged(x:I64) => (r:I64) ensures x+1>x do return x end" in
   check (not (Prove.success (Prove.run undefined))) "overflowing contract expression was proved";
   let undefined =
     source
-      "fun unchanged[n:Nat](x:Array[Integer,n]) => (r:Array[Integer,n]) ensures take(n+1,x)==take(n+1,x) \
-       do return x end"
+      "fun unchanged[n:Nat](x:Array[Integer,n]) => (r:Array[Integer,n]) ensures \
+       take(n+1,x)==take(n+1,x) do return x end"
   in
   check
     (not (Prove.success (Prove.run undefined)))
@@ -205,8 +206,8 @@ let () =
       "total fun main() => (r:I64) do return minimum([]) end";
       "total fun main() => (r:I64) do return foldl(add,0,[9223372036854775807,1,-1]) end";
       "total fun main() do var a:Array[I64,2]=[1,2] a:=compress([true,false],a) end";
-      "fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end total fun main() => (r:I64) \
-       do return inc(9223372036854775807) end";
+      "fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end total fun main() => (r:I64) do \
+       return inc(9223372036854775807) end";
       "total fun main() => (r:I64) ensures r==7 do let a:Array[I64,1]=[7] let b=a[1] return 7 end";
       "total fun main() do var n:Nat=0 n:=n-1 end";
       "total fun main() => (r:I64) do return -9223372036854775808 / -1 end";
@@ -219,13 +220,14 @@ let () =
       "total fun main() do buffer b:Nat capacity 1 do bufferTruncate(b,1) end end";
       "total fun main() do buffer b:Nat capacity 1 do borrow splitMutChecked(b,1) as (a,c) do \
        fill(a,7) end end end";
-      "total fun main() do buffer b:Nat capacity 1 do borrow bufferView(b) as v do viewWrite(v,0,7) \
-       end end end";
+      "total fun main() do buffer b:Nat capacity 1 do borrow bufferView(b) as v do \
+       viewWrite(v,0,7) end end end";
       "total fun f[e:Fail[I64]]() => (r:I64) effects { e } fails x:I64 ensures true do return \
        perform e.fail(9223372036854775807+1) end";
-      "total fun main() do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i do let a:Array[I64,1]=[7] \
-       let b=a[i+1] i:=i+1 end end";
-      "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end total fun main() do f(take(1,[1,2]),[1,2]) end";
+      "total fun main() do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i do let \
+       a:Array[I64,1]=[7] let b=a[i+1] i:=i+1 end end";
+      "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end total fun main() do \
+       f(take(1,[1,2]),[1,2]) end";
       "total fun main() do let a:Array[I64,1]=[7] let b=if false then 1 else a[1] end end";
       "total fun main() => (r:I64) do return 9223372036854775807+1-1 end";
       "total fun main() => (r:Array[I64,2]) do return compress([true,false],[1,2]) end";
@@ -234,21 +236,21 @@ let () =
     (fun text -> check (Prove.success (Prove.run (source text))) ("unproved: " ^ text))
     [
       "fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end";
-      "total fun inc(x:I64) => (r:I64) requires x<9223372036854775807 ensures r>x do return x+1 \
-       end";
-      "total fun f[n:Nat](a:Array[I64,n],i:Nat) => (r:I64) do if i<n then return a[i] else return 0 \
-       end end";
+      "total fun inc(x:I64) => (r:I64) requires x<9223372036854775807 ensures r>x do return x+1 end";
+      "total fun f[n:Nat](a:Array[I64,n],i:Nat) => (r:I64) do if i<n then return a[i] else return \
+       0 end end";
       "total fun f(x:I64,y:I64) => (r:I64) requires y!=0 requires y!=-1 do return x/y end";
       "total fun main() => (r:I64) do return sum([9223372036854775807,1,-1]) end";
       "total fun main() => (r:I64) do return foldr(add,0,[9223372036854775807,1,-1]) end";
       "total fun main() => (r:Bool) do return true or (1/0==0) end";
-      "total fun f[e:Fail[I64]]() => (r:I64) effects { e } ensures false fails x:I64 ensures \
-       x==1 do return perform e.fail(1) end";
+      "total fun f[e:Fail[I64]]() => (r:I64) effects { e } ensures false fails x:I64 ensures x==1 \
+       do return perform e.fail(1) end";
       "total fun main() do buffer b:Nat capacity 1 do bufferTruncate(b,0) end end";
       "total fun main() do buffer b:Nat capacity 1 do borrow splitMutChecked(b,0) as (a,c) do \
        fill(a,7) end end end";
       "total fun main() do let x:Array[I64,1]=take(1,[1,2]) end";
-      "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end total fun main() do f(take(2,[1,2]),[1,2]) end";
+      "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end total fun main() do \
+       f(take(2,[1,2]),[1,2]) end";
     ];
   let counted =
     source
@@ -304,12 +306,13 @@ let () =
      transpose(a) end"
     "reshape([3,2],[1,4,2,5,3,6])";
   native
-    "fun main() => (r:Array[I64,3,1,2]) do let a:Array[I64,2,3,1]=reshape([2,3,1],[1,2,3,4,5,6]) return \
-     permuteAxes([1,2,0],a) end"
+    "fun main() => (r:Array[I64,3,1,2]) do let a:Array[I64,2,3,1]=reshape([2,3,1],[1,2,3,4,5,6]) \
+     return permuteAxes([1,2,0],a) end"
     "reshape([3,1,2],[1,4,2,5,3,6])";
   native "fun main() => (r:Array[I64]) do return transpose(reshape([],[7])) end" "reshape([],[7])";
   native
-    "fun main() => (r:Array[I64,3,0]) do let a:Array[I64,0,3]=reshape([0,3],[]) return transpose(a) end"
+    "fun main() => (r:Array[I64,3,0]) do let a:Array[I64,0,3]=reshape([0,3],[]) return \
+     transpose(a) end"
     "reshape([3,0],[])";
   native
     "fun main() => (r:Array[Bool,2,2]) do let a:Array[I64,2,2]=reshape([2,2],[1,-1,0,3]) return \
@@ -317,10 +320,12 @@ let () =
     "reshape([2,2],[false,true,true,false])";
   native "fun main() => (r:Array[I64,3]) do return sums([2,-4,5]) end" "[2,-2,3]";
   native
-    "fun main() => (r:Array[I64,2]) do let a:Array[I64,2,0]=reshape([2,0],[]) return rank(sum,1)(a) end"
+    "fun main() => (r:Array[I64,2]) do let a:Array[I64,2,0]=reshape([2,0],[]) return \
+     rank(sum,1)(a) end"
     "[0,0]";
   native
-    "fun main() => (r:Array[I64,0]) do let a:Array[I64,0,3]=reshape([0,3],[]) return rank(sum,1)(a) end"
+    "fun main() => (r:Array[I64,0]) do let a:Array[I64,0,3]=reshape([0,3],[]) return \
+     rank(sum,1)(a) end"
     "[]";
   native "fun main() => (r:Array[I64,2,2]) do return reshape([2,2],[1,2,3,4])+1 end"
     "reshape([2,2],[2,3,4,5])";
@@ -335,10 +340,11 @@ let () =
     "fun main() => (r:Bool) do let a:Array[I64,0,3]=reshape([0,3],[]) let \
      b:Array[I64,3,0]=reshape([3,0],[]) return a==b end"
     "false";
-  native "fun main() => (r:Array[Nat,0]) do let a:Array[I64]=reshape([],[7]) return shape(a) end" "[]";
+  native "fun main() => (r:Array[Nat,0]) do let a:Array[I64]=reshape([],[7]) return shape(a) end"
+    "[]";
   native
-    "fun copy(a:Array[I64,2,2]) => (r:Array[I64,2,2]) do return a end fun main() => (r:Array[I64,2,2]) do \
-     return copy(reshape([2,2],[1,2,3,4])) end"
+    "fun copy(a:Array[I64,2,2]) => (r:Array[I64,2,2]) do return a end fun main() => \
+     (r:Array[I64,2,2]) do return copy(reshape([2,2],[1,2,3,4])) end"
     "reshape([2,2],[1,2,3,4])";
   native (read "../examples/split_mut.l") "[0,6,7]";
   native (read "../examples/clear_prefix.l") "[0,6,7]";
@@ -353,8 +359,7 @@ let () =
   native "fun main() => (r: I64) do return foldr(sub,0,[1,2]) end" "-1";
   native "fun main() => (r: I64) do return sum([]) end" "0";
   native
-    "fun main() => (r: I64) do var i:Nat=0 var s:I64=0 while i<5 do s:=s+2 i:=i+1 end return s \
-     end"
+    "fun main() => (r: I64) do var i:Nat=0 var s:I64=0 while i<5 do s:=s+2 i:=i+1 end return s end"
     "10";
   native "fun main() => (r: Bool) do return false and (1/0==0) end" "false";
   Printf.printf "%d integration checks passed\n" !count

@@ -15,6 +15,7 @@ type evidence = {
 
 type symbolic_handler = {
   protocol : Core.resumption;
+  opaque_exit : Vcgen.env -> Vcgen.context -> unit;
   dispatch :
     ((int * string) * symbolic_handler) list ->
     Vcgen.env ->
@@ -103,7 +104,9 @@ let rec expression_type = function
   | Closure (source, _) -> Some source.typ
   | Op (`Reverse, [ array ]) -> expression_type array
   | Op (`Apply, callback :: _) -> (
-      match expression_type callback with Some (Function (_, result)) -> Some result | _ -> None)
+      match expression_type callback with
+      | Some (Function (_, result, _)) -> Some result
+      | _ -> None)
   | V (_, typ) -> Some typ
   | N _ -> Some (Scalar Syntax.Integer)
   | B _ | Op (#Operator.comparison, _) -> Some (Scalar Syntax.Bool)
@@ -120,7 +123,7 @@ let rec expression_type = function
             Some typ
         | _ -> (
             match expression_type callback with
-            | Some (Function ([ left; right ], _)) ->
+            | Some (Function ([ left; right ], _, _)) ->
                 Some (if operation = `Foldr then right else left)
             | _ -> None)
       in
@@ -245,7 +248,7 @@ let rec scalar_element = function
       if array_shape body = None then scalar_element body else None
   | Op (`Tabulate, [ _; callback ]) -> (
       match expression_type callback with
-      | Some (Function ([ _ ], Scalar scalar)) -> Some scalar
+      | Some (Function ([ _ ], Scalar scalar, _)) -> Some scalar
       | _ -> None)
   | Op (`Reshape, [ _; array ]) | Op ((`Take | `Drop), [ _; array ]) -> scalar_element array
   | Op (`Select, [ _; yes; _ ]) -> scalar_element yes
@@ -680,7 +683,7 @@ let fold_unroll_limit operation callback =
       in
       limit 0 1
   | callback -> (
-      match expression_type callback with Some (Function ([ _; _ ], _)) -> 64 | _ -> 0)
+      match expression_type callback with Some (Function ([ _; _ ], _, _)) -> 64 | _ -> 0)
 
 (* An unknown shape does not establish scalar broadcasting. In particular,
    an opaque array can be paired with a literal vector. *)
@@ -1024,7 +1027,9 @@ let rec normalize = function
         when array_shape index = None
              && Option.is_some (coordinate_components (List.length dimensions) index)
              &&
-             match expression_type callback with Some (Function ([ _ ], _)) -> true | _ -> false ->
+             match expression_type callback with
+             | Some (Function ([ _ ], _, _)) -> true
+             | _ -> false ->
           normalize (Op (`Apply, [ callback; index ]))
       | `Index, [ Op (`Transpose, [ contents ]); Op (`Tuple, coordinates) ] ->
           normalize (Op (`Index, [ contents; Op (`Tuple, List.rev coordinates) ]))
@@ -1129,7 +1134,7 @@ let rec normalize = function
       | `Rank, callback :: Op (`CellRanks, ranks) :: arrays
         when List.for_all (function N rank -> Z.fits_int rank | _ -> false) ranks -> (
           match expression_type callback with
-          | Some (Function (parameters, result_type))
+          | Some (Function (parameters, result_type, _))
             when List.length parameters = List.length arrays && rank_value_type result_type -> (
               match
                 rank_cells ~context:[]
@@ -1207,7 +1212,7 @@ let rec normalize = function
         when List.length values <= fold_unroll_limit operation callback
              &&
              match expression_type callback with
-             | Some (Function ([ _; _ ], _)) -> true
+             | Some (Function ([ _; _ ], _, _)) -> true
              | _ -> false ->
           let apply left right = normalize (Op (`Apply, [ callback; left; right ])) in
           if operation = `Foldr then List.fold_right apply values seed
@@ -1248,12 +1253,12 @@ let rec normalize = function
           normalize (Op (`Foldl, [ callback; seed; Op (`Take, [ index; array ]) ]))
       | `Foldl, [ callback; seed; Op (`Concat, [ prefix; Op (`Vector, [ last ]) ]) ]
         when match expression_type callback with
-             | Some (Function ([ _; _ ], _)) -> true
+             | Some (Function ([ _; _ ], _, _)) -> true
              | _ -> false ->
           normalize (Op (`Apply, [ callback; Op (`Foldl, [ callback; seed; prefix ]); last ]))
       | `Foldr, [ callback; seed; Op (`Concat, [ Op (`Vector, [ first ]); suffix ]) ]
         when match expression_type callback with
-             | Some (Function ([ _; _ ], _)) -> true
+             | Some (Function ([ _; _ ], _, _)) -> true
              | _ -> false ->
           normalize (Op (`Apply, [ callback; first; Op (`Foldr, [ callback; seed; suffix ]) ]))
       | `Index, [ Op (`Sums, [ array ]); index ] ->
@@ -3015,8 +3020,8 @@ let call_substitution p call =
   (callee, env)
 
 let observer_header fn =
-  fn.source.total && fn.source.effects = [] && fn.instances = [] && fn.requires = []
-  && fn.witness = None
+  fn.source.total && fn.source.effects = [] && fn.source.effect_tail = None && fn.instances = []
+  && fn.requires = [] && fn.witness = None
   && (not (stores_callable fn.result.typ))
   && List.for_all
        (fun (parameter : binding) ->
@@ -3144,7 +3149,7 @@ let inline_calls ?only ?normalized p ~caller subject =
         let args = List.map (expand path) args in
         let fn = Core.function_by_id p name in
         let residual = Op (`Call (name, site, types), args) in
-        if fn.source.effects <> [] then Unknown site
+        if fn.source.effects <> [] || fn.source.effect_tail <> None then Unknown site
         else if
           List.mem name path || fn.requires <> []
           || (not (same_module name.spelling))
@@ -3493,7 +3498,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
     | Snapshot body ->
         computation_domains ~executing:false ~translate:entry_translate ~entry_translate env context
           body
-    | Handle _ -> unresolved ()
+    | ResumeScope _ | Handle _ -> unresolved ()
     | Block body when Cbpv.logical_block body ->
         let rec block env context (body : Cbpv.statement list) =
           match body with
@@ -3798,7 +3803,8 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
               when id = other
                    &&
                    match callback.typ with
-                   | Function ([ declared ], result) -> declared = parameter && result = parameter
+                   | Function ([ declared ], result, _) ->
+                       declared = parameter && result = parameter
                    | _ -> false ->
                 let dimension = function
                   | Known n -> N n
@@ -3827,7 +3833,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
             | _ -> unresolved ())
         | Rank (ranks, callback, arguments) -> (
             match callback.typ with
-            | Function (parameters, result) when rank_value_type result -> (
+            | Function (parameters, result, _) when rank_value_type result -> (
                 let arrays =
                   List.map (fun argument -> substitute env (expression argument)) arguments
                 in
@@ -4078,7 +4084,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
               _ ) ->
             []
         | Call _ -> [ Op (`Defined, [ value ]) ]
-        | Primitive _ | Perform _ -> unresolved ())
+        | Resume _ | Primitive _ | Perform _ -> unresolved ())
 
 and callback_domain_goals ~entry_translate env context callback arguments result_type =
   let callback = callable_value callback in
@@ -4109,7 +4115,7 @@ and callback_domain_goals ~entry_translate env context callback arguments result
       | None -> [ Op (`Defined, [ application ]) ])
   | _ -> (
       match expression_type callback with
-      | Some (Function (parameters, result)) ->
+      | Some (Function (parameters, result, _)) ->
           List.concat (List.map2 shape parameters arguments)
           @ [ Op (`Defined, [ application ]) ]
           @ value_shape_goals env result_type result (normalize application)
@@ -4277,7 +4283,7 @@ let apply_theorem ~observed ~establish ~established ~context ~value ~domains ~ap
             | Sum (n, args, _), Sum (m, other, _) when n = m && List.length args = List.length other
               ->
                 List.for_all2 matching_type args other
-            | Function (ps, r), Function (qs, s) when List.length ps = List.length qs ->
+            | Function (ps, r, _), Function (qs, s, _) when List.length ps = List.length qs ->
                 List.for_all2 matching_type ps qs && matching_type r s
             | Result (a, b), Result (x, y) -> matching_type a x && matching_type b y
             | Ranked (rs, t), Ranked (ss, u) when rs = ss -> matching_type t u
@@ -5279,12 +5285,16 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     | Execute (Call (name, _, _, args)) ->
         let callee = Core.function_by_id p name in
         if
-          List.exists
-            (fun b -> List.mem b.name callee.source.effects && Core.resumable_effect b.typ)
-            callee.instances
+          callee.source.effect_tail <> None
+          || List.exists
+               (fun b -> List.mem b.name callee.source.effects && Core.resumable_effect b.typ)
+               callee.instances
         then None
         else writes_arguments args
     | Execute (Perform _) -> None
+    | Execute (Primitive (`Apply, { typ = Function (_, _, row); _ } :: _))
+      when not (Effect_row.is_empty row) ->
+        None
     | Execute (Primitive ((`Fill | `ViewWrite | `TryAppend | `BufferTruncate), args))
       when field = `Contents ->
         writes_arguments args
@@ -5368,6 +5378,14 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             in
             Op (`BufferState, [ capacity; contents ]))
       env
+  in
+  let forget_effect_state env =
+    let bindings =
+      List.filter
+        (fun (b : binding) -> IntMap.mem b.uid env)
+        (assigned (Cbpv.body normalized fn.symbol))
+    in
+    forget_buffers (havoc env bindings)
   in
   let buffer_facts env =
     IntMap.fold
@@ -5542,7 +5560,9 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         callee.instances
     in
     let after =
-      if List.for_all abortive_effect callee.source.effects then env else forget_buffers env
+      if callee.source.effect_tail = None && List.for_all abortive_effect callee.source.effects then
+        env
+      else forget_effect_state env
     in
     let after, facts =
       List.fold_left
@@ -5570,8 +5590,10 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         (after, []) arguments
     in
     let result =
-      if has_resources || (contract && callee.ensures <> [] && not (List.mem symbol observed)) then
-        if t.typ = Scalar Syntax.Unit then Op (`Tuple, []) else fresh_value t.typ
+      if
+        has_resources || callee.source.effect_tail <> None || callee.source.effects <> []
+        || (contract && callee.ensures <> [] && not (List.mem symbol observed))
+      then if t.typ = Scalar Syntax.Unit then Op (`Tuple, []) else fresh_value t.typ
       else
         normalize
           (Op
@@ -5688,7 +5710,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                     request (IntMap.map resolve after) failure_context actual operation
                       [ resolve payload ]
                       (fun _ _ _ -> assert false)
-              | Tail_once _ ->
+              | Once _ ->
                   let request_type =
                     fst (Option.get (Core.effect_signature actual.typ operation))
                   in
@@ -5776,8 +5798,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
           | Some (payload_type, Abort) ->
               failure_exit env context payload_type
                 (match arguments with [] -> Op (`Tuple, []) | [ p ] -> p | _ -> assert false)
-          | Some (_, Tail_once response) ->
-              finish (forget_buffers env) context (fresh_value response)
+          | Some (_, Once response) -> finish (forget_buffers env) context (fresh_value response)
           | _ -> finish (forget_buffers env) context (Unknown t.id))
     in
     let branch (arm : Cbpv.computation) post env context =
@@ -5926,6 +5947,34 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             let context =
               List.fold_right (fun v facts -> Op (`Defined, [ v ]) :: facts) values context
             in
+            let callee = Core.function_by_id p symbol in
+            List.iter2
+              (fun (formal : binding) (actual : binding) ->
+                if List.mem formal.name callee.source.effects then
+                  List.iter
+                    (fun ((uid, _), handler) ->
+                      if uid = actual.uid && handler.protocol <> Abort then
+                        handler.opaque_exit (forget_effect_state env) context)
+                    handlers)
+              callee.instances instances;
+            if callee.source.effect_tail <> None then (
+              let labels = ref [] and open_ = ref false in
+              List.iter
+                (fun (arg : Cbpv.value) ->
+                  ignore
+                    (Core.map_effect_rows
+                       (fun row ->
+                         let row = Effect_row.normalize row in
+                         labels := List.map fst row.labels @ !labels;
+                         open_ := !open_ || row.tail <> None;
+                         row)
+                       arg.typ))
+                args;
+              List.iter
+                (fun ((uid, _), handler) ->
+                  if !open_ || List.mem uid !labels then
+                    handler.opaque_exit (forget_effect_state env) context)
+                handlers);
             call ~request env context t symbol instances args values done_
         | Execute (Perform (instance, dispatch, arguments)) -> (
             match dispatch with
@@ -5937,7 +5986,13 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                 | [ argument ], [ value ] -> check_shape env context payload argument.site value
                 | _ -> ());
                 request env context instance name values done_)
+        | ResumeScope (_, body) -> compute body done_ env context
+        | Execute (Resume (binder, value)) -> (
+            match List.assoc_opt (binder.uid, "$resume") handlers with
+            | Some handler -> handler.dispatch handlers env context [ operand value ] done_
+            | None -> done_ (forget_buffers env) context (Unknown t.id))
         | Handle (instance, body, result, returned, clauses) ->
+            let boundary = ref done_ in
             let installed =
               List.map
                 (fun (operation, argument, clause) ->
@@ -5957,7 +6012,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                     let enclosing =
                       match protocol with
                       | Abort -> handlers
-                      | Tail_once _ ->
+                      | Once _ ->
                           (* A resumption clause can abort to an enclosing handler while
                              the request's scopes are still live. Keep its unwind actions. *)
                           List.map
@@ -5965,23 +6020,57 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                               (key, Option.value (List.assoc_opt key active) ~default:handler))
                             handlers
                     in
-                    compute ~handlers:enclosing clause
-                      (fun env context value ->
-                        match protocol with
-                        | Abort ->
-                            check_shape env context t.typ clause.origin value;
-                            done_ env context value
-                        | Tail_once response ->
+                    match (protocol, Cbpv.tail_response clause) with
+                    | Once response, Some clause ->
+                        compute ~handlers:enclosing clause
+                          (fun env context value ->
                             check_shape env context response clause.origin value;
                             resume env context value)
-                      env context
+                          env context
+                    | Abort, _ ->
+                        compute ~handlers:enclosing clause
+                          (fun env context value ->
+                            check_shape env context t.typ clause.origin value;
+                            !boundary env context value)
+                          env context
+                    | Once response, None ->
+                        let binder, body =
+                          match clause.operation with
+                          | ResumeScope (binder, body) -> (binder, body)
+                          | _ -> assert false
+                        in
+                        let outer = !boundary in
+                        let dispatch _ env context arguments after =
+                          let value = List.hd arguments in
+                          check_shape env context response body.origin value;
+                          let previous = !boundary in
+                          boundary := after;
+                          Fun.protect
+                            ~finally:(fun () -> boundary := previous)
+                            (fun () -> resume env context value)
+                        in
+                        let resume_handler =
+                          { protocol; dispatch; opaque_exit = (fun _ _ -> ()) }
+                        in
+                        compute
+                          ~handlers:(((binder.uid, "$resume"), resume_handler) :: enclosing)
+                          body
+                          (fun env context value -> outer env context value)
+                          env context
                   in
-                  ((instance.uid, operation), { protocol; dispatch }))
+                  let opaque_exit env context =
+                    match Cbpv.tail_response clause with
+                    | Some _ -> ()
+                    | None -> !boundary env context (fresh_value t.typ)
+                  in
+                  ((instance.uid, operation), { protocol; dispatch; opaque_exit }))
                 clauses
             in
             compute ~handlers:(installed @ handlers) body
               (fun env context value ->
-                branch returned done_ (IntMap.add result.uid value env) context)
+                branch returned
+                  (fun env context value -> !boundary env context value)
+                  (IntMap.add result.uid value env) context)
               env context
         | MatchSum _ | MatchResult _ -> (
             let subject, nominal, arms =
@@ -6064,6 +6153,17 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               (fun env facts -> finish env facts (Op (`Tuple, [])))
               env context
         | Snapshot body -> compute body (fun _ _ v -> done_ env context v) initial_env context
+        | Execute (Primitive (`Apply, { typ = Function (_, _, row); _ } :: _))
+          when not (Effect_row.is_empty row) ->
+            if verify && fn.failures <> [] then runtime_check t context (Unknown t.id);
+            let row = Effect_row.normalize row in
+            let env = forget_effect_state env in
+            List.iter
+              (fun ((uid, _), handler) ->
+                if row.tail <> None || List.exists (fun (label, _) -> label = uid) row.labels then
+                  handler.opaque_exit env context)
+              handlers;
+            done_ env context (fresh_value c.typ)
         | (Quantify _ | Execute _) as operation ->
             let replacements =
               match operation with
@@ -6137,7 +6237,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                   handler.dispatch active env context values resume
                 in
                 (key, { handler with dispatch })
-            | Tail_once _ -> (key, handler))
+            | Once _ -> (key, handler))
           handlers
       in
       wp_block ~verify ~handlers ~exit body continued env context
@@ -6602,6 +6702,7 @@ end = struct
       in
       (not (List.mem name path))
       && ((not (List.mem fn.source.name (Core.syntax p).externals)) || fn.source.total)
+      && fn.source.effect_tail = None
       && List.for_all abortive_effect fn.source.effects
       && Vcgen.for_all_calls ~unknown:false
            ~call:(fun site callee ->
@@ -7059,7 +7160,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-70"
+let rules_version = "l-rules-72"
 
 let sort_json (id, sort) =
   let dimension = function
@@ -7201,8 +7302,8 @@ let admitted_json admitted report =
                               [
                                 ("operation", `String op.operation);
                                 ( "protocol",
-                                  `String
-                                    (if Option.is_none op.response then "never" else "tail_once") );
+                                  `String (if Option.is_none op.response then "never" else "once")
+                                );
                               ])
                           d.operations) );
                  ])

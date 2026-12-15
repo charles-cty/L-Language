@@ -53,6 +53,7 @@ and operation = private
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
   | Block of computation Block.statement list
+  | ResumeScope of Core.binding * computation
   | Snapshot of computation
   | Handle of
       Core.binding
@@ -76,6 +77,7 @@ and instruction = private
   | Primitive of Operator.primitive * value list
   | Rank of int list * value * value list
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
+  | Resume of Core.binding * value
   | Perform of Core.binding * dispatch * value list
 
 type statement = computation Block.statement
@@ -94,3 +96,5 @@ val normalize : Core.t -> t
 val find : t -> Core.term -> computation
 val format : Format.formatter -> computation -> unit
 val captures : ?types:Core.typ list -> Core.binding list -> computation -> (int * Core.typ) list
+val tail_response : computation -> computation option
+val tail_resumptions : computation list -> int list

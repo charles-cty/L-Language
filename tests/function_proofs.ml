@@ -63,7 +63,7 @@ let bad =
     while i<1 do
         let value:()=handle s:Reader[()] in perform s.get() with
             return x=>x
-            get() resume k=>resume k(bufferReserve(b,10))
+            get() =>resume(bufferReserve(b,10))
         end
         i:=i+1
     end

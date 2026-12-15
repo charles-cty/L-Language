@@ -1,9 +1,9 @@
 effect Reader[A] do
-    get: () -> A resume tail_once
+    get: () -> A
 end
 
 effect Fail[E] do
-    fail: E -> ! resume never
+    fail: E -> !
 end
 
 fun main() => (r: I64) do
@@ -11,7 +11,7 @@ fun main() => (r: I64) do
         max(3,perform config.get())
     with
         return value => value
-        get() resume k => resume k(5)
+        get() => resume(5)
     end
     return handle errors: Fail[I64] in
         if limit < 10 then

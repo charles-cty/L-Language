@@ -86,7 +86,14 @@ let project program =
   let children term =
     match term.node with
     | Number _ | StringLiteral _ | Boolean _ | Variable _ -> []
-    | Unary (_, x) | Old x | Lambda (_, x) | Constructor (_, x) | Projection (x, _) -> [ x ]
+    | Resume (_, x)
+    | ResumeScope (_, x)
+    | Unary (_, x)
+    | Old x
+    | Lambda (_, x)
+    | Constructor (_, x)
+    | Projection (x, _) ->
+        [ x ]
     | Binary (_, a, b) | Index (a, b) -> [ a; b ]
     | ProofApply _ -> invalid_arg "theorem in executable code"
     | Primitive (_, xs) | Call (_, xs) | Vector xs | Tuple xs | Perform (_, _, xs) -> xs
@@ -120,7 +127,7 @@ let project program =
           IntSet.empty
           (args @ List.filter_map snd variants)
     | Result (a, b) -> IntSet.union (type_variables bound a) (type_variables bound b)
-    | Function (ps, r) ->
+    | Function (ps, r, _) ->
         List.fold_left
           (fun ids t -> IntSet.union ids (type_variables bound t))
           (type_variables bound r) ps
@@ -269,6 +276,8 @@ let project program =
     | MatchSum _ -> 23
     | Rank _ -> 24
     | Block _ -> 25
+    | Resume _ -> 26
+    | ResumeScope _ -> 27
   in
   (* Carries the value versions reached inside a nested block back out. *)
   let merge before after =
@@ -406,7 +415,7 @@ let project program =
         add "ValueFlow" [ term.id; normal ];
         let after_clauses =
           List.map
-            (fun (operation, argument, clause) ->
+            (fun (_operation, argument, clause) ->
               let clause_state =
                 match argument with
                 | None -> merge state after_body
@@ -416,8 +425,7 @@ let project program =
                     { state with values = IntMap.add b.uid b.uid after_body.values }
               in
               let after, clause_value = visit scope clause_state clause in
-              if snd (Option.get (Core.effect_signature instance.typ operation)) = Core.Abort then
-                add "ValueFlow" [ term.id; clause_value ];
+              add "ValueFlow" [ term.id; clause_value ];
               after)
             clauses
         in

@@ -34,6 +34,7 @@ let rec expression resolve bound (e : expr) =
     | Quantify (q, name, domain, body) ->
         Quantify (q, name, recurse domain, expression resolve ((name, name) :: bound) body)
     | Old x -> Old (recurse x)
+    | Resume (name, x) -> Resume (name, recurse x)
     | Perform (instance, op, args) ->
         Perform
           (Option.value (List.assoc_opt instance bound) ~default:instance, op, List.map recurse args)
@@ -47,13 +48,13 @@ let rec expression resolve bound (e : expr) =
             result,
             expression resolve (add result) returned,
             List.map
-              (fun (operation, argument, clause, abortive) ->
+              (fun (operation, argument, clause, continuation) ->
                 ( operation,
                   argument,
                   expression resolve
                     (match argument with None -> bound | Some name -> add name)
                     clause,
-                  abortive ))
+                  continuation ))
               clauses )
     | Projection (x, index) -> Projection (recurse x, index)
     | Field (x, name) -> Field (recurse x, name)
@@ -79,7 +80,14 @@ and typ resolve bound = function
   | Array (s, ds) -> Array (typ resolve bound s, List.map (expression resolve bound) ds)
   | Product ts -> Product (List.map (typ resolve bound) ts)
   | Result (a, b) -> Result (typ resolve bound a, typ resolve bound b)
-  | Function (ps, r) -> Function (List.map (typ resolve bound) ps, typ resolve bound r)
+  | Function (ps, r, row) ->
+      Function
+        ( List.map (typ resolve bound) ps,
+          typ resolve bound r,
+          {
+            labels = List.map (fun n -> Option.value (List.assoc_opt n bound) ~default:n) row.labels;
+            tail = Option.map (fun n -> Option.value (List.assoc_opt n bound) ~default:n) row.tail;
+          } )
   | Ranked (callback, ranks) ->
       Ranked (typ resolve bound callback, List.map (expression resolve bound) ranks)
   | Named (name, ds) ->
@@ -193,7 +201,10 @@ let function_decl resolve rename name (fn : function_decl) =
     }
   in
   let dimensions = List.map rename fn.dimensions in
-  let env = List.map2 (fun old name -> (old, name)) fn.dimensions dimensions in
+  let env =
+    List.map (fun n -> (n, rename n)) fn.row_parameters
+    @ List.map2 (fun old name -> (old, name)) fn.dimensions dimensions
+  in
   let instances =
     List.map
       (fun (n, t) ->
@@ -217,6 +228,8 @@ let function_decl resolve rename name (fn : function_decl) =
     fn with
     name;
     type_parameters = types;
+    row_parameters = List.map rename fn.row_parameters;
+    effect_tail = Option.map rename fn.effect_tail;
     dimensions;
     instances;
     parameters;
@@ -275,7 +288,8 @@ let rec expression_key (e : expr) =
     | Quantify (q, n, d, p) -> Quantify (q, n, recurse d, recurse p)
     | Match (x, arms) -> Match (recurse x, List.map (fun (n, b, t) -> (n, b, recurse t)) arms)
     | Block body -> Block (block_key body)
-    | Perform _ | Handle _ -> error e.span "effectful expressions cannot occur in module interfaces"
+    | Resume _ | Perform _ | Handle _ ->
+        error e.span "effectful expressions cannot occur in module interfaces"
   in
   expr nowhere node
 
@@ -304,19 +318,36 @@ and type_key = function
   | Array (s, ds) -> Array (type_key s, List.map expression_key ds)
   | Product ts -> Product (List.map type_key ts)
   | Result (a, b) -> Result (type_key a, type_key b)
-  | Function (ps, r) -> Function (List.map type_key ps, type_key r)
+  | Function (ps, r, row) ->
+      Function
+        (List.map type_key ps, type_key r, { row with labels = List.sort String.compare row.labels })
   | Ranked (callback, ranks) -> Ranked (type_key callback, List.map expression_key ranks)
+
+let row_subset actual expected =
+  let rec remove name = function
+    | [] -> None
+    | x :: xs when x = name -> Some xs
+    | x :: xs -> Option.map (fun xs -> x :: xs) (remove name xs)
+  in
+  let rec check expected = function
+    | [] -> true
+    | x :: xs -> (
+        match remove x expected with None -> false | Some expected -> check expected xs)
+  in
+  check expected actual
 
 let interface resolve (signature : function_decl) (definition : function_decl) =
   if
     List.length signature.dimensions <> List.length definition.dimensions
     || List.length signature.type_parameters <> List.length definition.type_parameters
+    || List.length signature.row_parameters <> List.length definition.row_parameters
     || List.length signature.instances <> List.length definition.instances
     || List.length signature.parameters <> List.length definition.parameters
     || Option.is_some signature.witness <> Option.is_some definition.witness
   then error definition.span "implementation of %s has a different interface arity" definition.name;
   let rename =
     List.combine signature.type_parameters definition.type_parameters
+    @ List.combine signature.row_parameters definition.row_parameters
     @ List.combine signature.dimensions definition.dimensions
     @ List.map2 (fun (n, _) (m, _) -> (n, m)) signature.instances definition.instances
     @ List.map2 (fun (n, _) (m, _) -> (n, m)) signature.parameters definition.parameters
@@ -333,7 +364,8 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
   in
   if
     (not same_types)
-    || not (List.for_all (fun effect -> List.mem effect signature.effects) definition.effects)
+    || (definition.effects_explicit && definition.effect_tail <> signature.effect_tail)
+    || not (row_subset definition.effects signature.effects)
   then
     error definition.span "implementation of %s does not match its signature types or effects"
       definition.name;
@@ -343,6 +375,10 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
   let implementation =
     {
       definition with
+      effects_explicit = true;
+      effects = (if definition.effects_explicit then definition.effects else signature.effects);
+      effect_tail =
+        (if definition.effects_explicit then definition.effect_tail else signature.effect_tail);
       requires = inherited definition.requires signature.requires;
       ensures = inherited definition.ensures signature.ensures;
       failures = inherited definition.failures signature.failures;
@@ -361,7 +397,7 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
     && List.map expression_key implementation.ensures = List.map expression_key signature.ensures
     && failure_keys implementation.failures = failure_keys signature.failures
     && implementation.total = signature.total
-    && List.sort_uniq compare implementation.effects = List.sort_uniq compare signature.effects
+    && List.sort compare implementation.effects = List.sort compare signature.effects
   in
   if same_contracts then [ implementation ]
   else
@@ -570,7 +606,7 @@ let rec member_key resolve item =
   | Public_function fn ->
       let rename =
         numbered "$header"
-          (fn.type_parameters @ fn.dimensions @ List.map fst fn.instances
+          (fn.type_parameters @ fn.row_parameters @ fn.dimensions @ List.map fst fn.instances
          @ List.map fst fn.parameters @ [ fn.result ] @ Option.to_list fn.witness)
       in
       let fn = function_decl resolve rename fn.name fn in
@@ -587,7 +623,7 @@ let rec member_key resolve item =
             List.map
               (fun (name, field, goal) -> (name, type_key field, expression_key goal))
               fn.failures;
-          effects = List.sort_uniq compare fn.effects;
+          effects = List.sort compare fn.effects;
           body = [];
         }
   | Abstract_type (name, types, dims, _) ->
@@ -939,8 +975,9 @@ let seal ?(inherited = []) ?required ?(external_ = false) file source unit depen
                 unique location "type binder" (types @ dims)
             | Public_function fn | Public_model fn ->
                 unique fn.span "signature binding"
-                  (fn.type_parameters @ fn.dimensions @ List.map fst fn.instances
-                 @ List.map fst fn.parameters @ [ fn.result ] @ Option.to_list fn.witness)
+                  (fn.type_parameters @ fn.row_parameters @ fn.dimensions
+                 @ List.map fst fn.instances @ List.map fst fn.parameters @ [ fn.result ]
+                 @ Option.to_list fn.witness)
             | Public_theorem lemma ->
                 unique lemma.span "theorem binding"
                   (lemma.type_parameters @ lemma.dimensions @ List.map fst lemma.parameters)
@@ -1289,9 +1326,9 @@ let load_source ?(bindings = []) ?(imports = []) ?(separate = false) ?(on_interf
         List.iter
           (fun (signature : function_decl) ->
             unique signature.span "signature binding"
-              (signature.type_parameters @ signature.dimensions @ List.map fst signature.instances
-             @ List.map fst signature.parameters @ [ signature.result ]
-             @ Option.to_list signature.witness))
+              (signature.type_parameters @ signature.row_parameters @ signature.dimensions
+             @ List.map fst signature.instances @ List.map fst signature.parameters
+             @ [ signature.result ] @ Option.to_list signature.witness))
           unit.signatures;
         Option.iter
           (fun name ->

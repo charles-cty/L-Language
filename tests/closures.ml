@@ -3,38 +3,39 @@ open Harness
 
 let cases =
   [
-    ( "fun make[n:Nat](x:Array[Nat,n]) => (r:fn(Array[Nat,n]) -> I64) do return fun(y:Array[Nat,n])=>7 end fun \
-       use(f:fn(Bytes) -> I64) => (r:I64) do return f([3,7]) end fun main() => (r:I64) do \
-       return use(make([1,2])) end",
+    ( "fun make[n:Nat](x:Array[Nat,n]) => (r:fn(Array[Nat,n]) -> I64) do return \
+       fun(y:Array[Nat,n])=>7 end fun use(f:fn(Bytes) -> I64) => (r:I64) do return f([3,7]) end \
+       fun main() => (r:I64) do return use(make([1,2])) end",
       Ok "7" );
-    ( "fun make[n:Nat](x:Array[Nat,n]) => (r:fn(Array[Nat,n]) -> I64) do return fun(y:Array[Nat,n])=>7 end fun \
-       use(f:fn(Bytes) -> I64) => (r:I64) do return f([3,7]) end fun main() => (r:I64) do \
-       return use(make([1,2,3])) end",
+    ( "fun make[n:Nat](x:Array[Nat,n]) => (r:fn(Array[Nat,n]) -> I64) do return \
+       fun(y:Array[Nat,n])=>7 end fun use(f:fn(Bytes) -> I64) => (r:I64) do return f([3,7]) end \
+       fun main() => (r:I64) do return use(make([1,2,3])) end",
       Error "ShapeMismatch" );
-    ( "fun use(f:fn(Bytes) -> Nat) => (r:Array[Nat,0]) do let x:Array[Nat,0,3]=reshape([0,3],[]) return \
-       rank(f,1)(x) end fun main() => (r:Array[Nat,0]) do let f=fun(x:Array[Nat,2])=>size(x) return use(f) \
-       end",
+    ( "fun use(f:fn(Bytes) -> Nat) => (r:Array[Nat,0]) do let x:Array[Nat,0,3]=reshape([0,3],[]) \
+       return rank(f,1)(x) end fun main() => (r:Array[Nat,0]) do let \
+       f=fun(x:Array[Nat,2])=>size(x) return use(f) end",
       Ok "[]" );
     ( "fun main() => (r:Nat) do let f=fun(n:Nat)=>iota(n) let unpack(k,values)=f(3) return k end",
       Ok "3" );
-    ( "fun use(f:fn(Nat) -> Array[Nat,2]) => (r:Array[Nat,2,2]) do return rank(f,0)([2,2]) end fun main() \
-       => (r:Array[Nat,2,2]) do let f=fun(n:Nat)=>iota(n) return use(f) end",
+    ( "fun use(f:fn(Nat) -> Array[Nat,2]) => (r:Array[Nat,2,2]) do return rank(f,0)([2,2]) end fun \
+       main() => (r:Array[Nat,2,2]) do let f=fun(n:Nat)=>iota(n) return use(f) end",
       Ok "reshape([2,2],[0,1,0,1])" );
-    ( "fun use(f:fn(Nat) -> Array[Nat,2]) => (r:Array[Nat,2,2]) do return rank(f,0)([2,3]) end fun main() \
-       => (r:Array[Nat,2,2]) do let f=fun(n:Nat)=>iota(n) return use(f) end",
+    ( "fun use(f:fn(Nat) -> Array[Nat,2]) => (r:Array[Nat,2,2]) do return rank(f,0)([2,3]) end fun \
+       main() => (r:Array[Nat,2,2]) do let f=fun(n:Nat)=>iota(n) return use(f) end",
       Error "ShapeMismatch" );
-    ( "fun use(f:fn(Bytes) -> Nat) => (r:Nat) do return f([3,7,11]) end fun main() => (r:Nat) \
-       do let f=fun(x:Array[Nat,2])=>size(x) return use(f) end",
+    ( "fun use(f:fn(Bytes) -> Nat) => (r:Nat) do return f([3,7,11]) end fun main() => (r:Nat) do \
+       let f=fun(x:Array[Nat,2])=>size(x) return use(f) end",
       Error "ShapeMismatch" );
-    ( "fun make() => (r:fn(I64) -> Bytes) do return fun(x:I64)=>iota(1) end fun use(f:fn(I64) -> Array[Nat,2]) \
-       => (r:Nat) do return size(f(0)) end fun main() => (r:Nat) do return use(make()) \
-       end",
+    ( "fun make() => (r:fn(I64) -> Bytes) do return fun(x:I64)=>iota(1) end fun use(f:fn(I64) -> \
+       Array[Nat,2]) => (r:Nat) do return size(f(0)) end fun main() => (r:Nat) do return \
+       use(make()) end",
       Error "ShapeMismatch" );
-    ( "fun main() => (r:I64) do var a:Array[I64,2]=[3,7] let captured=a let f=fun(i:Nat)=>captured[i] \
-       borrow splitMut(a,1) as (left,right) do fill(left,99) end return f(0) end",
+    ( "fun main() => (r:I64) do var a:Array[I64,2]=[3,7] let captured=a let \
+       f=fun(i:Nat)=>captured[i] borrow splitMut(a,1) as (left,right) do fill(left,99) end return \
+       f(0) end",
       Ok "3" );
-    ( "fun make[n:Nat](x:Array[I64,n]) => (r:fn(I64) -> Nat) do return fun(value:I64)=>n end fun main() \
-       => (r:Nat) do return make([3,7,11])(0) end",
+    ( "fun make[n:Nat](x:Array[I64,n]) => (r:fn(I64) -> Nat) do return fun(value:I64)=>n end fun \
+       main() => (r:Nat) do return make([3,7,11])(0) end",
       Ok "3" );
     ( "fun main() => (r:I64) do var f:fn(I64) -> I64=fun(x:I64)=>x var i:Nat=0 while i<8 do let \
        previous=f f:=fun(x:I64)=>previous(x)+1 i:=i+1 end return f(7) end",
@@ -44,33 +45,33 @@ let cases =
        Err(reason)=>0 end end",
       Ok "10" );
     ("fun main() => (r:Array[Nat,3]) do let f=fun(n:Nat)=>iota(n) return f(3) end", Ok "[0,1,2]");
-    ( "fun main() => (r:Nat) do let make=fun(n:Nat)=>fun(x:Array[I64,n])=>size(x) let f=make(2) return \
-       f([3,7]) end",
+    ( "fun main() => (r:Nat) do let make=fun(n:Nat)=>fun(x:Array[I64,n])=>size(x) let f=make(2) \
+       return f([3,7]) end",
       Ok "2" );
-    ( "fun main() => (r:Nat) do let make=fun(n:Nat)=>fun(x:Array[I64,n])=>size(x) let f=make(2) return \
-       f([3,7,11]) end",
+    ( "fun main() => (r:Nat) do let make=fun(n:Nat)=>fun(x:Array[I64,n])=>size(x) let f=make(2) \
+       return f([3,7,11]) end",
       Error "ShapeMismatch" );
-    ( "fun main() => (r:Array[I64,2]) do let make=fun(n:Nat)=>fun(x:Array[I64,n])=>x let f=make(2) return \
-       f([3,7]) end",
+    ( "fun main() => (r:Array[I64,2]) do let make=fun(n:Nat)=>fun(x:Array[I64,n])=>x let f=make(2) \
+       return f([3,7]) end",
       Ok "[3,7]" );
     ("fun main() => (r:I64) do let f=fun(x:I64)=>7-x return f(2) end", Ok "5");
-    ( "fun make(x:I64) => (r:fn(I64) -> I64) do return fun(y:I64)=>x-y end fun main() => \
-       (r:I64) do return make(7)(2) end",
+    ( "fun make(x:I64) => (r:fn(I64) -> I64) do return fun(y:I64)=>x-y end fun main() => (r:I64) \
+       do return make(7)(2) end",
       Ok "5" );
-    ( "fun make(x:I64) => (r:fn(I64) -> fn(I64) -> I64) do return fun(y:I64)=>fun(z:I64)=>x-y*z end fun \
-       main() => (r:I64) do return make(20)(3)(4) end",
+    ( "fun make(x:I64) => (r:fn(I64) -> fn(I64) -> I64) do return fun(y:I64)=>fun(z:I64)=>x-y*z \
+       end fun main() => (r:I64) do return make(20)(3)(4) end",
       Ok "8" );
     ( "fun make() => (r:fn(Nat) -> I64) do region work do let x=[3,7,11] return fun(i:Nat)=>x[i] \
        end end fun main() => (r:I64) do return make()(1) end",
       Ok "7" );
-    ( "fun make[n:Nat](x:Array[I64,n]) => (r:fn(Nat) -> I64) do return fun(i:Nat)=>x[i] end fun main() \
-       => (r:I64) do return make([3,7,11])(2) end",
+    ( "fun make[n:Nat](x:Array[I64,n]) => (r:fn(Nat) -> I64) do return fun(i:Nat)=>x[i] end fun \
+       main() => (r:I64) do return make([3,7,11])(2) end",
       Ok "11" );
-    ( "fun make[n:Nat](x:Array[I64,n]) => (r:fn(Nat) -> Array[I64,n]) do return fun(i:Nat)=>x end fun main() \
-       => (r:Array[I64,3]) do return make([3,7,11])(0) end",
+    ( "fun make[n:Nat](x:Array[I64,n]) => (r:fn(Nat) -> Array[I64,n]) do return fun(i:Nat)=>x end \
+       fun main() => (r:Array[I64,3]) do return make([3,7,11])(0) end",
       Ok "[3,7,11]" );
-    ( "fun make() => (r:fn(()) -> String) do let text=\"L language\" return \
-       fun(unit:())=>text end fun main() => (r:String) do return make()(()) end",
+    ( "fun make() => (r:fn(()) -> String) do let text=\"L language\" return fun(unit:())=>text end \
+       fun main() => (r:String) do return make()(()) end",
       Ok "\"L language\"" );
     ( "fun make() => (r:fn(Nat) -> Array[I64,2,2]) do let x=reshape([2,2],[3,7,11,13]) return \
        fun(i:Nat)=>x end fun main() => (r:Array[I64,2,2]) do return make()(0) end",
@@ -78,35 +79,33 @@ let cases =
     ( "fun main() => (r:I64) do var f:fn(I64) -> I64=fun(x:I64)=>x region work do let amount:I64=7 \
        f:=fun(x:I64)=>amount-x end return f(2) end",
       Ok "5" );
-    ( "fun main() => (r:I64) do var a:Array[I64,2]=[3,7] let captured=a let f=fun(i:Nat)=>captured[i] \
-       a:=[11,13] return f(1) end",
+    ( "fun main() => (r:I64) do var a:Array[I64,2]=[3,7] let captured=a let \
+       f=fun(i:Nat)=>captured[i] a:=[11,13] return f(1) end",
       Ok "7" );
     ( "fun main() => (r:I64) do let f=if false then fun(x:I64)=>x+1 else fun(x:I64)=>x-2 end \
        return f(7) end",
       Ok "5" );
-    ( "fun main() => (r:I64) do let fs=(fun(x:I64)=>x+1,fun(x:I64)=>x-2) return fs.0(3)-fs.1(7) \
-       end",
+    ( "fun main() => (r:I64) do let fs=(fun(x:I64)=>x+1,fun(x:I64)=>x-2) return fs.0(3)-fs.1(7) end",
       Ok "-1" );
     ( "fun main() => (r:I64) do let attempt:Result[fn(I64) -> I64,String]=Ok(fun(x:I64)=>x+3) \
        return match attempt with Ok(f)=>f(7) Err(reason)=>0 end end",
       Ok "10" );
-    ( "fun main() => (r:I64) do let p=(fun(x:I64)=>fun(y:I64)=>x-y,7) let f=p.0(p.1) return f(2) \
-       end",
+    ( "fun main() => (r:I64) do let p=(fun(x:I64)=>fun(y:I64)=>x-y,7) let f=p.0(p.1) return f(2) end",
       Ok "5" );
-    ( "fun apply(f:fn(I64) -> I64,x:I64) => (r:I64) do return f(x) end fun main() => (r:I64) \
-       do let amount:I64=7 return apply(fun(x:I64)=>amount-x,2) end",
+    ( "fun apply(f:fn(I64) -> I64,x:I64) => (r:I64) do return f(x) end fun main() => (r:I64) do \
+       let amount:I64=7 return apply(fun(x:I64)=>amount-x,2) end",
       Ok "5" );
     ( "fun make() => (r:fn() -> I64) do return fun()=>7 end fun main() => (r:I64) do return \
        make()() end",
       Ok "7" );
-    ( "fun make() => (r:fn(I64) -> I64) do let x:I64=1/0 return fun(y:I64)=>x+y end fun main() \
-       => (r:I64) do return make()(9223372036854775807+1) end",
+    ( "fun make() => (r:fn(I64) -> I64) do let x:I64=1/0 return fun(y:I64)=>x+y end fun main() => \
+       (r:I64) do return make()(9223372036854775807+1) end",
       Error "DivisionByZero" );
-    ( "fun make() => (r:fn(Nat) -> I64) do let x=[3,7] return fun(i:Nat)=>x[i] end fun main() \
-       => (r:I64) do return make()(2) end",
+    ( "fun make() => (r:fn(Nat) -> I64) do let x=[3,7] return fun(i:Nat)=>x[i] end fun main() => \
+       (r:I64) do return make()(2) end",
       Error "BoundsError" );
-    ( "fun main() => (r:Nat) do let f=fun(x:Array[I64,2])=>size(x) let x=compress([true,false],[3,7]) \
-       return f(x) end",
+    ( "fun main() => (r:Nat) do let f=fun(x:Array[I64,2])=>size(x) let \
+       x=compress([true,false],[3,7]) return f(x) end",
       Error "ShapeMismatch" );
     ( "fun main() => (r:Nat) do let f=fun(x:Nat)=>x-1 return f(0) end",
       Error "DomainError: negative Nat" );
@@ -115,8 +114,8 @@ let cases =
     ( "fun main() => (r:Array[I64,3]) do let amount:I64=7 let f=fun(x:I64)=>amount-x return \
        rank(f,0)([3,7,11]) end",
       Ok "[4,0,-4]" );
-    ( "fun transform(f:fn(Array[I64,3]) -> Array[I64,3],x:Array[I64,2,3]) => (r:Array[I64,2,3]) do return rank(f,1)(x) end \
-       fun main() => (r:Array[I64,2,3]) do let offset:I64=1 return \
+    ( "fun transform(f:fn(Array[I64,3]) -> Array[I64,3],x:Array[I64,2,3]) => (r:Array[I64,2,3]) do \
+       return rank(f,1)(x) end fun main() => (r:Array[I64,2,3]) do let offset:I64=1 return \
        transform(fun(row:Array[I64,3])=>row+offset,reshape([2,3],[1,3,9,2,5,10])) end",
       Ok "reshape([2,3],[2,4,10,3,6,11])" );
     ( "fun main() => (r:Array[Nat,4]) do let offset:Nat=7 let f=fun(i:Nat)=>offset-i return \
@@ -129,17 +128,18 @@ let cases =
       Ok "-6" );
     ( "fun main() => (r:I64) do let f=fun(x:I64,acc:I64)=>x-acc return foldr(f,0,[1,2,3]) end",
       Ok "2" );
-    ( "fun main() => (r:Array[I64,4]) do let f=fun(acc:I64,x:I64)=>acc-x return scanl(f,0,[1,2,3]) end",
+    ( "fun main() => (r:Array[I64,4]) do let f=fun(acc:I64,x:I64)=>acc-x return scanl(f,0,[1,2,3]) \
+       end",
       Ok "[0,-1,-3,-6]" );
     ( "fun main() => (r:I64) do let f=fun(acc:I64,x:I64)=>acc/x return foldl(f,12,[2,0]) end",
       Error "DivisionByZero" );
     ( "fun main() => (r:Array[I64,3]) do let f=fun(i:Nat)=>10/0 return tabulate([3],f) end",
       Error "DivisionByZero" );
-    ( "fun main() => (r:Nat) do let f=fun(acc:Array[I64,2],x:I64)=>compress([true,false],acc) return \
-       size(foldl(f,[3,7],[1])) end",
+    ( "fun main() => (r:Nat) do let f=fun(acc:Array[I64,2],x:I64)=>compress([true,false],acc) \
+       return size(foldl(f,[3,7],[1])) end",
       Error "ShapeMismatch" );
-    ( "fun descend(x:Nat) => (r:Nat) do if x==0 then return x else return descend(x-1) end end \
-       fun main() => (r:Nat) do return descend(126) end",
+    ( "fun descend(x:Nat) => (r:Nat) do if x==0 then return x else return descend(x-1) end end fun \
+       main() => (r:Nat) do return descend(126) end",
       Ok "0" );
     ( "fun even(x:Nat) => (r:Bool) do if x==0 then return true else return odd(x-1) end end fun \
        odd(x:Nat) => (r:Bool) do if x==0 then return false else return even(x-1) end end fun \
@@ -174,20 +174,16 @@ let () =
     cases;
   let deep =
     checked
-      "fun descend(x:Nat) => (r:Nat) do if x==0 then return x else return descend(x-1) end end \
-       fun main() => (r:Nat) do return descend(127) end"
+      "fun descend(x:Nat) => (r:Nat) do if x==0 then return x else return descend(x-1) end end fun \
+       main() => (r:Nat) do return descend(5000) end"
   in
-  ensure
-    (matches (Error "ResourceExhausted: native call depth") (native deep))
-    "native recursion crossed its stack budget";
+  ensure (matches (Ok "0") (native deep)) "proper native tail recursion";
   let indirect =
     checked
       "fun descend(x:Nat) => (r:Nat) do let again=fun(n:Nat)=>descend(n) if x==0 then return 7 \
-       else return again(x-1) end end fun main() => (r:Nat) do return descend(200) end"
+       else return again(x-1) end end fun main() => (r:Nat) do return descend(5000) end"
   in
-  ensure
-    (matches (Error "ResourceExhausted: native call depth") (native indirect))
-    "indirect recursion crossed its stack budget";
+  ensure (matches (Ok "7") (native indirect)) "proper indirect native tail recursion";
   let nested =
     checked
       "fun main() => (r:I64) do var f:fn(I64) -> I64=fun(x:I64)=>x var i:Nat=0 while i<40 do let \
@@ -212,8 +208,8 @@ let () =
     "closure setup bypassed input allocation limits";
   let repeated =
     checked
-      "fun make(a:I64,b:I64) => (r:fn(I64) -> I64) do return fun(x:I64)=>a*x+b end fun main() \
-       => (r:I64) do var i:I64=0 var result:I64=0 while i<32 do let left=make(i,i-2) let \
+      "fun make(a:I64,b:I64) => (r:fn(I64) -> I64) do return fun(x:I64)=>a*x+b end fun main() => \
+       (r:I64) do var i:I64=0 var result:I64=0 while i<32 do let left=make(i,i-2) let \
        right=make(i+1,3) result:=result+left(i+7)-right(i-4) i:=i+1 end return result end"
   in
   let expected =
@@ -234,9 +230,10 @@ let () =
         "unknown or recursive callback received a termination proof")
     [
       "total fun invoke(f:fn(I64) -> I64,x:I64) => (r:I64) do return f(x) end";
-      "total fun lifted(f:fn(I64) -> I64,x:Array[I64,3]) => (r:Array[I64,3]) do return rank(f,0)(x) end";
-      "fun loop(x:I64) => (r:I64) do return loop(x) end total fun invoke() => (r:I64) do \
-       return (fun(x:I64)=>loop(x))(1) end";
+      "total fun lifted(f:fn(I64) -> I64,x:Array[I64,3]) => (r:Array[I64,3]) do return \
+       rank(f,0)(x) end";
+      "fun loop(x:I64) => (r:I64) do return loop(x) end total fun invoke() => (r:I64) do return \
+       (fun(x:I64)=>loop(x))(1) end";
     ];
   List.iter
     (fun text ->
@@ -246,8 +243,8 @@ let () =
         "finite literal application or closure creation lost termination")
     [
       "total fun invoke() => (r:I64) do return (fun(x:I64)=>x+1)(2) end";
-      "fun loop(x:I64) => (r:I64) do return loop(x) end total fun make() => (r:fn(I64) -> I64) \
-       do return fun(x:I64)=>loop(x) end";
+      "fun loop(x:I64) => (r:I64) do return loop(x) end total fun make() => (r:fn(I64) -> I64) do \
+       return fun(x:I64)=>loop(x) end";
     ];
   Printf.printf
     "%d native-closure, captured-lifetime, higher-order, and bounded-recursion checks passed\n"
