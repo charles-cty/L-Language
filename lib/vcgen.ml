@@ -1,0 +1,455 @@
+open Logic_term
+
+(* A predicate is represented in sequent form. Applying it to a substitution and
+   hypotheses emits its conjuncts at their individual source locations. A post
+   is a predicate indexed by a returned value. Block sequencing is backward
+   composition, not concatenation of the remaining program on each path. *)
+type env = expression IntMap.t
+type context = expression list
+type predicate = env -> context -> unit
+type post = env -> context -> expression -> unit
+type transformer = post -> predicate
+type statement = predicate -> predicate
+type mode = WP | WLP
+
+(* A sequent exists independently of its proof. Keep the source site and
+   substitution through simplification, arithmetic and certificate replay. *)
+module Source = struct
+  type proof_site =
+    | Entry
+    | Preservation of Cbpv.Block.statement list
+    | Postcondition
+    | Failure_postcondition
+    | Assertion
+    | Requirement of int
+    | Proof_step of string
+    | Evaluation
+
+  type obligation = {
+    condition : Core.term;
+    site : proof_site;
+    domain : bool;
+    bindings : expression IntMap.t;
+  }
+
+  let obligation ?(domain = false) ?(bindings = IntMap.empty) site condition =
+    { site; condition; domain; bindings }
+end
+
+type sequent = {
+  subject : string;
+  label : string;
+  origin : Source.obligation option;
+  hypotheses : context;
+  conclusion : expression;
+}
+
+let sequent ?origin subject label hypotheses conclusion =
+  { subject; label; origin; hypotheses; conclusion }
+
+(* Contracts, invariants and call requirements all require definedness
+   before the truth of the clause. Keep both checks at the same site. *)
+let clause ~subject ~site ~bindings ~label ~domain_label ~domains ~condition facts claim =
+  let make domain label =
+    sequent ~origin:(Source.obligation ~domain ~bindings site condition) subject label facts
+  in
+  List.map (make true domain_label) domains @ [ make false label claim ]
+
+let sequence (step : 'a -> statement) statements (post : predicate) : predicate =
+  List.fold_left (fun rest s -> step s rest) post (List.rev statements)
+
+let assertion check (post : predicate) env facts proposition =
+  check env facts proposition;
+  post env (proposition :: facts)
+
+(* Loop cut. The caller proves initialization and supplies an arbitrary
+   invariant state with only frame facts preserved for the modified cells.
+   The false edge entails Q. The true edge entails wp(body, I && decrease).
+   The variant is a logical term in the state before the test and again on
+   each back edge. Its domain is required on these same edges. *)
+let loop ~mode ~test ~body ~invariant ~measure ~require (post : predicate) head facts =
+  test
+    (fun env context condition ->
+      let active = condition :: context in
+      let check_variant =
+        match (mode, measure) with
+        | WLP, _ -> fun _ _ -> ()
+        | WP, None ->
+            require "loop needs a decreasing measure" [] (B false);
+            fun _ _ -> ()
+        | WP, Some value ->
+            let old = value head active in
+            require "nonnegative loop measure" active (Op (`Ge, [ old; N Z.zero ]));
+            fun after facts ->
+              let next = value after facts in
+              require "strictly decreasing loop measure" facts (Op (`Lt, [ next; old ]))
+      in
+      body
+        (fun after facts ->
+          invariant after facts;
+          check_variant after facts)
+        env active;
+      post env (Op (`Not, [ condition ]) :: context))
+    head facts
+
+let bind (producer : transformer) (body : expression -> transformer) (post : post) =
+  producer (fun env facts value -> body value post env facts)
+
+let assign id rhs (post : predicate) env facts = post (IntMap.add id rhs env) facts
+
+(* The order is fixed for the whole function. Picking a different decreasing
+   argument at each call site would allow cycles. *)
+let recursive_decrease parameters actuals =
+  let rec lexicographic = function
+    | [] -> B false
+    | ((b : Core.binding), next) :: rest -> (
+        if b.typ <> Core.Scalar Syntax.Nat then lexicographic rest
+        else
+          let previous = V (b.uid, b.typ) in
+          let smaller = Op (`Lt, [ next; previous ]) in
+          match lexicographic rest with
+          | B false -> smaller
+          | suffix -> Op (`Or, [ smaller; Op (`And, [ Op (`Equal, [ next; previous ]); suffix ]) ]))
+  in
+  lexicographic (List.combine parameters actuals)
+
+(* The two implications of wp(case) are independent proof branches. At a
+   join compute the strongest post of each arm and share the suffix. Only
+   fall-through exits participate. Returns, aborts and runtime checks have
+   their own continuations. Multiple exits or incompatible state layouts
+   retain the separate implications. *)
+let choice ~decide ~join env facts guard yes no post =
+  let neg = Op (`Not, [ guard ]) in
+  match decide facts guard neg with
+  | Some true -> yes post env (guard :: facts)
+  | Some false -> no post env (neg :: facts)
+  | None -> (
+      let collect arm premise =
+        let exits = ref [] in
+        arm (fun e f v -> exits := (e, f, v) :: !exits) env (premise :: facts);
+        List.rev !exits
+      in
+      let left = collect yes guard in
+      let right = collect no neg in
+      let continue (e, f, v) = post e f v in
+      match (left, right) with
+      | [ a ], [ b ] -> (
+          match join guard facts env a b with
+          | Some state -> continue state
+          | None ->
+              continue a;
+              continue b)
+      | _ ->
+          List.iter continue left;
+          List.iter continue right)
+
+(* Fresh names keep successive diamonds linear, even for x := x + x. A
+   definition is an equality in the VC, never an assumption about either
+   branch outside its guard. Resource states can only be shared when the
+   same root and descriptor survive both paths. *)
+let join ~normalize ~fresh ~sort ~result_type ~opaque guard facts before (a, fa, x) (b, fb, y) =
+  let exception Separate in
+  let equations = ref [] in
+  let rec phi ty l r =
+    if l = r then l
+    else if opaque guard || opaque l || opaque r then raise Separate
+    else
+      match ty with
+      | Some (Core.Scalar (Syntax.Integer | Nat | I64 | Bool) as typ) ->
+          let v = fresh typ in
+          let rhs =
+            match (l, r) with
+            | B true, B false -> guard
+            | B false, B true -> Op (`Not, [ guard ])
+            | _, B false -> Op (`And, [ guard; l ])
+            | B true, _ -> Op (`Or, [ guard; r ])
+            | _, B true -> Op (`Implies, [ guard; l ])
+            | B false, _ -> Op (`And, [ Op (`Not, [ guard ]); r ])
+            | _ -> Op (`If, [ guard; l; r ])
+          in
+          equations := Op (`Equal, [ v; rhs ]) :: !equations;
+          v
+      | Some (Core.Product types) -> fields types `Tuple l r
+      | Some (Core.Record (name, _, _, types)) -> fields (List.map snd types) (`Record name) l r
+      | Some (Core.Result (ok, err)) -> (
+          match (l, r) with
+          | Op (`Ok, [ x ]), Op (`Ok, [ y ]) -> Op (`Ok, [ phi (Some ok) x y ])
+          | Op (`Err, [ x ]), Op (`Err, [ y ]) -> Op (`Err, [ phi (Some err) x y ])
+          | _ -> raise Separate)
+      | Some (Core.Sum (name, _, variants)) -> (
+          match (l, r) with
+          | ( Op (`Variant, [ nm; Op (`Constructor tag, []); x ]),
+              Op (`Variant, [ nm'; Op (`Constructor tag', []); y ]) )
+            when nm = Op (`Nominal name, []) && nm = nm' && tag = tag' ->
+              Op (`Variant, [ nm; Op (`Constructor tag, []); phi (List.assoc tag variants) x y ])
+          | _ -> raise Separate)
+      | Some (Core.Array (element, _) as typ) -> (
+          match (l, r) with
+          | Op (`Vector, xs), Op (`Vector, ys) when List.length xs = List.length ys ->
+              Op (`Vector, List.map2 (phi (Some element)) xs ys)
+          | V (_, left), V (_, right)
+            when typ = left && left = right
+                 && List.for_all
+                      (function Core.Dynamic _ -> false | _ -> true)
+                      (Core.dimensions_of typ) ->
+              let v = fresh typ in
+              equations := Op (`Equal, [ v; Op (`If, [ guard; l; r ]) ]) :: !equations;
+              v
+          | _ -> raise Separate)
+      | Some (Core.Buffer scalar) -> (
+          match (l, r) with
+          | Op (`BufferState, [ a; xs ]), Op (`BufferState, [ b; ys ]) ->
+              let capacity = phi (Some (Core.Scalar Syntax.Nat)) a b in
+              let contents =
+                phi
+                  (Some (Core.Array (Core.Scalar scalar, [ Core.Dynamic (-1) ])))
+                  (normalize xs) (normalize ys)
+              in
+              Op (`BufferState, [ capacity; contents ])
+          | _ -> raise Separate)
+      | _ -> raise Separate
+  and fields types tag l r =
+    match (l, r) with
+    | Op (a, xs), Op (b, ys)
+      when a = tag && b = tag
+           && List.length xs = List.length types
+           && List.length ys = List.length types ->
+        Op (tag, List.map2 (fun ty (x, y) -> phi (Some ty) x y) types (List.combine xs ys))
+    | _ -> raise Separate
+  in
+  (* Only extend the common prefix. Match elimination and unknown effects
+     may have replaced facts, in which case the path rule is required. *)
+  let rec prefix acc = function
+    | xs when xs == facts -> acc
+    | [] -> raise Separate
+    | h :: t -> prefix (h :: acc) t
+  in
+  try
+    let extras premise fs =
+      prefix [] fs
+      |> List.filter_map (function
+           | x when x = premise -> None
+           | Op ((`LoopInduction | `Dependency _ | `Contract _ | `LoopFrame | `BufferStateRules), _)
+             as x ->
+               Some x
+           | Op (`Defined, _) -> None
+           | x -> Some (Op (`Implies, [ premise; x ])))
+    in
+    let env =
+      IntMap.mapi
+        (fun id _ ->
+          match (IntMap.find_opt id a, IntMap.find_opt id b) with
+          | Some l, Some r -> phi (sort id) l r
+          | _ -> raise Separate)
+        before
+    in
+    let value = phi result_type x y in
+    let context = extras guard fa @ extras (Op (`Not, [ guard ])) fb @ facts in
+    Some (env, !equations @ context, value)
+  with Separate -> None
+
+(* A bounded iteration uses its finite length as a variant. The first
+   element is evaluated in the incoming state. Induct over the remaining
+   positions with the invariant that the unwritten frame and first-step
+   facts hold. Every subsequent step can stop early or be the final step.
+   The state transformer for the body also sends aborts to their handlers.
+   The optional concrete expansion improves precision without restricting
+   the size of a domain that can be verified. *)
+let quantify ~choose ~fresh ~frame ~items ~length ~at ~body quantifier (post : post) env facts =
+  let identity = quantifier = `Forall in
+  let next proceed env facts result =
+    let stop env facts = post env facts (B (not identity)) in
+    if identity then choose env facts result proceed stop else choose env facts result stop proceed
+  in
+  let rec prefix items env facts =
+    match items with
+    | [] -> post env facts (B identity)
+    | x :: rest -> body x (next (prefix rest)) env facts
+  in
+  let zero = N Z.zero and one = N Z.one in
+  let remaining env facts =
+    choose env facts
+      (Op (`Equal, [ length; one ]))
+      (fun env facts -> post env facts (B identity))
+      (fun env facts ->
+        let i = fresh (Core.Scalar Syntax.Nat) in
+        let active = Op (`Le, [ one; i ]) :: Op (`Lt, [ i; length ]) :: facts in
+        body (at i)
+          (fun after facts result ->
+            let last = Op (`Equal, [ Op (`Plus, [ i; one ]); length ]) in
+            let short = if identity then Op (`Not, [ result ]) else result in
+            post after (Op (`Or, [ last; short ]) :: facts) result)
+          (frame env) active)
+  in
+  match items with
+  | Some xs -> prefix xs env facts
+  | None ->
+      choose env facts
+        (Op (`Equal, [ length; zero ]))
+        (fun env facts -> post env facts (B identity))
+        (body (at zero) (next remaining))
+
+(* Pure denotation of normalized values, used for operands, delayed callbacks
+   and observer summaries. Only wp_compute may sequence effects. *)
+let rec value temps (v : Cbpv.value) =
+  match v.form with
+  | Temporary id -> IntMap.find id temps
+  | Number n -> N n
+  | Boolean b -> B b
+  | Unit -> Op (`Tuple, [])
+  | Variable b -> V (b.uid, b.typ)
+  | Thunk (params, body) ->
+      Closure (v, Op (`Lambda, List.map variable params @ [ reify temps body ]))
+
+and variable (b : Core.binding) = V (b.uid, b.typ)
+
+and reify temps (c : Cbpv.computation) =
+  let v = value temps and term = reify temps in
+  let nominal = function Core.Sum (name, _, _) -> Op (`Nominal name, []) | _ -> assert false in
+  let arm tag b t =
+    Op (`SumArm, (Op (tag, []) :: List.map variable (Option.to_list b)) @ [ term t ])
+  in
+  match c.operation with
+  | Return x -> v x
+  | Bind (id, rhs, body) -> reify (IntMap.add id (term rhs) temps) body
+  | Case (kind, test, yes, no) -> (
+      (* Preserve logical connectives in proof patterns after lowering
+         short-circuit operators to cases. *)
+      match kind with
+      | `And -> Op (`And, [ v test; term yes ])
+      | `Or -> Op (`Or, [ v test; term no ])
+      | `Implies -> Op (`Implies, [ v test; term yes ])
+      | _ -> Op (`If, [ v test; term yes; term no ]))
+  | MatchResult (x, a, yes, b, no) ->
+      Op (`MatchResult, [ v x; arm `Ok (Some a) yes; arm `Err (Some b) no ])
+  | MatchSum (x, arms) ->
+      Op
+        ( `MatchSum,
+          nominal x.typ :: v x :: List.map (fun (n, b, t) -> arm (`Constructor n) b t) arms )
+  | Quantify (q, b, x, body) -> Op ((q :> Proof_symbol.t), [ variable b; v x; term body ])
+  | Snapshot x -> Op (`Old, [ term x ])
+  | Handle _ -> Unknown c.source
+  | Execute ins -> (
+      match ins with
+      | Read b -> variable b
+      | Text x -> Op (`Text x, [])
+      | Vector xs -> Op (`Vector, List.map v xs)
+      | Tuple xs -> Op (`Tuple, List.map v xs)
+      | Record (n, xs) ->
+          let fields =
+            match c.typ with Core.Record (_, _, _, fields) -> fields | _ -> assert false
+          in
+          Op (`Record n, List.map (fun (name, _) -> v (List.assoc name xs)) fields)
+      | Constructor (ok, x) -> Op ((if ok then `Ok else `Err), [ v x ])
+      | Variant (n, x) ->
+          Op (`Variant, nominal c.typ :: Op (`Constructor n, []) :: List.map v (Option.to_list x))
+      | Projection (x, i) -> Op (`Projection, [ v x; N (Z.of_int i) ])
+      | Unary (op, x) -> Op ((op :> Proof_symbol.t), [ v x ])
+      | Binary ((#Operator.comparison as op), a, b) when Core.array_element c.typ <> None ->
+          let lifting =
+            match (a.typ, b.typ) with
+            | Array _, Array _ -> `Array_array
+            | Array _, Scalar _ -> `Array_scalar
+            | Scalar _, Array _ -> `Scalar_array
+            | _ -> assert false
+          in
+          Op (`Pointwise (op, lifting), [ v a; v b ])
+      | Binary (op, a, b) -> Op ((op :> Proof_symbol.t), [ v a; v b ])
+      | Index (x, i) -> (
+          match Core.index_signature x.typ i.typ with
+          | Some (Index_array _, _) -> Gather (v x, v i)
+          | Some _ -> Op (`Index, [ v x; v i ])
+          | None -> assert false)
+      | Primitive ((`Fill | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate), _)
+      | Perform _ ->
+          Unknown c.source
+      | Primitive (`Independent, _) -> B true
+      | Primitive (op, args) -> Op ((op :> Proof_symbol.t), List.map v args)
+      | Rank (ranks, f, args) ->
+          Op
+            ( `Rank,
+              v f :: Op (`CellRanks, List.map (fun n -> N (Z.of_int n)) ranks) :: List.map v args )
+      | Call (f, _, _, args) ->
+          Op
+            ( `Call (f, c.source, c.typ :: List.map (fun (a : Cbpv.value) -> a.typ) args),
+              List.map v args ))
+
+(* Traverse executable roots without entering delayed code. *)
+let rec for_all_roots ~bind term body =
+  let block = for_all_roots ~bind term in
+  List.for_all
+    (fun (statement : Cbpv.Block.statement) ->
+      match statement.operation with
+      | Have _ | HaveBlock _ -> true
+      | Bind (b, x) ->
+          bind b x;
+          term x
+      | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> term x
+      | Branch (c, a, b) -> term c && block a && block b
+      | Loop (c, _, _, body) -> term c && block body
+      | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) -> term cut && block body
+      | Region (_, body) | BufferView (_, _, body) -> block body)
+    body
+
+(* A call in a stored thunk has one source ID across all applications.
+   Specialize its preconditions only when every use is a direct application
+   visited by wp_compute. Passing, returning or capturing the closure would
+   otherwise let evidence for one argument authorize other arguments. *)
+let local_thunks body =
+  let locals = ref IntMap.empty in
+  let bind (b : Core.binding) (c : Cbpv.computation) =
+    match c.operation with
+    | Return ({ form = Thunk _; _ } as v) when (not b.mutable_) && b.typ = v.typ ->
+        locals := IntMap.add b.uid v !locals
+    | _ -> ()
+  in
+  let rec escape (v : Cbpv.value) =
+    match v.form with
+    | Variable b -> locals := IntMap.remove b.uid !locals
+    | Thunk (_, body) -> inspect false body
+    | _ -> ()
+  and inspect direct (c : Cbpv.computation) =
+    let direct = match c.operation with Quantify _ -> false | _ -> direct in
+    (match c.operation with
+    | Execute (Primitive (`Apply, { form = Variable _; _ } :: args)) when direct ->
+        List.iter escape args
+    | Execute ins -> List.iter escape (Cbpv.operands ins)
+    | Return v
+    | Case (_, v, _, _)
+    | MatchResult (v, _, _, _, _)
+    | MatchSum (v, _)
+    | Quantify (_, _, v, _) ->
+        escape v
+    | Bind _ | Handle _ | Snapshot _ -> ());
+    List.iter (inspect direct) (Cbpv.children c)
+  in
+  ignore
+    (for_all_roots ~bind
+       (fun c ->
+         inspect true c;
+         true)
+       body);
+  !locals
+
+let resolve_thunk locals (callback : Cbpv.value) =
+  match callback.form with
+  | Variable b -> Option.value ~default:callback (IntMap.find_opt b.uid locals)
+  | _ -> callback
+
+(* Creating a thunk does not evaluate its body. Follow latent calls only
+   when forced, using the same edges for WP reachability and termination. *)
+let for_all_calls ~unknown ~call body =
+  let locals = local_thunks body in
+  let rec finite_term (c : Cbpv.computation) =
+    match c.operation with
+    | Execute (Call (name, _, _, _)) -> call c.source name
+    | Execute
+        ( Rank (_, f, _)
+        | Primitive ((`Apply | `Rank | `Map | `Foldl | `Foldr | `Scanl), f :: _)
+        | Primitive (`Tabulate, [ _; f ]) ) -> (
+        match (resolve_thunk locals f).form with
+        | Thunk (_, body) -> finite_term body
+        | _ -> unknown)
+    | _ -> List.for_all finite_term (Cbpv.children c)
+  in
+  for_all_roots ~bind:(fun _ _ -> ()) finite_term body

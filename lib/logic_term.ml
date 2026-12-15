@@ -10,8 +10,8 @@ type expression =
      The Index operation reads one element at a scalar or tuple coordinate. *)
   | Gather of expression * expression
   | Op of Proof_symbol.t * expression list
-  (* Keep the checked body for source-domain checks after value normalization. *)
-  | Closure of term * expression
+  (* Keep the normalized thunk for domain checks after substitution. *)
+  | Closure of Cbpv.value * expression
   | Unknown of int
 
 let rec substitute env = function

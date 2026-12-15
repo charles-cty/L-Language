@@ -1,13 +1,13 @@
 # Implementation status
 
-Updated 2026-12-12. This file maps the implementation plan to working code and
+Updated 2026-12-14. This file maps the implementation plan to working code and
 remaining requirements. [README](../README.md) contains build and use commands.
 
 ## Working paths
 
 | Plan area | Implemented and tested |
 |---|---|
-| Stage 0 | Source parser, module/import resolution and checked generic function interfaces, generic records with explicit type/dimension arguments, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, normalized value/computation execution view, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
+| Stage 0 | Source parser, module/import resolution and checked generic function interfaces, generic records with explicit type/dimension arguments, generic sums and exhaustive matching, unique binding IDs, abstract checked/admitted Core, shared CBPV computations and statement blocks, explicit interpreter steps, Bool/Nat/I64/Integer, general value arrays, empty arrays, and explicit runtime failures |
 | Stage 1 | Stored rank-derived values with per-call frames and generic interfaces, general fixed-rank cell/frame lifting, tabulation, value updates/scatter, eager selection, map/folds/scanl/gather, fixed shapes, reshape and transpose, rank identity and cell-shape checks, update/frame and identity-tabulation laws, positive-sum and double-transpose proofs, loop/domain obligations, scalar cvc5, calc steps, and rejection of wrong contracts |
 | Stage 2 | Finite node/binder and array tables, call/closure targets, actual/formal flow, function-relative resource substitution, read/write summaries, capture/region dependencies, mutable state versions, and parent-vector execution |
 | Stage 3 | Lexical regions with value promotion and reverse cleanup, scoped scalar buffers with checked append/reserve, nested split borrow and named borrowed parameters, call interference checks, parent suspension, child fill, snapshots, conservative escape rejection, straight-line frame proof, and scoped Reader/Fail and custom multi-operation handlers with explicit instances and cross-call cleanup |
@@ -33,9 +33,16 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-67`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-68`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
+- The [hybrid VC generator](vcgen.md) composes WP and WLP on normalized blocks.
+  Branches share continuations through guarded definitions for scalars,
+  compatible aggregates, arrays and buffer contents. Effectful bounded
+  predicates use prefix evaluation or a finite iteration cut. Direct recursive
+  calls in WP mode check lexicographic descent on scalar Nat parameters.
+  Failed loop inductions still block dependent evidence. Total loops check
+  the domain of their measure before the body and on normal back edges.
 - `total fn` adds termination and runtime-check goals for the function and
   its transitive callees. Expression checks use the state at evaluation,
   including short-circuit paths and the selected arms of conditionals.
@@ -82,7 +89,7 @@ The following checks apply to both execution modes.
 The solver cache lasts for one verification. It uses exact query text and
 excludes unknown results. Offline replay uses only the queries validated
 by the certificate checker. The compiler still trusts source translation,
-the frame analysis, symbolic execution, and the L proof rules.
+the frame analysis, VC generation, and the L proof rules.
 
 ## Remaining implementation requirements
 

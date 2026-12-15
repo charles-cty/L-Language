@@ -1,0 +1,134 @@
+# Verification conditions for CBPV
+
+[CBPV](cbpv.md) supplies the computation tree to the interpreter, native
+lowering and verification. A statement block contains computations for its
+operands. A logical formula uses the same normalization and the pure denotation
+in [Vcgen](../lib/vcgen.ml). Logical calls record their argument types.
+Executable calls additionally carry effect instances and formal shape guards.
+Source terms remain available for domains, types, proof commands, diagnostics
+and replay.
+
+## Predicate transformers
+
+The common `Vcgen.sequent` record carries a subject, source location, label,
+hypotheses and conclusion. `Vcgen.clause` generates both the definedness goals
+and the claim for an invariant, postcondition or call requirement. Termination
+and explicit proofs use the same sequent representation. Proof results are
+attached separately so that a failed check still has a complete diagnostic.
+Admission uses the same requirement generator for calls that need a lexical
+proof, and the same sequent solver for static split boundaries.
+
+A predicate consumes a substitution and a list of hypotheses. Applying it emits
+a conjunction of sequents, each with its own proof site. A value postcondition
+also takes the result. This representation lets the verifier retain the source
+of an individual failed check. It avoids building a single formula containing
+all the postconditions of the program.
+
+For a computation M, a continuation K and statements S and T the core rules
+are
+
+```text
+wp(return v, K)       = K(v)
+wp(bind x <- M in N, K) = wp(M, fun v -> wp(N[v/x], K))
+wp(S followed by T, Q) = wp(S, wp(T, Q))
+wp(x := v, Q)         = Q[v/x]
+wp(assert b, Q)       = b and (b implies Q)
+wp(case b of S, T, Q) = (b implies wp(S,Q)) and (not b implies wp(T,Q))
+```
+
+The right-to-left composition builds a predicate. Applying that predicate
+sequences operand checks left to right. A mutable read captures its current
+value before evaluating the next operand. A block return selects the function
+postcondition immediately. An abort selects the matching clause or failure
+postcondition. A tail resumption passes its response to the suspended
+continuation. User proofs and assertions introduce facts only in scope.
+Each call must establish its requirements. After a call, fresh result and
+modified resource values are constrained by established contracts and frame
+facts. `old` observes the corresponding entry state.
+
+The implementation uses WP for `total fn` and its reachable callees. It adds
+evaluation safety and termination checks. Ordinary functions use the liberal
+rule (WLP) for normal returns. Assertions, call requirements, proof claims and
+specification domains still have to be checked. Host resource limits remain
+runtime concerns.
+
+For an immediate lambda application, the transformer binds each actual value
+and checks the normalized body. It can also specialize an immutable local
+lambda when every use is a direct application in executable code outside a
+quantifier. All applications must pass. Returning, forwarding or capturing
+the value disables this optimization. Otherwise a single successful call
+could incorrectly establish a precondition for every use of the closure.
+
+## Hybrid branch handling
+
+At a case, each arm receives its own premise. For a pair of normal exits the
+generator computes a symbolic post-state for the common suffix. For example,
+given an incoming value x, executing `if p then x:=x+1 else x:=x end` adds
+
+```text
+x1 = if p then x+1 else x end
+p implies left_facts
+not p implies right_facts
+```
+
+The suffix must hold for every fresh x1 satisfying these facts. The definition
+shares the earlier value even when it appears repeatedly. Scope-local names
+are excluded. Evidence of definedness for a single arm cannot prove
+definedness in the other arm. The generator can share equal states and join
+different scalar Nat, Integer, I64 and Bool values. It joins tuples and
+records field by field, and payloads of matching constructors by the same
+rule. It can share equal-length explicit vectors, array variables with the
+same static shape, and capacities and equal-length contents of a common
+buffer. Incompatible resources, different constructors, multiple exits and
+replaced contexts keep separate obligations. Branch-local safety checks are
+emitted before a join. Early returns and failure exits bypass it.
+
+The [regression test](../tests/vcgen.ml) builds sixteen consecutive independent
+branches in both statement and expression form. Each generates one final
+postcondition, sixteen arithmetic domain checks and one termination check.
+
+## Loops and bounded predicates
+
+A loop proves its invariant on entry. The verifier replaces written cells by
+fresh values, keeps frame facts and assumes the invariant at an arbitrary
+iteration. The true edge must reestablish the invariant on every normal back
+edge. The false edge must establish the remaining postcondition. Total loops
+also prove that a measure is defined, nonnegative on entry to the body and
+strictly smaller on the back edge. A failed induction blocks admission of
+dependent calls and erased proofs.
+
+Pure bounded quantifiers guard domain checks by the evaluated prefix.
+For bodies with calls or effects the transformer executes explicit prefixes
+of up to 64 elements. On larger or symbolic domains it checks the empty
+case and the first element, then considers an arbitrary remaining position
+`1 <= i < length`. It forgets resources the body may modify, retaining the
+frame and facts about the initial step. It checks safety and failure at
+every such position. A short circuit or the last position passes its result
+to the suffix. The finite domain supplies the variant. This abstraction can
+lose correlations between successive writes.
+
+## Direct recursion
+
+WP uses the tuple of scalar Nat parameters in declaration order as a fixed
+lexicographic measure. For example, both calls below decrease the pair
+`(n,m)`, even when the second coordinate resets.
+
+```text
+total fn lex(n:Nat,m:Nat) returns (r:Nat) ensures r==0
+do
+    if m>0 then return lex(n,m-1)
+    else if n>0 then return lex(n-1,3) else return 0 end end
+end
+```
+
+The verifier proves the preconditions and descent at a direct self call
+before using the recursive contract. The report records a well-founded
+induction dependency. If any obligation fails, it regenerates call and
+erased proof evidence without the provisional contract. A call site needs
+descent on every visited path. Termination follows the same CBPV calls as
+WP reachability, including directly forced lambdas.
+
+Mutual recursion, alternative recursive measures, unknown callback termination,
+arbitrary handler protocols and automatic invariant discovery remain open.
+The VC generator, primitive rules and translation to arithmetic are trusted.
+[SMT certificates](smt-certificates.md) check the captured arithmetic queries.

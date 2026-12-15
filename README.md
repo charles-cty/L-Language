@@ -148,9 +148,12 @@ copies check a 32-level nesting bound. See [closures](docs/closures.md) for
 capture lifetime, dynamic shape checks, and the native resource policy.
 
 The implementation is a staged subset of the
-[implementation plan](docs/language-implementation.md). Both execution backends
-consume the [normalized Core](docs/cbpv.md). General higher-order resource
-contracts, polymorphic effect rows, general handler protocols, resource pools,
+[implementation plan](docs/language-implementation.md). The interpreter, C backend
+and [hybrid VC generator](docs/vcgen.md) share the [CBPV core](docs/cbpv.md).
+The verifier composes WP for total computations and WLP for partial ones.
+It shares compatible branch exits and checks direct recursive descent on
+Nat arguments in declaration order. General higher-order resource contracts,
+polymorphic effect rows, general handler protocols, resource pools,
 network capabilities, and resource-capturing closures
 remain open. Quantified rank binders, dynamic cell ranks, arbitrary broadcasts,
 independent certificates for L array rules, and semantic mechanization also

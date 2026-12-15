@@ -1,9 +1,13 @@
-# Normalized execution Core
+# Shared CBPV core
 
 The checked Core retains typed source structure for contracts, proof rules, and
-relational facts. `Cbpv.normalize` provides its execution view. It constructs a read-only block per function. The interpreter and C backend
-consume these blocks. Executable statement operands are typed computations.
-Invariants, measures and erased proof commands retain their source references. `lc dump-core` prints the normalized expression bodies.
+relational facts. `Cbpv.normalize` constructs a read-only block per function.
+The interpreter, C backend and [verification condition generator](vcgen.md)
+all take their control flow and operand order from these blocks. The operands
+of executable statements are typed computations. Invariants, measures and
+erased proof commands retain source references for logical checks.
+`Cbpv.specification` uses the same normalizer for standalone formulas with
+erased call metadata. `lc dump-core` prints the normalized expression bodies.
 
 ## Values and computations
 
@@ -13,6 +17,11 @@ a computation body. The interpreter closes it over an immutable environment
 snapshot. Application forces that body with arguments. The C backend lifts
 escaping thunks into [native closures](closures.md), uses a finite dispatcher
 for dynamic applications, and retains literal inlining for array combinators.
+The verifier retains the normalized thunk in a symbolic closure. A direct
+lambda application checks the body with actual argument values. The traversal
+for termination and totality follows calls in forced literal thunks and
+non-escaping immutable local lambdas. Creating a closure alone does not
+force the body.
 
 Computations contain `Return`, `Bind`, boolean `Case`, Result and sum elimination,
 bounded quantification, entry snapshots, scoped handlers, and atomic
@@ -86,6 +95,12 @@ Normalization visits their bodies and split bounds. View element reads and
 writes execute as guarded instructions; length observations retain the stable
 view descriptor. The native backend orders permission restoration and arena
 release through one scope-cleanup list. See [buffer views](buffer-views.md).
+
+Domain checking walks the same computation forms. A bind checks its producer
+before its body. An atomic instruction checks the values of its operands at
+that step. A specification traverses both producers and instructions, with
+guards for the chosen case and the evaluated prefix of a quantifier. The source
+site on each value supplies its type and the location of a failed check.
 
 Source IDs, types, and spans remain attached to computations. Administrative
 temporaries use a separate negative ID range. Several administrative steps can
