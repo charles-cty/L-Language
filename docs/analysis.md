@@ -44,6 +44,8 @@ captured dimension dependencies.
 Kind 24 is rank lifting. It retains callback and argument child edges and the
 same indirect-call facts as the earlier rank primitive. Array element types
 contribute captured dimension dependencies recursively.
+Kind 25 is a value block. Its children are the block's statements, and its
+result flow includes the values yielded by its local exits.
 
 Initialization and assignment create distinct versions. An immutable alias
 retains its value after a later write. Borrow exit creates a new parent version

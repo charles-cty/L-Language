@@ -74,6 +74,10 @@ anonymous function with `fun(x:T) => expression`. Write its type as
 `fn(T) -> U`. The unit type and its value are both written `()`. Use `!` for
 a result that cannot return normally.
 
+Use a [block expression](docs/value-blocks.md) `do … end` to sequence bindings,
+state changes or effects and produce a value. Its last expression supplies the
+result. A function with a non-unit result can also supply it with a final expression.
+
 Write array types as `Array[T,n]` or `Array[T,m,n]`, with the element type
 first. `Array[T]` has rank zero. Dimensions can refer to Nat shape parameters.
 
@@ -130,7 +134,7 @@ the runtime header and Souffle rules.
 
 | Area | Current implementation |
 |---|---|
-| Source | ASCII names, byte spans, UTF-8 strings, source modules/imports/signatures, generic records and fields, vector/product literals, generic sums, Result and exhaustive matching, generic functions, quantifiers, contracts/calc, local variables, loops, branches, and existential unpacking |
+| Source | ASCII names, byte spans, UTF-8 strings, source modules/imports/signatures, generic records and fields, vector/product literals, generic sums, Result and exhaustive matching, generic functions, quantifiers, contracts/calc, block expressions, local variables, loops, branches, and existential unpacking |
 | Core and admission | Abstract checked/admitted program types, unique binding IDs, typed source structure, shared normalized values/computations, shape IDs, mandatory guards, call preconditions, and split-boundary obligations |
 | Interpreter | Trampolined evaluation and calls, exact integers, checked I64, value arrays, closures over immutable values, local mutation, failures, and execution budgets |
 | Arrays | General value elements, scalar lifting, fixed-rank cell/frame lifting with explicit cell ranks, tabulate, value update/scatter, eager select, map, folds/scanl, right-fold sum/sums, stable selection, grade, gather, sorting, slices, concat, reshape, shape/rankOf, transpose, and static axis permutations |

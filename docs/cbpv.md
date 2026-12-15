@@ -24,7 +24,7 @@ non-escaping immutable local lambdas. Creating a closure alone does not
 force the body.
 
 Computations contain `Return`, `Bind`, boolean `Case`, Result and sum elimination,
-bounded quantification, entry snapshots, scoped handlers, and atomic
+bounded quantification, value-producing blocks, entry snapshots, scoped handlers, and atomic
 instructions. Instructions include mutable reads, allocation, arithmetic,
 array primitives, direct calls, and effect requests. Instruction arguments are
 values. High-level array primitive names remain available until native lowering.
@@ -49,6 +49,11 @@ before the next operand executes. Numbers and immutable references can occur
 directly in operand positions. Boolean short-circuit operators become `Case`;
 the unselected branch has no runtime work or allocation. Result and sum elimination and
 bounded quantifiers also evaluate only the selected branch or required prefix.
+
+A [value block](value-blocks.md) contains the same normalized statements as a
+function body. It has a local result continuation. The verifier carries the
+state across that continuation. Native lowering publishes the result before
+running the cleanups for scopes the block exits.
 
 For example, an expression with a mutable subtotal and index becomes:
 

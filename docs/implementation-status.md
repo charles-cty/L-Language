@@ -1,6 +1,6 @@
 # Implementation status
 
-Updated 2026-12-14. This file maps the implementation plan to working code and
+Updated 2026-12-15. This file maps the implementation plan to working code and
 remaining requirements. [README](../README.md) contains build and use commands.
 
 ## Working paths
@@ -33,7 +33,7 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-69`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-70`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
 - The [hybrid VC generator](vcgen.md) composes WP and WLP on normalized blocks.
@@ -43,6 +43,10 @@ The following checks apply to both execution modes.
   calls in WP mode check lexicographic descent on scalar Nat parameters.
   Failed loop inductions still block dependent evidence. Total loops check
   the domain of their measure before the body and on normal back edges.
+- [Block expressions](value-blocks.md) use the statement verifier inside
+  computations. Local result exits preserve state, and logical blocks retain
+  domain obligations for all evaluated bindings. Static split boundaries use
+  the current state and path premises at the borrow.
 - [Sequence, Set, Map and Multiset](math-models.md) are verified L modules.
   The [rewrite library](rewriting.md) now proves selection length, extrema
   translations, `iota` extension and summation, ancestor index bounds, step
