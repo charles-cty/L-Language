@@ -727,6 +727,23 @@ and primitive state env at typ name args k =
     else Array.iter (fun x -> acc := scalar_binary at op !acc x) xs;
     !acc
   in
+  (* A callback applied once per element of a result of known size. *)
+  let collect callback size argument finish =
+    allocate state at size;
+    let output = Array.make size Unit in
+    let rec loop i =
+      more at (fun () ->
+          if i = size then k (finish output)
+          else
+            apply state at callback
+              [ argument i ]
+              (fun value ->
+                validate_local env at (Option.get (Core.array_element typ)) value;
+                output.(i) <- value;
+                loop (i + 1)))
+    in
+    loop 0
+  in
   match (name, args) with
   | `RankOf, [ x ] ->
       let shape, _ = array_parts at x in
@@ -788,8 +805,6 @@ and primitive state env at typ name args k =
   | `Tabulate, [ Vector dimensions; callback ] ->
       let shape = Array.to_list (Array.map (fun n -> count at (number at n)) dimensions) in
       let size = count at (List.fold_left (fun n d -> Z.mul n (Z.of_int d)) Z.one shape) in
-      allocate state at size;
-      let output = Array.make size Unit in
       let coordinate linear =
         let remaining = ref linear in
         let coordinates =
@@ -808,18 +823,7 @@ and primitive state env at typ name args k =
             allocate state at (List.length xs);
             Tuple xs
       in
-      let rec loop i =
-        more at (fun () ->
-            if i = size then k (array_value shape output)
-            else
-              apply state at callback
-                [ coordinate i ]
-                (fun value ->
-                  validate_local env at (Option.get (Core.array_element typ)) value;
-                  output.(i) <- value;
-                  loop (i + 1)))
-      in
-      loop 0
+      collect callback size coordinate (fun output -> array_value shape output)
   | `TryAppend, [ owned; Vector values ] ->
       let b = buffer at owned in
       if Array.length values > Array.length b.data - b.used then k (Bool false)
@@ -983,20 +987,7 @@ and primitive state env at typ name args k =
       allocate state at (Array.length xs + Array.length ys);
       k (Vector (Array.append xs ys))
   | `Map, [ fn; Vector xs ] ->
-      allocate state at (Array.length xs);
-      let output = Array.make (Array.length xs) Unit in
-      let rec loop i =
-        more at (fun () ->
-            if i = Array.length xs then k (Vector output)
-            else
-              apply state at fn
-                [ xs.(i) ]
-                (fun value ->
-                  validate_local env at (Option.get (Core.array_element typ)) value;
-                  output.(i) <- value;
-                  loop (i + 1)))
-      in
-      loop 0
+      collect fn (Array.length xs) (fun i -> xs.(i)) (fun output -> Vector output)
   | (`Foldl | `Foldr | `Scanl), [ fn; seed; Vector xs ] ->
       let n = Array.length xs in
       if name = `Scanl then allocate state at (n + 1);
