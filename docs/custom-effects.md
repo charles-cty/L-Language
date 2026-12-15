@@ -1,30 +1,36 @@
 # User-defined effect interfaces
 
 A source declaration introduces a nominal effect family with zero or more
-type parameters and one or more operations:
+type parameters and one or more operations.
+
+An operation declares only its request and result types: `ask: A -> A` or
+`stop: E -> !`. Resumption annotations on operation declarations are rejected.
+The result type `!` means the operation cannot return normally; any other
+result type specifies the value supplied when resuming. Continuation usage is
+a separate, uniformly affine discipline (at most once).
 
 ```text
 effect Ask[A] do
-    ask: A -> A resume tail_once
+    ask: A -> A
 end
 
 effect Stop[E] do
-    stop: E -> ! resume never
+    stop: E -> !
 end
 
 effect Service[A] do
-    read: () -> A resume tail_once
-    adjust: A -> A resume tail_once
-    stop: A -> ! resume never
+    read: () -> A
+    adjust: A -> A
+    stop: A -> !
 end
 
 effect Exchange[Request,Response,Error] do
-    query: Request -> Response resume tail_once
-    stop: Error -> ! resume never
+    query: Request -> Response
+    stop: Error -> !
 end
 
 effect Marker do
-    mark: () -> Nat resume tail_once
+    mark: () -> Nat
 end
 ```
 
@@ -33,8 +39,8 @@ and pure function value types under the ordinary type rules. They cannot
 contain resource permissions. A product is one request value, so its operation
 call passes a product argument. `()` requests can omit the argument.
 An operation can take or return a function value using `fn(...) -> T`, as in
-`apply: (fn(Nat) -> Nat) -> Nat resume tail_once`.
-An abortive operation declares `-> ! resume never`. A function that always
+`apply: (fn(Nat) -> Nat) -> Nat`.
+An abortive operation declares `-> !`. A function that always
 exits through such an operation can declare `=> (r:!)`. Dependent response
 types need further rules.
 
@@ -95,14 +101,15 @@ fun main() => (result:Nat) do
         request[service](19)
     with
         return value=>value
-        ask(input) resume k=>resume k(input+7)
+        ask(input)=>resume(input+7)
     end
 end
 ```
 
-The result is 26. A tail-once clause computes its response and resumes its own
-continuation once, directly in tail position. Its request binder is local to
-the clause. The normal return clause runs after the handled body completes.
+The result is 26. This clause resumes its continuation in tail position.
+A clause can instead discard the continuation, or resume once and then continue
+computing. Its request binder is local to the clause. The normal return clause
+runs after the handled body completes.
 The clause executes in the surrounding scope and can request an outer instance.
 Repeated requests restore the suspended handler stack. Each installation has a
 fresh identity. Explicit instance arguments forward that identity across calls.
@@ -126,7 +133,7 @@ An installation covers every declared operation exactly once. Clause order
 can differ from declaration order. Each operation has its own request binder,
 response type, and resumption protocol. All operations share the installed
 instance identity, including when a function receives that instance more than
-once. Tail-once and abortive operations can belong to the same family:
+once. Resumable and abortive operations can belong to the same family:
 
 ```text
 handle service:Service[Nat] in
@@ -134,22 +141,55 @@ handle service:Service[Nat] in
 with
     return value=>value
     stop(error)=>error+1
-    adjust(value) resume k=>resume k(value+7)
-    read() resume k=>resume k(19)
+    adjust(value)=>resume(value+7)
+    read()=>resume(19)
 end
 ```
 
 The result is 27. The abortive `stop` clause skips the return clause. A resumable
-clause returns its declared response type; an abortive clause returns the
-handler's result type. Sibling clauses and the return clause have separate
-local binders. The installed instance is available only in the handled body.
+clause and an abortive clause both return the handler's result type.
+The argument to `resume` has the operation's declared response type. Sibling
+clauses and the return clause have separate local binders. The installed
+instance is available only in the handled body.
 
 The parser and checker reject empty families, duplicate operations, missing
-or duplicate clauses, the wrong operation, wrong protocol, missing
-non-unit request binder, wrong request or response type, and resumption of a
-different continuation. Continuations cannot be saved, duplicated, returned,
-or used in a non-tail position. Operations and handler installation remain
-unavailable in specifications.
+or duplicate clauses, the wrong operation, a missing non-unit request binder,
+wrong request or response types, explicit continuation names, and resumption
+from an abortive clause. Continuations cannot be saved, duplicated, returned,
+or consumed more than once on an execution path. Non-tail resumption is
+supported. Operations and handler installation remain unavailable in
+specifications.
+
+## Non-tail and discarded resumptions
+
+```text
+effect Ask do ask: () -> Nat end
+fun main() => (r:Nat) do
+    return handle e:Ask in perform e.ask()+2 with
+        return x=>x*3
+        ask()=>resume(5)+1
+    end
+end
+```
+
+This returns 22: `resume(5)` runs the rest of the handled computation and its
+return clause, producing 21; the operation clause then adds 1. Replacing the
+operation clause with `ask()=>7` discards the continuation and returns 7.
+`!` supplies no continuation. A different result type does not promise that
+a value will be returned: its continuation may be discarded or execution may fail.
+`resume(value)` is the only resumption syntax. It refers to the lexically nearest
+operation clause, and is unavailable if that clause's operation returns `!`;
+an abortive clause cannot access an outer continuation. Nested operation clauses
+have their own resume scope. Continuations cannot be named or used as ordinary
+function values. Both named handler binders and named resumptions are rejected.
+Operation declarations have no resumption clause; the old grade syntax is also
+rejected.
+
+Tail resumptions are identified from control position, including branches and
+return statements. They transfer control to the captured computation and discard
+the clause activation; they do not retain a return continuation for the clause.
+Non-tail resumptions retain that continuation until the resumed computation
+returns. Abandoning either path releases its owned resources.
 
 ## Safety and execution
 
@@ -158,13 +198,15 @@ operand failure occurs before dispatch. The requesting function checks request
 shapes, and the clause checks its declared request type. Both interfaces check
 the response before the original computation uses it.
 
-The interpreter executes clauses through its trampoline. Native tail-once
+The interpreter executes clauses through its trampoline. Native
 clauses receive a scoped evidence descriptor and a request LValue. Their captures
 refer to the enclosing live bindings; they can observe current mutable values
 and resources. The request binder is an explicit clause parameter rather than
-a captured outer binding. An escaping closure still cannot capture capabilities.
+a captured outer binding. A value closure may capture a scoped instance when
+its arrow effect row retains that instance and the closure stays within its
+lifetime.
 
-The native backend stores one descriptor per operation in a scoped stack array.
+The native backend stores one descriptor per operation in its owning activation.
 An instance argument forwards the whole array. Requests select the declaration
 ordinal by operation name; handler clause order does not select the ordinal.
 Abortive propagation checks the selected descriptor before it enters that
@@ -240,5 +282,6 @@ asymmetric routing models. [generic_effects.ml](../tests/generic_effects.ml)
 checks nullary and multiple-parameter declarations, generic forwarding,
 nominal and unused-argument identity, mixed requests/failures, empty and fixed
 shapes, wrong contracts, module renaming/visibility, replay, and ASan/UBSan.
-Region parameters, polymorphic effect rows, and escaping or multi-shot
-resumptions need further source, resource, and execution rules.
+Region parameters and escaping continuations are unsupported. Multi-shot
+resumption is rejected by the affine discipline. See [effect rows](effect-rows.md)
+for polymorphic arrow effects and per-call instantiation.

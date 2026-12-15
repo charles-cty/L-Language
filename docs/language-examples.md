@@ -35,13 +35,13 @@ choices:
 | Sum type | `type Result[A,E] = Ok(A) \| Err(E)` declares two constructors. A constructor without parentheses carries no payload. |
 | Effect instance parameter | `[config: Reader[I64]]` names a static effect instance parameter. Explicit calls use `f[config](x)`. |
 | Handler | `handle config: Reader[I64] in M with ... end` creates a fresh instance and handles M. |
-| Handler clauses | `return value => M` handles normal return; `get() resume k => M` binds a continuation; `resume k(value)` resumes it. An abortive clause has no continuation binder. |
+| Handler clauses | `return value => M` handles normal return; `get() => M` handles a request. `resume(value)` resumes the lexically nearest operation clause's continuation, at most once. It is unavailable in an abortive clause. |
 | Scoped split borrow | `borrow splitMut(a,k) as (left,right) do ... end` freezes the parent permission for the block and restores it after both child permissions return. |
 | Resource parameter | `a: borrow MutSlice[r,rho,A,lo,hi]` borrows an exclusive slice for the call and returns its permission at every exit. |
 
 Handlers are deep. Resuming reinstalls the handler. Operation clauses execute
 outside the instance they handle; the continuation carries its captured
-permissions. All examples use either tail-once or abortive operations.
+permissions. These examples use tail resumption or abortive operations.
 
 ## 1. Stable selection and a calculational proof
 
@@ -379,11 +379,11 @@ The block also returns permissions during failure unwinding. Resource protocols
 that require an external action, such as closing a file, must specify that
 action separately from permission return.
 
-## 8. A configurable operation with a tail-once handler
+## 8. A configurable operation with a tail-resuming handler
 
 ```text
 effect Reader[A] do
-    get: () -> A resume tail_once
+    get: () -> A
 end
 
 fun configuredFloor[config: Reader[I64]](x: I64)
@@ -402,7 +402,7 @@ do
         configuredFloor[config](x)
     with
         return value => value
-        get() resume k => resume k(floor)
+        get() => resume(floor)
     end
 end
 ```
@@ -424,7 +424,7 @@ type InputError = EmptyInput
 type Result[A,E] = Ok(A) | Err(E)
 
 effect Fail[E] do
-    fail: E -> ! resume never
+    fail: E -> !
 end
 
 total fun firstOrFail[errors: Fail[InputError], n: Nat](x: Array[I64,n])
@@ -581,7 +581,7 @@ implementation grows. Check both accepted programs and rejected variants.
 | Sorting | Preserve both copies of 3 in `[3,-1,3,0,2]`. |
 | Forest | Preserve the original root and ancestry; reject invalid indices and a non-root cycle. |
 | Borrow | Accept k=0 and k=n; reject parent use during the split borrow. |
-| Reader | Resume exactly once; reject a clause that duplicates the captured continuation. |
+| Reader | Resume at most once; reject a clause that duplicates the captured continuation. |
 | Failure | Return an error for empty input without evaluating `x[0]`; check unwinding with a resource-owning continuation in a separate test. |
 | File I/O | Preserve binary bytes; recover missing-file and close errors; close handles before result-allocation failure; repeat failures under a file-descriptor limit. |
 | Buffer | Check empty, full, and over-capacity appends; preserve the old contents after rejection; publish only the initialized prefix; keep snapshots valid after growth and exit. |

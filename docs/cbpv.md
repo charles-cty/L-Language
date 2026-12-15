@@ -24,10 +24,11 @@ non-escaping immutable local lambdas. Creating a closure alone does not
 force the body.
 
 Computations contain `Return`, `Bind`, boolean `Case`, Result and sum elimination,
-bounded quantification, value-producing blocks, entry snapshots, scoped handlers, and atomic
-instructions. Instructions include mutable reads, allocation, arithmetic,
-array primitives, direct calls, and effect requests. Instruction arguments are
-values. High-level array primitive names remain available until native lowering.
+bounded quantification, value-producing blocks, entry snapshots, scoped handlers,
+`ResumeScope`, and atomic instructions. Instructions include mutable reads,
+allocation, arithmetic, array primitives, direct calls, affine `Resume`, and
+effect requests. Instruction arguments are values. High-level array primitive
+names remain available until native lowering.
 Rank instructions retain explicit cell ranks as static metadata. General array
 elements can themselves be arrays, so a callback parameter type cannot supply
 that metadata. No runtime array allocation is needed to retain it.
@@ -35,13 +36,16 @@ String, vector, product, record, Result, and sum construction remain computation
 they can fail during allocation. Source mutable bindings occur through `Read`.
 
 Scoped requests carry their operation ordinal, request type, and either
-`Abort` or `Tail_once response`. Validation checks the descriptor against the
+`Abort` or `Once response`. Validation checks the descriptor against the
 instance declaration, the payload, and the computation result. The interpreter
 and C lowering both use the checked ordinal. The runtime instance identifies
 the installation. Aborting unwinds to that installation. Tail resumption
 restores the suspended handlers after the response passes its shape checks.
 An external file request has a separate dispatch case. Continuations still
 cannot escape or resume more than once.
+The source expression `resume(value)` resolves to an internal continuation
+binding in the nearest operation clause. These internal identities do not
+expose source continuation names. An abortive clause hides any outer binding.
 
 Normalization sequences operand computations from left to right with `Bind`.
 It associates nested producer binds to the right. Each produced value is bound
@@ -67,7 +71,14 @@ bind positive <- max(0,selected);
 
 The interpreter stores administrative results in its environment and executes
 each computation through the existing trampoline. Native lowering assigns a
-fresh C temporary to each bind occurrence. Repeated inline handler clauses get
+fresh temporary to each bind occurrence. Programs requiring calls or general
+resumptions use typed heap activation records with explicit program counters.
+The dispatcher executes L calls without C recursion. Tail-call elimination
+transfers the result destination and relocates live arguments before releasing
+the caller when its control-flow pattern permits elimination. A live handler
+installation retains its delimiter and captures. Constructor builders cover
+supported return contexts; see [effect rows](effect-rows.md) for their limits.
+Repeated inline handler clauses get
 separate C temporary names. Handler installation, return clauses, and operation
 clauses retain their checked instance identities and lexical scope. An abortive
 operation discards its suspended continuation.

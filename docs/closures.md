@@ -1,9 +1,11 @@
-# Native closures and bounded calls
+# Native closures and calls
 
 Pure function values now execute in both backends. They can be returned,
 selected by a branch, stored in products or Result, captured by another closure,
 and passed through a checked arrow-typed parameter. Source closures still reject
-mutable captures, resource permissions, and effectful bodies.
+mutable captures and resource permissions. Effectful bodies use
+[arrow effect rows](effect-rows.md); scoped instance captures cannot escape
+their handler lifetime.
 
 Write an anonymous function as `fun(x:T) => expression`. Each parameter has a
 type annotation. The expression determines the result type and can use
@@ -84,20 +86,19 @@ total callback; an arbitrary arrow type alone does not supply that proof.
 
 ## Stack and copy bounds
 
-Native calls now use a runtime depth check rather than an acyclic call-graph
-restriction. Named functions, lifted bodies, and dynamic dispatch each enter
-the checked depth counter. Its limit is 128 generated frames. Normal return
-decrements the counter. Exhaustion occurs before entering the next frame and
-uses the terminal cleanup path. Indirect and mutual recursion follow the same
-rule. The interpreter retains its trampoline and step budget.
+Native named calls, lifted bodies, and indirect dispatch execute through typed
+heap activation records and a dispatch loop. Direct, mutual, and indirect tail
+calls transfer their result destination and release the caller. Shape checks on
+array and aggregate results are retained as merged pending guards. Borrow
+cleanup records transfer with tail calls. A live handler delimiter retains
+its owning installation until the handled computation and return clause exit.
+The interpreter uses a trampoline and merges tail-result checks as well.
 
-Builds keep the compiler's 8 KiB frame limit. Startup checks the POSIX stack
-limit against 128 frames, a runtime reserve, and a platform margin. The declared
-envelope is currently 2 MiB. A smaller stack fails before entering source code.
-This policy remains a trusted native-platform assumption.
-The [native slot pass](native-slots.md) reuses non-overlapping local descriptor
-storage and pins addressed captures. Generated functions retain their C
-boundaries through a `noinline` attribute so each frame is checked separately.
+Builds retain an 8 KiB compiler-frame limit and a startup POSIX stack check.
+The 2 MiB envelope includes a runtime reserve and platform margin; it is no
+longer a bound on L call depth. Machine activations use checked allocations and
+participate in fatal-error cleanup. Leaf lowering can still use the
+[native slot pass](native-slots.md). Machine programs use typed frame fields.
 
 Closure environments can nest dynamically even when their arrow type stays
 unchanged. Native deep copies therefore check a 32-level value-nesting bound.

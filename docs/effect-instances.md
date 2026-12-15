@@ -15,7 +15,7 @@ fun main() => (result:I64) do
         configuredFloor[settings](3)
     with
         return value=>value
-        get() resume k=>resume k(5)
+        get()=>resume(5)
     end
 end
 ```
@@ -53,17 +53,20 @@ Instances remain scoped permissions. They cannot be copied into local value
 aliases, returned, stored in aggregates, or captured in an escaping closure.
 Functions with instance parameters must be called from L code that supplies
 them. CLI entry adapters cannot create host instances. Contracts cannot perform
-operations, install handlers, or pass instances. General effect rows on arrows,
-row variables, and resource-capturing closures remain further work.
+operations, install handlers, or pass instances. [Effect rows](effect-rows.md)
+on arrows track scoped instance captures and support row parameters. Mutable
+resource captures remain restricted.
 [User-defined families](custom-effects.md) support multiple request/response
-operations, zero or multiple type parameters, and mixed tail-once/abortive
+operations, zero or multiple type parameters, and mixed affine/abortive
 protocols. Generic function type arguments can be inferred from their instances.
 
 ## Reader and Fail execution
 
-The existing Reader template resumes once in tail position. The supplied
-clause computes the response, then execution resumes at the request. The return
-clause runs once when the handled body returns. The operation clause runs in
+Reader clauses may discard their continuation or resume it once, in tail or
+non-tail position, using `resume(value)`. A Fail clause cannot use `resume`,
+even when nested inside a resumable operation clause. The supplied response
+resumes execution at the request. The return clause runs once when the handled
+body returns. The operation clause runs in
 the surrounding scope, so it can request an outer instance. A Fail clause
 receives the error and replaces the discarded computation. It has no resumption.
 Return clauses can transform a value into a Result.
@@ -80,18 +83,16 @@ failure also runs these cleanup records.
 
 The C backend passes scoped evidence descriptors as hidden LValue parameters.
 A Reader descriptor contains its clause code and references to its surrounding
-bindings. These references stay within the handler's stack lifetime. They let
-the clause observe current mutable values and use an active buffer or slice.
+bindings. These references stay within the handler's activation lifetime. They
+let the clause observe current mutable values and use an active buffer or slice.
 Buffer reserve uses its captured owner arena. Escaping value closures continue
 to use their separate immutable-copy rules.
 
-A Fail request first copies its payload into the target handler's arena. It
-then sets the pending target. Generated calls and requests test that target
-before using their result. Intermediate functions release their active arenas
-and return. The target function cleans any abandoned nested arenas, clears the
-pending target, and enters the failure clause. This path uses ordinary returns
-and labels. It does not use setjmp/longjmp. Call-depth, copy-depth, compiler
-frame, stack, arithmetic, shape, and allocation checks remain enabled.
+A Fail request first copies its payload into the target handler's arena, then
+abandons intermediate activations and their cleanup lists. General resumptions
+use the explicit native control machine, including across separately compiled
+modules. Leaf programs may use direct evidence dispatch. Neither path uses
+setjmp/longjmp. Shape, arithmetic, allocation, and copy-depth guards remain enabled.
 
 ## Modules, analysis, and proofs
 

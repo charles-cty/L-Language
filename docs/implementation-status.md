@@ -33,7 +33,7 @@ remain trusted as applicable.
 
 ## Proof rules
 
-The current version is `l-rules-70`. Regenerate older reports and SMT bundles.
+The current version is `l-rules-72`. Regenerate older reports and SMT bundles.
 The following checks apply to both execution modes.
 
 - The [hybrid VC generator](vcgen.md) composes WP and WLP on normalized blocks.
@@ -99,6 +99,35 @@ excludes unknown results. Offline replay uses only the queries validated
 by the certificate checker. The compiler still trusts source translation,
 the frame analysis, VC generation, and the L proof rules.
 
+## Affine effects and tail execution
+
+Operation declarations contain request and result types only. Old `resume`
+grade clauses are rejected. `!` has no continuation; other operations permit
+zero or one resumption, including non-tail resumption with a distinct handler
+answer type. `resume(value)` is the only resumption syntax and refers to the
+lexically nearest operation clause. Named continuation binders and named
+resumptions are rejected. An abortive clause masks outer continuations.
+[Effect rows](effect-rows.md) track latent arrow effects, scoped
+instance capture, row parameters, per-call instantiation, and inferred function
+effects. Public module signatures constrain implementations, including when the
+implementation omits its effect annotation.
+
+The native control machine supports requests and resumptions across separately
+compiled modules. Tail resumes discard clause activations. Tail-call result
+checks are retained as compact paths through arrays and aggregates. Constructors
+and concat can transfer their destination through calls. Tests exercise 100,000
+direct, mutual, indirect, shape-dependent calls and tail resumptions under a
+64 MiB native address-space limit, plus sanitizer and allocation-failure cleanup.
+Borrow cleanup records transfer with tail calls. Live handler installations
+retain their delimiters and captures until the handler exits.
+
+This is an explicit-instance effect system with declared row parameters, not a
+complete implementation of Koka's type inference or implicit effect-family
+dispatch. Tail-call and constructor-call elimination cover recognized patterns;
+the current implementation does not provide an unconditional language-wide
+proper-tail-call-modulo-constructors guarantee. See [effect rows](effect-rows.md)
+for execution and verification boundaries.
+
 ## Remaining implementation requirements
 
 The wider plan is not complete. These items need further implementation:
@@ -106,9 +135,10 @@ The wider plan is not complete. These items need further implementation:
 - Extend the [normalized execution Core](cbpv.md) when new source constructs are
   added. Values, computations, operand sequencing, thunks, and short-circuit
   cases now execute in both backends for their accepted subsets. Structured
-  statements retain checked source bindings. General continuation and resource
-  transfer forms from the design still require their source and runtime rules.
-- Generalize the source type system, polymorphic effect rows, higher-order
+  statements retain checked source bindings. Affine non-tail resumptions and
+  effect-row polymorphism now share this core. Escaping continuations and
+  general resource-capturing closures remain unsupported.
+- Generalize the source type system, higher-order
   behavioral contracts, and abstract type exports for the [module/interface system](modules.md).
   Source module linking, qualified exports, interface conformance, and opaque
   cross-module proof use now execute through the existing Core. Pure arrow-typed parameters and
@@ -140,7 +170,7 @@ The wider plan is not complete. These items need further implementation:
   and Fail arguments, finite instance rows, fresh runtime identities, module
   signature renaming, cross-call cleanup, and relational request substitution.
   [User-defined effect families](custom-effects.md) now support multiple typed
-  operations, zero or multiple type parameters, mixed tail-once requests and
+  operations, zero or multiple type parameters, mixed affine requests and
   abortive exits, generic forwarding, module exports, request-aware captures,
   and ordinary state/failure proof paths.
   [Behavioral module refinement](module-refinement.md) now checks weaker
@@ -322,7 +352,7 @@ The wider plan is not complete. These items need further implementation:
   cases, branch-local state and call admission, guarded payload domains,
   alpha-renamed binders, and nested normal/failure continuations.
 - Add the general effect/cleanup protocol machinery. Current Reader, Fail,
-  and user-defined multi-operation handlers use scoped tail-once/abortive
+  and user-defined multi-operation handlers use scoped affine/abortive
   protocols with explicit instance forwarding.
   Their inspected symbolic paths now support direct requests and established
   normal/failure call summaries. Uninspected effectful quantifiers

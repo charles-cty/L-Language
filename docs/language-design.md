@@ -271,12 +271,12 @@ entry snapshots such as `old(e)` remain logical values after a state change.
 
 ```text
 effect State[A] do
-    get: () -> A resume tail_once
-    put: A -> () resume tail_once
+    get: () -> A
+    put: A -> ()
 end
 ```
 
-`resume never` 表示 abortive，`resume tail_once` 表示正常路径恰好一次的尾恢复；恢复等级约束续延使用。操作应用例如 `perform state.get()`、`perform state.put(v)`，其中限定名解析到已绑定的效应实例及操作。`effects { ... }` 在函数接口声明可能发生的具体实例/操作族；局部封装可隐藏新鲜实例。`effect` 只引入操作接口，失败出口和清理责任仍由协议规定。
+操作结果类型 `!` 表示没有正常返回；其他类型规定恢复时提供的值。所有续延统一遵循 affine 纪律，最多恢复一次，允许丢弃；操作声明不包含恢复等级。操作应用例如 `perform state.get()`、`perform state.put(v)`，其中限定名解析到已绑定的效应实例及操作。`effects { ... }` 在函数接口声明可能发生的具体实例/操作族；局部封装可隐藏新鲜实例。`effect` 只引入操作接口，失败出口和清理责任仍由协议规定。
 
 操作和处理器是统一的扩展机制。文件系统使用显式能力；操作协议规定可观察结果、错误、状态。
 
@@ -287,9 +287,9 @@ end
 | 控制等级 | 允许行为 | 地位 |
 |---|---|---|
 | abortive | 不恢复；按语义退出并清理 | 核心 |
-| tail-linear | 正常路径恰好一次、尾恢复 | 核心 |
+| affine | 恢复零次或一次，允许非尾部恢复 | 核心 |
 
-尾线性操作若另有失败路径，必须明确其失败出口和资源清理责任。
+尾部恢复必须保证 proper tail resume；非尾部恢复返回整个 handler 的结果后可以继续计算。丢弃续延时必须清理其拥有的资源。
 
 处理器安装使用 `handle`，恢复使用 `resume`。循环的基本形式见 §9.3。
 

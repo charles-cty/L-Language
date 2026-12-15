@@ -141,9 +141,17 @@ the runtime header and Souffle rules.
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
 | SCI and regions | Explicit lexical regions, promotion of values assigned outward, ordered cleanup, scoped buffers with append/reserve/snapshot, initialized-prefix views, nested split borrows and checked split/index bounds, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
-| Effects subset | Reader/Fail and declared multi-operation families, explicit instances and finite rows, typed requests/responses, fresh runtime identities, mixed tail-once/abortive clauses, cross-call forwarding and cleanup, nested instances, return clauses, and abortive result transformation |
+| Effects subset | Reader/Fail and declared multi-operation families, explicit instances and polymorphic arrow effect rows, typed requests/responses, fresh runtime identities, affine non-tail/abortive clauses, cross-call forwarding and cleanup, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
-| Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, generic sums, Result, immutable closures and dynamic calls, bounded recursion, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
+| Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, generic sums, Result, immutable closures and dynamic calls, explicit control machine, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
+
+See [affine effects and effect rows](docs/effect-rows.md) for non-tail `resume`,
+row-polymorphic callbacks, and the [executable example](examples/affine_effects.l).
+Only `resume(value)` is accepted; continuation names and operation resumption
+grades have been removed. Effects use explicit instances and declared row
+parameters. Tail-call and constructor-call elimination cover supported patterns;
+full HM inference and a language-wide tail-call-modulo-constructors guarantee
+are not implemented.
 
 `Integer` is executable in the interpreter. The native backend rejects it.
 Multidimensional and rank-zero arrays execute in both backends, including empty
@@ -151,11 +159,11 @@ dimensions. Native return values carry owned copies of their shape metadata.
 The [rank operator](docs/rank.md) supports unary and multiple cell ranks,
 equal frames, empty-frame replication, and uniform value/array results.
 `Ranked[callback_type,ranks]` values can be saved, passed, returned, and applied
-with different frame ranks. Native recursion uses a checked call-depth limit;
+with different frame ranks. Native calls use an explicit control machine;
 the interpreter uses its trampoline.
 The current native runtime targets Linux/POSIX. Native builds enforce an 8 KiB
-compiler frame limit, a 128-frame generated-call limit, and a startup stack-limit
-check. The 2 MiB stack envelope includes a platform/runtime reserve. Deep value
+compiler frame limit and a startup stack-limit check. The 2 MiB stack envelope
+includes a platform/runtime reserve. Deep value
 copies check a 32-level nesting bound. See [closures](docs/closures.md) for
 capture lifetime, dynamic shape checks, and the native resource policy.
 
@@ -165,7 +173,7 @@ and [hybrid VC generator](docs/vcgen.md) share the [CBPV core](docs/cbpv.md).
 The verifier composes WP for total computations and WLP for partial ones.
 It shares compatible branch exits and checks direct recursive descent on
 Nat arguments in declaration order. General higher-order resource contracts,
-polymorphic effect rows, general handler protocols, resource pools,
+general handler contracts, resource pools,
 network capabilities, and resource-capturing closures
 remain open. Quantified rank binders, dynamic cell ranks, arbitrary broadcasts,
 independent certificates for L array rules, and semantic mechanization also
@@ -391,7 +399,7 @@ array implementation against the same exact subsequence specification.
 solver checks, replay, execution, and memory for those implementations.
 
 [User-defined effects](docs/custom-effects.md) support typed request/response
-operations with mixed tail-once and abortive clauses and explicit instance
+operations with mixed affine and abortive clauses and explicit instance
 forwarding. [multi_effects.l](examples/multi_effects.l) runs three operations
 through one instance with handler clauses in reverse declaration order.
 Families can have zero or multiple type parameters. [generic_effects.l](examples/generic_effects.l)

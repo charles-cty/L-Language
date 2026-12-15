@@ -169,7 +169,7 @@ l-language/
 
 类型与形状约束进入类型环境，前置条件进入入口证明上下文，后置条件作为待证目标；正常结果名与存在见证不能用于入口或失败条款。调用处先实例化参数并建立前置条件，正常返回后才引入结果及后置条件。`let unpack (k,r) = f(x)` 打开存在包并引入局部新鲜 k；检查逃逸与重新打包。D §3 的 `first` 为边界例：长度 1 可建立 `n > 0`，长度 0 不可，长度未知则保留义务。
 
-`theorem ... : P proof ... end` 及 `calc`、`by` 等解析为带源位置的证明 AST。先支持 `calc` 同质关系链、显式引理引用与 `assert`；随后扩展 `have/show/assume`、归纳和见证。未支持构造明确拒绝，不能当作可信公理。`while ... invariant ... decreases ... do ... end` 保留循环规格。效应声明读取 `resume never` 或 `resume tail_once`，先支持固定处理器模板，完整 handler clause 文法不阻塞首批数组例子。
+`theorem ... : P proof ... end` 及 `calc`、`by` 等解析为带源位置的证明 AST。先支持 `calc` 同质关系链、显式引理引用与 `assert`；随后扩展 `have/show/assume`、归纳和见证。未支持构造明确拒绝，不能当作可信公理。`while ... invariant ... decreases ... do ... end` 保留循环规格。效应声明仅包含请求和结果类型；`!` 表示没有正常返回，所有可恢复续延统一为 affine。尾恢复由编译器按控制流识别并保证优化。
 
 第一版优先固定秩、显式 `map(f,x)` 和常用标量提升（例如 `x > 0`），逐步支持一般 `rank(f,r)`。为验证和优化保留标准绑定的 Core 组合子，不因表面写法是普通函数调用而过早降低成递归。
 
