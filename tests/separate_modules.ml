@@ -229,7 +229,7 @@ let () =
           "-o";
           path "Counter.lmi";
         ];
-      let example name = Modules.read ("../examples/modules/separate_" ^ name ^ ".l") in
+      let example name = L_language.Modules.read ("../examples/modules/separate_" ^ name ^ ".l") in
       List.iter
         (fun name -> run (compile ~uses:[ "Counter" ] name (example name)))
         [ "client"; "counter" ];
