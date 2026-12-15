@@ -1,10 +1,9 @@
 # Normalized execution Core
 
 The checked Core retains typed source structure for contracts, proof rules, and
-relational facts. `Cbpv.normalize` provides its execution view. The interpreter
-and C backend both consume this view. Each source expression maps to a typed
-computation. Structured statements retain their checked bindings and refer to
-these computations. `lc dump-core` prints the normalized expression bodies.
+relational facts. `Cbpv.normalize` provides its execution view. It constructs a read-only block per function. The interpreter and C backend
+consume these blocks. Executable statement operands are typed computations.
+Invariants, measures and erased proof commands retain their source references. `lc dump-core` prints the normalized expression bodies.
 
 ## Values and computations
 

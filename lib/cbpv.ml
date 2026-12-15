@@ -2,7 +2,7 @@ type dispatch =
   | External_file of Operator.file
   | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
 
-type value = { typ : Core.typ; form : value_form }
+type value = { site : Core.term; typ : Core.typ; form : value_form }
 
 and value_form =
   | Number of Z.t
@@ -12,13 +12,19 @@ and value_form =
   | Temporary of int
   | Thunk of Core.binding list * computation
 
-and computation = { source : int; typ : Core.typ; span : Diagnostic.span; operation : operation }
+and computation = {
+  origin : Core.term;
+  source : int;
+  typ : Core.typ;
+  span : Diagnostic.span;
+  operation : operation;
+}
 
 and operation =
   | Return of value
   | Bind of int * computation * computation
   | Execute of instruction
-  | Case of value * computation * computation
+  | Case of [ `And | `Or | `Implies | `If ] * value * computation * computation
   | MatchResult of value * Core.binding * computation * Core.binding * computation
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
@@ -47,7 +53,69 @@ and instruction =
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
   | Perform of Core.binding * dispatch * value list
 
-type t = (int, computation) Hashtbl.t
+module Block = struct
+  type statement = { operation : operation; span : Diagnostic.span }
+
+  and operation =
+    | Bind of Core.binding * computation
+    | Set of Core.binding * computation
+    | Return of computation
+    | Assert of computation
+    | Have of
+        Core.term
+        * Syntax.proof_reference
+        * (Core.binding list * Core.binding list * Core.term list * Core.term) option
+    | HaveBlock of Core.term * Core.proof_block
+    | Loop of computation * Core.term list * Core.term option * statement list
+    | Branch of computation * statement list * statement list
+    | Eval of computation
+    | Borrow of Core.binding * computation * Core.binding * Core.binding * statement list
+    | BufferView of Core.binding * Core.binding * statement list
+    | Region of Core.binding * statement list
+    | BufferScope of Core.binding * computation * statement list
+    | Unpack of Core.binding * Core.binding * computation
+end
+
+type t = {
+  terms : (int, computation) Hashtbl.t;
+  blocks : (Core.function_id, Block.statement list) Hashtbl.t;
+}
+
+let body program symbol = Hashtbl.find program.blocks symbol
+
+let operands = function
+  | Read _ | Text _ -> []
+  | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, _, _, vs) | Perform (_, _, vs) -> vs
+  | Record (_, fields) -> List.map snd fields
+  | Constructor (_, v) | Projection (v, _) | Unary (_, v) -> [ v ]
+  | Variant (_, v) -> Option.to_list v
+  | Binary (_, a, b) | Index (a, b) -> [ a; b ]
+  | Rank (_, f, args) -> f :: args
+
+(* Immediate computations, excluding latent thunk bodies. *)
+let children c =
+  match c.operation with
+  | Bind (_, a, b) | Case (_, _, a, b) | MatchResult (_, _, a, _, b) -> [ a; b ]
+  | MatchSum (_, arms) -> List.map (fun (_, _, b) -> b) arms
+  | Handle (_, body, _, ret, clauses) -> body :: ret :: List.map (fun (_, _, b) -> b) clauses
+  | Snapshot b | Quantify (_, _, _, b) -> [ b ]
+  | Return _ | Execute _ -> []
+
+(* Conservative boundary for pure denotation of bounded predicates. *)
+let rec has_effects c =
+  let latent v = match v.form with Thunk (_, body) -> has_effects body | _ -> false in
+  match c.operation with
+  | Handle _
+  | Execute
+      ( Perform _ | Call _
+      | Primitive
+          ( ( `Fill | `ViewAt | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate
+            | `BufferValues | `BufferLength | `BufferCapacity ),
+            _ ) ) ->
+      true
+  | Execute ins -> List.exists latent (operands ins)
+  | Return v -> latent v
+  | _ -> List.exists has_effects (children c)
 
 module Temps = Map.Make (Int)
 
@@ -141,7 +209,7 @@ let validate root =
         computation scope producer;
         computation (Temps.add id producer.typ scope) body;
         require (compatible c.typ body.typ)
-    | Case (v, yes, no) ->
+    | Case (_, v, yes, no) ->
         value scope v;
         require (compatible Core.bool v.typ);
         computation scope yes;
@@ -284,8 +352,8 @@ let validate root =
   in
   computation Temps.empty root
 
-let normalize program =
-  let terms = Hashtbl.create 128 and next = ref (-2) in
+let normalizer ~terms ~call =
+  let next = ref (-2) in
   let fresh () =
     let id = !next in
     decr next;
@@ -295,8 +363,8 @@ let normalize program =
     match Hashtbl.find_opt terms t.id with
     | Some c -> c
     | None ->
-        let make operation = { source = t.id; typ = t.typ; span = t.span; operation } in
-        let return form = make (Return { typ = t.typ; form }) in
+        let make operation = { origin = t; source = t.id; typ = t.typ; span = t.span; operation } in
+        let return form = make (Return { site = t; typ = t.typ; form }) in
         let rec sequence id producer body =
           match producer.operation with
           | Bind (inner, prefix, suffix) -> make (Bind (inner, prefix, sequence id suffix body))
@@ -312,7 +380,7 @@ let normalize program =
               | Return v -> continue v
               | _ ->
                   let id = fresh () in
-                  sequence id producer (continue { typ = x.typ; form = Temporary id }))
+                  sequence id producer (continue { site = x; typ = x.typ; form = Temporary id }))
         in
         let unary x f = operands [ x ] (function [ v ] -> f v | _ -> assert false) in
         let binary a b f = operands [ a; b ] (function [ a; b ] -> f a b | _ -> assert false) in
@@ -336,14 +404,14 @@ let normalize program =
           | Core.Unary (op, x) -> unary x (fun v -> execute (Unary (op, v)))
           | Core.Binary (((`And | `Or | `Implies) as op), a, b) ->
               unary a (fun v ->
-                  let constant b = make (Return { typ = Core.bool; form = Boolean b }) in
+                  let constant b = make (Return { site = t; typ = Core.bool; form = Boolean b }) in
                   let yes, no =
                     match op with
                     | `And -> (term b, constant false)
                     | `Or -> (constant true, term b)
                     | _ -> (term b, constant true)
                   in
-                  make (Case (v, yes, no)))
+                  make (Case (op, v, yes, no)))
           | Core.Binary ((#Operator.eager as op), a, b) ->
               binary a b (fun a b -> execute (Binary (op, a, b)))
           | Core.Index (a, b) -> binary a b (fun a b -> execute (Index (a, b)))
@@ -353,10 +421,7 @@ let normalize program =
                 | f :: args -> execute (Rank (ranks, f, args))
                 | _ -> assert false)
           | Core.ProofApply _ -> invalid_arg "theorem in executable code"
-          | Core.Call (name, args) ->
-              operands args (fun vs ->
-                  execute
-                    (Call (name, Core.call_instances program t, Core.call_types program t, vs)))
+          | Core.Call (name, args) -> operands args (fun vs -> execute (call t name vs))
           | Core.Perform (instance, op, args) ->
               let dispatch =
                 match op with
@@ -368,7 +433,7 @@ let normalize program =
                     Scoped { ordinal; request; protocol }
               in
               operands args (fun vs -> execute (Perform (instance, dispatch, vs)))
-          | Core.Conditional (c, a, b) -> unary c (fun v -> make (Case (v, term a, term b)))
+          | Core.Conditional (c, a, b) -> unary c (fun v -> make (Case (`If, v, term a, term b)))
           | Core.MatchResult (x, ok, yes, err, no) ->
               unary x (fun v -> make (MatchResult (v, ok, term yes, err, term no)))
           | Core.Variant (name, payload) ->
@@ -393,48 +458,59 @@ let normalize program =
         Hashtbl.add terms t.id c;
         c
   in
-  let expression t =
+  fun t ->
     let c = term t in
-    validate c
-  in
+    validate c;
+    c
+
+(* Standalone theorem and proof terms have no program call table. Their
+   observations record actual argument types. Only normalize can construct
+   executable blocks, where calls also carry instances and formal guards. *)
+let specification t =
+  let call _ name vs = Call (name, [], List.map (fun (v : value) -> v.typ) vs, vs) in
+  normalizer ~terms:(Hashtbl.create 8) ~call t
+
+let normalize program =
+  let terms = Hashtbl.create 128 and blocks = Hashtbl.create 32 in
+  let call t name vs = Call (name, Core.call_instances program t, Core.call_types program t, vs) in
+  let computation = normalizer ~terms ~call in
+  let expression t = ignore (computation t) in
   let rec block body =
-    List.iter
+    List.map
       (fun (s : Core.statement) ->
-        match s.operation with
-        | Core.Bind (_, x)
-        | Core.Set (_, x)
-        | Core.Return x
-        | Core.Assert x
-        | Core.Eval x
-        | Core.Unpack (_, _, x) ->
-            expression x
-        | Core.Have _ | Core.HaveBlock _ -> ()
-        | Core.Loop (c, invariants, decreases, body) ->
-            List.iter expression (c :: invariants);
-            Option.iter expression decreases;
-            block body
-        | Core.Branch (c, a, b) ->
-            expression c;
-            block a;
-            block b
-        | Core.Borrow (_, cut, _, _, body) ->
-            expression cut;
-            block body
-        | Core.Region (_, body) | Core.BufferView (_, _, body) -> block body
-        | Core.BufferScope (_, capacity, body) ->
-            expression capacity;
-            block body)
+        let open Block in
+        let operation =
+          match s.operation with
+          | Core.Bind (b, x) -> Bind (b, computation x)
+          | Core.Set (b, x) -> Set (b, computation x)
+          | Core.Return x -> Return (computation x)
+          | Core.Assert x -> Assert (computation x)
+          | Core.Eval x -> Eval (computation x)
+          | Core.Unpack (w, b, x) -> Unpack (w, b, computation x)
+          | Core.Have (x, r, a) -> Have (x, r, a)
+          | Core.HaveBlock (x, proof) -> HaveBlock (x, proof)
+          | Core.Loop (c, invariants, decreases, body) ->
+              List.iter expression invariants;
+              Option.iter expression decreases;
+              Loop (computation c, invariants, decreases, block body)
+          | Core.Branch (c, a, b) -> Branch (computation c, block a, block b)
+          | Core.Borrow (p, c, l, r, b) -> Borrow (p, computation c, l, r, block b)
+          | Core.Region (r, b) -> Region (r, block b)
+          | Core.BufferView (p, v, b) -> BufferView (p, v, block b)
+          | Core.BufferScope (b, c, xs) -> BufferScope (b, computation c, block xs)
+        in
+        { operation; span = s.span })
       body
   in
   List.iter
     (fun (f : Core.function_decl) ->
       List.iter expression (f.requires @ f.ensures);
       List.iter (fun (_, term) -> expression term) f.failures;
-      block f.body)
+      Hashtbl.add blocks f.symbol (block f.body))
     (Core.functions program);
-  terms
+  { terms; blocks }
 
-let find program (term : Core.term) = Hashtbl.find program term.id
+let find program (term : Core.term) = Hashtbl.find program.terms term.id
 
 let captures ?(types = []) parameters body =
   let found = ref Temps.empty in
@@ -486,7 +562,7 @@ let captures ?(types = []) parameters body =
     | Bind (uid, producer, body) ->
         computation bound producer;
         computation (Temps.add uid producer.typ bound) body
-    | Case (v, a, b) ->
+    | Case (_, v, a, b) ->
         value bound v;
         computation bound a;
         computation bound b
@@ -552,7 +628,7 @@ and format fmt (c : computation) =
   match c.operation with
   | Return v -> fprintf fmt "return %a" format_value v
   | Bind (id, a, b) -> fprintf fmt "@[<v 0>bind t%d <- (%a);@,%a@]" (-id) format a format b
-  | Case (v, a, b) ->
+  | Case (_, v, a, b) ->
       fprintf fmt "case %a { true => (%a); false => (%a) }" format_value v format a format b
   | MatchResult (v, ok, a, err, b) ->
       fprintf fmt "match %a { Ok %s => (%a); Err %s => (%a) }" format_value v ok.name format a

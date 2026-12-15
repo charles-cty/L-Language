@@ -383,7 +383,7 @@ and compute state env old (c : Cbpv.computation) continuation =
       | Bind (id, producer, body) ->
           compute state env old producer (fun v ->
               compute state (IntMap.add id (ref v) env) old body k)
-      | Case (condition, yes, no) ->
+      | Case (_, condition, yes, no) ->
           compute state env old (if boolean at (value condition) then yes else no) k
       | MatchResult (x, ok, yes, err, no) -> (
           match value x with
@@ -1047,7 +1047,8 @@ and permute_array state at value order k =
   k (array_value output_shape output)
 
 and block state env old at stmts k finish =
-  let rec executable = function
+  let rec executable (xs : Cbpv.Block.statement list) =
+    match xs with
     | { operation = Have _ | HaveBlock _; _ } :: rest -> executable rest
     | statements -> statements
   in
@@ -1061,15 +1062,15 @@ and block state env old at stmts k finish =
           let next env = block state env old statement.span rest k finish in
           match statement.operation with
           | Bind (b, x) ->
-              eval state env old x (fun v ->
+              compute state env old x (fun v ->
                   validate_local env statement.span b.typ v;
                   next (bind env b v))
           | Unpack (witness, b, x) ->
-              eval state env old x (fun v ->
+              compute state env old x (fun v ->
                   let xs = vector statement.span v in
                   next (bind (bind env witness (Num (Syntax.Nat, Z.of_int (Array.length xs)))) b v))
           | Set (b, x) ->
-              eval state env old x (fun v ->
+              compute state env old x (fun v ->
                   let cell = IntMap.find b.uid env in
                   validate_local env statement.span b.typ v;
                   (match (!cell, v) with
@@ -1078,15 +1079,15 @@ and block state env old at stmts k finish =
                   | _ -> ());
                   cell := v;
                   next env)
-          | Return x -> eval state env old x k
+          | Return x -> compute state env old x k
           | Assert x ->
-              eval state env old x (fun v ->
+              compute state env old x (fun v ->
                   if not (boolean statement.span v) then fail statement.span "AssertionFailed";
                   next env)
           | Have _ | HaveBlock _ -> next env
-          | Eval x -> eval state env old x (fun _ -> next env)
+          | Eval x -> compute state env old x (fun _ -> next env)
           | Branch (c, a, b) ->
-              eval state env old c (fun c ->
+              compute state env old c (fun c ->
                   block state env old statement.span
                     (if boolean statement.span c then a else b)
                     k
@@ -1094,7 +1095,7 @@ and block state env old at stmts k finish =
           | Loop (c, _, _, body) ->
               let rec loop () =
                 more c.span (fun () ->
-                    eval state env old c (fun c ->
+                    compute state env old c (fun c ->
                         if boolean statement.span c then
                           block state env old statement.span body k loop
                         else next env))
@@ -1102,7 +1103,7 @@ and block state env old at stmts k finish =
               loop ()
           | Region (_, body) -> block state env old statement.span body k (fun () -> next env)
           | BufferScope (b, capacity, body) ->
-              eval state env old capacity (fun capacity ->
+              compute state env old capacity (fun capacity ->
                   let capacity = count statement.span (number statement.span capacity) in
                   allocate state statement.span capacity;
                   let owned =
@@ -1144,7 +1145,7 @@ and block state env old at stmts k finish =
                   unwind state outer;
                   next env)
           | Borrow (parent, cut, left, right, body) ->
-              eval state env old cut (fun cut ->
+              compute state env old cut (fun cut ->
                   let boundary = number statement.span cut in
                   let check length =
                     if Z.sign boundary < 0 || Z.gt boundary (Z.of_int length) then
@@ -1264,7 +1265,8 @@ and invoke ?(instances = []) ?(external_entry = false) state at (fn : Core.funct
       let old = snapshot env in
       let rec preconditions = function
         | [] ->
-            block state env old fn.source.span fn.body
+            block state env old fn.source.span
+              (Cbpv.body state.normalized fn.symbol)
               (fun value ->
                 let result_dims =
                   match (fn.witness, value) with

@@ -533,7 +533,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             @ [ Assign (out, return_value) ]
             @ failure_code,
             out )
-      | Case (condition, yes, no) ->
+      | Case (_, condition, yes, no) ->
           let before, condition = operand condition in
           let declaration, out = value unit in
           let yes_code, yes_result = compute yes in
@@ -1233,15 +1233,15 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         Diagnostic.error t.span "native primitive %s is unsupported" (Operator.name name)
   and statements body =
     List.concat_map
-      (fun (s : Core.statement) ->
+      (fun (s : Cbpv.Block.statement) ->
         match s.operation with
         | Bind (b, x) ->
             Hashtbl.replace binding_arenas b.uid !arena;
-            let code, x = term x in
+            let code, x = compute x in
             let checks = shape_check b.typ x in
             code @ checks @ [ Declare ("LValue", binding_name b, Some x) ]
         | Unpack (witness, b, x) ->
-            let code, x = term x in
+            let code, x = compute x in
             code
             @ [
                 Declare
@@ -1249,7 +1249,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 Declare ("LValue", binding_name b, Some x);
               ]
         | Set (b, x) ->
-            let code, x = term x in
+            let code, x = compute x in
             let check =
               match b.typ with
               | Array _ ->
@@ -1267,22 +1267,22 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             in
             code @ checks @ check @ promote @ [ Assign (id (binding_name b), x) ]
         | Return x ->
-            let code, x = term x in
+            let code, x = compute x in
             let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
             code @ shape_check !result_type x @ copy @ !scope_cleanups
             @ [ Eval (call "l_leave" [ ctx ]); Return result ]
         | Assert x ->
-            let code, x = term x in
+            let code, x = compute x in
             code @ [ If (Not (truth x), [ fail "AssertionFailed" ], []) ]
         | Have _ | HaveBlock _ -> []
         | Eval x ->
-            let code, result = term x in
+            let code, result = compute x in
             code @ [ Eval (Void result) ]
         | Branch (c, a, b) ->
-            let code, c = term c in
+            let code, c = compute c in
             code @ [ If (truth c, statements a, statements b) ]
         | Loop (c, _, _, body) ->
-            let code, c = term c in
+            let code, c = compute c in
             [ While (id "true", code @ [ If (Not (truth c), [ Break ], []) ] @ statements body) ]
         | Region (region, body) ->
             let name = "region" ^ string_of_int region.uid in
@@ -1299,7 +1299,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 @ [ Eval (call "l_arena_clear" [ local ]) ]);
             ]
         | BufferScope (buffer, capacity, body) ->
-            let before, capacity = term capacity in
+            let before, capacity = compute capacity in
             let name = "bufferArena" ^ string_of_int buffer.uid in
             let local = Address (id name) in
             Hashtbl.replace binding_arenas buffer.uid local;
@@ -1322,7 +1322,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                   @ [ Eval (call "l_arena_clear" [ local ]) ]);
               ]
         | Borrow (parent, cut, left, right, body) ->
-            let code, cut = term cut in
+            let code, cut = compute cut in
             let parent_value = id (binding_name parent) in
             let boundary = Field (cut, "number") in
             let allocation, buffer, cleanup =
@@ -1428,7 +1428,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 Declare ("LArena", "scratch", None);
                 Eval (call "l_arena_open" [ !arena ]);
               ]
-              @ dimension_decls @ argument_checks @ statements fn.body
+              @ dimension_decls @ argument_checks
+              @ statements (Cbpv.body normalized fn.symbol)
               @ [
                   Eval (call "l_arena_clear" [ !arena ]); Eval (call "l_leave" [ ctx ]); Return unit;
                 ];

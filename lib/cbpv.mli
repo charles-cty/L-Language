@@ -2,7 +2,7 @@ type dispatch = private
   | External_file of Operator.file
   | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
 
-type value = private { typ : Core.typ; form : value_form }
+type value = private { site : Core.term; typ : Core.typ; form : value_form }
 (** Normalized execution view of checked Core. Constructors are read-only. *)
 
 and value_form = private
@@ -14,6 +14,7 @@ and value_form = private
   | Thunk of Core.binding list * computation
 
 and computation = private {
+  origin : Core.term;
   source : int;
   typ : Core.typ;
   span : Diagnostic.span;
@@ -24,7 +25,7 @@ and operation = private
   | Return of value
   | Bind of int * computation * computation
   | Execute of instruction
-  | Case of value * computation * computation
+  | Case of [ `And | `Or | `Implies | `If ] * value * computation * computation
   | MatchResult of value * Core.binding * computation * Core.binding * computation
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
@@ -53,8 +54,38 @@ and instruction = private
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
   | Perform of Core.binding * dispatch * value list
 
+module Block : sig
+  type statement = private { operation : operation; span : Diagnostic.span }
+
+  and operation = private
+    | Bind of Core.binding * computation
+    | Set of Core.binding * computation
+    | Return of computation
+    | Assert of computation
+    | Have of
+        Core.term
+        * Syntax.proof_reference
+        * (Core.binding list * Core.binding list * Core.term list * Core.term) option
+    | HaveBlock of Core.term * Core.proof_block
+    | Loop of computation * Core.term list * Core.term option * statement list
+    | Branch of computation * statement list * statement list
+    | Eval of computation
+    | Borrow of Core.binding * computation * Core.binding * Core.binding * statement list
+    | BufferView of Core.binding * Core.binding * statement list
+    | Region of Core.binding * statement list
+    | BufferScope of Core.binding * computation * statement list
+    | Unpack of Core.binding * Core.binding * computation
+end
+
 type t
 
+val body : t -> Core.function_id -> Block.statement list
+val operands : instruction -> value list
+val children : computation -> computation list
+val has_effects : computation -> bool
+
+(* Logical terms use the same normalization with erased call metadata. *)
+val specification : Core.term -> computation
 val normalize : Core.t -> t
 val find : t -> Core.term -> computation
 val format : Format.formatter -> computation -> unit
