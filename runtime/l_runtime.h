@@ -16,6 +16,8 @@ typedef struct LHandler LHandler;
 typedef struct LArena LArena;
 typedef struct LValue LValue;
 typedef struct LContext LContext;
+typedef struct LMFrame LMFrame;
+typedef LMFrame *(*LMFactory)(LContext *,LArena *,LMFrame *,LValue *,LValue *,size_t);
 typedef LValue (*LDispatch)(LContext *, LArena *, LValue, LValue);
 struct LValue {
   LTag tag;
@@ -29,10 +31,12 @@ struct LValue {
   LHandler *handler;
   LArena *owner;
   LDispatch dispatch;
+  LMFactory machine;
+  void *continuation;
 };
 typedef struct LAllocation LAllocation;
-struct LAllocation { LAllocation *previous; LValue *items; };
-struct LArena { LAllocation *top; LArena *previous; };
+struct LAllocation { LAllocation *previous; LValue *items; size_t count; };
+struct LArena { LAllocation *top; LArena *previous; LArena *next; bool active; };
 struct LHandler {
   int64_t code;
   bool abortive;
@@ -40,11 +44,21 @@ struct LHandler {
   LArena **owners;
   size_t count;
   LArena *destination;
+  void *machine_delimiter;
 };
 #ifdef L_PROVIDER
 extern LArena *l_active_arenas;
 #else
 LArena *l_active_arenas;
+#endif
+/* Control allocations are independent of lexical arenas and participate in
+   fatal-error cleanup, including a failure while constructing a frame. */
+typedef struct LControlAllocation LControlAllocation;
+struct LControlAllocation { LControlAllocation *previous, *next; max_align_t alignment; };
+#ifdef L_PROVIDER
+extern LControlAllocation *l_control_allocations;
+#else
+LControlAllocation *l_control_allocations;
 #endif
 typedef struct LFile LFile;
 struct LFile { FILE *handle; LFile *previous; };
@@ -69,11 +83,19 @@ static void l_arena_clear(LArena *arena) {
     free(entry->items);
     free(entry);
   }
-  l_active_arenas = arena->previous;
+  if (arena->active) {
+    if (arena->next) arena->next->previous = arena->previous;
+    else l_active_arenas = arena->previous;
+    if (arena->previous) arena->previous->next = arena->next;
+    arena->active = false;
+  }
 }
 static void l_arena_open(LArena *arena) {
   arena->top = NULL;
   arena->previous = l_active_arenas;
+  arena->next = NULL;
+  arena->active = true;
+  if (l_active_arenas) l_active_arenas->next = arena;
   l_active_arenas = arena;
 }
 // The process owns all arenas. A failure terminates without running user code.
@@ -83,6 +105,11 @@ static void l_fail(const char *message) {
     l_active_files=l_active_files->previous;
   }
   while (l_active_arenas) l_arena_clear(l_active_arenas);
+  while (l_control_allocations) {
+    LControlAllocation *entry=l_control_allocations;
+    l_control_allocations=entry->previous;
+    free(entry);
+  }
   fprintf(stderr, "%s\n", message);
   exit(2);
 }
@@ -174,13 +201,15 @@ static LValue l_array(LContext *ctx, LArena *arena, size_t n, bool charge) {
   if (!entry) l_fail("ResourceExhausted: allocation record");
   entry->items = calloc(n, sizeof(LValue));
   if (!entry->items) { free(entry); l_fail("ResourceExhausted: allocation"); }
+  entry->count=n;
   entry->previous = arena->top;
   arena->top = entry;
   result.items = entry->items;
   return result;
 }
-static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t depth) {
+static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t depth, bool scoped) {
   if(depth>32) l_fail("ResourceExhausted: value nesting");
+  if(value.tag==L_EFFECT && scoped) return value;
   if (value.tag==L_BUFFER || value.tag==L_EFFECT) l_fail("resource permission cannot be copied");
   if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag != L_RESULT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE && value.tag!=L_RECORD && value.tag!=L_SUM) return value;
   LValue result = l_array(ctx, dst, value.length, false);
@@ -188,18 +217,19 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
   result.record_name=value.record_name;
   result.field_names=value.field_names;
   result.dispatch=value.dispatch;
+  result.machine=value.machine;
   if(value.tag==L_MATRIX || (value.tag==L_RECORD && value.rank)) {
     LValue shape=l_array(ctx,dst,value.rank,false);
     for(size_t i=0;i<value.rank;i++) shape.items[i]=value.shape[i];
     result.rank=value.rank; result.shape=shape.items;
   }
   for (size_t i = 0; i < value.length; i++) {
-    result.items[i] = l_copy_depth(ctx,dst,value.items[i],depth+1);
+    result.items[i] = l_copy_depth(ctx,dst,value.items[i],depth+1,scoped || value.tag==L_CLOSURE);
   }
   return result;
 }
 static LValue l_copy(LContext *ctx, LArena *dst, LValue value) {
-  return l_copy_depth(ctx,dst,value,0);
+  return l_copy_depth(ctx,dst,value,0,false);
 }
 static LValue l_effect(LHandler *handler, size_t operations, LDispatch dispatch) {
   return (LValue){.tag=L_EFFECT,.handler=handler,.length=operations,.dispatch=dispatch};
@@ -216,8 +246,13 @@ static LHandler *l_effect_handler(LValue evidence) {
 }
 static int64_t l_effect_code(LValue evidence) {
   LHandler *handler=l_effect_handler(evidence);
-  if(handler->abortive) l_fail("abortive effect cannot resume");
+  if(handler->abortive && !handler->machine_delimiter) l_fail("abortive effect cannot resume");
   return handler->code;
+}
+static LValue *l_effect_reference(LValue evidence,size_t index) {
+  LHandler *handler=l_effect_handler(evidence);
+  if(index>=handler->count)l_fail("invalid effect capture");
+  return handler->references[index];
 }
 static LValue l_effect_capture(LValue evidence, size_t index) {
   LHandler *handler=l_effect_handler(evidence);
@@ -248,6 +283,7 @@ static LValue l_effect_take(LContext *ctx, LValue evidence) {
   return payload;
 }
 static LValue l_closure(LContext *ctx, LArena *arena, int64_t code, size_t arity, LValue captures, LDispatch dispatch) {
+  captures.tag=L_CLOSURE;
   LValue result=l_copy(ctx,arena,captures);
   result.tag=L_CLOSURE;result.dispatch=dispatch;result.number=code;result.rank=arity;
   return result;
@@ -295,6 +331,34 @@ static LValue l_project(LValue value, size_t index) {
   if ((value.tag!=L_PRODUCT && value.tag!=L_RESULT && value.tag!=L_RECORD && value.tag!=L_SUM) || index>=value.length) l_fail("invalid aggregate projection");
   return value.items[index];
 }
+/* Compact paths keep dependent result guards independent of activation frames.
+   pN. projects, a visits every element, o/e selects Result, sN. selects a sum. */
+static void l_check_path(LContext *ctx,LValue value,const char *path,int axis,
+                         int64_t expected,const char *nominal) {
+  if(*path=='a') {
+    for(size_t i=0;i<value.length;i++) {l_tick(ctx);l_check_path(ctx,value.items[i],path+1,axis,expected,nominal);}
+    return;
+  }
+  if(*path=='o' || *path=='e') {
+    if((value.number!=0)!=(*path=='o'))return;
+    l_check_path(ctx,value,path+1,axis,expected,nominal);return;
+  }
+  if(*path=='p' || *path=='s') {
+    char kind=*path++;size_t index=0;
+    while(*path>='0' && *path<='9')index=index*10+(size_t)(*path++-'0');
+    if(*path++!='.')l_fail("invalid result check path");
+    if(kind=='s' && value.number!=(int64_t)index)return;
+    if(kind=='p')value=l_project(value,index);
+    l_check_path(ctx,value,path,axis,expected,nominal);return;
+  }
+  if(*path)l_fail("invalid result check path");
+  if(axis==-4)l_fail("ShapeMismatch");
+  else if(axis==-3)l_fail("value does not inhabit !");
+  else if(axis==-2)(void)l_variant_tag(value,nominal);
+  else if(axis==-1)l_check_rank(value,(size_t)expected);
+  else l_check_axis(value,(size_t)axis,expected);
+}
+
 static bool l_is_ok(LValue value) {
   if (value.tag!=L_RESULT) l_fail("match requires a Result");
   return value.number!=0;

@@ -1,3 +1,3 @@
 (install
  (section share)
- (files l_runtime.h))
+ (files l_runtime.h l_machine.h))

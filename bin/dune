@@ -1,6 +1,10 @@
 (executable
  (name main)
- (link_deps ../stdlib/rewrite.l ../runtime/l_runtime.h ../analysis/analysis.dl)
+ (link_deps
+  ../stdlib/rewrite.l
+  ../runtime/l_runtime.h
+  ../runtime/l_machine.h
+  ../analysis/analysis.dl)
  (public_name lc)
  (package l_language)
  (libraries l_language unix))

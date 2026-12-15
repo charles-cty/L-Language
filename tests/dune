@@ -89,4 +89,5 @@
   ../analysis/analysis.dl
   allocation_tracker.c
   allocation_tracker_probe.c
-  ../runtime/l_runtime.h))
+  ../runtime/l_runtime.h
+  ../runtime/l_machine.h))

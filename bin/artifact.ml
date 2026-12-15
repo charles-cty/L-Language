@@ -96,6 +96,7 @@ let environment runtime =
     ( Prove.rules_version,
       hash_file Sys.executable_name,
       hash_file runtime,
+      hash_file (Filename.concat (Filename.dirname runtime) "l_machine.h"),
       hash_file (Prove.standard_theory_file ()),
       Sys.getenv_opt "CC" )
 
