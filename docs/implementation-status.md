@@ -43,7 +43,8 @@ The following checks apply to both execution modes.
   calls in WP mode check lexicographic descent on scalar Nat parameters.
   Failed loop inductions still block dependent evidence. Total loops check
   the domain of their measure before the body and on normal back edges.
-- The [rewrite library](rewriting.md) proves selection length, extrema
+- [Sequence, Set, Map and Multiset](math-models.md) are verified L modules.
+  The [rewrite library](rewriting.md) now proves selection length, extrema
   translations, `iota` extension and summation, ancestor index bounds, step
   composition, renumbering and strict descent in L.
 - `total fn` adds termination and runtime-check goals for the function and

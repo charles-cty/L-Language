@@ -330,6 +330,7 @@ let () =
         "../examples/pointwise_proofs.l";
         "../examples/callback_contracts.l";
         "../stdlib/rewrite.l";
+        "../examples/math_models.l";
         "../examples/borrowed_contracts.l";
         "../examples/failure_contracts.l";
         "../examples/positive_sorted.l";

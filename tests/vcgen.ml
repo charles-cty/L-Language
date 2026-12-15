@@ -240,4 +240,32 @@ end
        e.fail(1) else assert not p end end";
     ];
   ignore (verify "fn partial() do while true do assert true end end");
-  print_endline "WP, WLP and guarded joins passed"
+  let p = L_language.Modules.load ~file:"../examples/math_models.l" |> Elaborate.check in
+  let report = Prove.run p in
+  check (Prove.success report) "model client";
+  List.iter
+    (fun module_name ->
+      check
+        (List.exists
+           (fun (e : Prove.evidence) ->
+             String.starts_with ~prefix:(module_name ^ "::") e.subject
+             && Prove.goal_kind e = "postcondition")
+           report.goals)
+        ("unchecked model " ^ module_name))
+    [ "Sequence"; "Set"; "Map"; "Multiset" ];
+  let p = Prove.admit p in
+  (match Interpret.run p ~entry:"main" [] with
+  | Ok value -> check (Interpret.display value = "3") "model result"
+  | Error error -> failwith error.message);
+  let executable = Temp.file "l-math-" ".exe" in
+  Fun.protect
+    ~finally:(fun () -> Sys.remove executable)
+    (fun () ->
+      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output:executable ~sanitize:true p
+        ~entry:"main";
+      let child = Unix.open_process_args_in executable [| executable |] in
+      let answer = In_channel.input_all child in
+      check
+        (Unix.close_process_in child = Unix.WEXITED 0 && String.trim answer = "3")
+        "native models");
+  print_endline "WP, WLP, guarded joins, model contracts and both execution backends passed"

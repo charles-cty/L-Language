@@ -174,6 +174,10 @@ equalities by shape and valid coordinates. They support explicit lambda maps,
 scalar arithmetic, and borrowed slice postconditions while retaining source
 domain and intermediate overflow obligations.
 
+[Finite mathematical models](docs/math-models.md) provide sequences, sets,
+partial maps and multisets as verified L source. The [example](examples/math_models.l)
+imports all four modules and checks their public contracts.
+
 [Conditional rewriting](docs/rewriting.md) uses proved `rewrite theorem`
 declarations before residual arithmetic. The verifier checks premises in
 the current context, propagates integer bounds and limits cvc5 to QF_LIA.
