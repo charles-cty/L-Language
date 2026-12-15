@@ -36,6 +36,9 @@
   generic_functions
   effect_instances
   custom_effects
+  affine_effects
+  proper_tail
+  effect_rows
   multi_effects
   generic_effects
   buffer_views

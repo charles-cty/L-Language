@@ -50,8 +50,8 @@ let () =
         \        include Child\n\
         \      end\n\
         \      module Alias = Outer::Child\n\
-        \      fun main() => (r:Nat) do let item:Outer::T=Alias::create() return \
-         Outer::read(item) end"
+        \      fun main() => (r:Nat) do let item:Outer::T=Alias::create() return Outer::read(item) \
+         end"
       in
       run (compile ~uses:[] "nested" structure);
       run (link [ "nested" ]);
@@ -135,8 +135,7 @@ let () =
            "module Base record T do data:Nat end fun make() => (r:T) do return T{data=1} end");
       run
         (compile ~uses "user"
-           "module User import Base as Lib\n\
-           \       fun consume(x:Lib::T) => (r:Nat) do return 8 end");
+           "module User import Base as Lib\n       fun consume(x:Lib::T) => (r:Nat) do return 8 end");
       run (link [ "consumer"; "base"; "user" ]);
       execute "8";
       publish "Base" "signature S do type T end";
@@ -171,8 +170,8 @@ let () =
            \        fun make(x:Nat) => (r:T) do return T{data=x} end\n\
            \        fun read(x:T) => (r:Nat) do return x.data end\n\
            \      end\n\
-           \      module Private do signature fun secret() => (r:Nat) end fun secret() \
-            => (r:Nat) do return 0 end end\n\
+           \      module Private do signature fun secret() => (r:Nat) end fun secret() => (r:Nat) \
+            do return 0 end end\n\
            \      fun seed() => (r:Inner::T) do return Inner::make(7) end");
       run (link [ "client.lmo"; "service.lmo" ]);
       execute "7";
@@ -200,7 +199,7 @@ let () =
         (compile "client.lmo"
            "import Service as I fun main() => (r:Nat) do\n\
            \      let value=handle config:Reader[Nat] in I::get[config]() with return x=>x get() \
-            resume k=>resume k(6) end\n\
+            =>resume(6)+1 end\n\
            \      return I::make()(value) end");
       run
         (compile "service.lmo"
@@ -208,7 +207,20 @@ let () =
             perform config.get() end\n\
            \      fun make() => (r:fn(Nat) -> Nat) do return fun(x:Nat)=>x+2 end");
       run (link [ "client.lmo"; "service.lmo" ]);
-      execute "8";
+      execute "9";
+      publish "Service"
+        "signature S do fun apply[r:Effect](f:fn() -> Nat effects {|r}) => (out:Nat) effects {|r} \
+         end end";
+      run
+        (compile "client.lmo"
+           "import Service as I fun main() => (r:Nat) do return handle e:Reader[Nat] in \
+            I::apply(fun()=>perform e.get())+2 with return x=>x*3 get()=>resume(5)+1 end end");
+      run
+        (compile "service.lmo"
+           "module Service fun apply[s:Effect](f:fn() -> Nat effects {|s}) => (out:Nat) effects \
+            {|s} do return f() end");
+      run (link [ "client.lmo"; "service.lmo" ]);
+      execute "22";
       List.iter (fun name -> publish name "signature S do end") [ "First"; "Second" ];
       let cycle owner other =
         run

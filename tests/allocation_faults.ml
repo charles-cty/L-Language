@@ -266,6 +266,26 @@ let () =
               ("readTerminal", [ path input ], Ok "[65,0,255,10]", Some (Error "IoError"));
               ("writeFile", [ path output ], Ok "Ok(())", Some (Ok "Err(\"IoError\")"));
             ];
+          List.iter
+            (fun source ->
+              let program = parse_and_check source |> Prove.admit in
+              let expected = interpreted program in
+              with_file ".c" (fun source ->
+                  with_file "" (fun executable ->
+                      Emit_c.write ~runtime:"../runtime/l_runtime.h" ~output:source
+                        (Lower.lower program ~entry:"main");
+                      compile source executable;
+                      ignore (sweep coverage executable ~close:0 expected))))
+            [
+              "effect Ask do ask:() -> Nat end fun get[e:Ask]() => (r:Nat) effects {e} do buffer \
+               b:Nat capacity 3 do return perform e.ask()+2 end end fun main() => (r:Nat) do \
+               return handle e:Ask in get[e]() with return x=>x*3 ask()=>resume(5)+1 end end";
+              "effect Ask do ask:() -> Nat end fun get[e:Ask]() => (r:Nat) effects {e} do buffer \
+               b:Nat capacity 3 do return perform e.ask()+2 end end fun main() => (r:Nat) do \
+               return handle e:Ask in get[e]() with return x=>x ask()=>7 end end";
+              "fun copy(n:Nat) => (r:Bytes) do if n==0 then return [] else return \
+               concat([n],copy(n-1)) end end fun main() => (r:Bytes) do return copy(3) end";
+            ];
           ensure coverage.metadata "allocation-record failure was not exercised";
           ensure coverage.data "allocation-data failure was not exercised";
           ensure coverage.live_prefix
