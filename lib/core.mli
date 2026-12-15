@@ -155,7 +155,6 @@ val proof_application : t -> term -> binding list * binding list * term list * t
 val map_dimensions : (dim -> dim) -> typ -> typ
 val map_type_parameters : (int -> string -> typ) -> typ -> typ
 val obligations : t -> safety_obligation list
-val scalar_name : Syntax.scalar -> string
 val type_name : typ -> string
 val numeric : Syntax.scalar -> bool
 val element : typ -> Syntax.scalar option
@@ -170,12 +169,10 @@ val children : term -> term list
 val numeric_type : typ -> bool
 val same_type : typ -> typ -> bool
 val same_failure_type : typ -> typ -> bool
-val term_has_effects : term -> bool
 val capability_types : capability -> typ list
 val effect_operations : typ -> (string * typ * resumption) list
 val effect_signature : typ -> string -> (typ * resumption) option
 val abortive_effect : typ -> bool
 val resumable_effect : typ -> bool
-val format_term : Format.formatter -> term -> unit
 val term_string : term -> string
 val diagnostic_term : ?value:(binding -> string option) -> term -> string

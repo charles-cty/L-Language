@@ -6272,7 +6272,6 @@ module Proof_cache : sig
 
   val create : unit -> t
   val hits : t -> int
-
   val verify_program :
     ?cache:t ->
     Core.t ->
@@ -6288,8 +6287,8 @@ end = struct
   }
 
   let create () = { entries = Hashtbl.create 64; hits = 0 }
-  let hits cache = cache.hits
 
+  let hits cache = cache.hits
   let solve cache standard_source program theorems observed subject establish =
     let syntax = Core.syntax program in
     let owner = List.assoc_opt subject syntax.module_origins in
@@ -6924,8 +6923,6 @@ let module_evidence p report =
 
 let admitted_json admitted report =
   let p = Admission.checked admitted in
-  let open Yojson.Basic.Util in
-  ignore (fun x -> to_string x);
   let extra =
     if success report then []
     else [ ("diagnostics", `List (List.map Diagnostic.json (proof_diagnostics p report))) ]

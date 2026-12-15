@@ -714,7 +714,6 @@ let project program =
     owners;
   { facts = List.sort_uniq compare !rows; symbols = List.sort_uniq compare !symbols }
 
-let collect program = (project program).facts
 
 let schemas =
   [
@@ -768,7 +767,6 @@ let schemas =
     ("Handler", 2);
   ]
 
-let relations = List.map fst schemas
 
 let write directory program =
   if not (Sys.file_exists directory) then Unix.mkdir directory 0o700;

@@ -1330,24 +1330,3 @@ let run ?(limits = default_limits) admitted ~entry arguments =
   | Failure failure -> Error failure
   | Out_of_memory ->
       Error { at = Diagnostic.nowhere; message = "ResourceExhausted: host allocation" }
-
-let eval_closed ?(limits = default_limits) admitted term =
-  let state =
-    {
-      program = Prove.Admission.closed admitted;
-      normalized = Cbpv.normalize (Prove.Admission.checked admitted);
-      limits;
-      steps = 0;
-      allocated = 0;
-      handlers = [];
-      next_instance = 0;
-      cleanups = [];
-    }
-  in
-  try
-    Ok
-      (Fun.protect
-         ~finally:(fun () -> unwind state [])
-         (fun () ->
-           drive state (eval state IntMap.empty IntMap.empty term (fun value -> Done value))))
-  with Failure failure -> Error failure
