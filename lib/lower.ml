@@ -1164,12 +1164,21 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                   @ [ Assign (item out (id index), result) ] );
             ],
           out )
-    | (`Foldl | `Foldr | `Scanl), [ { Cbpv.form = Thunk (params, body); _ }; seed; xs ] ->
+    | (`Foldl | `Foldr | `Scanl), [ callback; seed; xs ] ->
+        (* A literal callback is inlined into the loop; a stored one is called
+           through its value. Both produce the step body from [args]. *)
+        let callback_code, callable =
+          match callback.Cbpv.form with
+          | Thunk _ -> ([], None)
+          | _ ->
+              let code, value = operand callback in
+              (code, Some value)
+        in
         let seed_type = seed.Cbpv.typ in
         let before, values = operands [ seed; xs ] in
         let seed = List.hd values and xs = List.nth values 1 in
-        let decl, acc = value seed in
-        let alloc, out =
+        let declaration, acc = value seed in
+        let allocation, out =
           if name = `Scanl then
             value (call "l_array" [ ctx; !arena; Binary (`Plus, length xs, int 1); id "true" ])
           else ([], acc)
@@ -1179,43 +1188,20 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           if name = `Foldr then Binary (`Minus, Binary (`Minus, length xs, int 1), id i) else id i
         in
         let args = if name = `Foldr then [ item xs index; acc ] else [ acc; item xs index ] in
-        let bindings =
-          List.map2 (fun b x -> Declare ("LValue", binding_name b, Some x)) params args
+        let code, result =
+          match callback.form with
+          | Thunk (params, body) ->
+              let bindings =
+                List.map2 (fun b x -> Declare ("LValue", binding_name b, Some x)) params args
+              in
+              let checks =
+                List.concat
+                  (List.map2 (fun (b : binding) value -> shape_check b.typ value) params args)
+              in
+              let code, result = compute body in
+              (checks @ bindings @ code, result)
+          | _ -> apply_values (Option.get callable) args
         in
-        let checks =
-          List.concat (List.map2 (fun (b : binding) value -> shape_check b.typ value) params args)
-        in
-        let code, result = compute body in
-        ( before @ decl @ alloc
-          @ (if name = `Scanl then [ Assign (item out (int 0), seed) ] else [])
-          @ [
-              For
-                ( i,
-                  length xs,
-                  checks @ bindings @ code @ shape_check seed_type result
-                  @ [ Assign (acc, result) ]
-                  @
-                  if name = `Scanl then [ Assign (item out (Binary (`Plus, id i, int 1)), acc) ]
-                  else [] );
-            ],
-          out )
-    | (`Foldl | `Foldr | `Scanl), [ callback; seed; xs ] ->
-        let seed_type = seed.Cbpv.typ in
-        let callback_code, callback = operand callback in
-        let before, values = operands [ seed; xs ] in
-        let seed = List.hd values and xs = List.nth values 1 in
-        let declaration, acc = value seed in
-        let allocation, out =
-          if name = `Scanl then
-            value (call "l_array" [ ctx; !arena; Binary (`Plus, length xs, int 1); id "true" ])
-          else ([], acc)
-        in
-        let i = temporary "index" in
-        let index =
-          if name = `Foldr then Binary (`Minus, Binary (`Minus, length xs, int 1), id i) else id i
-        in
-        let args = if name = `Foldr then [ item xs index; acc ] else [ acc; item xs index ] in
-        let code, result = apply_values callback args in
         ( callback_code @ before @ declaration @ allocation
           @ (if name = `Scanl then [ Assign (item out (int 0), seed) ] else [])
           @ [
