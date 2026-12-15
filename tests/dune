@@ -49,6 +49,7 @@
   inductive_proofs
   function_proofs
   function_blocks
+  value_blocks
   existential_proofs
   array_induction
   synchronized_induction
