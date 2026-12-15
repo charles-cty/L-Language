@@ -86,6 +86,56 @@ verifier again. [SMT certificates](smt-certificates.md) cover the residual
 solver queries. The source domain checks still apply to expressions that
 disappear during simplification.
 
+## Theory extensions
+
+A *theory extension* is a stage that runs before residual search. It scans
+the goal and the current assumptions for the terms a primitive is defined
+on, and adds the finite-index facts that define it. The facts are not
+assumptions: each one is either a definitional unfolding of the primitive or
+a consequence whose premises were discharged by the same procedure. The JSON
+report records the rule that introduced them.
+
+The stages run in a fixed order. Each may add facts, or rewrite the goal, so
+a later stage can match terms the earlier one exposed:
+
+| Stage | Adds |
+|---|---|
+| array | shape equalities, cellwise equalities of equal arrays, array observations |
+| boundary | `take`/`drop` at a slice endpoint becomes the array or the empty vector |
+| extrema | `minimum`/`maximum` are attained and bound the vector |
+| ordering | a sorted vector is nondecreasing at every pair of indices |
+| selection | `compress` is no longer than its data, and its source positions increase |
+| quantified | instances of bounded universals in the assumptions |
+| array | runs a second time, because the stages above can expose shapes |
+| structural | field equalities of structurally equal values |
+
+Two properties hold for every stage.
+
+* It derives facts from [unbounded observations](#free-subterms) only. A
+  term under a quantifier or a callback mentions variables that are rigid in
+  the enclosing goal, so a fact about it would not hold of the goal. This is
+  the invariant the traversal `free_subterms` in `lib/prove.ml` encodes; the
+  extensions do not each re-implement it.
+* It records a marker such as `ordering-evidence` or `extremum-evidence`
+  beside each fact it adds. The marker keeps a stage from re-deriving the
+  same fact, and keeps a later stage from deriving facts from inside it.
+
+The stages are ordinary OCaml functions rather than source rules because the
+definitions they add depend on the *type* of the term (rank, element sort,
+whether an extent is nonzero) and because some of them rewrite the goal.
+A source `rewrite theorem` reasons about value terms and discharges premises;
+it cannot inspect the type of what it matched. Extending a primitive
+therefore currently means adding a stage, not writing a rule.
+
+### Free subterms
+
+`free_subterms` stops at `forall`, `exists`, `lambda`, a sum arm, a closure
+and at the evidence markers above. `exists_expression`, which answers
+questions like *does this goal mention a rank?*, deliberately crosses
+binders, because an obligation buried in a quantified body still has to be
+accounted for. The two traversals are not interchangeable, and a stage that
+uses the wrong one lifts a fact out of its scope.
+
 ## Trace a premise
 
 In [conditional_rewrite.l](../examples/conditional_rewrite.l), the goal is

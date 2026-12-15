@@ -368,6 +368,28 @@ let rec exists_expression predicate value =
   | Op (_, args) -> List.exists (exists_expression predicate) args
   | _ -> false
 
+(* Theory extensions reason only about completed observations. A binder, a
+   closure and an evidence marker each hide their contents: a term under a
+   binder mentions variables that are rigid in the enclosing goal, and a
+   marker wraps a fact that is already in the context. A fact derived from
+   either cannot be lifted out, so every extension enumerates [free_subterms]
+   instead of all subterms.
+
+   [exists_expression] above crosses binders on purpose: a rank or a callback
+   buried in a quantified body is still an obligation. The two traversals are
+   not interchangeable. *)
+let opaque_head : Proof_symbol.t -> bool = function
+  | `Forall | `Exists | `Lambda | `SumArm | `ExtremumEvidence | `OrderingEvidence -> true
+  | _ -> false
+
+let rec free_subterms value =
+  match value with
+  | Op (head, _) when opaque_head head -> []
+  | Closure _ -> []
+  | Gather (a, i) -> value :: free_subterms a @ free_subterms i
+  | Op (_, args) -> value :: List.concat_map free_subterms args
+  | _ -> [ value ]
+
 let has_rank = exists_expression (function Op (`Rank, _) -> true | _ -> false)
 
 let has_axis_permutation =
@@ -1431,7 +1453,7 @@ let array_reference value =
 
 let contains_expression needle = exists_expression (( = ) needle)
 
-let array_context context goal =
+let array_extension context goal =
   let original = normalize goal in
   let facts = List.concat_map (fun fact -> conjunction_facts (normalize fact)) context in
   let shapes =
@@ -1995,12 +2017,12 @@ let instantiate_universals ~check context goal =
            (fun fact -> if List.mem fact !targeted_sources then [] else visit [] fact)
            context))
 
-let quantified_context ~check context goal =
+let quantified_extension ~check context goal =
   let context = existential_context context goal in
   let context = instantiate_universals ~check context goal in
   existential_context context goal
 
-let extrema_context ~check context goal =
+let extrema_extension ~check context goal =
   let rec depends_on bound = function
     | V (id, _) -> List.mem id bound
     | Gather (a, i) -> List.exists (depends_on bound) [ a; i ]
@@ -2061,20 +2083,15 @@ let ordering_formula context goal array =
     ( `Forall,
       [ left; Op (`Iota, [ length ]); Op (`Forall, [ right; Op (`Iota, [ length ]); body ]) ] )
 
-let ordering_context context goal =
+let ordering_extension context goal =
   let facts = List.concat_map conjunction_facts context in
   let ordered array = sorted array || List.mem (Op (`Sorted, [ array ])) facts in
-  let rec collect = function
-    | Op ((`Forall | `Exists | `Lambda | `SumArm | `OrderingEvidence), _) -> []
-    | value ->
-        let children = match value with Op (_, args) -> List.concat_map collect args | _ -> [] in
-        if
-          match (array_shape value, scalar_element value) with
-          | Some [ _ ], Some (Syntax.Nat | I64 | Integer) -> ordered value
-          | _ -> false
-        then value :: children
-        else children
+  let ordered_vector value =
+    match (array_shape value, scalar_element value) with
+    | Some [ _ ], Some (Syntax.Nat | I64 | Integer) -> ordered value
+    | _ -> false
   in
+  let collect value = List.filter ordered_vector (free_subterms value) in
   List.fold_left
     (fun context array ->
       let marker = Op (`OrderingEvidence, [ array ]) in
@@ -2221,18 +2238,15 @@ let parent_vector_rule ~check context goal =
 
 (* Suggest a cut for arithmetic involving filtered lengths. Only a proof
    in the current theory can add the bound. Never collect under binders. *)
-let selection_context ~derive context goal =
-  let rec candidates = function
-    | Op ((`Forall | `Exists | `Lambda | `SumArm), _) -> []
-    | Op (`Compress, [ mask; data ]) as selected -> (
-        let rest = candidates mask @ candidates data in
+let selection_extension ~derive context goal =
+  let bound = function
+    | Op (`Compress, [ _; data ]) as selected -> (
         match array_shape data with
-        | Some [ n ] -> Op (`Le, [ Op (`Size, [ selected ]); n ]) :: rest
-        | _ -> rest)
-    | Gather (a, i) -> candidates a @ candidates i
-    | Op (_, args) -> List.concat_map candidates args
-    | _ -> []
+        | Some [ n ] -> Some (Op (`Le, [ Op (`Size, [ selected ]); n ]))
+        | _ -> None)
+    | _ -> None
   in
+  let candidates value = List.filter_map bound (free_subterms value) in
   let bounds =
     List.concat_map candidates (goal :: context)
     |> List.sort_uniq compare
@@ -2281,7 +2295,7 @@ let selection_context ~derive context goal =
   let facts = reads (normalize goal) in
   if facts = [] then context else (Op (`SelectionRules, []) :: facts) @ context
 
-let boundary_context ~check context goal =
+let boundary_extension ~check context goal =
   let rec has_boundary = function
     | Op ((`Take | `Drop), _) -> true
     | Gather (a, i) -> List.exists has_boundary [ a; i ]
@@ -2313,7 +2327,7 @@ let boundary_context ~check context goal =
   if List.exists has_boundary (goal :: context) then (List.map rewrite context, rewrite goal)
   else (context, goal)
 
-let callback_context ~check establish context goal =
+let callback_extension ~check establish context goal =
   (* Establish argument equalities before identifying two pure observations. *)
   let rec applications = function
     | Op (`Apply, _ :: arguments) as value -> List.concat_map applications arguments @ [ value ]
@@ -2404,7 +2418,7 @@ let structural_field_count left right =
   | Some (_, count), None | None, Some (_, count) -> Some count
   | None, None -> None
 
-let structural_context context =
+let structural_extension context =
   let rec fields = function
     | Op (`Implies, [ guard; fact ]) ->
         List.map (fun consequence -> Op (`Implies, [ guard; consequence ])) (fields fact)
@@ -2521,14 +2535,33 @@ let solve_residual ~check ~derive establish context goal =
     else None
   else
     let context = List.filter (fun fact -> not (contains_unknown fact)) context in
-    let context, goal = array_context context goal in
-    let context, goal = boundary_context ~check context goal in
-    let context = extrema_context ~check context goal in
-    let context = ordering_context context goal in
-    let context = selection_context ~derive context goal in
-    let context = quantified_context ~check context goal in
-    let context, goal = array_context context goal in
-    let context = structural_context context in
+    (* Theory extensions. Each stage may add facts, or rewrite the goal, so
+       that a later stage matches. The order is deliberate and documented in
+       docs/rewriting.md:
+
+       - [array] and [boundary] decide shape equalities, slice endpoints and
+         array observations. Both may rewrite the goal.
+       - [extrema], [ordering] and [selection] add the finite-index
+         definition of a primitive over the vectors a term mentions.
+       - [quantified] instantiates bounded universals against the goal.
+       - [array] runs again because the stages above can expose shapes the
+         first pass could not see.
+       - [structural] adds the field equalities of structurally equal values.
+
+       Every stage derives facts from [free_subterms] only. A term under a
+       binder mentions rigid variables, so a fact about it would not hold of
+       the goal. *)
+    let extend context goal =
+      let context, goal = array_extension context goal in
+      let context, goal = boundary_extension ~check context goal in
+      let context = extrema_extension ~check context goal in
+      let context = ordering_extension context goal in
+      let context = selection_extension ~derive context goal in
+      let context = quantified_extension ~check context goal in
+      let context, goal = array_extension context goal in
+      (structural_extension context, goal)
+    in
+    let context, goal = extend context goal in
     let context, goal, immediate =
       match rule context goal with
       | Some _ as proof -> (context, goal, proof)
@@ -2537,7 +2570,7 @@ let solve_residual ~check ~derive establish context goal =
           | Op ((`Forall | `Exists | `And | `Or | `Implies | `Iff | `Defined), _) ->
               (context, goal, None)
           | _ ->
-              let context, goal = callback_context ~check establish context goal in
+              let context, goal = callback_extension ~check establish context goal in
               (context, goal, rule context goal))
     in
     match immediate with
@@ -2572,7 +2605,7 @@ let solve_residual ~check ~derive establish context goal =
                 in
                 if admitted context goal then Some Proof_rule.Callback_domain
                 else
-                  let context, goal = callback_context ~check establish context goal in
+                  let context, goal = callback_extension ~check establish context goal in
                   if admitted context goal then Some Proof_rule.Callback_domain else None
             | Op (`Sorted, [ array ])
               when match (array_shape array, scalar_element array) with
@@ -3154,7 +3187,7 @@ let make_evidence ?(timed_out = false) ?(concrete = false)
       [ "trusted finite extrema rules"; "proof rules" ]
     else []
   in
-  let assumptions = ordering_context assumptions proposition in
+  let assumptions = ordering_extension assumptions proposition in
   let fold =
     exists_expression (function Op ((`Foldl | `Foldr | `Scanl), _) -> true | _ -> false)
   in
@@ -3170,7 +3203,7 @@ let make_evidence ?(timed_out = false) ?(concrete = false)
   in
   let existential_assumptions =
     if List.exists existential assumptions then
-      let context, goal = array_context assumptions proposition in
+      let context, goal = array_extension assumptions proposition in
       existential_context context goal
     else assumptions
   in
@@ -3186,7 +3219,7 @@ let make_evidence ?(timed_out = false) ?(concrete = false)
   let assumptions = existential_assumptions in
   let equality_dependencies =
     if Option.is_some solved then
-      let context, _ = array_context assumptions proposition in
+      let context, _ = array_extension assumptions proposition in
       if List.mem (Op (`ArrayEqualityRules, [])) context then [ "trusted array equality rules" ]
       else []
     else []
@@ -3202,7 +3235,7 @@ let make_evidence ?(timed_out = false) ?(concrete = false)
         | _ -> false)
     in
     if Option.is_some solved then
-      let enriched = ordering_context assumptions proposition in
+      let enriched = ordering_extension assumptions proposition in
       if enriched <> assumptions || List.exists ordering (proposition :: assumptions) then
         [ "trusted finite ordering rules"; "proof rules"; "primitive contracts" ]
       else []
