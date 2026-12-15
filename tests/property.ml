@@ -28,7 +28,7 @@ let () =
   let gather =
     Prove.admit
       (checked "gather.l"
-         "fn gather[n:Nat,m:Nat,k:Nat](x:I64[n],ids:Nat[m,k])returns(r:I64[m,k])do return x[ids] \
+         "fun gather[n:Nat,m:Nat,k:Nat](x:Array[I64,n],ids:Array[Nat,m,k]) => (r:Array[I64,m,k])do return x[ids] \
           end")
   in
   for height = 0 to 5 do
@@ -49,8 +49,8 @@ let () =
   let layout =
     Prove.admit
       (checked "layout.l"
-         "fn transposed[m:Nat,n:Nat](x:I64[m,n]) returns (r:I64[n,m]) do return transpose(x) end \
-          fn rows[m:Nat,n:Nat](x:I64[m,n]) returns (r:I64[m]) do return rank(sum,1)(x) end")
+         "fun transposed[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,n,m]) do return transpose(x) end \
+          fun rows[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,m]) do return rank(sum,1)(x) end")
   in
   for rows = 0 to 5 do
     for columns = 0 to 5 do
@@ -120,8 +120,8 @@ let () =
   done;
   let arithmetic =
     checked "folds.l"
-      "fn left[n:Nat](x:I64[n]) returns (r:I64) do return foldl(add,0,x) end fn \
-       right[n:Nat](x:I64[n]) returns (r:I64) do return foldr(add,0,x) end"
+      "fun left[n:Nat](x:Array[I64,n]) => (r:I64) do return foldl(add,0,x) end fun \
+       right[n:Nat](x:Array[I64,n]) => (r:I64) do return foldr(add,0,x) end"
   in
   let admitted = Prove.admit arithmetic in
   let pool = [| Int64.min_int; Int64.max_int; 0L; 1L; -1L; 2L; -2L |] in
@@ -155,7 +155,7 @@ let () =
         | _ -> failwith "checked fold disagrees with exact prefix oracle")
       [ ("left", xs); ("right", List.rev xs) ]
   done;
-  let empty = checked "budget.l" "fn main() returns (r:Nat[100]) do return iota(100) end" in
+  let empty = checked "budget.l" "fun main() => (r:Array[Nat,100]) do return iota(100) end" in
   (match
      Interpret.run ~limits:{ steps = 1000; elements = 99 } (Prove.admit empty) ~entry:"main" []
    with
@@ -163,7 +163,7 @@ let () =
   | _ -> failwith "array budget was not enforced");
   let recursive =
     checked "recursion.l"
-      "fn descend(x:Nat) returns (r:Nat) do if x==0 then return x else return descend(x-1) end end"
+      "fun descend(x:Nat) => (r:Nat) do if x==0 then return x else return descend(x-1) end end"
   in
   assert_value
     (run (Prove.admit recursive) "descend" [ Interpret.Num (Syntax.Nat, Z.of_int 5000) ])

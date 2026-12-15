@@ -3,24 +3,24 @@ module Map
 // A finite partial function on [0,n). Absence carries no dummy value.
 export type Entry[A] = Missing | Present(A)
 
-signature total fn get[A,n:Nat](m:Array[Entry[A],n],key:Nat) returns (r:Entry[A])
+signature total fun get[A,n:Nat](m:Array[Entry[A],n],key:Nat) => (r:Entry[A])
     requires key<n
 end
-total fn get[A,n:Nat](m:Array[Entry[A],n],key:Nat) returns (r:Entry[A])
+total fun get[A,n:Nat](m:Array[Entry[A],n],key:Nat) => (r:Entry[A])
 do return m[key] end
 
-signature total fn put[A,n:Nat](m:Array[Entry[A],n],key:Nat,x:A) returns (r:Array[Entry[A],n])
+signature total fun put[A,n:Nat](m:Array[Entry[A],n],key:Nat,x:A) => (r:Array[Entry[A],n])
     requires key<n
     ensures size(r)==n
 end
-total fn put[A,n:Nat](m:Array[Entry[A],n],key:Nat,x:A) returns (r:Array[Entry[A],n])
+total fun put[A,n:Nat](m:Array[Entry[A],n],key:Nat,x:A) => (r:Array[Entry[A],n])
 do return update(m,key,Present(x)) end
 
-signature total fn remove[A,n:Nat](m:Array[Entry[A],n],key:Nat) returns (r:Array[Entry[A],n])
+signature total fun remove[A,n:Nat](m:Array[Entry[A],n],key:Nat) => (r:Array[Entry[A],n])
     requires key<n
     ensures size(r)==n
 end
-total fn remove[A,n:Nat](m:Array[Entry[A],n],key:Nat) returns (r:Array[Entry[A],n])
+total fun remove[A,n:Nat](m:Array[Entry[A],n],key:Nat) => (r:Array[Entry[A],n])
 do return update(m,key,Missing) end
 
 export theorem readWrite[n:Nat](m:Array[Entry[Nat],n],i:Nat,x:Nat):
@@ -40,30 +40,30 @@ proof
 end
 
 // Concrete values admit structural equality in contracts.
-signature total fn empty(n:Nat) returns exists k:Nat. (r:Array[Entry[Nat],k])
+signature total fun empty(n:Nat) => exists k:Nat. (r:Array[Entry[Nat],k])
     ensures k==n
     ensures forall i in iota(k). r[i]==Missing
 end
-total fn empty(n:Nat) returns exists k:Nat. (r:Array[Entry[Nat],k])
-do return tabulate([n],fn(i:Nat)=>Missing) end
+total fun empty(n:Nat) => exists k:Nat. (r:Array[Entry[Nat],k])
+do return tabulate([n],fun(i:Nat)=>Missing) end
 
-signature total fn getNat[n:Nat](m:Array[Entry[Nat],n],key:Nat) returns (r:Entry[Nat])
+signature total fun getNat[n:Nat](m:Array[Entry[Nat],n],key:Nat) => (r:Entry[Nat])
     requires key<n
     ensures r==m[key]
 end
-total fn getNat[n:Nat](m:Array[Entry[Nat],n],key:Nat) returns (r:Entry[Nat])
+total fun getNat[n:Nat](m:Array[Entry[Nat],n],key:Nat) => (r:Entry[Nat])
 do return m[key] end
 
-signature total fn putNat[n:Nat](m:Array[Entry[Nat],n],key:Nat,x:Nat) returns (r:Array[Entry[Nat],n])
+signature total fun putNat[n:Nat](m:Array[Entry[Nat],n],key:Nat,x:Nat) => (r:Array[Entry[Nat],n])
     requires key<n
     ensures r==update(m,key,Present(x))
 end
-total fn putNat[n:Nat](m:Array[Entry[Nat],n],key:Nat,x:Nat) returns (r:Array[Entry[Nat],n])
+total fun putNat[n:Nat](m:Array[Entry[Nat],n],key:Nat,x:Nat) => (r:Array[Entry[Nat],n])
 do return update(m,key,Present(x)) end
 
-signature total fn removeNat[n:Nat](m:Array[Entry[Nat],n],key:Nat) returns (r:Array[Entry[Nat],n])
+signature total fun removeNat[n:Nat](m:Array[Entry[Nat],n],key:Nat) => (r:Array[Entry[Nat],n])
     requires key<n
     ensures r==update(m,key,Missing)
 end
-total fn removeNat[n:Nat](m:Array[Entry[Nat],n],key:Nat) returns (r:Array[Entry[Nat],n])
+total fun removeNat[n:Nat](m:Array[Entry[Nat],n],key:Nat) => (r:Array[Entry[Nat],n])
 do return update(m,key,Missing) end

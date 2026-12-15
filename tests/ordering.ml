@@ -26,49 +26,49 @@ let prove source =
 
 let good =
   [
-    "fn bound[n:Nat](xs:I64[n],i:Nat,j:Nat)requires sorted(xs)requires i<j requires j<n ensures \
+    "fun bound[n:Nat](xs:Array[I64,n],i:Nat,j:Nat)requires sorted(xs)requires i<j requires j<n ensures \
      xs[i]<=xs[j]do end";
-    "theorem definition[n:Nat](xs:Integer[n]):sorted(xs)iff(forall i in iota(n).forall j in \
+    "theorem definition[n:Nat](xs:Array[Integer,n]):sorted(xs)iff(forall i in iota(n).forall j in \
      iota(n).i<j implies xs[i]<=xs[j])proof show sorted(xs)iff(forall i in iota(n).forall j in \
      iota(n).i<j implies xs[i]<=xs[j])by arithmetic end";
-    "fn selected[n:Nat](xs:I64[n],mask:Bool[n])returns exists k:Nat.(r:I64[k])requires \
+    "fun selected[n:Nat](xs:Array[I64,n],mask:Array[Bool,n]) => exists k:Nat.(r:Array[I64,k])requires \
      sorted(xs)ensures sorted(r)ensures forall i in iota(k).forall j in iota(k).i<j implies \
      r[i]<=r[j]do return compress(mask,xs)end";
-    "fn nested[n:Nat](xs:Nat[n],a:Bool[n],b:Bool[n])returns exists k:Nat.(r:Nat[k])requires \
+    "fun nested[n:Nat](xs:Array[Nat,n],a:Array[Bool,n],b:Array[Bool,n]) => exists k:Nat.(r:Array[Nat,k])requires \
      sorted(xs)ensures sorted(r)do let selected=compress(a,xs)return \
      compress(compress(a,b),selected)end";
-    "fn empty(xs:I64[0])ensures sorted(xs)do end";
-    "fn singleton(xs:Integer[1])ensures sorted(xs)do end";
-    "fn literal()ensures sorted([-4,-4,7])do end";
-    "fn frame[n:Nat](xs:I64[n])returns(r:I64[n])requires forall i in iota(n).forall j in \
+    "fun empty(xs:Array[I64,0])ensures sorted(xs)do end";
+    "fun singleton(xs:Array[Integer,1])ensures sorted(xs)do end";
+    "fun literal()ensures sorted([-4,-4,7])do end";
+    "fun frame[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n])requires forall i in iota(n).forall j in \
      iota(n).i<j implies xs[i]<=xs[j]ensures sorted(r)do return xs end";
-    "fn selectedExplicit[n:Nat](xs:I64[n],mask:Bool[n])returns exists k:Nat.(r:I64[k])requires \
+    "fun selectedExplicit[n:Nat](xs:Array[I64,n],mask:Array[Bool,n]) => exists k:Nat.(r:Array[I64,k])requires \
      forall i in iota(n).forall j in iota(n).i<j implies xs[i]<=xs[j]ensures sorted(r)do return \
      compress(mask,xs)end";
-    "fn snapshot(xs:borrow MutSlice[Nat])requires viewLength(xs)==2 requires sorted(values(xs)) \
+    "fun snapshot(xs:borrow MutSlice[Nat])requires viewLength(xs)==2 requires sorted(values(xs)) \
      ensures sorted(old(values(xs)))do viewWrite(xs,0,7)viewWrite(xs,1,3)end";
-    "theorem scope[n:Nat](xs:I64[n]):forall k in iota(n+1).sorted(take(k,sort(xs)))proof show \
+    "theorem scope[n:Nat](xs:Array[I64,n]):forall k in iota(n+1).sorted(take(k,sort(xs)))proof show \
      forall k in iota(n+1).sorted(take(k,sort(xs)))by arithmetic end";
   ]
 
 let bad =
   [
-    "fn absent[n:Nat](xs:I64[n],i:Nat,j:Nat)requires i<j requires j<n ensures xs[i]<=xs[j]do end";
-    "fn reversed[n:Nat](xs:I64[n],i:Nat,j:Nat)requires sorted(xs)requires i<j requires j<n ensures \
+    "fun absent[n:Nat](xs:Array[I64,n],i:Nat,j:Nat)requires i<j requires j<n ensures xs[i]<=xs[j]do end";
+    "fun reversed[n:Nat](xs:Array[I64,n],i:Nat,j:Nat)requires sorted(xs)requires i<j requires j<n ensures \
      xs[i]>=xs[j]do end";
-    "fn strict[n:Nat](xs:I64[n],i:Nat,j:Nat)requires sorted(xs)requires i<j requires j<n ensures \
+    "fun strict[n:Nat](xs:Array[I64,n],i:Nat,j:Nat)requires sorted(xs)requires i<j requires j<n ensures \
      xs[i]<xs[j]do end";
-    "fn arbitrary[n:Nat](xs:I64[n],i:Nat,j:Nat)requires sorted(xs)requires i<n requires j<n \
+    "fun arbitrary[n:Nat](xs:Array[I64,n],i:Nat,j:Nat)requires sorted(xs)requires i<n requires j<n \
      ensures xs[i]<=xs[j]do end";
-    "fn outside[n:Nat](xs:I64[n])requires sorted(xs)requires n>0 ensures xs[0]<=xs[n]do end";
-    "fn literal()ensures sorted([7,-4,-4])do end";
-    "fn changed()returns(r:I64[2])ensures sorted(r)do var xs=[1,2]have sorted(xs)by arithmetic \
+    "fun outside[n:Nat](xs:Array[I64,n])requires sorted(xs)requires n>0 ensures xs[0]<=xs[n]do end";
+    "fun literal()ensures sorted([7,-4,-4])do end";
+    "fun changed() => (r:Array[I64,2])ensures sorted(r)do var xs=[1,2]have sorted(xs)by arithmetic \
      xs:=[2,1]return xs end";
-    "fn shape[n:Nat](xs:I64[n],mask:Bool[3])requires sorted(xs)ensures sorted(compress(mask,xs))do \
+    "fun shape[n:Nat](xs:Array[I64,n],mask:Array[Bool,3])requires sorted(xs)ensures sorted(compress(mask,xs))do \
      end";
-    "fn stale(xs:borrow MutSlice[Nat])requires viewLength(xs)==2 requires \
+    "fun stale(xs:borrow MutSlice[Nat])requires viewLength(xs)==2 requires \
      sorted(values(xs))ensures sorted(values(xs))do viewWrite(xs,0,7)viewWrite(xs,1,3)end";
-    "fn shadow[n:Nat](xs:I64[n])returns(r:I64[n])ensures sorted(r)do let sort=fn(x:I64[n])=>x \
+    "fun shadow[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n])ensures sorted(r)do let sort=fun(x:Array[I64,n])=>x \
      return sort(xs)end";
   ]
 
@@ -107,14 +107,14 @@ let execute executable arguments =
 let independent_models () =
   let runtime =
     checked
-      "fn ordered[n:Nat](xs:I64[n])returns(r:Bool)do return sorted(xs)end fn \
-       explicit[n:Nat](xs:I64[n])returns(r:Bool)do return forall i in iota(n).forall j in \
-       iota(n).i<j implies xs[i]<=xs[j]end fn selected[n:Nat](xs:I64[n],mask:Bool[n])returns \
-       exists k:Nat.(r:I64[k])do return compress(mask,sort(xs))end"
+      "fun ordered[n:Nat](xs:Array[I64,n]) => (r:Bool)do return sorted(xs)end fun \
+       explicit[n:Nat](xs:Array[I64,n]) => (r:Bool)do return forall i in iota(n).forall j in \
+       iota(n).i<j implies xs[i]<=xs[j]end fun selected[n:Nat](xs:Array[I64,n],mask:Array[Bool,n]) => \
+       exists k:Nat.(r:Array[I64,k])do return compress(mask,sort(xs))end"
     |> Prove.admit
   in
   let template =
-    Syntax.parse ~file:"ordering-model.l" "fn entry()ensures sorted(inputValues)do end"
+    Syntax.parse ~file:"ordering-model.l" "fun entry()ensures sorted(inputValues)do end"
   in
   let fn = List.hd template.functions in
   let rec vectors length =
@@ -245,7 +245,7 @@ let () =
       let channel = open_out_bin source in
       Fun.protect
         ~finally:(fun () -> close_out channel)
-        (fun () -> output_string channel "fn main()do have sorted([7,-4])by arithmetic end");
+        (fun () -> output_string channel "fun main()do have sorted([7,-4])by arithmetic end");
       with_file "" (fun output ->
           List.iter
             (fun arguments ->

@@ -46,12 +46,12 @@ The same syntax is available in
 The existing `calc` grammar remains available:
 
 ```text
-theorem twice[n:Nat](input:Integer[n]): input*2==input+input
+theorem twice[n:Nat](input:Array[Integer,n]): input*2==input+input
 proof
     show input*2==input+input by arithmetic
 end
 
-theorem shifted[n:Nat](input:Integer[n]):
+theorem shifted[n:Nat](input:Array[Integer,n]):
     (input+1)*2==(input+1)+(input+1)
 proof
     calc

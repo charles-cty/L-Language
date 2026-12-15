@@ -1,5 +1,5 @@
-total fn selectLoop[n:Nat](mask:Bool[n],input:I64[n])
-    returns exists k:Nat. (result:I64[k])
+total fun selectLoop[n:Nat](mask:Array[Bool,n],input:Array[I64,n])
+    => exists k:Nat. (result:Array[I64,k])
     ensures k<=n
     ensures result==compress(mask,input)
 do
@@ -19,15 +19,15 @@ do
     end
 end
 
-total fn selectArray[n:Nat](mask:Bool[n],input:I64[n])
-    returns exists k:Nat. (result:I64[k])
+total fun selectArray[n:Nat](mask:Array[Bool,n],input:Array[I64,n])
+    => exists k:Nat. (result:Array[I64,k])
     ensures k<=n
     ensures result==compress(mask,input)
 do
     return compress(mask,input)
 end
 
-fn main() returns(result:(I64[3],I64[3])) do
+fun main() => (result:(Array[I64,3],Array[I64,3])) do
     return (selectLoop([false,true,true,false,true],[19,-7,-7,23,5]),
             selectArray([false,true,true,false,true],[19,-7,-7,23,5]))
 end

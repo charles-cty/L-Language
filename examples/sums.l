@@ -1,7 +1,7 @@
 type Option[A] = None | Some(A)
-type Status = Idle | Failed(String) | Ready(Option[I64[2]])
+type Status = Idle | Failed(String) | Ready(Option[Array[I64,2]])
 
-fn main() returns (result:I64) do
+fun main() => (result:I64) do
     let status:Status=Ready(Some([3,7]))
     return match status with
         Idle => 0

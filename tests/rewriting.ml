@@ -12,20 +12,20 @@ proof
     show max(x,0)==0 by arithmetic
 end
 
-fn client(x:Integer,y:Integer)
+fun client(x:Integer,y:Integer)
     requires x<0
     ensures max(x,0)*y==0
 do end
 
-fn branch(x:Integer,y:Integer)
+fun branch(x:Integer,y:Integer)
     ensures (if x<=0 then max(x,0)*y else 0 end)==0
 do end
 
-fn quantified[n:Nat](xs:Integer[n],y:Integer)
+fun quantified[n:Nat](xs:Array[Integer,n],y:Integer)
     ensures forall i in iota(n). xs[i]<0 implies max(xs[i],0)*y==0
 do end
 
-fn boundary(x:Integer,y:Integer)
+fun boundary(x:Integer,y:Integer)
     requires x==0
     ensures max(x,0)*y==0
 do end
@@ -37,25 +37,25 @@ let local_rules () =
   let p =
     program
       {|
-    fn guarded(x:Integer,y:Integer,z:Integer,p:Bool,q:Bool)
+    fun guarded(x:Integer,y:Integer,z:Integer,p:Bool,q:Bool)
         requires p
         requires q
         requires p implies q implies x*y==0
         ensures (x*y)*z==0
     do end
-    fn derived(x:Integer,y:Integer,z:Integer,p:Bool)
+    fun derived(x:Integer,y:Integer,z:Integer,p:Bool)
         requires p
         requires x==0
         ensures (x*y)*z==0
     do
         have p implies x*y==0 by auto
     end
-    fn exhaustive(x:Integer,y:Integer,z:Integer,p:Bool)
+    fun exhaustive(x:Integer,y:Integer,z:Integer,p:Bool)
         requires p implies x*y==0
         requires (not p) implies x*y==0
         ensures (x*y)*z==0
     do end
-    fn branches(x:Integer,y:Integer,p:Bool)
+    fun branches(x:Integer,y:Integer,p:Bool)
         ensures (if p then x else 0 end)*(if p then 0 else y end)==0
     do end
   |}
@@ -76,27 +76,27 @@ let local_rules () =
   List.iter
     (fun source -> check (not (proves source)) source)
     [
-      {|fn missing(x:Integer,y:Integer,z:Integer,p:Bool,q:Bool)
+      {|fun missing(x:Integer,y:Integer,z:Integer,p:Bool,q:Bool)
             requires p
             requires p implies q implies x*y==0
             ensures (x*y)*z==0 do end|};
-      {|fn rigid(x:Integer,y:Integer,z:Integer,p:Bool)
+      {|fun rigid(x:Integer,y:Integer,z:Integer,p:Bool)
             requires p
             requires p implies x*y==0
             ensures z*y==0 do end|};
-      {|fn cycle(x:Integer,y:Integer,z:Integer)
+      {|fun cycle(x:Integer,y:Integer,z:Integer)
             requires x*y==0 implies x*z==0
             requires x*z==0 implies x*y==0
             ensures x*y==0 do end|};
-      {|fn leak(x:Integer,y:Integer,p:Bool)
+      {|fun leak(x:Integer,y:Integer,p:Bool)
             ensures (if p then x else y end)*(if p then 0 else y end)==0 do end|};
-      {|fn domain(x:Integer,p:Bool)
+      {|fun domain(x:Integer,p:Bool)
             ensures (if p then x/0 else 0 end)==0 do end|};
     ]
 
 let comparison =
   {|
-fn sums[n:Nat](x:Integer[n])
+fun sums[n:Nat](x:Array[Integer,n])
     ensures sum(compress(x>=1,x))==sum(max(0,x))
     ensures sum(compress(0<x,x))==sum(max(x,0))
     ensures sum(compress(x>=0,x))==sum(compress(x>0,x))
@@ -104,27 +104,27 @@ fn sums[n:Nat](x:Integer[n])
     ensures sum(compress(0>=x,x))==sum(min(x,0))
 do end
 
-fn general[n:Nat](x:Integer[n],y:Integer[n],k:Integer)
+fun general[n:Nat](x:Array[Integer,n],y:Array[Integer,n],k:Integer)
     ensures sum(compress(k<x,y))==sum(select(x>k,y,0))
     ensures size(compress(k+3<x,x))==size(compress(x>k+3,x))
     ensures compress(x<=y,x)==compress(y>=x,x)
     ensures all(compress(k<x,x)>k)
-    ensures compress(map(fn(v:Integer)=>k<v,x),x)==compress(map(fn(v:Integer)=>v>k,x),x)
+    ensures compress(map(fun(v:Integer)=>k<v,x),x)==compress(map(fun(v:Integer)=>v>k,x),x)
 do end
 
-fn samePosition[n:Nat](xs:Integer[n],ys:Integer[n],mask:Bool[n],i:Nat)
+fun samePosition[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n],mask:Array[Bool,n],i:Nat)
     requires forall k in iota(n). xs[k]<ys[k]
     requires i<size(compress(mask,xs))
     requires i<size(compress(mask,ys))
     ensures compress(mask,xs)[i]<compress(mask,ys)[i]
 do end
 
-fn grid[m:Nat,n:Nat](x:Nat[m,n],y:Nat[m,n])
+fun grid[m:Nat,n:Nat](x:Array[Nat,m,n],y:Array[Nat,m,n])
     ensures transpose(x<y)==transpose(y>x)
 do end
 
-fn forward[n:Nat](x:Integer[n],f:Bool[n] -> Nat)
-    returns(r:Nat)
+fun forward[n:Nat](x:Array[Integer,n],f:fn(Array[Bool,n]) -> Nat)
+    => (r:Nat)
     ensures r==f(x>0)
 do
     let p=x>=1
@@ -132,8 +132,8 @@ do
     return f(x>=1)
 end
 
-fn backward[n:Nat](x:Integer[n],f:Bool[n] -> Nat)
-    returns(r:Nat)
+fun backward[n:Nat](x:Array[Integer,n],f:fn(Array[Bool,n]) -> Nat)
+    => (r:Nat)
     ensures r==f(x>0)
 do
     let p=x>0
@@ -141,30 +141,30 @@ do
     return f(x>=1)
 end
 
-fn callback[n:Nat](x:Integer[n],f:Bool[n] -> Nat)
-    returns(r:Nat)
+fun callback[n:Nat](x:Array[Integer,n],f:fn(Array[Bool,n]) -> Nat)
+    => (r:Nat)
     ensures r==f(x>0)
 do return f(0<x) end
 |}
 
 let controls =
   [
-    {|fn differentMasks[n:Nat](xs:Integer[n],ys:Integer[n],a:Bool[n],b:Bool[n],i:Nat)
+    {|fun differentMasks[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n],a:Array[Bool,n],b:Array[Bool,n],i:Nat)
         requires forall k in iota(n). xs[k]<ys[k]
         requires i<size(compress(a,xs))
         requires i<size(compress(b,ys))
         ensures compress(a,xs)[i]<compress(b,ys)[i]
       do end|};
-    "fn missing(x:Integer,y:Integer) ensures max(x,0)*y==0 do end";
-    "fn opposite(x:Integer,y:Integer) requires x>0 ensures max(x,0)*y==0 do end";
-    "fn leak(x:Integer,y:Integer) ensures (if x<=0 then toInteger(0) else max(x,0)*y end)==0 do end";
-    "fn domain(x:Integer,y:Integer) ensures max(x/0,0)*y==0 do end";
-    "fn masks[n:Nat](x:Integer[n]) ensures compress(x>=0,x)==compress(x>0,x) do end";
-    "fn other[n:Nat](x:Integer[n],y:Integer[n]) ensures sum(compress(x<0,y))==sum(min(0,x)) do end";
-    "fn strict[n:Nat](x:Integer[n]) ensures all(compress(x>=0,x)>0) do end";
-    "fn distinct[n:Nat](x:Integer[n],f:Bool[n] -> Nat,g:Bool[n] -> Nat) ensures f(x>0)==g(0<x) do \
+    "fun missing(x:Integer,y:Integer) ensures max(x,0)*y==0 do end";
+    "fun opposite(x:Integer,y:Integer) requires x>0 ensures max(x,0)*y==0 do end";
+    "fun leak(x:Integer,y:Integer) ensures (if x<=0 then toInteger(0) else max(x,0)*y end)==0 do end";
+    "fun domain(x:Integer,y:Integer) ensures max(x/0,0)*y==0 do end";
+    "fun masks[n:Nat](x:Array[Integer,n]) ensures compress(x>=0,x)==compress(x>0,x) do end";
+    "fun other[n:Nat](x:Array[Integer,n],y:Array[Integer,n]) ensures sum(compress(x<0,y))==sum(min(0,x)) do end";
+    "fun strict[n:Nat](x:Array[Integer,n]) ensures all(compress(x>=0,x)>0) do end";
+    "fun distinct[n:Nat](x:Array[Integer,n],f:fn(Array[Bool,n]) -> Nat,g:fn(Array[Bool,n]) -> Nat) ensures f(x>0)==g(0<x) do \
      end";
-    "fn shape[n:Nat,m:Nat](x:Integer[n],mask:Bool[m]) ensures \
+    "fun shape[n:Nat,m:Nat](x:Array[Integer,n],mask:Array[Bool,m]) ensures \
      sum(compress(mask,x))==sum(select(mask,x,0)) do end";
   ]
 
@@ -176,7 +176,7 @@ let modules () =
     L_language.Modules.load_source ~file
       {|
       import "rules.l" as Rules
-      fn client(x:Integer,y:Integer)
+      fun client(x:Integer,y:Integer)
           requires x<0
           ensures max(x,0)*y==0
       do end
@@ -248,7 +248,7 @@ let replacement_theory () =
     "unproved dependency entered the theory";
   check
     (try
-       ignore ((load "fn unchecked() ensures false do end") (`Max, 2) (Op (`Max, args)));
+       ignore ((load "fun unchecked() ensures false do end") (`Max, 2) (Op (`Max, args)));
        false
      with Diagnostic.Error _ -> true)
     "unchecked code in implicit import"
@@ -269,8 +269,8 @@ let () =
   let ranges =
     program
       {|
-    fn useSum(n:Nat) ensures sum(iota(n+1))==sum(iota(n))+n do end
-    fn useAppend(n:Nat) ensures concat(iota(n),[n])==iota(n+1) do end
+    fun useSum(n:Nat) ensures sum(iota(n+1))==sum(iota(n))+n do end
+    fun useAppend(n:Nat) ensures concat(iota(n),[n])==iota(n+1) do end
   |}
   in
   let report = Prove.run ranges in
@@ -329,7 +329,7 @@ let () =
       {|
     rewrite theorem invalid(x:Integer): max(x,0)==0
     proof show max(x,0)==0 by auto end
-    fn use(x:Integer,y:Integer) ensures max(x,0)*y==0 do end
+    fun use(x:Integer,y:Integer) ensures max(x,0)*y==0 do end
   |}
   in
   check
@@ -357,7 +357,7 @@ let () =
     proof show max(x,y)==max(y,x) by auto end
     rewrite theorem expand(x:Integer): max(x,0)==max(max(x,0),0)
     proof show max(x,0)==max(max(x,0),0) by auto end
-    fn wrong(x:Integer,y:Integer) ensures max(x,0)*y==0 do end
+    fun wrong(x:Integer,y:Integer) ensures max(x,0)*y==0 do end
   |}
   in
   let failures =
@@ -370,9 +370,9 @@ let () =
       {|
     rewrite theorem cancel(x:Integer): (x-x)==0
     proof show (x-x)==0 by auto end
-    fn same(x:Integer,y:Integer) ensures (x-x)*y==0 do end
-    fn different(x:Integer,y:Integer) ensures (x-y)*y==0 do end
-    fn partial(x:Integer,y:Integer) ensures (x/0-x/0)*y==0 do end
+    fun same(x:Integer,y:Integer) ensures (x-x)*y==0 do end
+    fun different(x:Integer,y:Integer) ensures (x-y)*y==0 do end
+    fun partial(x:Integer,y:Integer) ensures (x/0-x/0)*y==0 do end
   |}
   in
   let report = Prove.run repeated in

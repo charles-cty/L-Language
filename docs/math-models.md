@@ -9,9 +9,9 @@ contracts. Import each module explicitly. Dune installs the sources alongside
 | Module | Representation | Operations |
 |---|---|---|
 | [Sequence](../stdlib/sequence.l) | `Array[A,n]` | `length`, `at`, `append`, `replace`, `slice` |
-| [Set](../stdlib/set.l) | `Bool[n]` | `empty`, `contains`, `insert`, `remove`, `union`, `intersect`, `difference`, `subset`, `cardinality` |
+| [Set](../stdlib/set.l) | `Array[Bool,n]` | `empty`, `contains`, `insert`, `remove`, `union`, `intersect`, `difference`, `subset`, `cardinality` |
 | [Map](../stdlib/map.l) | `Array[Entry[A],n]` | `get`, `put`, `remove`, plus `empty` for Nat values |
-| [Multiset](../stdlib/multiset.l) | `Nat[n]` | `empty`, `count`, `insert`, `remove`, `addCounts`, `cardinality`, `union`, `intersect`, `difference` |
+| [Multiset](../stdlib/multiset.l) | `Array[Nat,n]` | `empty`, `count`, `insert`, `remove`, `addCounts`, `cardinality`, `union`, `intersect`, `difference` |
 
 A sequence slice is the half-open range `[lo,hi)`. Length-changing operations
 return a length witness. Sets, maps and multisets use a fixed finite universe
@@ -29,7 +29,7 @@ preserve element types and lengths. For precise value contracts use
 [client](../examples/math_models.l) uses the public contract at each call.
 
 ```text
-let xs:Nat[2]=[1,2]
+let xs:Array[Nat,2]=[1,2]
 let three:Nat=3
 let unpack(n,ys)=Seq::appendNat(xs,3)
 assert n==3

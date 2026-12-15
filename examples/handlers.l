@@ -1,12 +1,12 @@
 effect Reader[A] do
-    get: Unit -> A resume tail_once
+    get: () -> A resume tail_once
 end
 
 effect Fail[E] do
-    fail: E -> Never resume never
+    fail: E -> ! resume never
 end
 
-fn main() returns (r: I64) do
+fun main() => (r: I64) do
     let limit = handle config: Reader[I64] in
         max(3,perform config.get())
     with

@@ -69,7 +69,7 @@ let good =
      show k==k by reflexivity end";
     "theorem literal():exists i in [3,7,11]. i>5 proof witness 7 show 7>5 by arithmetic end";
     "theorem bit():exists bit in [false,true]. bit proof witness true show true by arithmetic end";
-    "theorem vector[n:Nat](input:Nat[n]): n>0 implies exists value in input. value==input[0] proof \
+    "theorem vector[n:Nat](input:Array[Nat,n]): n>0 implies exists value in input. value==input[0] proof \
      assume n>0 witness input[0] show input[0]==input[0] by reflexivity end";
     "theorem branchWitness(n:Nat): n>0 implies exists i in iota(n). i<n proof assume n>0 case n==1 \
      do witness 0 show 0<n by arithmetic else witness n-1 show n-1<n by arithmetic end end";
@@ -107,7 +107,7 @@ let bad =
      sum(iota(n))+1>=n by arithmetic end case successor do show sum(iota(n-1))+1>=n-1 by induction \
      end end end";
     "theorem finite(x:I64):x==x proof witness x show x==x by arithmetic end";
-    "theorem two[n:Nat](x:Nat[n],k:Nat):k>0 implies k==0 proof assume k>0 induct k do case zero do \
+    "theorem two[n:Nat](x:Array[Nat,n],k:Nat):k>0 implies k==0 proof assume k>0 induct k do case zero do \
      show k==0 by arithmetic end case successor do show k==0 by induction end end end";
     "theorem falseZero(n:Nat):n>0 proof induct n do case zero do show n>0 by arithmetic end case \
      successor do show n>0 by arithmetic end end end";
@@ -237,7 +237,7 @@ let () =
   with_file ".l" (fun source ->
       write source
         "theorem falseBase(n:Nat):n>0 proof induct n do case zero do show n>0 by arithmetic end \
-         case successor do show n>0 by induction end end end fn main() returns(r:Nat)do return 7 \
+         case successor do show n>0 by induction end end end fun main() => (r:Nat)do return 7 \
          end";
       let status, _, _ = execute "../bin/main.exe" [ "prove"; source ] in
       ensure (status = Unix.WEXITED 1) "CLI accepted a false induction base";
@@ -262,8 +262,8 @@ let () =
           ensure (status = Unix.WEXITED 0) "development build rejected deferred induction"));
   let model =
     checked
-      "fn prefix(n:Nat)returns(r:Nat)do return sum(iota(n))end fn \
-       selected(n:Nat,k:Nat)returns(r:Bool)do return k<n implies exists i in iota(n). i==k end"
+      "fun prefix(n:Nat) => (r:Nat)do return sum(iota(n))end fun \
+       selected(n:Nat,k:Nat) => (r:Bool)do return k<n implies exists i in iota(n). i==k end"
     |> Prove.admit
   in
   let nat n = Interpret.Num (Syntax.Nat, Z.of_int n) in

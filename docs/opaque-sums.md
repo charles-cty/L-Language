@@ -10,14 +10,14 @@ module Selection
 record Payload do value:Nat end
 export opaque type Choice = Empty | Selected(Payload)
 
-signature fn make(value:Nat) returns(result:Choice) end
-signature fn read(choice:Choice) returns(result:Nat) end
+signature fun make(value:Nat) => (result:Choice) end
+signature fun read(choice:Choice) => (result:Nat) end
 
-fn make(value:Nat) returns(result:Choice) do
+fun make(value:Nat) => (result:Choice) do
     return Selected(Payload{value=value})
 end
 
-fn read(choice:Choice) returns(result:Nat) do
+fun read(choice:Choice) => (result:Nat) do
     return match choice with
         Empty=>0
         Selected(payload)=>payload.value

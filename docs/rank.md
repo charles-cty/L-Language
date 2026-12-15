@@ -18,7 +18,7 @@ common frame. Other broadcasting is explicit. Runtime frame equality checks
 remain when source dimensions do not establish equality statically.
 
 ```text
-let rows:I64[2,3]=reshape([2,3],[1,3,9,2,5,10])
+let rows:Array[I64,2,3]=reshape([2,3],[1,3,9,2,5,10])
 let rowSums=rank(sum,1)(rows)
 let shifted=rank(add,(1,0))(rows,rowSums)
 ```
@@ -78,11 +78,11 @@ nonnegative cell rank per callback parameter. Multiple interface ranks use
 commas; construction uses a rank product:
 
 ```text
-let subtract:Ranked[(I64,I64) -> I64,0,0]=rank(sub,(0,0))
+let subtract:Ranked[fn(I64, I64) -> I64,0,0]=rank(sub,(0,0))
 let scalar=subtract(20,3)
 let vector=subtract(20,[2,7,11])
 let matrix=subtract(reshape([2,2],[9,13,17,23]),2)
-let lengths:Ranked[Bytes -> Nat,1]=rank(size,1)
+let lengths:Ranked[fn(Bytes) -> Nat,1]=rank(size,1)
 ```
 
 The same `subtract` value accepts scalar, vector, matrix, and higher-rank
@@ -97,7 +97,7 @@ an expected `Ranked` type. Immediate `rank(f,r)(args)` can instead infer the
 callback interface from its arguments. Local declarations still shadow standard
 names. `Ranked` is a reserved built-in type name.
 
-Generic functions can accept and return `Ranked[A -> A,0]` values. Dimension
+Generic functions can accept and return `Ranked[fn(A) -> A,0]` values. Dimension
 parameters can occur in cell interfaces when ordinary array parameters supply
 their runtime witnesses. Modules check these interfaces with the same renamed
 type/dimension binders as other generic interfaces. See
@@ -182,7 +182,7 @@ specification:
 
 ```text
 ensures forall i in iota(m).
-    r[i]==sum(tabulate([n],fn(j:Nat)=>a[i,j]))
+    r[i]==sum(tabulate([n],fun(j:Nat)=>a[i,j]))
 ```
 
 The source theorem in [rank_laws.l](../stdlib/rank_laws.l) exports the same

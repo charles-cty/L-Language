@@ -1,6 +1,6 @@
 type Input = Missing | Value(Nat) | Invalid(String)
 
-fn appendInput(output:borrow Buffer[Nat],input:Input) returns (accepted:Bool)
+fun appendInput(output:borrow Buffer[Nat],input:Input) => (accepted:Bool)
     requires bufferLength(output)<bufferCapacity(output)
     ensures bufferCapacity(output)==old(bufferCapacity(output))
     ensures match input with
@@ -16,7 +16,7 @@ do
     end
 end
 
-fn requireInput[errors:Fail[String]](input:Input) returns (result:Nat)
+fun requireInput[errors:Fail[String]](input:Input) => (result:Nat)
     effects { errors }
     ensures match input with Value(value)=>result==value Missing=>false Invalid(reason)=>false end
     fails message:String ensures match input with
@@ -32,7 +32,7 @@ do
     end
 end
 
-fn main() returns (result:Bytes)
+fun main() => (result:Bytes)
     ensures result==[7,19]
 do
     buffer output:Nat capacity 3 do

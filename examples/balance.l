@@ -1,5 +1,5 @@
-fn requiredOpening[n: Nat](changes: Integer[n])
-    returns (opening: Integer)
+fun requiredOpening[n: Nat](changes: Array[Integer,n])
+    => (opening: Integer)
     ensures opening >= 0
     ensures opening == -minimum(concat([0],sums(changes)))
     ensures all(opening+concat([0],sums(changes))>=0)
@@ -8,7 +8,7 @@ do
     return -minimum(prefixes)
 end
 
-theorem openingCondition[n:Nat](changes:Integer[n],balance:Integer):
+theorem openingCondition[n:Nat](changes:Array[Integer,n],balance:Integer):
     all(balance+concat([0],sums(changes))>=0)
     iff balance>=-minimum(concat([0],sums(changes)))
 proof
@@ -16,8 +16,8 @@ proof
         iff balance>=-minimum(concat([0],sums(changes))) by arithmetic
 end
 
-total fn applyChanges[n:Nat](changes:Integer[n],opening:Integer)
-    returns(balance:Integer)
+total fun applyChanges[n:Nat](changes:Array[Integer,n],opening:Integer)
+    => (balance:Integer)
     requires all(opening+concat([0],sums(changes))>=0)
     ensures balance==opening+sum(changes)
     ensures balance>=0
@@ -37,6 +37,6 @@ do
     return current
 end
 
-fn main() returns (r: Integer) do
+fun main() => (r: Integer) do
     return requiredOpening([-4,7,-5])
 end

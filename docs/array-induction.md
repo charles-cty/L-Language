@@ -8,7 +8,7 @@ The examples below show the explicit steps. The executable examples use
 [`by auto`](inductive-proofs.md#automatic-branches) to solve both branches.
 
 ```text
-theorem sumLower[n:Nat](input:Integer[n]):
+theorem sumLower[n:Nat](input:Array[Integer,n]):
     (forall value in input. value>=1) implies sum(input)>=toInteger(n)
 proof
     assume forall value in input. value>=1
@@ -32,12 +32,12 @@ existing restriction. Integer theorem proofs are erased before lowering.
 
 ## Rule
 
-For an input parameter `input:A[n]`, the verifier generalizes the input and
+For an input parameter `input:Array[A,n]`, the verifier generalizes the input and
 its declared length `n` together. Other parameters stay fixed. An empty
 branch substitutes `[]` for `input` and zero for `n`.
 
 The append branch introduces a fresh Nat length `k`, a fresh vector
-`prefix:A[k]`, and a fresh value `last:A`. It substitutes
+`prefix:Array[A,k]`, and a fresh value `last:A`. It substitutes
 `concat(prefix,[last])` for `input` and `k+1` for `n`. Source expressions
 `take(n-1,input)` and `input[n-1]` then denote the prefix and last element.
 Their normal subtraction, prefix, and index domains remain checked.
@@ -72,7 +72,7 @@ The predecessor hypothesis changes all selected vectors and dimensions at
 the same time. It retains their dependent local premises as antecedents.
 
 ```text
-theorem sumOrder[n:Nat](left:Integer[n],right:Integer[n]):
+theorem sumOrder[n:Nat](left:Array[Integer,n],right:Array[Integer,n]):
     (forall i in iota(n). left[i]<=right[i]) implies sum(left)<=sum(right)
 proof
     assume forall i in iota(n). left[i]<=right[i]
@@ -108,10 +108,10 @@ The element type can be scalar, structured, or a rigid function type
 parameter, subject to the ordinary source type and proof rules.
 
 Element types and all unselected binding types in scope must be independent
-of the generalized lengths. A second parameter `other:A[n]` must therefore
-be included in the synchronized subject list. A local value `local:A[n]`,
-an unselected third vector, or nested elements `Array[A[n],n]` require more
-dependent family rules. Fixed-length parameters such as `A[3]` do not expose a
+of the generalized lengths. A second parameter `other:Array[A,n]` must therefore
+be included in the synchronized subject list. A local value `local:Array[A,n]`,
+an unselected third vector, or nested elements `Array[Array[A,n],n]` require more
+dependent family rules. Fixed-length parameters such as `Array[A,3]` do not expose a
 generalized family through this command. A shadowed name, a scalar, a matrix,
 or an already specialized parameter cannot serve as the induction subject.
 

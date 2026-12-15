@@ -5,7 +5,7 @@ Functions can establish a local logical fact with `have P by rule` or
 theorem applications as [structured proofs](structured-proofs.md):
 
 ```text
-fn bound(n:Nat) returns (result:Nat)
+fun bound(n:Nat) => (result:Nat)
     ensures result>=n*2
 do
     have sum(iota(n))+3>=2*n by prefixBound(n)
@@ -24,7 +24,7 @@ theorem proofs share the same proof commands: `assume`, `have`, `show`,
 `have Q proof ... end` block.
 
 ```text
-fn bound(n:Nat) returns (result:Nat)
+fun bound(n:Nat) => (result:Nat)
     ensures result>=2*n
 do
     have sum(iota(n))+3>=2*n proof
@@ -157,7 +157,7 @@ Each goal has a `kind` of `precondition`, `postcondition`,
 The runtime-check count includes executable assertions and generated
 execution-domain obligations. It overlaps the domain count. A proved
 postcondition applies to normal returns. A failed runtime check in a
-`total fn` or one of its helpers leaves the overall proof incomplete even
+`total fun` or one of its helpers leaves the overall proof incomplete even
 when all normal postconditions and loop measures pass.
 
 The code families identify preconditions (`E2001`), postconditions

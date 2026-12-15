@@ -57,112 +57,112 @@ let interpreted program =
 
 let library =
   "module Sealed record Payload do value:Nat end export opaque type Choice=Empty|Set(Payload) \
-   signature fn empty() returns(r:Choice) end signature fn make(value:Nat) returns(r:Choice) end \
-   signature fn read(choice:Choice) returns(r:Nat) end signature fn same(a:Choice,b:Choice) \
-   returns(r:Bool) end fn empty() returns(r:Choice) do return Empty end fn make(value:Nat) \
-   returns(r:Choice) do return Set(Payload{value=value}) end fn read(choice:Choice) returns(r:Nat) \
-   do return match choice with Empty=>0 Set(payload)=>payload.value end end fn \
-   same(a:Choice,b:Choice) returns(r:Bool) do return a==b end"
+   signature fun empty() => (r:Choice) end signature fun make(value:Nat) => (r:Choice) end \
+   signature fun read(choice:Choice) => (r:Nat) end signature fun same(a:Choice,b:Choice) \
+   => (r:Bool) end fun empty() => (r:Choice) do return Empty end fun make(value:Nat) \
+   => (r:Choice) do return Set(Payload{value=value}) end fun read(choice:Choice) => (r:Nat) \
+   do return match choice with Empty=>0 Set(payload)=>payload.value end end fun \
+   same(a:Choice,b:Choice) => (r:Bool) do return a==b end"
 
 let generic =
-  "module Sealed export opaque type Box[A]=Boxed(A) signature fn make[A](value:A) \
-   returns(r:Box[A]) end signature fn read[A](box:Box[A]) returns(r:A) end fn make[A](value:A) \
-   returns(r:Box[A]) do return Boxed(value) end fn read[A](box:Box[A]) returns(r:A) do return \
+  "module Sealed export opaque type Box[A]=Boxed(A) signature fun make[A](value:A) \
+   => (r:Box[A]) end signature fun read[A](box:Box[A]) => (r:A) end fun make[A](value:A) \
+   => (r:Box[A]) do return Boxed(value) end fun read[A](box:Box[A]) => (r:A) do return \
    match box with Boxed(value)=>value end end"
 
 let shared_name =
-  "module Sealed export opaque type Choice=Choice(Nat) signature fn make(value:Nat) \
-   returns(r:Choice) end signature fn read(choice:Choice) returns(r:Nat) end fn make(value:Nat) \
-   returns(r:Choice) do return Choice(value) end fn read(choice:Choice) returns(r:Nat) do return \
+  "module Sealed export opaque type Choice=Choice(Nat) signature fun make(value:Nat) \
+   => (r:Choice) end signature fun read(choice:Choice) => (r:Nat) end fun make(value:Nat) \
+   => (r:Choice) do return Choice(value) end fun read(choice:Choice) => (r:Nat) do return \
    match choice with Choice(value)=>value end end"
 
 let good =
   [
     ( shared_name,
-      "import \"library.l\" as S fn main() returns(r:(Nat,S::Choice)) do return \
+      "import \"library.l\" as S fun main() => (r:(Nat,S::Choice)) do return \
        (S::read(S::make(19)),S::make(7)) end",
       Ok "(19,Sealed::Choice{...})" );
     ( library,
-      "import \"library.l\" as S fn main() returns(r:(Nat,Nat,Bool,Bool)) do return \
+      "import \"library.l\" as S fun main() => (r:(Nat,Nat,Bool,Bool)) do return \
        (S::read(S::make(19)),S::read(S::empty()),S::same(S::make(19),S::make(19)), \
        S::same(S::make(19),S::make(7))) end",
       Ok "(19,0,true,false)" );
     ( library,
-      "import \"library.l\" as S fn main() returns(r:(S::Choice,S::Choice)) do return \
+      "import \"library.l\" as S fun main() => (r:(S::Choice,S::Choice)) do return \
        (S::empty(),S::make(19)) end",
       Ok "(Sealed::Choice{...},Sealed::Choice{...})" );
     ( library,
       "import \"library.l\" as S type Wrapper=Wrap(S::Choice) record Public do value:S::Choice end \
-       fn main() returns(r:(Array[S::Choice,2],Result[S::Choice,Nat],Wrapper)) do region work do \
+       fun main() => (r:(Array[S::Choice,2],Result[S::Choice,Nat],Wrapper)) do region work do \
        let first=S::make(19) let saved=Public{value=first} return \
        ([saved.value,S::empty()],Ok(first),Wrap(first)) end end",
       Ok
         "([Sealed::Choice{...},Sealed::Choice{...}],Ok(Sealed::Choice{...}),Wrap(Sealed::Choice{...}))"
     );
     ( library,
-      "import \"library.l\" as S fn capture(x:S::Choice) returns(r:Nat -> Nat) do return \
-       fn(value:Nat)=>S::read(x)+value end fn main() returns(r:Nat) do region work do let \
+      "import \"library.l\" as S fun capture(x:S::Choice) => (r:fn(Nat) -> Nat) do return \
+       fun(value:Nat)=>S::read(x)+value end fun main() => (r:Nat) do region work do let \
        f=capture(S::make(19)) return f(7) end end",
       Ok "26" );
     ( generic,
-      "import \"library.l\" as S fn relay[A](box:S::Box[A]) returns(r:S::Box[A]) do return box end \
-       fn main() returns(r:(Nat[2],S::Box[String])) do let box:S::Box[Nat[2]]=S::make([7,19]) \
+      "import \"library.l\" as S fun relay[A](box:S::Box[A]) => (r:S::Box[A]) do return box end \
+       fun main() => (r:(Array[Nat,2],S::Box[String])) do let box:S::Box[Array[Nat,2]]=S::make([7,19]) \
        return (S::read(relay(box)),S::make(\"private\")) end",
       Ok "([7,19],Sealed::Box{...})" );
     ( generic,
-      "import \"library.l\" as S fn length[n:Nat](extent:Nat[n],box:S::Box[Nat[n]]) returns(r:Nat) \
-       ensures r==n do return n end fn main() returns(r:(Nat,Nat)) do let \
-       a:S::Box[Nat[0]]=S::make([]) let b:S::Box[Nat[2]]=S::make([19,7]) return \
+      "import \"library.l\" as S fun length[n:Nat](extent:Array[Nat,n],box:S::Box[Array[Nat,n]]) => (r:Nat) \
+       ensures r==n do return n end fun main() => (r:(Nat,Nat)) do let \
+       a:S::Box[Array[Nat,0]]=S::make([]) let b:S::Box[Array[Nat,2]]=S::make([19,7]) return \
        (length([],a),length([19,7],b)) end",
       Ok "(0,2)" );
     ( generic,
-      "import \"library.l\" as S fn fixed(box:S::Box[Nat[2]]) returns(r:Nat) do return \
-       S::read(box)[1] end fn main() returns(r:Nat) do let short:Bytes=[7] return \
+      "import \"library.l\" as S fun fixed(box:S::Box[Array[Nat,2]]) => (r:Nat) do return \
+       S::read(box)[1] end fun main() => (r:Nat) do let short:Bytes=[7] return \
        fixed(S::make(short)) end",
       Error "ShapeMismatch" );
     ( library,
-      "import \"library.l\" as S fn abort[e:Fail[S::Choice]]() returns(r:S::Choice) effects {e} do \
-       region scratch do return perform e.fail(S::make(19)) end end fn main() returns(r:Nat) do \
+      "import \"library.l\" as S fun abort[e:Fail[S::Choice]]() => (r:S::Choice) effects {e} do \
+       region scratch do return perform e.fail(S::make(19)) end end fun main() => (r:Nat) do \
        return handle e:Fail[S::Choice] in S::read(abort[e]()) with return x=>x \
        fail(choice)=>S::read(choice) end end",
       Ok "19" );
-    ( "module Sealed export opaque type State=Idle|Busy signature fn make() returns(r:State) end \
-       fn make() returns(r:State) do return Busy end",
-      "import \"library.l\" as S fn main() returns(r:S::State) do return S::make() end",
+    ( "module Sealed export opaque type State=Idle|Busy signature fun make() => (r:State) end \
+       fun make() => (r:State) do return Busy end",
+      "import \"library.l\" as S fun main() => (r:S::State) do return S::make() end",
       Ok "Sealed::State{...}" );
-    ( "module Sealed export opaque type Optional[A]=Absent|Present(A) signature fn empty[A]() \
-       returns(r:Optional[A]) end fn empty[A]() returns(r:Optional[A]) do return Absent end",
-      "import \"library.l\" as S fn main() returns(r:S::Optional[Nat[2]]) do return S::empty() end",
+    ( "module Sealed export opaque type Optional[A]=Absent|Present(A) signature fun empty[A]() \
+       => (r:Optional[A]) end fun empty[A]() => (r:Optional[A]) do return Absent end",
+      "import \"library.l\" as S fun main() => (r:S::Optional[Array[Nat,2]]) do return S::empty() end",
       Ok "Sealed::Optional{...}" );
-    ( "module Sealed export opaque type Choice=Empty|Set(Nat) signature fn make(x:Nat) \
-       returns(r:Choice) end signature fn read(x:Choice) returns(r:Nat) end theorem \
+    ( "module Sealed export opaque type Choice=Empty|Set(Nat) signature fun make(x:Nat) \
+       => (r:Choice) end signature fun read(x:Choice) => (r:Nat) end theorem \
        privateSame(x:Choice): x==x proof show x==x by reflexivity end export theorem \
-       observed(x:Choice):true proof have x==x by privateSame(x) show true by reflexivity end fn \
-       make(x:Nat) returns(r:Choice) do have Empty==Empty by reflexivity return Set(x) end fn \
-       read(x:Choice) returns(r:Nat) do have x==x by privateSame(x) return match x with Empty=>0 \
+       observed(x:Choice):true proof have x==x by privateSame(x) show true by reflexivity end fun \
+       make(x:Nat) => (r:Choice) do have Empty==Empty by reflexivity return Set(x) end fun \
+       read(x:Choice) => (r:Nat) do have x==x by privateSame(x) return match x with Empty=>0 \
        Set(value)=>value end end",
       "import \"library.l\" as S theorem observed(x:S::Choice):true proof show true by \
-       S::observed(x) end fn main() returns(r:Nat) do return S::read(S::make(19)) end",
+       S::observed(x) end fun main() => (r:Nat) do return S::read(S::make(19)) end",
       Ok "19" );
   ]
 
 let bad =
   [
-    "import \"library.l\" as S fn main() returns(r:S::Choice) do return S::Empty end";
-    "import \"library.l\" as S fn main() returns(r:S::Choice) do return S::Set(19) end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x=S::make(19) return x==x end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x=S::make(19) return x!=x end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x=S::make(19) return [x]==[x] end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x=S::make(19) return (x,7)==(x,7) \
+    "import \"library.l\" as S fun main() => (r:S::Choice) do return S::Empty end";
+    "import \"library.l\" as S fun main() => (r:S::Choice) do return S::Set(19) end";
+    "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return x==x end";
+    "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return x!=x end";
+    "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return [x]==[x] end";
+    "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return (x,7)==(x,7) \
      end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x:Result[S::Choice,Nat]= \
+    "import \"library.l\" as S fun main() => (r:Bool) do let x:Result[S::Choice,Nat]= \
      Ok(S::make(19)) return x==x end";
-    "import \"library.l\" as S type Wrapped=Wrap(S::Choice) fn main() returns(r:Bool) do let \
+    "import \"library.l\" as S type Wrapped=Wrap(S::Choice) fun main() => (r:Bool) do let \
      x:Wrapped=Wrap(S::make(19)) return x==x end";
-    "import \"library.l\" as S fn main() returns(r:Nat) do return match S::make(19) with Empty=>0 \
+    "import \"library.l\" as S fun main() => (r:Nat) do return match S::make(19) with Empty=>0 \
      Set(value)=>19 end end";
     "import \"library.l\" as S theorem leak(x:S::Choice):x==x proof show x==x by reflexivity end";
-    "import \"library.l\" as S record Wrapped do value:S::Choice end fn main() returns(r:Bool) do \
+    "import \"library.l\" as S record Wrapped do value:S::Choice end fun main() => (r:Bool) do \
      let x=Wrapped{value=S::make(19)} return x==x end";
   ]
 
@@ -211,16 +211,16 @@ let () =
             (fun source ->
               ensure
                 (try
-                   ignore (load source "import \"library.l\" as S fn main() do return () end");
+                   ignore (load source "import \"library.l\" as S fun main() do return () end");
                    false
                  with Diagnostic.Error _ -> true)
                 "public sum representation exposed")
             [
-              "module Sealed export opaque type Choice=Empty|Set(Nat) signature fn read(x:Choice) \
-               returns(r:Nat) ensures r==match x with Empty=>0 Set(value)=>value end end fn \
-               read(x:Choice) returns(r:Nat) do return 0 end";
-              "module Sealed export opaque type Choice=Empty|Set(Nat) signature fn read(x:Choice) \
-               returns(r:Nat) ensures x==x end fn read(x:Choice) returns(r:Nat) do return 0 end";
+              "module Sealed export opaque type Choice=Empty|Set(Nat) signature fun read(x:Choice) \
+               => (r:Nat) ensures r==match x with Empty=>0 Set(value)=>value end end fun \
+               read(x:Choice) => (r:Nat) do return 0 end";
+              "module Sealed export opaque type Choice=Empty|Set(Nat) signature fun read(x:Choice) \
+               => (r:Nat) ensures x==x end fun read(x:Choice) => (r:Nat) do return 0 end";
               "module Sealed export opaque type Choice=Empty|Set(Nat) export theorem \
                leak(x:Choice):x==Empty proof show x==Empty by reflexivity end";
               "module Sealed record Private do value:Nat end export type Choice=Empty|Set(Private)";
@@ -234,7 +234,7 @@ let () =
              with Diagnostic.Error _ -> true)
             "opaque sum without module accepted";
           let application =
-            "import \"library.l\" as S fn main() returns(r:S::Choice) do return S::make(19) end"
+            "import \"library.l\" as S fun main() => (r:S::Choice) do return S::make(19) end"
           in
           let program = load library application in
           let report = Prove.run program in
@@ -298,7 +298,7 @@ let () =
             (try
                ignore
                  (load shared_name
-                    "import \"library.l\" as S fn main() returns(r:S::Choice) do return \
+                    "import \"library.l\" as S fun main() => (r:S::Choice) do return \
                      S::Choice(19) end");
                false
              with Diagnostic.Error (_, message) ->
@@ -316,7 +316,7 @@ let () =
             [
               (main_path, "S::read", "S::Choice(19)", false);
               (library_path, "read", "Choice(19)", false);
-              (library_path, "read", "(fn(value:Choice)=>value)(make(19))", true);
+              (library_path, "read", "(fun(value:Choice)=>value)(make(19))", true);
             ];
           let forward_path = Filename.concat directory "forward.l" in
           Fun.protect
@@ -325,12 +325,12 @@ let () =
               write library_path library;
               write forward_path
                 "module Forward import \"library.l\" as S export record Wrapped do value:S::Choice \
-                 end signature fn make(x:Nat) returns(r:Wrapped) end signature fn read(x:Wrapped) \
-                 returns(r:Nat) end fn make(x:Nat) returns(r:Wrapped) do return \
-                 Wrapped{value=S::make(x)} end fn read(x:Wrapped) returns(r:Nat) do return \
+                 end signature fun make(x:Nat) => (r:Wrapped) end signature fun read(x:Wrapped) \
+                 => (r:Nat) end fun make(x:Nat) => (r:Wrapped) do return \
+                 Wrapped{value=S::make(x)} end fun read(x:Wrapped) => (r:Nat) do return \
                  S::read(x.value) end";
               write main_path
-                "import \"forward.l\" as F fn main() returns(r:Nat) do return F::read(F::make(19)) \
+                "import \"forward.l\" as F fun main() => (r:Nat) do return F::read(F::make(19)) \
                  end";
               let program =
                 L_language.Modules.load ~file:main_path |> Elaborate.check |> Prove.admit
@@ -338,11 +338,11 @@ let () =
               ensure (interpreted program = Ok "19") "transitive sum interpreter";
               ensure (native program = Ok "19") "transitive sum native";
               write forward_path
-                "module Forward import \"library.l\" as S signature fn inspect(x:S::Choice) \
-                 returns(r:Nat) end fn inspect(x:S::Choice) returns(r:Nat) do return match x with \
+                "module Forward import \"library.l\" as S signature fun inspect(x:S::Choice) \
+                 => (r:Nat) end fun inspect(x:S::Choice) => (r:Nat) do return match x with \
                  Empty=>0 Set(payload)=>19 end end";
               write main_path
-                "import \"forward.l\" as F import \"library.l\" as S fn main() returns(r:Nat) do \
+                "import \"forward.l\" as F import \"library.l\" as S fun main() => (r:Nat) do \
                  return F::inspect(S::make(19)) end";
               ensure
                 (try

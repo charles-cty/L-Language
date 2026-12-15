@@ -1,4 +1,4 @@
-fn copy[n:Nat](input:Nat[n]) returns (result:Nat[n])
+fun copy[n:Nat](input:Array[Nat,n]) => (result:Array[Nat,n])
     ensures result==input
 do
     buffer output:Nat capacity n do
@@ -9,7 +9,7 @@ do
     end
 end
 
-fn main() returns (result:Nat[4])
+fun main() => (result:Array[Nat,4])
     ensures result==[17,19,19,23]
 do
     buffer output:Nat capacity 6 do

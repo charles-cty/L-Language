@@ -1,17 +1,17 @@
 signature READABLE do
     type Counter
-    total fn read(counter:Counter) returns (result:Nat)
+    total fun read(counter:Counter) => (result:Nat)
     end
 end
 
 signature COUNTER do
     include READABLE
 
-    total fn make(value:Nat) returns (result:Counter)
+    total fun make(value:Nat) => (result:Counter)
         ensures read(result)==value
     end
 
-    total fn increment(counter:Counter) returns (result:Counter)
+    total fun increment(counter:Counter) => (result:Counter)
         ensures read(result)==read(counter)+1
     end
 

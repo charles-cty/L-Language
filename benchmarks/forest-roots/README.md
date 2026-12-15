@@ -4,7 +4,7 @@ This comparison uses two L implementations with the same parsed interface,
 depth certificate, result specification, and totality requirement:
 
 ```text
-total fn forestRoots[n:Nat](parent:Nat[n],depth:Nat[n]) returns(roots:Nat[n])
+total fun forestRoots[n:Nat](parent:Array[Nat,n],depth:Array[Nat,n]) => (roots:Array[Nat,n])
     requires all(parent<n)
     requires forall i in iota(n).
         parent[i]==i or depth[parent[i]]<depth[i]

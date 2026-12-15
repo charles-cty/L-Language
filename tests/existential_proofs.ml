@@ -46,9 +46,9 @@ let execute executable arguments =
 
 let good =
   [
-    "fn stop[f:Fail[Nat],n:Nat](xs:I64[n]) effects {f} requires exists v in xs. v>0 fails \
+    "fun stop[f:Fail[Nat],n:Nat](xs:Array[I64,n]) effects {f} requires exists v in xs. v>0 fails \
      error:Nat ensures error>0 do return perform f.fail(n) end";
-    "theorem prefixes[n:Nat](xs:Nat[n]):(exists k in iota(n). size(take(k,xs))>0) implies n>1 \
+    "theorem prefixes[n:Nat](xs:Array[Nat,n]):(exists k in iota(n). size(take(k,xs))>0) implies n>1 \
      proof assume exists k in iota(n). size(take(k,xs))>0 show n>1 by arithmetic end";
     "theorem outer(n:Nat):(forall i in iota(1). exists j in iota(n). j>i) implies n>1 proof assume \
      forall i in iota(1). exists j in iota(n). j>i show n>1 by arithmetic end";
@@ -58,17 +58,17 @@ let good =
      iota(n). true show n>0 by arithmetic end";
     "theorem existsBound(n:Nat,k:I64):(exists i in iota(n). toInteger(i)==toInteger(k)) implies \
      k>=0 proof assume exists i in iota(n). toInteger(i)==toInteger(k) show k>=0 by arithmetic end";
-    "theorem nonempty[n:Nat](xs:Nat[n]):(exists v in xs. v>7) implies n>0 proof assume exists v in \
+    "theorem nonempty[n:Nat](xs:Array[Nat,n]):(exists v in xs. v>7) implies n>0 proof assume exists v in \
      xs. v>7 show n>0 by arithmetic end";
-    "theorem weaken[n:Nat](xs:Nat[n]):(exists i in iota(n). xs[i]>7) implies exists i in iota(n). \
+    "theorem weaken[n:Nat](xs:Array[Nat,n]):(exists i in iota(n). xs[i]>7) implies exists i in iota(n). \
      xs[i]>0 proof assume exists i in iota(n). xs[i]>7 show exists i in iota(n). xs[i]>0 by \
      arithmetic end";
-    "theorem weaken[n:Nat](xs:I64[n]):(exists v in xs. v>7) implies exists v in xs. v>0 proof \
+    "theorem weaken[n:Nat](xs:Array[I64,n]):(exists v in xs. v>7) implies exists v in xs. v>0 proof \
      assume exists v in xs. v>7 show exists v in xs. v>0 by arithmetic end";
-    "theorem contradiction[n:Nat](xs:Nat[n]):(exists i in iota(n). xs[i]>0) implies (forall i in \
+    "theorem contradiction[n:Nat](xs:Array[Nat,n]):(exists i in iota(n). xs[i]>0) implies (forall i in \
      iota(n). xs[i]==0) implies false proof assume exists i in iota(n). xs[i]>0 assume forall i in \
      iota(n). xs[i]==0 show false by arithmetic end";
-    "theorem contradiction[n:Nat](xs:Nat[n]):(exists v in xs. v>0) implies (forall v in xs. v==0) \
+    "theorem contradiction[n:Nat](xs:Array[Nat,n]):(exists v in xs. v>0) implies (forall v in xs. v==0) \
      implies false proof assume exists v in xs. v>0 assume forall v in xs. v==0 show false by \
      arithmetic end";
     "theorem nested(n:Nat,m:Nat):(exists i in iota(n). exists j in iota(m). i<j) implies n>0 and \
@@ -76,12 +76,12 @@ let good =
      end";
     "theorem nested(n:Nat):(exists i in iota(n). exists j in iota(i). true) implies n>1 proof \
      assume exists i in iota(n). exists j in iota(i). true show n>1 by arithmetic end";
-    "theorem bools[n:Nat](bits:Bool[n]):any(bits) implies n>0 proof assume any(bits) show n>0 by \
+    "theorem bools[n:Nat](bits:Array[Bool,n]):any(bits) implies n>0 proof assume any(bits) show n>0 by \
      arithmetic end";
-    "theorem matrix[m:Nat,n:Nat](bits:Bool[m,n]):(exists i in iota(m). exists j in iota(n). \
+    "theorem matrix[m:Nat,n:Nat](bits:Array[Bool,m,n]):(exists i in iota(m). exists j in iota(n). \
      bits[i,j]) implies m>0 and n>0 proof assume exists i in iota(m). exists j in iota(n). \
      bits[i,j] show m>0 and n>0 by arithmetic end";
-    "theorem dual[n:Nat](xs:I64[n]):(not forall v in xs. v<=7) implies n>0 proof assume not forall \
+    "theorem dual[n:Nat](xs:Array[I64,n]):(not forall v in xs. v<=7) implies n>0 proof assume not forall \
      v in xs. v<=7 show n>0 by arithmetic end";
     "theorem literal(x:I64):(exists v in [3,7,11]. v==x) implies x>=3 and x<=11 proof assume \
      exists v in [3,7,11]. v==x show x>=3 and x<=11 by arithmetic end";
@@ -95,36 +95,36 @@ let good =
      iota(n). i>3 show n>=5 by arithmetic end";
     "theorem same(n:Nat):(exists i in iota(n). i>3) implies exists j in iota(n). j>3 proof assume \
      exists i in iota(n). i>3 show exists j in iota(n). j>3 by arithmetic end";
-    "fn use[n:Nat](xs:I64[n]) requires exists v in xs. v>0 ensures n>0 do end";
-    "fn use[n:Nat](xs:I64[n]) ensures (exists v in xs. v>0) implies n>0 do end";
-    "fn use[n:Nat](xs:I64[n]) do if exists v in xs. v>0 then have n>0 proof show n>0 by arithmetic \
+    "fun use[n:Nat](xs:Array[I64,n]) requires exists v in xs. v>0 ensures n>0 do end";
+    "fun use[n:Nat](xs:Array[I64,n]) ensures (exists v in xs. v>0) implies n>0 do end";
+    "fun use[n:Nat](xs:Array[I64,n]) do if exists v in xs. v>0 then have n>0 proof show n>0 by arithmetic \
      end end end";
-    "fn use[n:Nat](xs:I64[n]) requires exists i in iota(n). xs[i]>0 do have exists v in xs. v>0 by \
+    "fun use[n:Nat](xs:Array[I64,n]) requires exists i in iota(n). xs[i]>0 do have exists v in xs. v>0 by \
      arithmetic end";
-    "fn use[n:Nat](xs:I64[n]) requires exists v in xs. v>0 do have exists i in iota(n). xs[i]>0 by \
+    "fun use[n:Nat](xs:Array[I64,n]) requires exists v in xs. v>0 do have exists i in iota(n). xs[i]>0 by \
      arithmetic end";
-    "fn use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures viewLength(xs)>0 \
+    "fun use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures viewLength(xs)>0 \
      do fill(xs,0) end";
-    "fn use(b:borrow Buffer[Nat]) requires exists v in bufferValues(b). v>0 ensures \
+    "fun use(b:borrow Buffer[Nat]) requires exists v in bufferValues(b). v>0 ensures \
      bufferLength(b)>0 do end";
-    "fn use(b:borrow Buffer[Nat]) requires exists v in bufferValues(b). v>0 ensures exists v in \
+    "fun use(b:borrow Buffer[Nat]) requires exists v in bufferValues(b). v>0 ensures exists v in \
      old(bufferValues(b)). v>0 do end";
   ]
 
 let bad =
   [
-    "fn stop[f:Fail[Nat],n:Nat](xs:I64[n]) effects {f} requires exists v in xs. v>0 fails \
+    "fun stop[f:Fail[Nat],n:Nat](xs:Array[I64,n]) effects {f} requires exists v in xs. v>0 fails \
      error:Nat ensures error>1 do return perform f.fail(n) end";
     "theorem witnesses(n:Nat,m:Nat):(exists i in iota(n). i==0) implies (exists i in iota(m). \
      i==1) implies false proof assume exists i in iota(n). i==0 assume exists i in iota(m). i==1 \
      show false by arithmetic end";
-    "fn use() do have true proof have exists i in iota(0). true by arithmetic show true by \
+    "fun use() do have true proof have exists i in iota(0). true by arithmetic show true by \
      reflexivity end end";
-    "theorem allFromSome[n:Nat](xs:I64[n]):(exists v in xs. v>0) implies forall v in xs. v>0 proof \
+    "theorem allFromSome[n:Nat](xs:Array[I64,n]):(exists v in xs. v>0) implies forall v in xs. v>0 proof \
      assume exists v in xs. v>0 show forall v in xs. v>0 by arithmetic end";
     "theorem wrong(n:Nat):(exists i in iota(n). true) implies n>1 proof assume exists i in \
      iota(n). true show n>1 by arithmetic end";
-    "theorem distinct[n:Nat](xs:Nat[n]):(exists v in xs. v==0) implies (exists v in xs. v==1) \
+    "theorem distinct[n:Nat](xs:Array[Nat,n]):(exists v in xs. v==0) implies (exists v in xs. v==1) \
      implies false proof assume exists v in xs. v==0 assume exists v in xs. v==1 show false by \
      arithmetic end";
     "theorem nested(n:Nat,m:Nat):(exists i in iota(n). exists j in iota(m). i<j) implies n>1 proof \
@@ -139,17 +139,17 @@ let bad =
      [3,7,11]. v==x show x==7 by arithmetic end";
     "theorem unused(n:Nat):n>0 proof have (exists i in iota(n). true) implies n>0 proof assume \
      exists i in iota(n). true show n>0 by arithmetic end show n>0 by arithmetic end";
-    "fn use[n:Nat](xs:I64[n]) do if exists v in xs. v>0 then have n>0 by arithmetic else have n>0 \
+    "fun use[n:Nat](xs:Array[I64,n]) do if exists v in xs. v>0 then have n>0 by arithmetic else have n>0 \
      by arithmetic end end";
-    "fn use[n:Nat](xs:I64[n]) do if exists v in xs. v>0 then have n>0 by arithmetic end have n>0 \
+    "fun use[n:Nat](xs:Array[I64,n]) do if exists v in xs. v>0 then have n>0 by arithmetic end have n>0 \
      by arithmetic end";
-    "fn use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures exists v in \
+    "fun use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures exists v in \
      values(xs). v>0 do fill(xs,0) end";
-    "fn use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures forall v in \
+    "fun use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures forall v in \
      values(xs). v>0 do end";
-    "fn use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 ensures \
+    "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 ensures \
      exists v in old(bufferValues(b)). v>0 do assert tryAppend(b,[7]) end";
-    "fn use[n:Nat](xs:I64[n]) requires exists i in iota(n). xs[i]>0 do have xs[n]==xs[n] by \
+    "fun use[n:Nat](xs:Array[I64,n]) requires exists i in iota(n). xs[i]>0 do have xs[n]==xs[n] by \
      reflexivity end";
   ]
 
@@ -168,7 +168,7 @@ let good_program source =
 let () =
   let template =
     Syntax.parse ~file:"existential-bound-model.l"
-      "fn bound(n:Nat,k:Nat) requires n==3 requires k==1 ensures (exists i in iota(n). i>=k) \
+      "fun bound(n:Nat,k:Nat) requires n==3 requires k==1 ensures (exists i in iota(n). i>=k) \
        implies n>k+1 do end"
   in
   let declaration = List.hd template.functions in
@@ -213,7 +213,7 @@ let () =
     bad;
   with_file ".l" (fun source ->
       write source
-        "fn requirePositive[n:Nat](xs:I64[n]) requires exists v in xs. v>0 do end fn main() do \
+        "fun requirePositive[n:Nat](xs:Array[I64,n]) requires exists v in xs. v>0 do end fun main() do \
          requirePositive([-3,0,-7]) end";
       with_file "" (fun output ->
           List.iter
@@ -280,9 +280,9 @@ let () =
       ensure (status = Unix.WEXITED 0 && result = "-3" && errors = "") "existential example native");
   let resource =
     good_program
-      "fn clear(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures exists v in \
+      "fun clear(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures exists v in \
        old(values(xs)). v>0 ensures viewLength(xs)>0 ensures forall v in values(xs). v==0 do have \
-       viewLength(xs)>0 by arithmetic fill(xs,0) end fn main() returns(r:Nat[2]) do buffer b:Nat \
+       viewLength(xs)>0 by arithmetic fill(xs,0) end fun main() => (r:Array[Nat,2]) do buffer b:Nat \
        capacity 2 do assert tryAppend(b,[0,7]) borrow bufferView(b) as xs do clear(xs) end return \
        bufferValues(b) end end"
     |> Prove.admit
@@ -320,12 +320,12 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Lemmas export theorem nonempty[n:Nat](xs:I64[n]): (exists v in xs. v>0) \
+            "module Lemmas export theorem nonempty[n:Nat](xs:Array[I64,n]): (exists v in xs. v>0) \
              implies n>0 proof assume exists v in xs. v>0 show n>0 by arithmetic end";
           write main
-            "import \"lemmas.l\" as L fn use[n:Nat](xs:I64[n]) returns(r:Nat) requires exists v in \
-             xs. v>0 ensures r>0 do have n>0 by L::nonempty(xs) return n end fn main() \
-             returns(r:Nat) do return use([-3,0,11]) end";
+            "import \"lemmas.l\" as L fun use[n:Nat](xs:Array[I64,n]) => (r:Nat) requires exists v in \
+             xs. v>0 ensures r>0 do have n>0 by L::nonempty(xs) return n end fun main() \
+             => (r:Nat) do return use([-3,0,11]) end";
           let program = L_language.Modules.load ~file:main |> Elaborate.check in
           let report = Prove.run program in
           ensure (Prove.success report) "imported existential lemma";
@@ -340,7 +340,7 @@ let () =
                report.goals)
             "existential dependencies lost across module application";
           write library
-            "module Lemmas export theorem nonempty[n:Nat](xs:I64[n]): (exists v in xs. v>0) \
+            "module Lemmas export theorem nonempty[n:Nat](xs:Array[I64,n]): (exists v in xs. v>0) \
              implies n>0 proof have false by arithmetic assume exists v in xs. v>0 show n>0 by \
              arithmetic end";
           let changed = L_language.Modules.load ~file:main |> Elaborate.check in

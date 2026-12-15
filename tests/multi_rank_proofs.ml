@@ -46,52 +46,52 @@ let execute executable arguments =
 
 let good =
   [
-    "fn subtract[n:Nat](a:Integer[n],b:Integer[n])returns(r:Integer[n])ensures r==a-b do return \
+    "fun subtract[n:Nat](a:Array[Integer,n],b:Array[Integer,n]) => (r:Array[Integer,n])ensures r==a-b do return \
      rank(sub,(0,0))(a,b)end";
-    "fn shift[m:Nat,n:Nat](a:Integer[m,n],b:Integer)returns(r:Integer[m,n])ensures r==a-b do \
+    "fun shift[m:Nat,n:Nat](a:Array[Integer,m,n],b:Integer) => (r:Array[Integer,m,n])ensures r==a-b do \
      return rank(sub,(0,0))(a,b)end";
-    "fn shift[m:Nat,n:Nat](a:Integer[m,n],b:Integer)returns(r:Integer[m,n])ensures r==b-a do \
+    "fun shift[m:Nat,n:Nat](a:Array[Integer,m,n],b:Integer) => (r:Array[Integer,m,n])ensures r==b-a do \
      return rank(sub,(0,0))(b,a)end";
-    "fn three[n:Nat](a:Integer[n],b:Integer[n],c:Integer)returns(r:Integer[n])ensures r==a-b+c do \
-     return rank(fn(x:Integer,y:Integer,z:Integer)=>x-y+z,(0,0,0))(a,b,c)end";
-    "fn rowSums[m:Nat,n:Nat](a:Integer[m,n],b:Integer[m,n])returns(r:Integer[m])ensures forall i \
-     in iota(m).r[i]==sum(tabulate([n],fn(j:Nat)=>a[i,j]))-sum(tabulate([n],fn(j:Nat)=>b[i,j]))do \
-     return rank(fn(x:Integer[n],y:Integer[n])=>sum(x)-sum(y),(1,1))(a,b)end";
-    "fn entire[n:Nat](a:Integer[n],b:Integer[n])returns(r:Integer)ensures r==sum(a)-sum(b)do \
-     return rank(fn(x:Integer[n],y:Integer[n])=>sum(x)-sum(y),(1,1))(a,b)end";
-    "fn empty(a:I64[0],b:I64[0])ensures size(rank(fn(x:I64,y:I64)=>x/y,(0,0))(a,b))==0 do end";
-    "fn zero(a:Integer[],b:Integer)returns(r:Integer)ensures r==a[()]-b do return \
+    "fun three[n:Nat](a:Array[Integer,n],b:Array[Integer,n],c:Integer) => (r:Array[Integer,n])ensures r==a-b+c do \
+     return rank(fun(x:Integer,y:Integer,z:Integer)=>x-y+z,(0,0,0))(a,b,c)end";
+    "fun rowSums[m:Nat,n:Nat](a:Array[Integer,m,n],b:Array[Integer,m,n]) => (r:Array[Integer,m])ensures forall i \
+     in iota(m).r[i]==sum(tabulate([n],fun(j:Nat)=>a[i,j]))-sum(tabulate([n],fun(j:Nat)=>b[i,j]))do \
+     return rank(fun(x:Array[Integer,n],y:Array[Integer,n])=>sum(x)-sum(y),(1,1))(a,b)end";
+    "fun entire[n:Nat](a:Array[Integer,n],b:Array[Integer,n]) => (r:Integer)ensures r==sum(a)-sum(b)do \
+     return rank(fun(x:Array[Integer,n],y:Array[Integer,n])=>sum(x)-sum(y),(1,1))(a,b)end";
+    "fun empty(a:Array[I64,0],b:Array[I64,0])ensures size(rank(fun(x:I64,y:I64)=>x/y,(0,0))(a,b))==0 do end";
+    "fun zero(a:Array[Integer],b:Integer) => (r:Integer)ensures r==a[()]-b do return \
      rank(sub,(0,0))(a,b)end";
-    "fn matching[n:Nat,k:Nat](a:Integer[n],b:Integer[k])requires n==k ensures \
+    "fun matching[n:Nat,k:Nat](a:Array[Integer,n],b:Array[Integer,k])requires n==k ensures \
      rank(sub,(0,0))(a,b)==a-b do end";
-    "fn fixed[m:Nat,n:Nat](a:Integer[m,n],b:Integer[n])requires n==2 ensures \
-     size(rank(fn(x:Integer[2],y:Integer[2])=>sum(x)-sum(y),(1,1))(a,b))==m do end";
+    "fun fixed[m:Nat,n:Nat](a:Array[Integer,m,n],b:Array[Integer,n])requires n==2 ensures \
+     size(rank(fun(x:Array[Integer,2],y:Array[Integer,2])=>sum(x)-sum(y),(1,1))(a,b))==m do end";
   ]
 
 let bad =
   [
-    "fn reverse[n:Nat](a:Integer[n],b:Integer[n])returns(r:Integer[n])ensures r==b-a do return \
+    "fun reverse[n:Nat](a:Array[Integer,n],b:Array[Integer,n]) => (r:Array[Integer,n])ensures r==b-a do return \
      rank(sub,(0,0))(a,b)end";
-    "fn mismatch[n:Nat,k:Nat](a:Integer[n],b:Integer[k])ensures size(rank(sub,(0,0))(a,b))==n do \
+    "fun mismatch[n:Nat,k:Nat](a:Array[Integer,n],b:Array[Integer,k])ensures size(rank(sub,(0,0))(a,b))==n do \
      end";
-    "fn overflow[n:Nat](a:I64[n],b:I64[n])ensures rank(sub,(0,0))(a,b)==a-b do end";
-    "fn masked[n:Nat](a:I64[n],b:I64[n])ensures rank(fn(x:I64,y:I64)=>(x+y)-y,(0,0))(a,b)==a do end";
-    "fn division[n:Nat](a:I64[n],b:I64[n])ensures size(rank(fn(x:I64,y:I64)=>x/y,(0,0))(a,b))==n \
+    "fun overflow[n:Nat](a:Array[I64,n],b:Array[I64,n])ensures rank(sub,(0,0))(a,b)==a-b do end";
+    "fun masked[n:Nat](a:Array[I64,n],b:Array[I64,n])ensures rank(fun(x:I64,y:I64)=>(x+y)-y,(0,0))(a,b)==a do end";
+    "fun division[n:Nat](a:Array[I64,n],b:Array[I64,n])ensures size(rank(fun(x:I64,y:I64)=>x/y,(0,0))(a,b))==n \
      do end";
-    "fn emptyShape[m:Nat,n:Nat](a:Integer[0,m],b:Integer[n])ensures \
-     size(rank(fn(x:Integer[2],y:Integer[2])=>sum(x)-sum(y),(1,1))(a,b))==0 do end";
-    "fn stored[n:Nat](a:I64[n],b:I64[n])do let f=rank(fn(x:I64,y:I64)=>(x+y)-y,(0,0)) have \
+    "fun emptyShape[m:Nat,n:Nat](a:Array[Integer,0,m],b:Array[Integer,n])ensures \
+     size(rank(fun(x:Array[Integer,2],y:Array[Integer,2])=>sum(x)-sum(y),(1,1))(a,b))==0 do end";
+    "fun stored[n:Nat](a:Array[I64,n],b:Array[I64,n])do let f=rank(fun(x:I64,y:I64)=>(x+y)-y,(0,0)) have \
      f(a,b)==a by arithmetic end";
   ]
 
 let independent_models () =
   let runtime =
     checked
-      "fn diff[m:Nat,n:Nat](a:I64[m,n],b:I64[m,n])returns(r:I64[m,n])do return \
-       rank(sub,(0,0))(a,b)end fn replicate[m:Nat,n:Nat](a:I64[m,n],b:I64)returns(r:I64[m,n])do \
-       return rank(sub,(0,0))(b,a)end fn \
-       offset[m:Nat,n:Nat](a:Integer[m,n],b:Integer)returns(r:Integer[m])do return \
-       rank(fn(x:Integer[n],y:Integer)=>sum(x)+y,(1,0))(a,b)end"
+      "fun diff[m:Nat,n:Nat](a:Array[I64,m,n],b:Array[I64,m,n]) => (r:Array[I64,m,n])do return \
+       rank(sub,(0,0))(a,b)end fun replicate[m:Nat,n:Nat](a:Array[I64,m,n],b:I64) => (r:Array[I64,m,n])do \
+       return rank(sub,(0,0))(b,a)end fun \
+       offset[m:Nat,n:Nat](a:Array[Integer,m,n],b:Integer) => (r:Array[Integer,m])do return \
+       rank(fun(x:Array[Integer,n],y:Integer)=>sum(x)+y,(1,0))(a,b)end"
     |> Prove.admit
   in
   let number scalar n = Interpret.Num (scalar, Z.of_int n) in
@@ -151,7 +151,7 @@ let () =
     "multi-rank example interpreter";
   let native =
     checked
-      "fn main()returns(r:I64[2,3])do return \
+      "fun main() => (r:Array[I64,2,3])do return \
        rank(sub,(0,0))(reshape([2,3],[9,10,11,12,13,14]),1)end"
     |> Prove.admit
   in
@@ -209,15 +209,15 @@ let () =
                 else Error ("unexpected exit: " ^ errors)))
             "multi-rank native boundary"))
     [
-      ("fn main()returns(r:I64[0])do return rank(fn(x:I64,y:I64)=>x/y,(0,0))([],0)end", Ok "[]");
-      ( "fn main()returns(r:I64[1])do return \
-         rank(fn(x:I64,y:I64)=>(x+y)-y,(0,0))([9223372036854775807],1)end",
+      ("fun main() => (r:Array[I64,0])do return rank(fun(x:I64,y:I64)=>x/y,(0,0))([],0)end", Ok "[]");
+      ( "fun main() => (r:Array[I64,1])do return \
+         rank(fun(x:I64,y:I64)=>(x+y)-y,(0,0))([9223372036854775807],1)end",
         Error "Overflow" );
-      ("fn main()returns(r:I64)do return rank(sub,(0,0))(reshape([],[7]),2)end", Ok "5");
-      ( "fn main()returns(r:I64[2])do return rank(fn(x:I64,y:I64)=>x/y,(0,0))([7,3],[1,0])end",
+      ("fun main() => (r:I64)do return rank(sub,(0,0))(reshape([],[7]),2)end", Ok "5");
+      ( "fun main() => (r:Array[I64,2])do return rank(fun(x:I64,y:I64)=>x/y,(0,0))([7,3],[1,0])end",
         Error "DivisionByZero" );
-      ( "fn mismatch[n:Nat,k:Nat](a:I64[n],b:I64[k])returns(r:I64[n])do return \
-         rank(sub,(0,0))(a,b)end fn main()returns(r:I64[2])do return mismatch([3,7],[1])end",
+      ( "fun mismatch[n:Nat,k:Nat](a:Array[I64,n],b:Array[I64,k]) => (r:Array[I64,n])do return \
+         rank(sub,(0,0))(a,b)end fun main() => (r:Array[I64,2])do return mismatch([3,7],[1])end",
         Error "ShapeMismatch" );
     ];
   with_file ".l" (fun source ->
@@ -226,8 +226,8 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "fn main()do have \
-             rank(fn(x:I64,y:I64)=>(x+y)-y,(0,0))([9223372036854775807],1)==[9223372036854775807]by \
+            "fun main()do have \
+             rank(fun(x:I64,y:I64)=>(x+y)-y,(0,0))([9223372036854775807],1)==[9223372036854775807]by \
              arithmetic end");
       with_file "" (fun output ->
           List.iter

@@ -1,5 +1,5 @@
-fn sumPositiveLoop[n: Nat](x: Integer[n])
-    returns (r: Integer)
+fun sumPositiveLoop[n: Nat](x: Array[Integer,n])
+    => (r: Integer)
     ensures r == sum(max(0,x))
 do
     var i: Nat = 0
@@ -15,6 +15,6 @@ do
     return subtotal
 end
 
-fn main() returns (r: Integer) do
+fun main() => (r: Integer) do
     return sumPositiveLoop([-2,3,0,3])
 end

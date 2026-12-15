@@ -1,9 +1,14 @@
 # Arrays of value types
 
-`Array[T,d0,...]` is a fixed-rank array with element type `T`. `Array[T]` has
-rank zero. Scalar notation such as `I64[2,3]` denotes `Array[I64,2,3]`.
-Dimensions use constants or stable Nat bindings, as in the existing array
-shape discipline.
+`Array[T,d0,...]` declares a fixed-rank array. The first argument is the element
+type and each remaining argument is an axis length. `Array[T]` has rank zero
+and contains one element. `Array[T,0]` is a vector with no elements.
+
+Dimensions use nonnegative constants or stable `Nat` bindings. In
+`fun copy[T,n:Nat](xs:Array[T,n]) => (r:Array[T,n])`, the argument supplies `n`
+and the result has the same length. A function that determines a length during
+execution can declare `=> exists k:Nat. (r:Array[T,k])`. `Bytes` denotes a `Nat`
+vector of runtime length.
 
 The element type can be a scalar, string, product, record, generic sum, Result,
 pure function, or another array:
@@ -12,7 +17,7 @@ pure function, or another array:
 record Point do x:I64,y:I64 end
 type Option[A] = None | Some(A)
 
-fn main() returns (result:Array[Option[Point],3]) do
+fun main() => (result:Array[Option[Point],3]) do
     return [Some(Point{x=3,y=7}),None,Some(Point{x=11,y=13})]
 end
 ```
@@ -42,7 +47,7 @@ guards apply to each executed iteration.
 
 ```text
 let points:Array[Point,2]=[Point{x=3,y=7},Point{x=11,y=13}]
-let values=map(fn(point:Point)=>point.y,points)
+let values=map(fun(point:Point)=>point.y,points)
 let changed=update(points,0,Point{x=17,y=19})
 ```
 
@@ -53,7 +58,7 @@ recurse through array elements.
 
 ## Nested arrays and cell rank
 
-`Array[Nat[2],3]` contains three array values. `Nat[3,2]` contains six Nat
+`Array[Array[Nat,2],3]` contains three array values. `Array[Nat,3,2]` contains six Nat
 elements in one rank-two array. Their shapes and indexing operations differ.
 An explicit context such as `Array[Bytes,2]` can hold Nat vectors with different
 runtime lengths. Their dynamic lengths remain checked when passed to a
@@ -63,12 +68,12 @@ Rank zero passes one element value to a callback, including when that element
 is itself an array:
 
 ```text
-let rows:Array[Nat[2],2]=[[3,7],[11,13]]
-let lengths=rank(fn(row:Nat[2])=>size(row),0)(rows)
-let matrix=rank(fn(row:Nat[2])=>row,0)(rows)
+let rows:Array[Array[Nat,2],2]=[[3,7],[11,13]]
+let lengths=rank(fun(row:Array[Nat,2])=>size(row),0)(rows)
+let matrix=rank(fun(row:Array[Nat,2])=>row,0)(rows)
 ```
 
-`lengths` is `[2,2]`. `matrix` has type `Nat[2,2]`: rank lifting appends the
+`lengths` is `[2,2]`. `matrix` has type `Array[Nat,2,2]`: rank lifting appends the
 callback result's cell axes to its frame. The normalized execution Core retains
 the explicit cell ranks. Callback parameter types alone cannot distinguish an
 array-valued element from a positive-rank cell. An empty frame still supplies
@@ -98,7 +103,7 @@ the outer slots plus allocations from each element expression.
 SCI rejects permissions stored in arrays. Split borrows and scoped buffers
 currently accept scalar-element arrays; general resource containers still need
 their ownership rules. Recursive ADTs remain open. [Coordinate scatter](scatter.md)
-now accepts Unit, Nat, and product-coordinate collections of arbitrary fixed rank.
+now accepts unit, Nat, and product-coordinate collections of arbitrary fixed rank.
 
 ## Proofs and tests
 

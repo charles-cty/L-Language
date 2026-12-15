@@ -9,14 +9,14 @@ that mix types and Nat dimensions.
 ```text
 record Point do x:I64,y:I64 end
 
-fn copy(point:Point) returns (result:Point)
+fun copy(point:Point) => (result:Point)
     ensures result.x==point.x
     ensures result.y==point.y
 do
     return Point{y=point.y,x=point.x}
 end
 
-fn main() returns (result:I64) do
+fun main() => (result:I64) do
     let point=Point{x=3,y=7}
     return copy(point).y
 end
@@ -38,13 +38,13 @@ their expected types to nested literals and lambda results.
 ## Dimensions
 
 ```text
-record Packet[n:Nat] do data:Nat[n],origin:I64 end
+record Packet[n:Nat] do data:Array[Nat,n],origin:I64 end
 
-fn count[n:Nat](packet:Packet[n]) returns (result:Nat) do
+fun count[n:Nat](packet:Packet[n]) => (result:Nat) do
     return n
 end
 
-fn main() returns (result:Nat) do
+fun main() => (result:Nat) do
     let packet:Packet[3]=Packet{origin=7,data=[3,7,11]}
     return count(packet)
 end

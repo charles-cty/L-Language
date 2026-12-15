@@ -1,6 +1,6 @@
 # Parent vectors and forest proofs
 
-The compiler supports two pure model operations on a `Nat[n]` parent vector:
+The compiler supports two pure model operations on a `Array[Nat,n]` parent vector:
 
 ```text
 ancestorAt(parent,i,k)  // Follow k parent edges from i; return a Nat index.

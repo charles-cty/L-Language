@@ -67,176 +67,176 @@ let matches expected actual =
 let describe = function Ok value -> value | Error message -> message
 
 let reader =
-  "fn get[config:Reader[I64]]() returns (r:I64) effects { config } do return perform config.get() \
+  "fun get[config:Reader[I64]]() => (r:I64) effects { config } do return perform config.get() \
    end "
 
 let cases =
   [
     ( reader
-      ^ "fn main() returns (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x \
+      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x \
          get() resume k=>resume k(7) end end",
       Ok "7" );
-    ( "fn stop[e:Fail[Nat[2]]]() returns (r:Nat) effects {e} do return perform \
-       e.fail(compress([true,false],[3,7])) end fn main() returns (r:Nat) do return handle \
+    ( "fun stop[e:Fail[Array[Nat,2]]]() => (r:Nat) effects {e} do return perform \
+       e.fail(compress([true,false],[3,7])) end fun main() => (r:Nat) do return handle \
        e:Fail[Bytes] in stop[e]() with return x=>x fail(xs)=>size(xs) end end",
       Error "ShapeMismatch" );
-    ( "fn get[A,config:Reader[A]]() returns (r:A) effects { config } do return perform \
-       config.get() end fn main() returns (r:Nat[2]) do return handle c:Reader[Nat[2]] in get[c]() \
+    ( "fun get[A,config:Reader[A]]() => (r:A) effects { config } do return perform \
+       config.get() end fun main() => (r:Array[Nat,2]) do return handle c:Reader[Array[Nat,2]] in get[c]() \
        with return x=>x get() resume k=>resume k([3,7]) end end",
       Ok "[3,7]" );
     ( reader
-      ^ "fn twice[c:Reader[I64]]() returns (r:I64) effects {c} do return get[c]()+get[c]() end fn \
-         main() returns (r:I64) do return handle c:Reader[I64] in twice[c]() with return x=>x \
+      ^ "fun twice[c:Reader[I64]]() => (r:I64) effects {c} do return get[c]()+get[c]() end fun \
+         main() => (r:I64) do return handle c:Reader[I64] in twice[c]() with return x=>x \
          get() resume k=>resume k(7) end end",
       Ok "14" );
-    ( "fn diff[a:Reader[I64],b:Reader[I64]]() returns (r:I64) effects {a,b} do return perform \
-       a.get()-perform b.get() end fn main() returns (r:I64) do return handle a:Reader[I64] in \
+    ( "fun diff[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b} do return perform \
+       a.get()-perform b.get() end fun main() => (r:I64) do return handle a:Reader[I64] in \
        handle b:Reader[I64] in diff[a,b]() with return x=>x get() resume k=>resume k(11) end with \
        return x=>x get() resume k=>resume k(3) end end",
       Ok "-8" );
-    ( "fn diff[a:Reader[I64],b:Reader[I64]]() returns (r:I64) effects {a,b} do return perform \
-       a.get()-perform b.get() end fn main() returns (r:I64) do return handle a:Reader[I64] in \
+    ( "fun diff[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b} do return perform \
+       a.get()-perform b.get() end fun main() => (r:I64) do return handle a:Reader[I64] in \
        diff[a,a]() with return x=>x get() resume k=>resume k(11) end end",
       Ok "0" );
     ( reader
-      ^ "fn main() returns (r:I64) do return handle config:Reader[I64] in handle \
+      ^ "fun main() => (r:I64) do return handle config:Reader[I64] in handle \
          config:Reader[I64] in get[config]() with return x=>x get() resume k=>resume k(perform \
          config.get()+1) end with return x=>x get() resume k=>resume k(7) end end",
       Ok "8" );
-    ( "fn walk[outer:Reader[I64]](n:Nat) returns (r:I64) effects {outer} do return handle \
+    ( "fun walk[outer:Reader[I64]](n:Nat) => (r:I64) effects {outer} do return handle \
        local:Reader[I64] in if n==0 then perform outer.get() else walk[local](n-1) end with return \
-       x=>x get() resume k=>resume k(perform outer.get()+1) end end fn main() returns (r:I64) do \
+       x=>x get() resume k=>resume k(perform outer.get()+1) end end fun main() => (r:I64) do \
        return handle seed:Reader[I64] in walk[seed](3) with return x=>x get() resume k=>resume \
        k(10) end end",
       Ok "13" );
     ( reader
-      ^ "fn main() returns (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x+1 \
+      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x+1 \
          get() resume k=>resume k(7) end end",
       Ok "8" );
     ( reader
-      ^ "fn main() returns (r:Result[I64,String]) do return handle c:Reader[I64] in get[c]() with \
+      ^ "fun main() => (r:Result[I64,String]) do return handle c:Reader[I64] in get[c]() with \
          return x=>Ok(x) get() resume k=>resume k(7) end end",
       Ok "Ok(7)" );
-    ( "fn stop[errors:Fail[I64]](x:I64) returns (r:I64) effects {errors} do return perform \
-       errors.fail(x) end fn main() returns (r:I64) do return handle e:Fail[I64] in stop[e](7)+1/0 \
+    ( "fun stop[errors:Fail[I64]](x:I64) => (r:I64) effects {errors} do return perform \
+       errors.fail(x) end fun main() => (r:I64) do return handle e:Fail[I64] in stop[e](7)+1/0 \
        with return x=>x fail(code)=>0-code end end",
       Ok "-7" );
-    ( "fn stop[errors:Fail[Bytes]](n:Nat) returns (r:Bytes) effects {errors} do region work do \
-       return perform errors.fail(iota(n)) end end fn main() returns (r:Bytes) do return handle \
+    ( "fun stop[errors:Fail[Bytes]](n:Nat) => (r:Bytes) effects {errors} do region work do \
+       return perform errors.fail(iota(n)) end end fun main() => (r:Bytes) do return handle \
        e:Fail[Bytes] in stop[e](3) with return x=>x fail(bytes)=>reverse(bytes) end end",
       Ok "[2,1,0]" );
-    ( "fn stop[errors:Fail[String]]() returns (r:I64) effects {errors} do return perform \
-       errors.fail(\"bad\") end fn main() returns (r:Result[I64,String]) do return handle \
+    ( "fun stop[errors:Fail[String]]() => (r:I64) effects {errors} do return perform \
+       errors.fail(\"bad\") end fun main() => (r:Result[I64,String]) do return handle \
        e:Fail[String] in stop[e]() with return x=>Ok(x) fail(message)=>Err(message) end end",
       Ok "Err(\"bad\")" );
-    ( "fn stop[e:Fail[I64]](n:Nat) returns (r:I64) effects {e} do region work do let \
+    ( "fun stop[e:Fail[I64]](n:Nat) => (r:I64) effects {e} do region work do let \
        temporary=iota(11) buffer b:Nat capacity 3 do let ok=tryAppend(b,[3,7]) if n==0 then return \
-       perform e.fail(7) else return stop[e](n-1) end end end end fn main() returns (r:I64) do \
+       perform e.fail(7) else return stop[e](n-1) end end end end fun main() => (r:I64) do \
        return handle e:Fail[I64] in stop[e](7) with return x=>x fail(code)=>code+1 end end",
       Ok "8" );
-    ( "fn stop[a:Fail[I64],b:Fail[I64]]() returns (r:I64) effects {a} do return perform a.fail(7) \
-       end fn main() returns (r:I64) do return handle a:Fail[I64] in handle b:Fail[I64] in \
+    ( "fun stop[a:Fail[I64],b:Fail[I64]]() => (r:I64) effects {a} do return perform a.fail(7) \
+       end fun main() => (r:I64) do return handle a:Fail[I64] in handle b:Fail[I64] in \
        stop[a,b]() with return x=>x fail(code)=>code+100 end with return x=>x fail(code)=>code+10 \
        end end",
       Ok "17" );
-    ( "fn stop[e:Fail[I64]]() returns (r:I64) effects {e} do return perform e.fail(7) end fn \
-       main() returns (r:I64) do return handle outer:Fail[I64] in handle inner:Fail[I64] in \
+    ( "fun stop[e:Fail[I64]]() => (r:I64) effects {e} do return perform e.fail(7) end fun \
+       main() => (r:I64) do return handle outer:Fail[I64] in handle inner:Fail[I64] in \
        stop[inner]() with return x=>x fail(code)=>perform outer.fail(code+1) end with return x=>x \
        fail(code)=>code+10 end end",
       Ok "18" );
     ( reader
-      ^ "fn main() returns (r:I64) do return handle e:Fail[I64] in handle c:Reader[I64] in \
+      ^ "fun main() => (r:I64) do return handle e:Fail[I64] in handle c:Reader[I64] in \
          get[c]()+1/0 with return x=>x get() resume k=>resume k(perform e.fail(7)) end with return \
          x=>x fail(code)=>code end end",
       Ok "7" );
     ( reader
-      ^ "fn main() returns (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x \
+      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x \
          get() resume k=>resume k(handle e:Fail[I64] in perform e.fail(3) with return v=>v \
          fail(code)=>code+1 end) end end",
       Ok "4" );
-    ( "fn pair[c:Reader[Nat]]() returns (r:(Nat,Nat)) effects {c} do return (perform \
-       c.get(),perform c.get()) end fn main() returns (r:(Nat,Nat)) do buffer b:Nat capacity 2 do \
+    ( "fun pair[c:Reader[Nat]]() => (r:(Nat,Nat)) effects {c} do return (perform \
+       c.get(),perform c.get()) end fun main() => (r:(Nat,Nat)) do buffer b:Nat capacity 2 do \
        return handle c:Reader[Nat] in pair[c]() with return x=>x get() resume k=>resume k(if \
        tryAppend(b,[7]) then bufferLength(b) else 0 end) end end end",
       Ok "(1,2)" );
-    ( "fn get[c:Reader[Nat]]() returns (r:Nat) effects {c} do return perform c.get() end fn main() \
-       returns (r:Nat) do buffer b:Nat capacity 0 do return handle c:Reader[Nat] in get[c]() with \
+    ( "fun get[c:Reader[Nat]]() => (r:Nat) effects {c} do return perform c.get() end fun main() \
+       => (r:Nat) do buffer b:Nat capacity 0 do return handle c:Reader[Nat] in get[c]() with \
        return x=>x get() resume k=>resume k((bufferReserve(b,3),bufferCapacity(b)).1) end end end",
       Ok "3" );
-    ( "fn clear[c:Reader[Unit]]() returns (r:Unit) effects {c} do return perform c.get() end fn \
-       main() returns (r:Nat[3]) do var xs:Nat[3]=[3,7,11] borrow splitMut(xs,1) as (left,right) \
-       do let applied=handle c:Reader[Unit] in clear[c]() with return x=>x get() resume k=>resume \
+    ( "fun clear[c:Reader[()]]() => (r:()) effects {c} do return perform c.get() end fun \
+       main() => (r:Array[Nat,3]) do var xs:Array[Nat,3]=[3,7,11] borrow splitMut(xs,1) as (left,right) \
+       do let applied=handle c:Reader[()] in clear[c]() with return x=>x get() resume k=>resume \
        k(fill(left,0)) end end return xs end",
       Ok "[0,7,11]" );
-    ( "fn get[c:Reader[Nat[2]]]() returns (r:Nat[2]) effects {c} do return perform c.get() end fn \
-       main() returns (r:Nat[2]) do return handle c:Reader[Bytes] in get[c]() with return x=>x \
+    ( "fun get[c:Reader[Array[Nat,2]]]() => (r:Array[Nat,2]) effects {c} do return perform c.get() end fun \
+       main() => (r:Array[Nat,2]) do return handle c:Reader[Bytes] in get[c]() with return x=>x \
        get() resume k=>resume k(iota(1)) end end",
       Error "ShapeMismatch" );
-    ( "fn get[c:Reader[Bytes]]() returns (r:Bytes) effects {c} do return perform c.get() end fn \
-       main() returns (r:Bytes) do return handle c:Reader[Nat[2]] in get[c]() with return x=>x \
+    ( "fun get[c:Reader[Bytes]]() => (r:Bytes) effects {c} do return perform c.get() end fun \
+       main() => (r:Bytes) do return handle c:Reader[Array[Nat,2]] in get[c]() with return x=>x \
        get() resume k=>resume k(compress([true,false],[3,7])) end end",
       Error "ShapeMismatch" );
-    ( "fn stop[e:Fail[Bytes]]() returns (r:Nat) effects {e} do return perform e.fail(iota(1)) end \
-       fn main() returns (r:Nat) do return handle e:Fail[Nat[2]] in stop[e]() with return x=>x \
+    ( "fun stop[e:Fail[Bytes]]() => (r:Nat) effects {e} do return perform e.fail(iota(1)) end \
+       fun main() => (r:Nat) do return handle e:Fail[Array[Nat,2]] in stop[e]() with return x=>x \
        fail(bytes)=>size(bytes) end end",
       Error "ShapeMismatch" );
     ( reader
-      ^ "fn main() returns (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x \
+      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x \
          get() resume k=>resume k(1/0) end end",
       Error "DivisionByZero" );
-    ( "fn stop[e:Fail[I64]](x:I64) returns (r:I64) effects {e} do return perform e.fail(x) end fn \
-       main() returns (r:I64) do return handle e:Fail[I64] in stop[e](1/0) with return x=>x \
+    ( "fun stop[e:Fail[I64]](x:I64) => (r:I64) effects {e} do return perform e.fail(x) end fun \
+       main() => (r:I64) do return handle e:Fail[I64] in stop[e](1/0) with return x=>x \
        fail(code)=>code end end",
       Error "DivisionByZero" );
     ( reader
-      ^ "fn main() returns (r:I64) do var sum:I64=0 var i:Nat=0 while i<10 do sum:=sum+(handle \
+      ^ "fun main() => (r:I64) do var sum:I64=0 var i:Nat=0 while i<10 do sum:=sum+(handle \
          c:Reader[I64] in get[c]() with return x=>x get() resume k=>resume k(sum+1) end) i:=i+1 \
          end return sum end",
       Ok "1023" );
-    ( "fn get[c:Reader[Bytes]]() returns (r:Bytes) effects {c} do return perform c.get() end fn \
-       main() returns (r:Bytes) do let n:Nat=2 return handle c:Reader[Nat[n]] in get[c]() with \
+    ( "fun get[c:Reader[Bytes]]() => (r:Bytes) effects {c} do return perform c.get() end fun \
+       main() => (r:Bytes) do let n:Nat=2 return handle c:Reader[Array[Nat,n]] in get[c]() with \
        return x=>x get() resume k=>resume k(compress([true,true,false],[3,7,11])) end end",
       Ok "[3,7]" );
-    ( "fn get[c:Reader[Bytes]]() returns (r:Bytes) effects {c} do return perform c.get() end fn \
-       main() returns (r:Bytes) do let n:Nat=2 return handle c:Reader[Nat[n]] in get[c]() with \
+    ( "fun get[c:Reader[Bytes]]() => (r:Bytes) effects {c} do return perform c.get() end fun \
+       main() => (r:Bytes) do let n:Nat=2 return handle c:Reader[Array[Nat,n]] in get[c]() with \
        return x=>x get() resume k=>resume k(compress([true,false],[3,7])) end end",
       Error "ShapeMismatch" );
-    ( "fn get[n:Nat,c:Reader[Nat[n]]](xs:Nat[n]) returns (r:Nat[n]) effects {c} do return perform \
-       c.get() end fn main() returns (r:Bytes) do return handle c:Reader[Bytes] in \
+    ( "fun get[n:Nat,c:Reader[Array[Nat,n]]](xs:Array[Nat,n]) => (r:Array[Nat,n]) effects {c} do return perform \
+       c.get() end fun main() => (r:Bytes) do return handle c:Reader[Bytes] in \
        get[c]([3,7,11]) with return x=>x get() resume k=>resume k(iota(2)) end end",
       Error "ShapeMismatch" );
-    ( "fn stop[e:Fail[() -> Nat]](f:() -> Nat) returns (r:Nat) effects {e} do return perform \
-       e.fail(f) end fn main() returns (r:Nat) do let xs:Nat[2]=[3,7] let callback=fn()=>xs[1] \
-       return handle e:Fail[() -> Nat] in stop[e](callback) with return x=>x fail(f)=>f() end end",
+    ( "fun stop[e:Fail[fn() -> Nat]](f:fn() -> Nat) => (r:Nat) effects {e} do return perform \
+       e.fail(f) end fun main() => (r:Nat) do let xs:Array[Nat,2]=[3,7] let callback=fun()=>xs[1] \
+       return handle e:Fail[fn() -> Nat] in stop[e](callback) with return x=>x fail(f)=>f() end end",
       Ok "7" );
   ]
 
 let rejected =
   [
-    "fn get[c:Reader[I64]]() returns (r:I64) do return perform c.get() end";
-    "fn get[c:Reader[I64]]() returns (r:I64) effects {other} do return 0 end";
-    "fn get[c:Reader[I64]]() returns (r:I64) effects {c,c} do return 0 end";
-    "fn get[c:State[I64]]() returns (r:I64) do return 0 end";
-    "fn get[c:Reader[I64],c:Reader[I64]]() returns (r:I64) do return 0 end";
-    "fn get[files:Reader[I64]]() returns (r:I64) do return 0 end";
-    reader ^ "fn main() returns (r:I64) do return get() end";
+    "fun get[c:Reader[I64]]() => (r:I64) do return perform c.get() end";
+    "fun get[c:Reader[I64]]() => (r:I64) effects {other} do return 0 end";
+    "fun get[c:Reader[I64]]() => (r:I64) effects {c,c} do return 0 end";
+    "fun get[c:State[I64]]() => (r:I64) do return 0 end";
+    "fun get[c:Reader[I64],c:Reader[I64]]() => (r:I64) do return 0 end";
+    "fun get[files:Reader[I64]]() => (r:I64) do return 0 end";
+    reader ^ "fun main() => (r:I64) do return get() end";
     reader
-    ^ "fn main() returns (r:I64) do return handle c:Fail[I64] in get[c]() with return x=>x \
+    ^ "fun main() => (r:I64) do return handle c:Fail[I64] in get[c]() with return x=>x \
        fail(code)=>code end end";
-    reader ^ "fn forward[c:Reader[I64]]() returns (r:I64) do return get[c]() end";
-    reader ^ "fn main() returns (r:I64) do let c=7 return get[c]() end";
+    reader ^ "fun forward[c:Reader[I64]]() => (r:I64) do return get[c]() end";
+    reader ^ "fun main() => (r:I64) do let c=7 return get[c]() end";
     reader
-    ^ "fn main() returns (r:I64) do return handle c:Reader[I64] in get[c+1]() with return x=>x \
+    ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c+1]() with return x=>x \
        get() resume k=>resume k(7) end end";
     reader
-    ^ "fn main() returns (r:I64) do return handle c:Reader[I64] in get[c,c]() with return x=>x \
+    ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c,c]() with return x=>x \
        get() resume k=>resume k(7) end end";
-    "fn leak[c:Reader[I64]]() returns (r:I64) do let alias=c return 0 end";
-    "fn leak[c:Reader[I64]]() returns (r:Unit) do let f=fn()=>perform c.get() return () end";
-    "fn bad[c:Reader[I64]]() returns (r:I64) effects {c} requires perform c.get()==7 do return 7 \
+    "fun leak[c:Reader[I64]]() => (r:I64) do let alias=c return 0 end";
+    "fun leak[c:Reader[I64]]() => (r:()) do let f=fun()=>perform c.get() return () end";
+    "fun bad[c:Reader[I64]]() => (r:I64) effects {c} requires perform c.get()==7 do return 7 \
      end";
-    "fn bad[c:Reader[I64]]() returns (r:I64) effects {c} ensures perform c.get()==7 do return 7 end";
-    "fn main() returns (r:I64) do return handle files:Reader[I64] in perform files.get() with \
+    "fun bad[c:Reader[I64]]() => (r:I64) effects {c} ensures perform c.get()==7 do return 7 end";
+    "fun main() => (r:I64) do return handle files:Reader[I64] in perform files.get() with \
      return x=>x get() resume k=>resume k(7) end end";
   ]
 
@@ -266,8 +266,8 @@ let () =
     rejected;
   let budget =
     checked
-      "fn stop[e:Fail[Bytes]]() returns (r:Bytes) effects {e} do return perform e.fail(iota(3)) \
-       end fn main() returns (r:Bytes) do return handle e:Fail[Bytes] in stop[e]() with return \
+      "fun stop[e:Fail[Bytes]]() => (r:Bytes) effects {e} do return perform e.fail(iota(3)) \
+       end fun main() => (r:Bytes) do return handle e:Fail[Bytes] in stop[e]() with return \
        x=>x fail(bytes)=>bytes end end"
     |> Prove.admit
   in
@@ -281,12 +281,12 @@ let () =
   done;
   let model =
     checked
-      "fn difference[a:Reader[I64],b:Reader[I64]]() returns (r:I64) effects {a,b} do return \
-       perform a.get()-perform b.get() end fn failAt[e:Fail[I64]](n:Nat,value:I64) returns (r:I64) \
+      "fun difference[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b} do return \
+       perform a.get()-perform b.get() end fun failAt[e:Fail[I64]](n:Nat,value:I64) => (r:I64) \
        effects {e} do if n==0 then return perform e.fail(value) else return failAt[e](n-1,value) \
-       end end fn requests(x:I64,y:I64) returns (r:I64) do return handle a:Reader[I64] in handle \
+       end end fun requests(x:I64,y:I64) => (r:I64) do return handle a:Reader[I64] in handle \
        b:Reader[I64] in difference[a,b]() with return z=>z get() resume k=>resume k(y) end with \
-       return z=>z get() resume k=>resume k(x) end end fn errors(n:Nat,x:I64) returns (r:I64) do \
+       return z=>z get() resume k=>resume k(x) end end fun errors(n:Nat,x:I64) => (r:I64) do \
        return handle e:Fail[I64] in failAt[e](n,x) with return z=>z fail(code)=>code+1 end end"
     |> Prove.admit
   in
@@ -307,7 +307,7 @@ let () =
   done;
   let proof =
     checked
-      "fn fixed[c:Reader[I64]]() returns (r:I64) effects {c} ensures r==7 do let ignored=perform \
+      "fun fixed[c:Reader[I64]]() => (r:I64) effects {c} ensures r==7 do let ignored=perform \
        c.get() return 7 end"
   in
   let results = Prove.run proof in
@@ -327,7 +327,7 @@ let () =
   ensure (not (Prove.replay proof stale)) "old effect-interface rules replayed";
   let wrong =
     checked
-      "fn ask[c:Reader[I64]]() returns (r:I64) effects {c} ensures r==7 do return perform c.get() \
+      "fun ask[c:Reader[I64]]() => (r:I64) effects {c} ensures r==7 do return perform c.get() \
        end"
   in
   ensure
@@ -346,8 +346,8 @@ let () =
         [ "run"; "build" ]);
   let reclaim =
     checked
-      "fn rejected[e:Fail[Nat]]() returns (r:Nat) effects {e} do region work do let xs=iota(20000) \
-       return perform e.fail(size(xs)) end end fn main() returns (r:Nat) do var subtotal:Nat=0 var \
+      "fun rejected[e:Fail[Nat]]() => (r:Nat) effects {e} do region work do let xs=iota(20000) \
+       return perform e.fail(size(xs)) end end fun main() => (r:Nat) do var subtotal:Nat=0 var \
        i:Nat=0 while i<128 do subtotal:=subtotal+(handle e:Fail[Nat] in rejected[e]() with return \
        x=>x fail(count)=>count end) i:=i+1 end return subtotal end"
     |> Prove.admit
@@ -417,12 +417,12 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Configuration signature fn get[A,config:Reader[A]](fallback:A) returns (r:A) \
-             effects {config} end fn get[B,settings:Reader[B]](value:B) returns (result:B) effects \
+            "module Configuration signature fun get[A,config:Reader[A]](fallback:A) => (r:A) \
+             effects {config} end fun get[B,settings:Reader[B]](value:B) => (result:B) effects \
              {settings} do return perform settings.get() end";
           write application
-            "import \"configuration.l\" as C fn main() returns (r:Nat[2]) do return handle \
-             config:Reader[Nat[2]] in C::get[config]([0,0]) with return x=>x get() resume \
+            "import \"configuration.l\" as C fun main() => (r:Array[Nat,2]) do return handle \
+             config:Reader[Array[Nat,2]] in C::get[config]([0,0]) with return x=>x get() resume \
              k=>resume k([3,7]) end end";
           let load () = L_language.Modules.load ~file:application |> Elaborate.check in
           let program = load () |> Prove.admit in
@@ -435,10 +435,10 @@ let () =
             (status = Unix.WEXITED 0 && String.trim output = "[3,7]" && errors = "")
             ("effect module CLI: " ^ errors);
           write library
-            "module Configuration signature fn copy(files:Nat) returns (r:Nat) effects {files} end \
-             fn copy(input:Nat) returns (r:Nat) effects {files} do return input end";
+            "module Configuration signature fun copy(files:Nat) => (r:Nat) effects {files} end \
+             fun copy(input:Nat) => (r:Nat) effects {files} do return input end";
           write application
-            "import \"configuration.l\" as C fn main() returns (r:Nat) effects {files} do return \
+            "import \"configuration.l\" as C fun main() => (r:Nat) effects {files} do return \
              C::copy(7) end";
           let program = load () |> Prove.admit in
           ensure
@@ -446,7 +446,7 @@ let () =
             "external effect name survived value binder renaming";
           ensure (matches (Ok "7") (native program)) "native external effect interface renaming";
           write application
-            "import \"configuration.l\" as C fn main() returns (r:Unit) do return () end";
+            "import \"configuration.l\" as C fun main() => (r:()) do return () end";
           List.iter
             (fun source ->
               write library source;
@@ -457,13 +457,13 @@ let () =
                  with Diagnostic.Error _ -> true)
                 "effect module mismatched interface accepted")
             [
-              "module Configuration signature fn get[c:Reader[Nat]]() returns (r:Nat) effects {c} \
-               end fn get[c:Reader[I64]]() returns (r:Nat) effects {c} do return 0 end";
-              "module Configuration signature fn get[c:Reader[Nat]]() returns (r:Nat) end fn \
-               get[c:Reader[Nat]]() returns (r:Nat) effects {c} do return 0 end";
-              "module Configuration record Hidden do value:Nat end signature fn \
-               get[c:Reader[Hidden]]() returns (r:Unit) end fn get[c:Reader[Hidden]]() returns \
-               (r:Unit) do return () end";
+              "module Configuration signature fun get[c:Reader[Nat]]() => (r:Nat) effects {c} \
+               end fun get[c:Reader[I64]]() => (r:Nat) effects {c} do return 0 end";
+              "module Configuration signature fun get[c:Reader[Nat]]() => (r:Nat) end fun \
+               get[c:Reader[Nat]]() => (r:Nat) effects {c} do return 0 end";
+              "module Configuration record Hidden do value:Nat end signature fun \
+               get[c:Reader[Hidden]]() => (r:()) end fun get[c:Reader[Hidden]]() => \
+               (r:()) do return () end";
             ]));
   Printf.printf "%d effect-instance, identity, forwarding, unwind, and native checks passed\n"
     !checks

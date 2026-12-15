@@ -5,7 +5,7 @@ proof
     show max(x,0)==0 by arithmetic
 end
 
-fn client(x:Integer,y:Integer,z:Integer,irrelevant:Integer)
+fun client(x:Integer,y:Integer,z:Integer,irrelevant:Integer)
     requires x<=y
     requires y<=z
     requires z<=0

@@ -25,7 +25,7 @@ A generic constructor needs an expected record type. An annotation, function
 parameter, field, array element, product component, or return type supplies it:
 
 ```text
-fn main() returns (result:Block[Box[I64],2]) do
+fun main() => (result:Block[Box[I64],2]) do
     return Block{data=[Box{value=3},Box{value=7}]}
 end
 ```
@@ -38,7 +38,7 @@ arguments are attached to a constructor expression in the current syntax.
 Named functions can accept concrete generic records and bind their dimensions:
 
 ```text
-fn copy[n:Nat](block:Block[Nat,n]) returns (result:Block[Nat,n])
+fun copy[n:Nat](block:Block[Nat,n]) => (result:Block[Nat,n])
     ensures result.data==block.data
 do
     return block

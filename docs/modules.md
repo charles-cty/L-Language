@@ -12,16 +12,16 @@ Define an interface once and check several implementations against it.
 ```text
 signature READABLE do
     type Counter
-    total fn read(counter:Counter) returns (result:Nat)
+    total fun read(counter:Counter) => (result:Nat)
     end
 end
 
 signature COUNTER do
     include READABLE
-    total fn make(value:Nat) returns (result:Counter)
+    total fun make(value:Nat) => (result:Counter)
         ensures read(result)==value
     end
-    total fn increment(counter:Counter) returns (result:Counter)
+    total fun increment(counter:Counter) => (result:Counter)
         ensures read(result)==read(counter)+1
     end
     theorem roundtrip(value:Nat):read(make(value))==value
@@ -45,14 +45,14 @@ record Counter do
     invariant value>=0
 end
 
-fn read(counter:Counter) returns (result:Nat) do
+fun read(counter:Counter) => (result:Nat) do
     return counter.value
 end
 ```
 
 The module also defines `make`, `increment`, and a proof of `roundtrip`.
 The header selects the entire export table. Do not add `export` or separate
-`signature fn` declarations to this module. Extra implementation members
+`signature fun` declarations to this module. Extra implementation members
 are private. The header can also select a local signature: `module Counter : COUNTER`.
 
 - `include S` or `include Spec::S` adds all members at declaration time.
@@ -100,17 +100,17 @@ An unconstrained module can still declare its interface member by member:
 ```text
 module Numbers
 
-signature fn next(value:I64) returns (result:I64)
+signature fun next(value:I64) => (result:I64)
     requires value>=0
     requires value<9223372036854775807
     ensures result==value+1
 end
 
-fn increment(value:I64) returns (result:I64) do
+fun increment(value:I64) => (result:I64) do
     return value+1
 end
 
-fn next(input:I64) returns (output:I64) do
+fun next(input:I64) => (output:I64) do
     return increment(input)
 end
 ```
@@ -125,7 +125,7 @@ A client imports a relative file path and chooses a local alias:
 ```text
 import "numbers.l" as N
 
-fn main() returns (answer:I64) do
+fun main() => (answer:I64) do
     return N::next(3)
 end
 ```
@@ -178,7 +178,7 @@ dune exec lc -- run examples/modules/main.l --entry Arithmetic::next --arg 3
 ## Interface checks
 
 Each exported function needs an implementation in its module. The function
-declaration can come from the selected signature or a local `signature fn`.
+declaration can come from the selected signature or a local `signature fun`.
 Arity, scalar types, array shapes, function/product/Result structure, and
 existential result packaging
 must match after header-binder renaming. The implementation's declared effects

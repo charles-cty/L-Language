@@ -5,10 +5,10 @@ The verifier constructs the cell at each frame coordinate, then uses the same
 application rules as direct calls, folds, and tabulation.
 
 ```text
-fn rows[m:Nat,n:Nat](input:Nat[m,n],callback:Nat[n]->Nat)
-    returns(result:Nat[m])
+fun rows[m:Nat,n:Nat](input:Array[Nat,m,n],callback:fn(Array[Nat,n]) -> Nat)
+    => (result:Array[Nat,m])
     requires forall i in iota(m).
-        callback(tabulate([n],fn(j:Nat)=>input[i,j]))==n+7
+        callback(tabulate([n],fun(j:Nat)=>input[i,j]))==n+7
     ensures forall i in iota(m). result[i]==n+7
 do
     return rank(callback,1)(input)
@@ -18,7 +18,7 @@ end
 [callback_rank.l](../stdlib/callback_rank.l) exports row and paired scalar
 contracts. The imported [example](../examples/callback_rank.l) passes captured
 closures and proves `([10,10],[7,11,15])`. A stored `rank(callback,0)` value and
-a `Ranked[Nat->Nat,0]` parameter can use the same behavior premises.
+a `Ranked[fn(Nat) -> Nat,0]` parameter can use the same behavior premises.
 
 ## Cell and frame rules
 
@@ -29,8 +29,8 @@ their axes to the frame; nested arrays inside a record remain record fields.
 
 The verifier checks frame agreement and declared cell axes before the bounded
 callback obligations. These shape checks remain active when a frame extent is
-zero. A callback declared `Nat[2]->Nat` therefore still needs width two for
-an input `Nat[0,n]`. A proved `n==2` can supply that condition.
+zero. A callback declared `fn(Array[Nat,2]) -> Nat` therefore still needs width two for
+an input `Array[Nat,0,n]`. A proved `n==2` can supply that condition.
 
 Callback domains and recursive element/result shapes apply at every executed
 frame position. Unknown callbacks require established application domains.

@@ -1,4 +1,4 @@
-total fn subtractLoop[n:Nat](input:Integer[n]) returns(result:Integer)
+total fun subtractLoop[n:Nat](input:Array[Integer,n]) => (result:Integer)
     ensures result==foldl(sub,toInteger(0),input)
 do
     var index:Nat=0
@@ -14,6 +14,6 @@ do
     return accumulator
 end
 
-fn main() returns(result:Integer) do
+fun main() => (result:Integer) do
     return subtractLoop([3,-7,11])
 end

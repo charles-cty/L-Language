@@ -69,8 +69,16 @@ error and keep runtime guards. Program output stays on standard output.
 Mandatory admission checks such as call preconditions and erased claims
 still apply.
 
-An ordinary `fn` can satisfy `ensures` on normal returns and still encounter
-a runtime error. For a [`total fn`](docs/failure-contracts.md#total-functions),
+Define a named function with `fun name(x:T) => (r:U) do ... end` and an
+anonymous function with `fun(x:T) => expression`. Write its type as
+`fn(T) -> U`. The unit type and its value are both written `()`. Use `!` for
+a result that cannot return normally.
+
+Write array types as `Array[T,n]` or `Array[T,m,n]`, with the element type
+first. `Array[T]` has rank zero. Dimensions can refer to Nat shape parameters.
+
+An ordinary `fun` can satisfy `ensures` on normal returns and still encounter
+a runtime error. For a [`total fun`](docs/failure-contracts.md#total-functions),
 the verifier also requires proofs of termination and source-level runtime
 safety throughout the call graph. For example, returning `x+1` for an `I64`
 input needs a bound such as
@@ -314,7 +322,7 @@ support fixed-rank proof domains. The
 equations, rank-zero values, and an imported exact Integer matrix theorem.
 Native tabulation accepts pure function values.
 [Coordinate scatter](docs/scatter.md) accepts fixed-rank arrays
-of Unit, Nat, or product coordinates and preserves the target shape.
+of unit, Nat, or product coordinates and preserves the target shape.
 
 [Source modules](docs/modules.md) use relative imports and explicit aliases.
 Named signatures combine abstract types, functions, effects and theorems.
@@ -357,7 +365,7 @@ changes remain an environment condition. `perform files.write(path,bytes)`
 validates every byte before opening or truncating the file. A write can leave
 partial external output if I/O fails. These two operations terminate execution
 with `IoError` on I/O failure. `files.tryRead(path)` instead returns
-`Result[Bytes,String]`; `files.tryWrite(path,bytes)` returns `Result[Unit,String]`.
+`Result[Bytes,String]`; `files.tryWrite(path,bytes)` returns `Result[(),String]`.
 Their I/O failure result is `Err("IoError")`, including an error during close.
 The file is closed before either Result is constructed. Domain errors and
 resource exhaustion retain their execution failure paths. Result construction

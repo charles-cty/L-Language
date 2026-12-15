@@ -40,48 +40,48 @@ let native admitted =
 
 let good =
   [
-    "theorem selected[n:Nat](mask:Bool[n],xs:I64[n],i:Nat): i<n and mask[i] implies \
+    "theorem selected[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat): i<n and mask[i] implies \
      concat(compress(take(i,mask),take(i,xs)),[xs[i]])==compress(take(i+1,mask),take(i+1,xs)) \
      proof assume i<n and mask[i] show \
      concat(compress(take(i,mask),take(i,xs)),[xs[i]])==compress(take(i+1,mask),take(i+1,xs)) by \
      arithmetic end";
-    "theorem omitted[n:Nat](mask:Bool[n],xs:I64[n],i:Nat): i<n and not mask[i] implies \
+    "theorem omitted[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat): i<n and not mask[i] implies \
      compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) proof assume i<n and \
      not mask[i] show compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) by \
      arithmetic end";
-    "fn bound[n:Nat](mask:Bool[n],xs:I64[n],i:Nat) returns(r:Nat) requires i<=n ensures \
+    "fun bound[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Nat) requires i<=n ensures \
      size(compress(take(i,mask),take(i,xs)))<=i do return 0 end";
-    "fn finish[n:Nat](mask:Bool[n],xs:I64[n],i:Nat) returns(r:Bool) requires i==n ensures r do \
+    "fun finish[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Bool) requires i==n ensures r do \
      return compress(mask,xs)==compress(take(i,mask),take(i,xs)) end";
-    "fn empty(mask:Bool[0],xs:I64[0]) returns(r:Bool) ensures r do return compress(mask,xs)==[] end";
+    "fun empty(mask:Array[Bool,0],xs:Array[I64,0]) => (r:Bool) ensures r do return compress(mask,xs)==[] end";
   ]
 
 let bad =
   [
-    "theorem wrong[n:Nat](mask:Bool[n],xs:I64[n],i:Nat): i<n and mask[i] implies \
+    "theorem wrong[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat): i<n and mask[i] implies \
      concat(compress(take(i,mask),take(i,xs)),[xs[0]])==compress(take(i+1,mask),take(i+1,xs)) \
      proof assume i<n and mask[i] show \
      concat(compress(take(i,mask),take(i,xs)),[xs[0]])==compress(take(i+1,mask),take(i+1,xs)) by \
      arithmetic end";
-    "theorem wrong[n:Nat](mask:Bool[n],xs:I64[n],i:Nat): i<n and not mask[i] implies \
+    "theorem wrong[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat): i<n and not mask[i] implies \
      concat(compress(take(i,mask),take(i,xs)),[xs[i]])==compress(take(i+1,mask),take(i+1,xs)) \
      proof assume i<n and not mask[i] show \
      concat(compress(take(i,mask),take(i,xs)),[xs[i]])==compress(take(i+1,mask),take(i+1,xs)) by \
      arithmetic end";
-    "theorem wrong[n:Nat](mask:Bool[n],xs:I64[n],i:Nat): i<n and mask[i] implies \
+    "theorem wrong[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat): i<n and mask[i] implies \
      compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) proof assume i<n and \
      mask[i] show compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) by \
      arithmetic end";
-    "theorem wrong[n:Nat](mask:Bool[n],other:Bool[n],xs:I64[n],i:Nat): i<n and mask[i] implies \
+    "theorem wrong[n:Nat](mask:Array[Bool,n],other:Array[Bool,n],xs:Array[I64,n],i:Nat): i<n and mask[i] implies \
      concat(compress(take(i,other),take(i,xs)),[xs[i]])==compress(take(i+1,mask),take(i+1,xs)) \
      proof assume i<n and mask[i] show \
      concat(compress(take(i,other),take(i,xs)),[xs[i]])==compress(take(i+1,mask),take(i+1,xs)) by \
      arithmetic end";
-    "fn domain(mask:Bool[2],xs:I64[3]) returns(r:Nat) ensures size(compress(mask,xs))<=3 do return \
+    "fun domain(mask:Array[Bool,2],xs:Array[I64,3]) => (r:Nat) ensures size(compress(mask,xs))<=3 do return \
      0 end";
-    "fn domain[n:Nat](mask:Bool[n],xs:I64[n],i:Nat) returns(r:Nat) requires i<=n ensures \
+    "fun domain[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Nat) requires i<=n ensures \
      size(compress(take(i+1,mask),take(i+1,xs)))<=i+1 do return 0 end";
-    "fn missing[n:Nat](mask:Bool[n],xs:I64[n],i:Nat) returns(r:Bool) requires i<n ensures r do \
+    "fun missing[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Bool) requires i<n ensures r do \
      return compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) end";
   ]
 
@@ -150,7 +150,7 @@ let () =
   ensure (not (Prove.replay program old)) "old selection evidence";
   let wrong =
     checked
-      "fn wrong(mask:Bool[2],input:Nat[2]) returns(r:Bytes) do buffer b:Nat capacity 2 do var \
+      "fun wrong(mask:Array[Bool,2],input:Array[Nat,2]) => (r:Bytes) do buffer b:Nat capacity 2 do var \
        i:Nat=0 while i<2 invariant i<=2 invariant bufferCapacity(b)==2 invariant \
        bufferValues(b)==compress(take(i,mask),take(i,input)) do if mask[i] then assert \
        tryAppend(b,[input[0]]) end i:=i+1 end have bufferValues(b)==compress(mask,input) by \
@@ -219,7 +219,7 @@ let () =
   done;
   let boundary =
     checked
-      "fn main() returns(r:(I64[2],I64[0])) do return \
+      "fun main() => (r:(Array[I64,2],Array[I64,0])) do return \
        (compress([true,false,true],[-9223372036854775807-1,0,9223372036854775807]), \
        compress([false,false,false],[19,-7,23])) end"
   in

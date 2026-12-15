@@ -6,7 +6,7 @@ by its fields. The exported [summary law](../stdlib/structured_fold_laws.l)
 proves both the count and exact Integer total of every finite input vector:
 
 ```text
-foldl(fn(acc:Summary,item:Integer)=>
+foldl(fun(acc:Summary,item:Integer)=>
     Summary{count=acc.count+1,amount=acc.amount+item},
     Summary{count=0,amount=toInteger(0)},input)
 ==Summary{count=n,amount=sum(input)}
@@ -30,7 +30,7 @@ For a short literal input, each check observes the preceding accumulator in
 execution order. For a symbolic input, the checks range over every valid
 position. A left fold uses the preceding prefix; a right fold uses the following
 suffix. A premise such as `forall value in input. size(value)==2` can establish
-the input shape for a callback parameter declared `Nat[2]`.
+the input shape for a callback parameter declared `Array[Nat,2]`.
 
 The initial value determines the result type. A callback parameter can impose
 a narrower shape. That shape must hold when the callback executes. It cannot

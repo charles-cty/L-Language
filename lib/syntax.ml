@@ -40,6 +40,7 @@ and typ =
   | Product of typ list
   | Result of typ * typ
   | Bytes
+  | Never
   | Function of typ list * typ
   | Ranked of typ * expr list
   | Named of string * type_argument list
@@ -245,15 +246,16 @@ let dimension_expression at = function
   | DimensionArgument e -> e
   | TypeArgument (Named (name, [])) -> expr at (Name name)
   | TypeArgument (Scalar s) ->
-      expr at
-        (Name
-           (match s with
-           | Bool -> "Bool"
-           | Nat -> "Nat"
-           | I64 -> "I64"
-           | Integer -> "Integer"
-           | Unit -> "Unit"
-           | String -> "String"))
+      let name =
+        match s with
+        | Bool -> "Bool"
+        | Nat -> "Nat"
+        | I64 -> "I64"
+        | Integer -> "Integer"
+        | Unit -> error at "record argument must be a dimension"
+        | String -> "String"
+      in
+      expr at (Name name)
   | TypeArgument Bytes -> expr at (Name "Bytes")
   | _ -> error at "record argument must be a dimension"
 
@@ -351,6 +353,7 @@ module Lexer = struct
                         '<';
                         '>';
                         '=';
+                        '!';
                         ';';
                         '|';
                       ])
@@ -389,6 +392,7 @@ let identifier p =
     List.mem token.text
       [
         "fn";
+        "fun";
         "do";
         "end";
         "return";
@@ -491,11 +495,12 @@ let rec expression ?(fields = true) p minimum =
         let b = expression p 0 in
         expect p "end";
         make (If (c, a, b))
-    | "fn" ->
+    | "fun" ->
         expect p "(";
         let params = separated p ")" parameter in
         expect p "=>";
         make (Lambda (params, expression p 0))
+    | "fn" -> error token.at "use fun for an anonymous function"
     | ("forall" | "exists") as q ->
         let name = identifier p in
         expect p "in";
@@ -642,80 +647,85 @@ and suffix ?(fields = true) p minimum left =
     | _ -> left
 
 and parse_type p =
-  let typ =
-    if accept p "borrow" then (
-      let family = identifier p in
-      if family <> "MutSlice" && family <> "Buffer" then
-        error (current p).at "borrowed parameters require MutSlice[T] or Buffer[T]";
-      expect p "[";
-      let scalar =
-        match parse_type p with
-        | Scalar s -> s
-        | _ -> error (current p).at "borrowed resources require scalar elements"
-      in
-      expect p "]";
-      Borrowed (family, scalar))
-    else if accept p "Ranked" then (
-      expect p "[";
-      let callback = parse_type p in
+  if accept p "fn" then (
+    expect p "(";
+    let parameters = separated p ")" parse_type in
+    expect p "->";
+    Function (parameters, parse_type p))
+  else if accept p "borrow" then (
+    let family = identifier p in
+    if family <> "MutSlice" && family <> "Buffer" then
+      error (current p).at "borrowed parameters require MutSlice[T] or Buffer[T]";
+    expect p "[";
+    let scalar =
+      match parse_type p with
+      | Scalar s -> s
+      | _ -> error (current p).at "borrowed resources require scalar elements"
+    in
+    expect p "]";
+    Borrowed (family, scalar))
+  else if accept p "Ranked" then (
+    expect p "[";
+    let callback = parse_type p in
+    expect p ",";
+    Ranked (callback, separated p "]" (fun p -> expression p 0)))
+  else if accept p "Array" then (
+    expect p "[";
+    let element = parse_type p in
+    if accept p "]" then Array (element, [])
+    else (
       expect p ",";
-      Ranked (callback, separated p "]" (fun p -> expression p 0)))
-    else if accept p "Array" then (
-      expect p "[";
-      let element = parse_type p in
-      if accept p "]" then Array (element, [])
-      else (
-        expect p ",";
-        Array (element, separated p "]" (fun p -> expression p 0))))
-    else if accept p "Bytes" then Bytes
-    else if accept p "Result" then (
-      expect p "[";
-      let ok = parse_type p in
-      expect p ",";
-      let err = parse_type p in
-      expect p "]";
-      Result (ok, err))
-    else if accept p "(" then Product (separated p ")" parse_type)
-    else
-      let token = take p in
-      let scalar =
-        match token.text with
-        | "Bool" -> Some Bool
-        | "Nat" -> Some Nat
-        | "I64" -> Some I64
-        | "Integer" -> Some Integer
-        | "Unit" -> Some Unit
-        | "String" -> Some String
-        | _ -> None
-      in
-      let rec qualified name =
-        if accept p "::" then qualified (name ^ "::" ^ identifier p) else name
-      in
-      let name = match scalar with None -> qualified token.text | Some _ -> token.text in
+      Array (element, separated p "]" (fun p -> expression p 0))))
+  else if accept p "Bytes" then Bytes
+  else if accept p "Result" then (
+    expect p "[";
+    let ok = parse_type p in
+    expect p ",";
+    let err = parse_type p in
+    expect p "]";
+    Result (ok, err))
+  else if accept p "!" then Never
+  else if accept p "(" then
+    match separated p ")" parse_type with
+    | [] -> Scalar Unit
+    | ts -> Product ts
+  else
+    let token = take p in
+    let scalar =
+      match token.text with
+      | "Bool" -> Some Bool
+      | "Nat" -> Some Nat
+      | "I64" -> Some I64
+      | "Integer" -> Some Integer
+      | "String" -> Some String
+      | _ -> None
+    in
+    let rec qualified name =
+      if accept p "::" then qualified (name ^ "::" ^ identifier p) else name
+    in
+    let name =
       match scalar with
-      | Some s ->
-          if accept p "[" then Array (Scalar s, separated p "]" (fun p -> expression p 0))
-          else Scalar s
-      | None ->
-          let argument p =
-            let first = peek p in
-            if first = "-" || (first <> "" && first.[0] >= '0' && first.[0] <= '9') then
-              DimensionArgument (expression p 0)
-            else if
-              first = "Result"
-              && p.position + 1 < Array.length p.tokens
-              && List.mem p.tokens.(p.position + 1).text [ ","; "]" ]
-            then (
-              ignore (take p);
-              TypeArgument (Named ("Result", [])))
-            else TypeArgument (parse_type p)
-          in
-          Named (name, if accept p "[" then separated p "]" argument else [])
-  in
-  if accept p "->" then
-    let parameters = match typ with Product ts -> ts | Scalar Unit -> [] | typ -> [ typ ] in
-    Function (parameters, parse_type p)
-  else typ
+      | None when token.kind = Word -> qualified token.text
+      | None -> error token.at "expected type, found %s" token.text
+      | Some _ -> token.text
+    in
+    match scalar with
+    | Some s -> Scalar s
+    | None ->
+        let argument p =
+          let first = peek p in
+          if first = "-" || (first <> "" && first.[0] >= '0' && first.[0] <= '9') then
+            DimensionArgument (expression p 0)
+          else if
+            first = "Result"
+            && p.position + 1 < Array.length p.tokens
+            && List.mem p.tokens.(p.position + 1).text [ ","; "]" ]
+          then (
+            ignore (take p);
+            TypeArgument (Named ("Result", [])))
+          else TypeArgument (parse_type p)
+        in
+        Named (name, if accept p "[" then separated p "]" argument else [])
 
 and parameter p =
   let name = identifier p in
@@ -972,13 +982,13 @@ and statement p =
 
 let function_decl ?(signature = false) p total =
   let span = (current p).at in
-  expect p "fn";
+  expect p "fun";
   let name = identifier p in
   let type_parameters, dimensions, instances = generic_parameters p in
   expect p "(";
   let parameters = separated p ")" parameter in
   let witness, result, result_type =
-    if accept p "returns" then (
+    if accept p "=>" then (
       let witness =
         if accept p "exists" then (
           let name = identifier p in
@@ -1152,23 +1162,17 @@ let effect_decl p public_ =
     else
       let operation = identifier p in
       expect p ":";
-      let signature = parse_type p in
-      let request, response =
-        match signature with
-        | Function ([], response) -> (Scalar Unit, response)
-        | Function ([ request ], response) -> (request, response)
-        | Function (requests, response) -> (Product requests, response)
-        | _ -> error at "effect operation requires a request -> response type"
-      in
+      let request = match parse_type p with Product [ request ] -> request | request -> request in
+      expect p "->";
+      let response = parse_type p in
       expect p "resume";
       let grade = take p in
       let response =
         match (grade.text, response) with
-        | "never", Named ("Never", []) -> None
-        | "tail_once", Named ("Never", []) ->
-            error grade.at "tail-once operation needs a response type"
+        | "never", Never -> None
+        | "tail_once", Never -> error grade.at "tail-once operation needs a response type"
         | "tail_once", response -> Some response
-        | _ -> error grade.at "operation protocol must be tail_once or Never resume never"
+        | _ -> error grade.at "operation protocol must be tail_once or ! resume never"
       in
       operations ({ operation; request; response } :: acc)
   in
@@ -1234,7 +1238,7 @@ let module_signature p =
               Public_sum (sum_decl p true))
             else Abstract_type (name, types, dimensions, at)
         | "theorem" | "rewrite" -> Public_theorem (theorem ~signature:true p true)
-        | "fn" | "total" ->
+        | "fun" | "total" ->
             let total = accept p "total" in
             Public_function (function_decl ~signature:true p total)
         | _ -> error (current p).at "unsupported signature member %s" (peek p)
@@ -1359,13 +1363,13 @@ let rec structure p ~file ~nested module_name constraint_ =
         declarations fs ts
     | "signature" ->
         ignore (take p);
-        if peek p = "fn" || peek p = "total" then
+        if peek p = "fun" || peek p = "total" then
           let total = accept p "total" in
           let fn = function_decl ~signature:true p total in
           signatures := fn :: !signatures
         else module_signatures := module_signature p :: !module_signatures;
         declarations fs ts
-    | "fn" ->
+    | "fun" ->
         let f = function_decl p false in
         declarations (f :: fs) ts
     | "total" ->

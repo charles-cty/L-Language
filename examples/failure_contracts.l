@@ -1,4 +1,4 @@
-total fn firstOrFail[errors:Fail[String],n:Nat](input:I64[n]) returns (result:I64)
+total fun firstOrFail[errors:Fail[String],n:Nat](input:Array[I64,n]) => (result:I64)
     effects { errors }
     ensures n>0
     ensures n>0 implies result==input[0]
@@ -11,7 +11,7 @@ do
     end
 end
 
-fn main() returns (result:I64)
+fun main() => (result:I64)
     ensures result==7
 do
     return handle errors:Fail[String] in

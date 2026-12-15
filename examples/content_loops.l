@@ -1,4 +1,4 @@
-total fn sequence(n:Nat) returns exists k:Nat. (result:Nat[k])
+total fun sequence(n:Nat) => exists k:Nat. (result:Array[Nat,k])
     ensures k==n
     ensures result==iota(n)
 do
@@ -16,7 +16,7 @@ do
     end
 end
 
-total fn copy[n:Nat](input:I64[n]) returns (result:I64[n])
+total fun copy[n:Nat](input:Array[I64,n]) => (result:Array[I64,n])
     ensures result==input
 do
     buffer output:I64 capacity n do
@@ -33,7 +33,7 @@ do
     end
 end
 
-fn main() returns (result:(Nat[4],I64[4]))
+fun main() => (result:(Array[Nat,4],Array[I64,4]))
     ensures result==([0,1,2,3],[19,-7,23,5])
 do
     return (sequence(4),copy([19,-7,23,5]))

@@ -49,11 +49,11 @@ let value scalar n = Interpret.Num (scalar, Z.of_int n)
 let independent_models () =
   let runtime =
     checked
-      "fn grid[m:Nat,n:Nat](shape:Nat[m,n])returns(r:Nat[m,n])do return \
-       tabulate([m,n],fn(i:(Nat,Nat))=>i.0*100+i.1)end fn \
-       cube[a:Nat,b:Nat,c:Nat](shape:Nat[a,b,c])returns(r:Nat[a,b,c])do return \
-       tabulate([a,b,c],fn(i:(Nat,Nat,Nat))=>i.0*100+i.1*10+i.2)end fn zero()returns(r:I64)do \
-       return tabulate([],fn(i:Unit)=>7)[()]end"
+      "fun grid[m:Nat,n:Nat](shape:Array[Nat,m,n]) => (r:Array[Nat,m,n])do return \
+       tabulate([m,n],fun(i:(Nat,Nat))=>i.0*100+i.1)end fun \
+       cube[a:Nat,b:Nat,c:Nat](shape:Array[Nat,a,b,c]) => (r:Array[Nat,a,b,c])do return \
+       tabulate([a,b,c],fun(i:(Nat,Nat,Nat))=>i.0*100+i.1*10+i.2)end fun zero() => (r:I64)do \
+       return tabulate([],fun(i:())=>7)[()]end"
     |> Prove.admit
   in
   for m = 0 to 5 do
@@ -145,34 +145,34 @@ let () =
         "tabulation native");
   let good =
     [
-      "fn scalar[n:Nat](xs:Integer[n])returns(r:Integer[n])ensures \
-       r==tabulate([n],fn(i:Nat)=>xs[i]+3)do return tabulate([n],fn(i:Nat)=>xs[i]+3)end";
-      "fn coords[m:Nat,n:Nat](xs:Integer[m,n],i:Nat,j:Nat)requires i<m requires j<n ensures \
-       tabulate([m,n],fn(k:(Nat,Nat))=>k.0*100+k.1)[i,j]==i*100+j do end";
-      "fn empty()ensures size(tabulate([0,3],fn(i:(Nat,Nat))=>1/0))==0 do end";
-      "fn empty()ensures size(tabulate([2,0],fn(i:(Nat,Nat))=>1/0))==0 do end";
-      "fn cube[a:Nat,b:Nat,c:Nat](xs:Integer[a,b,c])returns(r:Integer[a,b,c])ensures r==xs*2+3 do \
-       return tabulate([a,b,c],fn(i:(Nat,Nat,Nat))=>xs[i.0,i.1,i.2]*2+3)end";
-      "fn zeroInequality()ensures tabulate([],fn(i:Unit)=>3)[()]<7 do end";
-      "fn boolean[m:Nat,n:Nat](xs:Integer[m,n])returns(r:Bool[m,n])ensures r==(xs>0) do return \
-       tabulate([m,n],fn(i:(Nat,Nat))=>xs[i.0,i.1]>0)end";
-      "fn zero()returns(r:I64[])ensures r[()]==7 do return tabulate([],fn(i:Unit)=>7)end";
-      "fn selected()ensures tabulate([3],fn(i:Nat)=>i*2)[[0,2]]==[0,4]do end";
+      "fun scalar[n:Nat](xs:Array[Integer,n]) => (r:Array[Integer,n])ensures \
+       r==tabulate([n],fun(i:Nat)=>xs[i]+3)do return tabulate([n],fun(i:Nat)=>xs[i]+3)end";
+      "fun coords[m:Nat,n:Nat](xs:Array[Integer,m,n],i:Nat,j:Nat)requires i<m requires j<n ensures \
+       tabulate([m,n],fun(k:(Nat,Nat))=>k.0*100+k.1)[i,j]==i*100+j do end";
+      "fun empty()ensures size(tabulate([0,3],fun(i:(Nat,Nat))=>1/0))==0 do end";
+      "fun empty()ensures size(tabulate([2,0],fun(i:(Nat,Nat))=>1/0))==0 do end";
+      "fun cube[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c]) => (r:Array[Integer,a,b,c])ensures r==xs*2+3 do \
+       return tabulate([a,b,c],fun(i:(Nat,Nat,Nat))=>xs[i.0,i.1,i.2]*2+3)end";
+      "fun zeroInequality()ensures tabulate([],fun(i:())=>3)[()]<7 do end";
+      "fun boolean[m:Nat,n:Nat](xs:Array[Integer,m,n]) => (r:Array[Bool,m,n])ensures r==(xs>0) do return \
+       tabulate([m,n],fun(i:(Nat,Nat))=>xs[i.0,i.1]>0)end";
+      "fun zero() => (r:Array[I64])ensures r[()]==7 do return tabulate([],fun(i:())=>7)end";
+      "fun selected()ensures tabulate([3],fun(i:Nat)=>i*2)[[0,2]]==[0,4]do end";
     ]
   and bad =
     [
-      "fn wrong[n:Nat](xs:Integer[n])returns(r:Integer[n])ensures \
-       r==tabulate([n],fn(i:Nat)=>xs[i]+4)do return tabulate([n],fn(i:Nat)=>xs[i]+3)end";
-      "fn bad()ensures tabulate([3],fn(i:Nat)=>toInteger(7)/(toInteger(i)-1))[0]==-7 do end";
-      "fn bad(xs:I64[2,3])ensures tabulate([3,2],fn(i:(Nat,Nat))=>xs[i.0,i.1])[0,0]==xs[0,0]do end";
-      "fn bad()ensures size(tabulate([2,0],fn(i:(Nat,Nat))=>1/0))==2 do end";
-      "fn bad(xs:I64[2,3])ensures size(tabulate([2,3],fn(i:(Nat,Nat))=>xs[i.0,i.1]+1))==6 do end";
-      "fn bad()ensures size(tabulate([],fn(i:Unit)=>1/0))==1 do end";
-      "fn bad()ensures tabulate([2,3],fn(i:(Nat,Nat))=>toInteger(7)/(toInteger(i.1)-1))[0,0]==-7 \
+      "fun wrong[n:Nat](xs:Array[Integer,n]) => (r:Array[Integer,n])ensures \
+       r==tabulate([n],fun(i:Nat)=>xs[i]+4)do return tabulate([n],fun(i:Nat)=>xs[i]+3)end";
+      "fun bad()ensures tabulate([3],fun(i:Nat)=>toInteger(7)/(toInteger(i)-1))[0]==-7 do end";
+      "fun bad(xs:Array[I64,2,3])ensures tabulate([3,2],fun(i:(Nat,Nat))=>xs[i.0,i.1])[0,0]==xs[0,0]do end";
+      "fun bad()ensures size(tabulate([2,0],fun(i:(Nat,Nat))=>1/0))==2 do end";
+      "fun bad(xs:Array[I64,2,3])ensures size(tabulate([2,3],fun(i:(Nat,Nat))=>xs[i.0,i.1]+1))==6 do end";
+      "fun bad()ensures size(tabulate([],fun(i:())=>1/0))==1 do end";
+      "fun bad()ensures tabulate([2,3],fun(i:(Nat,Nat))=>toInteger(7)/(toInteger(i.1)-1))[0,0]==-7 \
        do end";
-      "fn bad()ensures tabulate([2,3],fn(i:(Nat,Nat))=>i.0*100+i.1)[0,3]==3 do end";
-      "fn bad()ensures tabulate([2,3],fn(i:(Nat,Nat))=>i.0*100+i.1)[2,0]==200 do end";
-      "fn wrong()ensures tabulate([3],fn(i:Nat)=>i*2)[[0,2]]==[0,2]do end";
+      "fun bad()ensures tabulate([2,3],fun(i:(Nat,Nat))=>i.0*100+i.1)[0,3]==3 do end";
+      "fun bad()ensures tabulate([2,3],fun(i:(Nat,Nat))=>i.0*100+i.1)[2,0]==200 do end";
+      "fun wrong()ensures tabulate([3],fun(i:Nat)=>i*2)[[0,2]]==[0,2]do end";
     ]
   in
   List.iter (fun source -> ensure (Prove.success (Prove.run (checked source))) source) good;
@@ -204,16 +204,16 @@ let () =
                 else Error ("unexpected native exit: " ^ errors)))
             "tabulation sanitized native domain model"))
     [
-      ("fn main()returns(r:I64[])do return tabulate([],fn(i:Unit)=>7)end", Ok "reshape([],[7])");
-      ( "fn main()returns(r:I64[2,0])do return tabulate([2,0],fn(i:(Nat,Nat))=>1/0)end",
+      ("fun main() => (r:Array[I64])do return tabulate([],fun(i:())=>7)end", Ok "reshape([],[7])");
+      ( "fun main() => (r:Array[I64,2,0])do return tabulate([2,0],fun(i:(Nat,Nat))=>1/0)end",
         Ok "reshape([2,0],[])" );
-      ( "fn main()returns(r:I64[0,3])do return tabulate([0,3],fn(i:(Nat,Nat))=>1/0)end",
+      ( "fun main() => (r:Array[I64,0,3])do return tabulate([0,3],fun(i:(Nat,Nat))=>1/0)end",
         Ok "reshape([0,3],[])" );
-      ("fn main()returns(r:I64[])do return tabulate([],fn(i:Unit)=>1/0)end", Error "DivisionByZero");
-      ( "fn main()returns(r:Nat[2,3])do return tabulate([2,3],fn(i:(Nat,Nat))=>i.1-1)end",
+      ("fun main() => (r:Array[I64])do return tabulate([],fun(i:())=>1/0)end", Error "DivisionByZero");
+      ( "fun main() => (r:Array[Nat,2,3])do return tabulate([2,3],fun(i:(Nat,Nat))=>i.1-1)end",
         Error "DomainError" );
-      ( "fn main()returns(r:I64[2,3])do return \
-         tabulate([2,3],fn(i:(Nat,Nat))=>9223372036854775807+1)end",
+      ( "fun main() => (r:Array[I64,2,3])do return \
+         tabulate([2,3],fun(i:(Nat,Nat))=>9223372036854775807+1)end",
         Error "Overflow" );
     ];
   with_file ".l" (fun path ->
@@ -222,7 +222,7 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "fn main()do have tabulate([2],fn(i:Nat)=>toInteger(7)/(toInteger(i)-1))[0]==-7 by \
+            "fun main()do have tabulate([2],fun(i:Nat)=>toInteger(7)/(toInteger(i)-1))[0]==-7 by \
              arithmetic end");
       with_file "" (fun output ->
           List.iter

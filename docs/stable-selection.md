@@ -4,8 +4,8 @@
 and an array implementation with the same total function interface:
 
 ```text
-total fn select[n:Nat](mask:Bool[n],input:I64[n])
-    returns exists k:Nat. (result:I64[k])
+total fun select[n:Nat](mask:Array[Bool,n],input:Array[I64,n])
+    => exists k:Nat. (result:Array[I64,k])
     ensures k<=n
     ensures result==compress(mask,input)
 ```
@@ -61,8 +61,8 @@ remains deferred.
 ## Result shape inference
 
 `compress` receives the output's element type as a contextual hint. Its output
-length is independent of the input length. Thus an `I64[2]` result can select
-two elements from a three-element literal, and an `I64[0]` result can omit all
+length is independent of the input length. Thus an `Array[I64,2]` result can select
+two elements from a three-element literal, and an `Array[I64,0]` result can omit all
 elements of a nonempty literal. The mask must still match the input shape;
 the ordinary return guard checks the actual output extent.
 

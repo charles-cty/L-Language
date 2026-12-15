@@ -67,86 +67,86 @@ let native admitted expected =
 
 let good =
   [
-    "fn pair[n:Nat](xs:Integer[n])returns(r:Array[(Integer,Integer),n])ensures \
-     r==tabulate([n],fn(i:Nat)=>(xs[i],xs[i]+7))do return rank(fn(x:Integer)=>(x,x+7),0)(xs)end";
-    "record Point do x:Integer,y:Integer end fn \
-     copy[n:Nat](xs:Array[Point,n])returns(r:Array[Point,n]) ensures r==xs do return \
-     rank(fn(p:Point)=>Point{y=p.y,x=p.x},0)(xs)end";
-    "fn copy[n:Nat](xs:Array[(Integer,Integer),n])returns(r:Array[(Integer,Integer),n])ensures \
-     r==xs do return rank(fn(p:(Integer,Integer))=>(p.0,p.1),0)(xs)end";
-    "fn box[n:Nat](xs:Integer[n])returns(r:Array[Result[Integer,Bool],n])ensures forall i in \
+    "fun pair[n:Nat](xs:Array[Integer,n]) => (r:Array[(Integer,Integer),n])ensures \
+     r==tabulate([n],fun(i:Nat)=>(xs[i],xs[i]+7))do return rank(fun(x:Integer)=>(x,x+7),0)(xs)end";
+    "record Point do x:Integer,y:Integer end fun \
+     copy[n:Nat](xs:Array[Point,n]) => (r:Array[Point,n]) ensures r==xs do return \
+     rank(fun(p:Point)=>Point{y=p.y,x=p.x},0)(xs)end";
+    "fun copy[n:Nat](xs:Array[(Integer,Integer),n]) => (r:Array[(Integer,Integer),n])ensures \
+     r==xs do return rank(fun(p:(Integer,Integer))=>(p.0,p.1),0)(xs)end";
+    "fun box[n:Nat](xs:Array[Integer,n]) => (r:Array[Result[Integer,Bool],n])ensures forall i in \
      iota(n). match r[i]with Ok(value)=>value==xs[i] Err(error)=>false end do return \
-     rank(fn(x:Integer)=>Ok(x),0)(xs)end";
-    "type Item=Missing|Value(Integer)fn box[n:Nat](xs:Integer[n])returns(r:Array[Item,n])ensures \
+     rank(fun(x:Integer)=>Ok(x),0)(xs)end";
+    "type Item=Missing|Value(Integer)fun box[n:Nat](xs:Array[Integer,n]) => (r:Array[Item,n])ensures \
      forall i in iota(n). match r[i]with Missing=>false Value(value)=>value==xs[i]end do return \
-     rank(fn(x:Integer)=>Value(x),0)(xs)end";
-    "record Point do x:Integer,y:Integer end fn scalar(p:Point,x:Integer)returns(r:Point) ensures \
+     rank(fun(x:Integer)=>Value(x),0)(xs)end";
+    "record Point do x:Integer,y:Integer end fun scalar(p:Point,x:Integer) => (r:Point) ensures \
      r==Point{x=p.x+x,y=p.y}do return \
-     rank(fn(a:Point,b:Integer)=>Point{x=a.x+b,y=a.y},(0,0))(p,x)end";
-    "record Row do count:Nat,values:Integer[2]end fn \
-     rows[m:Nat](xs:Integer[m,2])returns(r:Array[Row,m]) ensures forall i in iota(m).r[i].count==2 \
+     rank(fun(a:Point,b:Integer)=>Point{x=a.x+b,y=a.y},(0,0))(p,x)end";
+    "record Row do count:Nat,values:Array[Integer,2]end fun \
+     rows[m:Nat](xs:Array[Integer,m,2]) => (r:Array[Row,m]) ensures forall i in iota(m).r[i].count==2 \
      and r[i].values[0]==xs[i,0]and r[i].values[1]==xs[i,1] do return \
-     rank(fn(row:Integer[2])=>Row{count=size(row),values=row},1)(xs)end";
-    "record Row do values:Integer[2]end fn \
-     pair[m:Nat](xs:Integer[m,2],ys:Integer[m,2])returns(r:Array[Row,m]) ensures forall i in \
+     rank(fun(row:Array[Integer,2])=>Row{count=size(row),values=row},1)(xs)end";
+    "record Row do values:Array[Integer,2]end fun \
+     pair[m:Nat](xs:Array[Integer,m,2],ys:Array[Integer,m,2]) => (r:Array[Row,m]) ensures forall i in \
      iota(m).forall j in iota(2).r[i].values[j]==xs[i,j]+ys[i,j]do return \
-     rank(fn(x:Integer[2],y:Integer[2])=>Row{values=x+y},(1,1))(xs,ys)end";
-    "fn zero(xs:Integer[])returns(r:(Integer,Integer))ensures r==(xs[()],7)do return \
-     rank(fn(x:Integer)=>(x,7),0)(xs)end";
-    "record Row do values:I64[0]end fn empty(xs:I64[0])ensures \
-     size(rank(fn(x:I64)=>Row{values=take(0,[1/0])},0)(xs))==0 do end";
-    "record Point do x:Integer,y:Integer end fn \
-     two[n:Nat](xs:Integer[n])returns(r:Array[Point,n,2]) ensures forall i in \
+     rank(fun(x:Array[Integer,2],y:Array[Integer,2])=>Row{values=x+y},(1,1))(xs,ys)end";
+    "fun zero(xs:Array[Integer]) => (r:(Integer,Integer))ensures r==(xs[()],7)do return \
+     rank(fun(x:Integer)=>(x,7),0)(xs)end";
+    "record Row do values:Array[I64,0]end fun empty(xs:Array[I64,0])ensures \
+     size(rank(fun(x:I64)=>Row{values=take(0,[1/0])},0)(xs))==0 do end";
+    "record Point do x:Integer,y:Integer end fun \
+     two[n:Nat](xs:Array[Integer,n]) => (r:Array[Point,n,2]) ensures forall i in \
      iota(n).r[i,1].x==xs[i]and r[i,1].y==7 do return \
-     rank(fn(x:Integer)=>[Point{x=x,y=3},Point{x=x,y=7}],0)(xs)end";
-    "record Point do x:Integer,y:Integer end fn replicate[n:Nat](xs:Integer[n],point:Point) \
-     returns(r:Array[Point,n])ensures \
-     r==tabulate([n],fn(i:Nat)=>Point{x=xs[i]+point.x,y=point.y})do return \
-     rank(fn(x:Integer,p:Point)=>Point{x=x+p.x,y=p.y},(0,0))(xs,point)end";
-    "fn scalar(x:I64)returns(r:Result[I64,String])ensures r==Ok(x)do return \
-     rank(fn(v:I64)=>Ok(v),0)(x)end";
-    "record Empty do end fn empty[n:Nat](xs:Nat[n])returns(r:Array[Empty,n])ensures \
-     r==tabulate([n],fn(i:Nat)=>Empty{})do return rank(fn(v:Nat)=>Empty{},0)(xs)end";
-    "record Row do values:Nat[2]end fn nested(xs:Array[Bytes,2])requires forall i in \
-     iota(2).size(xs[i])==2 ensures size(rank(fn(v:Nat[2])=>Row{values=v},0)(xs))==2 do end";
-    "record Row do values:I64[0]end fn emptyCells(xs:I64[2,0])returns(r:Array[Row,2])ensures \
-     forall i in iota(2).size(r[i].values)==0 do return rank(fn(v:I64[0])=>Row{values=v},1)(xs)end";
+     rank(fun(x:Integer)=>[Point{x=x,y=3},Point{x=x,y=7}],0)(xs)end";
+    "record Point do x:Integer,y:Integer end fun replicate[n:Nat](xs:Array[Integer,n],point:Point) \
+     => (r:Array[Point,n])ensures \
+     r==tabulate([n],fun(i:Nat)=>Point{x=xs[i]+point.x,y=point.y})do return \
+     rank(fun(x:Integer,p:Point)=>Point{x=x+p.x,y=p.y},(0,0))(xs,point)end";
+    "fun scalar(x:I64) => (r:Result[I64,String])ensures r==Ok(x)do return \
+     rank(fun(v:I64)=>Ok(v),0)(x)end";
+    "record Empty do end fun empty[n:Nat](xs:Array[Nat,n]) => (r:Array[Empty,n])ensures \
+     r==tabulate([n],fun(i:Nat)=>Empty{})do return rank(fun(v:Nat)=>Empty{},0)(xs)end";
+    "record Row do values:Array[Nat,2]end fun nested(xs:Array[Bytes,2])requires forall i in \
+     iota(2).size(xs[i])==2 ensures size(rank(fun(v:Array[Nat,2])=>Row{values=v},0)(xs))==2 do end";
+    "record Row do values:Array[I64,0]end fun emptyCells(xs:Array[I64,2,0]) => (r:Array[Row,2])ensures \
+     forall i in iota(2).size(r[i].values)==0 do return rank(fun(v:Array[I64,0])=>Row{values=v},1)(xs)end";
   ]
 
 let bad =
   [
-    "record Point do x:Integer,y:Integer end fn \
-     copy[n:Nat](xs:Array[Point,n])returns(r:Array[Point,n]) ensures r==xs do return \
-     rank(fn(p:Point)=>Point{x=p.y,y=p.x},0)(xs)end";
-    "fn wrong[n:Nat](xs:Integer[n])returns(r:Array[(Integer,Integer),n])ensures \
-     r==tabulate([n],fn(i:Nat)=>(xs[i],xs[i]+8))do return rank(fn(x:Integer)=>(x,x+7),0)(xs)end";
-    "fn eager(xs:I64[2])ensures rank(fn(x:I64)=>(x,1/0),0)(xs)==rank(fn(x:I64)=>(x,1/0),0)(xs)do \
+    "record Point do x:Integer,y:Integer end fun \
+     copy[n:Nat](xs:Array[Point,n]) => (r:Array[Point,n]) ensures r==xs do return \
+     rank(fun(p:Point)=>Point{x=p.y,y=p.x},0)(xs)end";
+    "fun wrong[n:Nat](xs:Array[Integer,n]) => (r:Array[(Integer,Integer),n])ensures \
+     r==tabulate([n],fun(i:Nat)=>(xs[i],xs[i]+8))do return rank(fun(x:Integer)=>(x,x+7),0)(xs)end";
+    "fun eager(xs:Array[I64,2])ensures rank(fun(x:I64)=>(x,1/0),0)(xs)==rank(fun(x:I64)=>(x,1/0),0)(xs)do \
      end";
-    "record Row do values:I64[0]end fn eager(xs:I64[2])ensures \
-     size(rank(fn(x:I64)=>Row{values=take(0,[1/0])},0)(xs))==2 do end";
-    "record Row do values:Nat[2]end fn hidden(xs:Nat[2])ensures \
-     size(rank(fn(x:Nat)=>Row{values=take(1,[3,7])},0)(xs))==2 do end";
-    "fn frames[m:Nat,n:Nat](xs:Integer[m],ys:Integer[n])ensures \
-     size(rank(fn(x:Integer,y:Integer)=>(x,y),(0,0))(xs,ys))==2 do end";
-    "fn overflow(xs:I64[2])ensures rank(fn(x:I64)=>(x,(x+1)-1),0)(xs)== \
-     rank(fn(x:I64)=>(x,x),0)(xs)do end";
-    "fn zero(xs:I64[])ensures rank(fn(x:I64)=>(x,1/0),0)(xs)==rank(fn(x:I64)=>(x,1/0),0)(xs)do end";
-    "record Row do values:Nat[2]end fn hidden(xs:Array[Bytes,2])ensures \
-     size(rank(fn(v:Nat[2])=>Row{values=v},0)(xs))==2 do end";
-    "record Row do values:I64[0]end fn eager(xs:I64[2,0])ensures \
-     size(rank(fn(v:I64[0])=>Row{values=v/(1/0)},1)(xs))==2 do end";
-    "record Point do x:I64,y:I64 end fn eager()ensures \
-     size(rank(fn(v:I64)=>Point{x=v,y=7},0)([3,1/0]))==2 do end";
+    "record Row do values:Array[I64,0]end fun eager(xs:Array[I64,2])ensures \
+     size(rank(fun(x:I64)=>Row{values=take(0,[1/0])},0)(xs))==2 do end";
+    "record Row do values:Array[Nat,2]end fun hidden(xs:Array[Nat,2])ensures \
+     size(rank(fun(x:Nat)=>Row{values=take(1,[3,7])},0)(xs))==2 do end";
+    "fun frames[m:Nat,n:Nat](xs:Array[Integer,m],ys:Array[Integer,n])ensures \
+     size(rank(fun(x:Integer,y:Integer)=>(x,y),(0,0))(xs,ys))==2 do end";
+    "fun overflow(xs:Array[I64,2])ensures rank(fun(x:I64)=>(x,(x+1)-1),0)(xs)== \
+     rank(fun(x:I64)=>(x,x),0)(xs)do end";
+    "fun zero(xs:Array[I64])ensures rank(fun(x:I64)=>(x,1/0),0)(xs)==rank(fun(x:I64)=>(x,1/0),0)(xs)do end";
+    "record Row do values:Array[Nat,2]end fun hidden(xs:Array[Bytes,2])ensures \
+     size(rank(fun(v:Array[Nat,2])=>Row{values=v},0)(xs))==2 do end";
+    "record Row do values:Array[I64,0]end fun eager(xs:Array[I64,2,0])ensures \
+     size(rank(fun(v:Array[I64,0])=>Row{values=v/(1/0)},1)(xs))==2 do end";
+    "record Point do x:I64,y:I64 end fun eager()ensures \
+     size(rank(fun(v:I64)=>Point{x=v,y=7},0)([3,1/0]))==2 do end";
   ]
 
 let models () =
   let admitted =
     successful
       (checked
-         "record Row do count:Nat,data:Integer[3]end fn \
-          rows[m:Nat](xs:Integer[m,3])returns(r:Array[Row,m]) ensures forall i in iota(m).forall j \
+         "record Row do count:Nat,data:Array[Integer,3]end fun \
+          rows[m:Nat](xs:Array[Integer,m,3]) => (r:Array[Row,m]) ensures forall i in iota(m).forall j \
           in iota(3).r[i].data[j]==xs[i,j]do return \
-          rank(fn(x:Integer[3])=>Row{count=size(x),data=x},1)(xs)end")
+          rank(fun(x:Array[Integer,3])=>Row{count=size(x),data=x},1)(xs)end")
   in
   for count = 0 to 8 do
     let number n = Interpret.Num (Syntax.Integer, Z.of_int n) in
@@ -170,10 +170,10 @@ let rectangular_models () =
   let admitted =
     successful
       (checked
-         "record Row[n:Nat]do count:Nat,data:Integer[n]end fn rows[m:Nat,n:Nat](xs:Integer[m,n]) \
-          returns(r:Array[Row[n],m])ensures forall i in iota(m).r[i].count==n ensures forall i in \
+         "record Row[n:Nat]do count:Nat,data:Array[Integer,n]end fun rows[m:Nat,n:Nat](xs:Array[Integer,m,n]) \
+          => (r:Array[Row[n],m])ensures forall i in iota(m).r[i].count==n ensures forall i in \
           iota(m).forall j in iota(n).r[i].data[j]==xs[i,j]do return \
-          rank(fn(x:Integer[n])=>Row{count=size(x),data=x},1)(xs)end")
+          rank(fun(x:Array[Integer,n])=>Row{count=size(x),data=x},1)(xs)end")
   in
   for rows = 0 to 5 do
     for width = 0 to 4 do
@@ -246,29 +246,29 @@ let () =
         "structured rank interpreter boundary";
       native admitted expected)
     [
-      ( "fn main()returns(r:Array[(I64,I64),2])do return rank(fn(x:I64)=>(x,7),0)([3,11])end",
+      ( "fun main() => (r:Array[(I64,I64),2])do return rank(fun(x:I64)=>(x,7),0)([3,11])end",
         Ok "[(3,7),(11,7)]" );
-      ( "record Row do values:I64[0]end fn main()returns(r:Array[Row,0])do return \
-         rank(fn(x:I64)=>Row{values=take(0,[1/0])},0)([])end",
+      ( "record Row do values:Array[I64,0]end fun main() => (r:Array[Row,0])do return \
+         rank(fun(x:I64)=>Row{values=take(0,[1/0])},0)([])end",
         Ok "[]" );
-      ( "record Row do values:I64[0]end fn main()returns(r:Array[Row,2])do return \
-         rank(fn(x:I64)=>Row{values=take(0,[1/0])},0)([3,7])end",
+      ( "record Row do values:Array[I64,0]end fun main() => (r:Array[Row,2])do return \
+         rank(fun(x:I64)=>Row{values=take(0,[1/0])},0)([3,7])end",
         Error "DivisionByZero" );
-      ( "fn main()returns(r:(I64,I64))do return rank(fn(x:I64)=>(x,7),0)(reshape([],[3]))end",
+      ( "fun main() => (r:(I64,I64))do return rank(fun(x:I64)=>(x,7),0)(reshape([],[3]))end",
         Ok "(3,7)" );
-      ( "fn main()returns(r:Array[(I64,I64),2])do return rank(fn(x:I64)=>(x,if x==7 then 1/0 else \
+      ( "fun main() => (r:Array[(I64,I64),2])do return rank(fun(x:I64)=>(x,if x==7 then 1/0 else \
          11 end),0)([3,7])end",
         Error "DivisionByZero" );
-      ( "fn main()returns(r:Array[Result[I64,String],2])do return rank(fn(x:I64)=>Ok(x),0)([3,7])end",
+      ( "fun main() => (r:Array[Result[I64,String],2])do return rank(fun(x:I64)=>Ok(x),0)([3,7])end",
         Ok "[Ok(3),Ok(7)]" );
-      ( "type Item=Missing|Value(I64)fn main()returns(r:Array[Item,2])do return \
-         rank(fn(x:I64)=>Value(x),0)([3,7])end",
+      ( "type Item=Missing|Value(I64)fun main() => (r:Array[Item,2])do return \
+         rank(fun(x:I64)=>Value(x),0)([3,7])end",
         Ok "[Value(3),Value(7)]" );
-      ( "record Point do x:I64,y:I64 end fn main()returns(r:Array[Point,2,2])do return \
-         rank(fn(x:I64)=>[Point{x=x,y=3},Point{x=x,y=7}],0)([11,13])end",
+      ( "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,2,2])do return \
+         rank(fun(x:I64)=>[Point{x=x,y=3},Point{x=x,y=7}],0)([11,13])end",
         Ok "reshape([2,2],[Point{x=11,y=3},Point{x=11,y=7},Point{x=13,y=3},Point{x=13,y=7}])" );
-      ( "record Row do values:I64[0]end fn main()returns(r:Array[Row,2])do return \
-         rank(fn(x:I64[0])=>Row{values=x},1)(reshape([2,0],[]))end",
+      ( "record Row do values:Array[I64,0]end fun main() => (r:Array[Row,2])do return \
+         rank(fun(x:Array[I64,0])=>Row{values=x},1)(reshape([2,0],[]))end",
         Ok "[Row{values=[]},Row{values=[]}]" );
     ];
   with_file ".l" (fun path ->
@@ -277,8 +277,8 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "fn main()do have \
-             rank(fn(x:I64)=>(x,1/0),0)([3,7])==rank(fn(x:I64)=>(x,1/0),0)([3,7])by arithmetic end");
+            "fun main()do have \
+             rank(fun(x:I64)=>(x,1/0),0)([3,7])==rank(fun(x:I64)=>(x,1/0),0)([3,7])by arithmetic end");
       with_file "" (fun output ->
           List.iter
             (fun arguments ->

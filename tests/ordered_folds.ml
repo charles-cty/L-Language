@@ -50,74 +50,74 @@ let execute executable arguments =
 
 let good =
   [
-    "fn short()ensures foldl(fn(acc:I64,item:I64)=>if item==0 then acc else acc/item \
+    "fun short()ensures foldl(fun(acc:I64,item:I64)=>if item==0 then acc else acc/item \
      end,7,[0,1])==7 do end";
-    "fn captured(n:Integer)ensures \
-     foldl(fn(acc:Integer,item:Integer)=>acc-item+n,toInteger(7),[toInteger(3),toInteger(11)])==2*n-7 \
+    "fun captured(n:Integer)ensures \
+     foldl(fun(acc:Integer,item:Integer)=>acc-item+n,toInteger(7),[toInteger(3),toInteger(11)])==2*n-7 \
      do end";
-    "fn right()ensures foldr(fn(item:I64,acc:I64)=>item*2-acc,7,[3,11])==-9 do end";
-    "fn empty()ensures foldl(fn(acc:I64,item:I64)=>1/0,7,[])==7 do end";
-    "fn identity[n:Nat](xs:Integer[n])ensures \
-     foldl(sub,toInteger(7),xs)==foldl(fn(acc:Integer,item:Integer)=>acc-item,toInteger(7),xs)do \
+    "fun right()ensures foldr(fun(item:I64,acc:I64)=>item*2-acc,7,[3,11])==-9 do end";
+    "fun empty()ensures foldl(fun(acc:I64,item:I64)=>1/0,7,[])==7 do end";
+    "fun identity[n:Nat](xs:Array[Integer,n])ensures \
+     foldl(sub,toInteger(7),xs)==foldl(fun(acc:Integer,item:Integer)=>acc-item,toInteger(7),xs)do \
      end";
-    "fn empty()ensures foldl(sub,7,[])==7 ensures foldr(sub,7,[])==7 ensures \
+    "fun empty()ensures foldl(sub,7,[])==7 ensures foldr(sub,7,[])==7 ensures \
      scanl(sub,7,[])==[7]do end";
-    "fn direction()ensures foldl(sub,7,[3,11])==-7 ensures foldr(sub,7,[3,11])==-1 ensures \
+    "fun direction()ensures foldl(sub,7,[3,11])==-7 ensures foldr(sub,7,[3,11])==-1 ensures \
      scanl(sub,7,[3,11])==[7,4,-7]do end";
-    "fn safe()ensures foldr(add,0,[9223372036854775807,1,-1])==9223372036854775807 do end";
-    "fn safe()ensures foldl(add,0,[-1,1,9223372036854775807])==9223372036854775807 do end";
-    "fn scan[n:Nat](xs:Integer[n],initial:Integer)ensures size(scanl(add,initial,xs))==n+1 ensures \
+    "fun safe()ensures foldr(add,0,[9223372036854775807,1,-1])==9223372036854775807 do end";
+    "fun safe()ensures foldl(add,0,[-1,1,9223372036854775807])==9223372036854775807 do end";
+    "fun scan[n:Nat](xs:Array[Integer,n],initial:Integer)ensures size(scanl(add,initial,xs))==n+1 ensures \
      scanl(add,initial,xs)[0]==initial ensures scanl(add,initial,xs)[n]==foldl(add,initial,xs)do \
      end";
-    "fn prefix[n:Nat](xs:Integer[n],k:Nat)requires k<=n ensures \
+    "fun prefix[n:Nat](xs:Array[Integer,n],k:Nat)requires k<=n ensures \
      scanl(sub,toInteger(7),xs)[k]==foldl(sub,toInteger(7),take(k,xs))do end";
-    "fn prefixSums[n:Nat](xs:Integer[n],k:Nat)requires k<n ensures sums(xs)[k]==sum(take(k+1,xs)) \
+    "fun prefixSums[n:Nat](xs:Array[Integer,n],k:Nat)requires k<n ensures sums(xs)[k]==sum(take(k+1,xs)) \
      ensures size(sums(xs))==n do end";
-    "fn short[n:Nat](xs:Integer[n])ensures foldl(fn(acc:Integer,item:Integer)=>if true then acc \
+    "fun short[n:Nat](xs:Array[Integer,n])ensures foldl(fun(acc:Integer,item:Integer)=>if true then acc \
      else 1/0 end,toInteger(3),xs)==toInteger(3)do end";
-    "fn different[n:Nat](xs:Integer[n])ensures \
-     foldr(fn(item:Integer,acc:Integer)=>acc,toInteger(3),xs)==toInteger(3)do end";
-    "theorem fold[n:Nat](xs:Integer[n]):foldl(sub,toInteger(0),xs)==-sum(xs)proof induct xs do \
+    "fun different[n:Nat](xs:Array[Integer,n])ensures \
+     foldr(fun(item:Integer,acc:Integer)=>acc,toInteger(3),xs)==toInteger(3)do end";
+    "theorem fold[n:Nat](xs:Array[Integer,n]):foldl(sub,toInteger(0),xs)==-sum(xs)proof induct xs do \
      case empty do show foldl(sub,toInteger(0),xs)==-sum(xs)by arithmetic end case append do have \
      foldl(sub,toInteger(0),take(n-1,xs))==-sum(take(n-1,xs))by induction show \
      foldl(sub,toInteger(0),xs)==-sum(xs)by induction end end end";
-    "fn tuple()ensures \
-     foldl(fn(acc:(I64,I64),item:I64)=>(acc.0+item,acc.1+1),(0,0),[3,7])==(10,2)do end";
-    "fn boolean()ensures foldl(fn(acc:Bool,item:Bool)=>acc and item,true,[true,false])==false do \
+    "fun tuple()ensures \
+     foldl(fun(acc:(I64,I64),item:I64)=>(acc.0+item,acc.1+1),(0,0),[3,7])==(10,2)do end";
+    "fun boolean()ensures foldl(fun(acc:Bool,item:Bool)=>acc and item,true,[true,false])==false do \
      end";
-    "fn nat()ensures foldl(sub,10,[1,2])==7 ensures scanl(sub,10,[1,2])==[10,9,7]do end";
+    "fun nat()ensures foldl(sub,10,[1,2])==7 ensures scanl(sub,10,[1,2])==[10,9,7]do end";
   ]
 
 let bad =
   [
-    "fn eager()ensures foldl(fn(acc:I64,item:I64)=>acc,1/0,[])==0 do end";
-    "fn callback()ensures foldl(fn(acc:I64,item:I64)=>acc,0,[1/0])==0 do end";
-    "fn callback()ensures foldl(fn(acc:I64,item:I64)=>(1/(item-1))*0,0,[1])==0 do end";
-    "fn capture(n:Integer,m:Integer)ensures \
-     foldl(fn(acc:Integer,item:Integer)=>acc+n,toInteger(0),[toInteger(1)])==foldl(fn(acc:Integer,item:Integer)=>acc+m,toInteger(0),[toInteger(1)])do \
+    "fun eager()ensures foldl(fun(acc:I64,item:I64)=>acc,1/0,[])==0 do end";
+    "fun callback()ensures foldl(fun(acc:I64,item:I64)=>acc,0,[1/0])==0 do end";
+    "fun callback()ensures foldl(fun(acc:I64,item:I64)=>(1/(item-1))*0,0,[1])==0 do end";
+    "fun capture(n:Integer,m:Integer)ensures \
+     foldl(fun(acc:Integer,item:Integer)=>acc+n,toInteger(0),[toInteger(1)])==foldl(fun(acc:Integer,item:Integer)=>acc+m,toInteger(0),[toInteger(1)])do \
      end";
-    "fn current(xs:borrow MutSlice[Nat],seed:Nat)requires viewLength(xs)>0 requires seed==0 \
+    "fun current(xs:borrow MutSlice[Nat],seed:Nat)requires viewLength(xs)>0 requires seed==0 \
      ensures foldl(add,seed,old(values(xs)))==foldl(add,seed,values(xs))do fill(xs,7)end";
-    "fn overflow()ensures foldl(add,0,[9223372036854775807,1,-1])==9223372036854775807 do end";
-    "fn overflow()ensures scanl(add,0,[9223372036854775807,1,-1])[3]==9223372036854775807 do end";
-    "fn overflow()ensures foldr(add,0,[-1,1,9223372036854775807])==9223372036854775807 do end";
-    "fn overflow()ensures \
-     foldl(fn(acc:I64,item:I64)=>(acc+item)-item,9223372036854775807,[1])==9223372036854775807 do \
+    "fun overflow()ensures foldl(add,0,[9223372036854775807,1,-1])==9223372036854775807 do end";
+    "fun overflow()ensures scanl(add,0,[9223372036854775807,1,-1])[3]==9223372036854775807 do end";
+    "fun overflow()ensures foldr(add,0,[-1,1,9223372036854775807])==9223372036854775807 do end";
+    "fun overflow()ensures \
+     foldl(fun(acc:I64,item:I64)=>(acc+item)-item,9223372036854775807,[1])==9223372036854775807 do \
      end";
-    "fn wrong()ensures foldl(sub,0,[1,2])==foldr(sub,0,[1,2])do end";
-    "fn wrong()ensures scanl(sub,0,[1,2])==[0,1,-1]do end";
-    "fn wrong()ensures \
-     foldl(fn(acc:Integer,item:Integer)=>acc/toInteger(item),toInteger(0),[toInteger(0)])==0 do \
+    "fun wrong()ensures foldl(sub,0,[1,2])==foldr(sub,0,[1,2])do end";
+    "fun wrong()ensures scanl(sub,0,[1,2])==[0,1,-1]do end";
+    "fun wrong()ensures \
+     foldl(fun(acc:Integer,item:Integer)=>acc/toInteger(item),toInteger(0),[toInteger(0)])==0 do \
      end";
-    "fn nat(seed:Nat,xs:Nat[1])requires seed==1 requires xs==[2] ensures \
+    "fun nat(seed:Nat,xs:Array[Nat,1])requires seed==1 requires xs==[2] ensures \
      foldl(sub,seed,xs)==foldl(sub,seed,xs)do end";
-    "fn before()ensures foldl(fn(acc:I64,item:I64)=>1/(item-1),0,[1])==0 do end";
-    "fn emptyIndex[n:Nat](xs:Integer[n])ensures scanl(add,toInteger(0),xs)[n+1]==0 do end";
-    "fn emptyIndex(xs:Integer[0])ensures sums(xs)[0]==0 do end";
-    "fn bounded[n:Nat](xs:I64[n])ensures size(scanl(add,0,xs))==n+1 do end";
-    "fn bare[n:Nat](f:(I64,I64)->I64,xs:I64[n])ensures foldl(f,0,xs)==foldl(f,0,xs)do end";
-    "fn shape(seed:Bytes,xs:Array[Bytes,1])do have \
-     foldl(fn(acc:Nat[2],item:Bytes)=>acc,seed,xs)==seed by arithmetic end";
+    "fun before()ensures foldl(fun(acc:I64,item:I64)=>1/(item-1),0,[1])==0 do end";
+    "fun emptyIndex[n:Nat](xs:Array[Integer,n])ensures scanl(add,toInteger(0),xs)[n+1]==0 do end";
+    "fun emptyIndex(xs:Array[Integer,0])ensures sums(xs)[0]==0 do end";
+    "fun bounded[n:Nat](xs:Array[I64,n])ensures size(scanl(add,0,xs))==n+1 do end";
+    "fun bare[n:Nat](f:fn(I64,I64)->I64,xs:Array[I64,n])ensures foldl(f,0,xs)==foldl(f,0,xs)do end";
+    "fun shape(seed:Bytes,xs:Array[Bytes,1])do have \
+     foldl(fun(acc:Array[Nat,2],item:Bytes)=>acc,seed,xs)==seed by arithmetic end";
   ]
 
 let good_program source =
@@ -145,9 +145,9 @@ let () =
   in
   let runtime =
     checked
-      "fn left[n:Nat](xs:I64[n],seed:I64)returns(r:I64)do return foldl(sub,seed,xs)end fn \
-       right[n:Nat](xs:I64[n],seed:I64)returns(r:I64)do return foldr(sub,seed,xs)end fn \
-       scan[n:Nat](xs:I64[n],seed:I64)returns exists k:Nat.(r:I64[k])do return \
+      "fun left[n:Nat](xs:Array[I64,n],seed:I64) => (r:I64)do return foldl(sub,seed,xs)end fun \
+       right[n:Nat](xs:Array[I64,n],seed:I64) => (r:I64)do return foldr(sub,seed,xs)end fun \
+       scan[n:Nat](xs:Array[I64,n],seed:I64) => exists k:Nat.(r:Array[I64,k])do return \
        scanl(sub,seed,xs)end"
     |> Prove.admit
   in
@@ -265,9 +265,9 @@ let () =
   let admitted = Prove.admit program in
   let natural =
     good_program
-      "total fn sumLoop[n:Nat](xs:Nat[n],seed:Nat)returns(r:Nat)ensures r==foldl(add,seed,xs)do \
+      "total fun sumLoop[n:Nat](xs:Array[Nat,n],seed:Nat) => (r:Nat)ensures r==foldl(add,seed,xs)do \
        var i:Nat=0 var acc=seed while i<n invariant i<=n invariant acc==foldl(add,seed,take(i,xs)) \
-       decreases n-i do acc:=acc+xs[i]i:=i+1 end return acc end fn main()returns(r:Nat)do return \
+       decreases n-i do acc:=acc+xs[i]i:=i+1 end return acc end fun main() => (r:Nat)do return \
        sumLoop([3,7,11],2)end"
     |> Prove.admit
   in
@@ -311,18 +311,18 @@ let () =
                 status = Unix.WEXITED 2 && result = "" && String.starts_with ~prefix errors)
             "native ordered overflow/domain model"))
     [
-      ( "fn main()returns(r:I64)do return foldl(add,0,[9223372036854775807,1,-1])end",
+      ( "fun main() => (r:I64)do return foldl(add,0,[9223372036854775807,1,-1])end",
         Error "Overflow" );
-      ( "fn main()returns(r:I64)do return foldr(add,0,[9223372036854775807,1,-1])end",
+      ( "fun main() => (r:I64)do return foldr(add,0,[9223372036854775807,1,-1])end",
         Ok "9223372036854775807" );
-      ( "fn main()returns(r:I64[4])do return scanl(add,0,[9223372036854775807,1,-1])end",
+      ( "fun main() => (r:Array[I64,4])do return scanl(add,0,[9223372036854775807,1,-1])end",
         Error "Overflow" );
-      ( "fn main()returns(r:I64)do return foldr(fn(item:I64,acc:I64)=>item*2-acc,7,[3,11])end",
+      ( "fun main() => (r:I64)do return foldr(fun(item:I64,acc:I64)=>item*2-acc,7,[3,11])end",
         Ok "-9" );
     ];
   with_file ".l" (fun source ->
       write source
-        "fn main()do have foldl(add,0,[9223372036854775807,1,-1])==9223372036854775807 by \
+        "fun main()do have foldl(add,0,[9223372036854775807,1,-1])==9223372036854775807 by \
          arithmetic end";
       with_file "" (fun output ->
           List.iter
@@ -349,15 +349,15 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Folds export theorem left[n:Nat](xs:Integer[n]): \
+            "module Folds export theorem left[n:Nat](xs:Array[Integer,n]): \
              foldl(sub,toInteger(0),xs)==-sum(xs)proof induct xs do case empty do show \
              foldl(sub,toInteger(0),xs)==-sum(xs)by arithmetic end case append do have \
              foldl(sub,toInteger(0),take(n-1,xs))==-sum(take(n-1,xs))by induction show \
              foldl(sub,toInteger(0),xs)==-sum(xs)by induction end end end";
           write main
-            "import \"folds.l\"as F fn use[n:Nat](xs:Integer[n])returns(r:Integer) ensures \
+            "import \"folds.l\"as F fun use[n:Nat](xs:Array[Integer,n]) => (r:Integer) ensures \
              r==-sum(xs)do have foldl(sub,toInteger(0),xs)==-sum(xs)by F::left(xs) return \
-             foldl(sub,toInteger(0),xs)end fn main()returns(r:Integer)do return use([3,7])end";
+             foldl(sub,toInteger(0),xs)end fun main() => (r:Integer)do return use([3,7])end";
           let imported = L_language.Modules.load ~file:main |> Elaborate.check in
           let report = Prove.run imported in
           ensure (Prove.success report) "imported ordered fold theorem";

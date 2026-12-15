@@ -6,14 +6,14 @@ rule, retains every source callback domain, and checks field and payload shapes
 through the recursive constructor rules.
 
 ```text
-record Row do count:Nat,data:I64[3] end
+record Row do count:Nat,data:Array[I64,3] end
 
-fn rows[m:Nat](input:I64[m,3]) returns(result:Array[Row,m])
+fun rows[m:Nat](input:Array[I64,m,3]) => (result:Array[Row,m])
     ensures forall i in iota(m). result[i].count==3
     ensures forall i in iota(m). forall j in iota(3).
         result[i].data[j]==input[i,j]
 do
-    return rank(fn(cell:I64[3])=>Row{count=size(cell),data=cell},1)(input)
+    return rank(fun(cell:Array[I64,3])=>Row{count=size(cell),data=cell},1)(input)
 end
 ```
 
@@ -56,7 +56,7 @@ the existing runtime allocation, shape, failure, and cleanup rules.
 An immediate rank lambda receives its declared input-cell types before its
 body is checked. After input frames are known, an expected output type can
 provide its structured result-cell context. This permits Result construction
-such as `rank(fn(x:I64)=>Ok(x),0)(input)` under an expected array of Result
+such as `rank(fun(x:I64)=>Ok(x),0)(input)` under an expected array of Result
 values. Array-result contexts remove the known frame axes before checking the
 cell result. Scalar and rank-zero array results keep their existing distinction.
 Stored ranked values retain their explicitly declared callback interfaces.

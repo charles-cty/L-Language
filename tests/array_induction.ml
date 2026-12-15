@@ -50,21 +50,21 @@ let execute executable arguments =
 
 let good =
   [
-    "theorem excluded[n:Nat](xs:Integer[n]):n==0 implies sum(xs)==0 proof assume n==0 induct xs do \
+    "theorem excluded[n:Nat](xs:Array[Integer,n]):n==0 implies sum(xs)==0 proof assume n==0 induct xs do \
      case empty do show sum(xs)==0 by arithmetic end case append do end end end";
-    "fn dynamic(xs:Bytes) do have sum(xs)>=0 proof induct xs do case empty do show sum(xs)>=0 by \
+    "fun dynamic(xs:Bytes) do have sum(xs)>=0 proof induct xs do case empty do show sum(xs)>=0 by \
      arithmetic end case append do have sum(take(size(xs)-1,xs))>=0 by induction show sum(xs)>=0 \
      by induction end end end end";
-    "theorem length[n:Nat](xs:Nat[n]):size(xs)==n proof induct xs do case empty do show \
+    "theorem length[n:Nat](xs:Array[Nat,n]):size(xs)==n proof induct xs do case empty do show \
      size(xs)==n by arithmetic end case append do show size(xs)==n by arithmetic end end end";
-    "theorem natural[n:Nat](xs:Nat[n]):sum(xs)>=0 proof induct xs do case empty do show sum(xs)>=0 \
+    "theorem natural[n:Nat](xs:Array[Nat,n]):sum(xs)>=0 proof induct xs do case empty do show sum(xs)>=0 \
      by arithmetic end case append do show sum(xs)>=0 by induction end end end";
-    "theorem signed[n:Nat](xs:Integer[n]):(forall value in xs. value>=1) implies \
+    "theorem signed[n:Nat](xs:Array[Integer,n]):(forall value in xs. value>=1) implies \
      sum(xs)>=toInteger(n) proof assume forall value in xs. value>=1 induct xs do case empty do \
      show sum(xs)>=toInteger(n) by arithmetic end case append do have \
      sum(take(n-1,xs))>=toInteger(n-1) by induction have xs[n-1]>=1 by arithmetic show \
      sum(xs)>=toInteger(n) by induction end end end";
-    "theorem upper[n:Nat](xs:Integer[n]):(forall value in xs. value<=-2) implies \
+    "theorem upper[n:Nat](xs:Array[Integer,n]):(forall value in xs. value<=-2) implies \
      sum(xs)<=-2*toInteger(n) proof assume forall value in xs. value<=-2 induct xs do case empty \
      do show sum(xs)<=-2*toInteger(n) by arithmetic end case append do have \
      sum(take(n-1,xs))<=-2*toInteger(n-1) by induction have xs[n-1]<=-2 by arithmetic show \
@@ -72,96 +72,96 @@ let good =
     "theorem dynamic(xs:Bytes):sum(xs)>=0 proof induct xs do case empty do show sum(xs)>=0 by \
      arithmetic end case append do have sum(take(size(xs)-1,xs))>=0 by induction show sum(xs)>=0 \
      by induction end end end";
-    "fn generic[A,n:Nat](xs:Array[A,n]) do have size(xs)==n proof induct xs do case empty do show \
+    "fun generic[A,n:Nat](xs:Array[A,n]) do have size(xs)==n proof induct xs do case empty do show \
      size(xs)==n by arithmetic end case append do show size(xs)==n by arithmetic end end end end";
     "theorem product[n:Nat](xs:Array[(Nat,Nat),n]):size(xs)==n proof induct xs do case empty do \
      show size(xs)==n by arithmetic end case append do show size(xs)==n by arithmetic end end end";
-    "theorem nested[n:Nat,m:Nat](xs:Nat[n],ys:Nat[m]):size(xs)+size(ys)==n+m proof induct xs do \
+    "theorem nested[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m]):size(xs)+size(ys)==n+m proof induct xs do \
      case empty do induct ys do case empty do show size(xs)+size(ys)==n+m by arithmetic end case \
      append do show size(xs)+size(ys)==n+m by arithmetic end end end case append do show \
      size(xs)+size(ys)==n+m by arithmetic end end end";
-    "theorem branch[n:Nat](xs:Integer[n]):(forall value in xs. value>=0) implies sum(xs)>=0 proof \
+    "theorem branch[n:Nat](xs:Array[Integer,n]):(forall value in xs. value>=0) implies sum(xs)>=0 proof \
      assume forall value in xs. value>=0 induct xs do case empty do show sum(xs)>=0 by arithmetic \
      end case append do case xs[n-1]==0 do have sum(take(n-1,xs))>=0 by induction show sum(xs)>=0 \
      by induction else have sum(take(n-1,xs))>=0 by induction have xs[n-1]>=0 by arithmetic show \
      sum(xs)>=0 by induction end end end end";
-    "fn local[n:Nat](xs:Integer[n]) requires forall value in xs. value>=1 ensures \
+    "fun local[n:Nat](xs:Array[Integer,n]) requires forall value in xs. value>=1 ensures \
      sum(xs)>=toInteger(n) do have sum(xs)>=toInteger(n) proof induct xs do case empty do show \
      sum(xs)>=toInteger(n) by arithmetic end case append do have sum(take(n-1,xs))>=toInteger(n-1) \
      by induction show sum(xs)>=toInteger(n) by induction end end end end";
-    "fn alias[n:Nat](xs:Nat[n]) do let count=size(xs) have count==n proof induct xs do case empty \
+    "fun alias[n:Nat](xs:Array[Nat,n]) do let count=size(xs) have count==n proof induct xs do case empty \
      do show count==n by arithmetic end case append do show count==n by arithmetic end end end end";
-    "fn withResource[n:Nat](xs:Nat[n],view:borrow MutSlice[Nat]) do have size(xs)==n proof induct \
+    "fun withResource[n:Nat](xs:Array[Nat,n],view:borrow MutSlice[Nat]) do have size(xs)==n proof induct \
      xs do case empty do have viewLength(view)==viewLength(view) by reflexivity show size(xs)==n \
      by arithmetic end case append do show size(xs)==n by arithmetic end end end end";
   ]
 
 let bad =
   [
-    "theorem nonempty[n:Nat](xs:Integer[n]):n>0 implies sum(xs)>0 proof assume n>0 induct xs do \
+    "theorem nonempty[n:Nat](xs:Array[Integer,n]):n>0 implies sum(xs)>0 proof assume n>0 induct xs do \
      case empty do end case append do have sum(take(n-1,xs))>0 by induction show sum(xs)>0 by \
      induction end end end";
-    "theorem domain[n:Nat](xs:Nat[n]):xs[0]==xs[0] proof induct xs do case empty do show \
+    "theorem domain[n:Nat](xs:Array[Nat,n]):xs[0]==xs[0] proof induct xs do case empty do show \
      xs[0]==xs[0] by reflexivity end case append do show xs[0]==xs[0] by reflexivity end end end";
-    "theorem localDomain[n:Nat](xs:Nat[n]):true proof induct xs do case empty do show true by \
+    "theorem localDomain[n:Nat](xs:Array[Nat,n]):true proof induct xs do case empty do show true by \
      reflexivity end case append do have xs[n]==xs[n] by reflexivity show true by reflexivity end \
      end end";
-    "fn forgotten[n:Nat](xs:Nat[n]) do have size(xs)==n proof induct xs do case empty do show \
+    "fun forgotten[n:Nat](xs:Array[Nat,n]) do have size(xs)==n proof induct xs do case empty do show \
      size(xs)==n by arithmetic end case append do show size(xs)==n by arithmetic end end end have \
      n==0 by arithmetic end";
-    "theorem empty[n:Nat](xs:Nat[n]):n>0 proof induct xs do case empty do show n>0 by arithmetic \
+    "theorem empty[n:Nat](xs:Array[Nat,n]):n>0 proof induct xs do case empty do show n>0 by arithmetic \
      end case append do show n>0 by arithmetic end end end";
-    "theorem append[n:Nat](xs:Nat[n]):n==0 proof induct xs do case empty do show n==0 by \
+    "theorem append[n:Nat](xs:Array[Nat,n]):n==0 proof induct xs do case empty do show n==0 by \
      arithmetic end case append do show n==0 by arithmetic end end end";
-    "theorem wrong[n:Nat](xs:Integer[n]):sum(xs)>=toInteger(n) proof induct xs do case empty do \
+    "theorem wrong[n:Nat](xs:Array[Integer,n]):sum(xs)>=toInteger(n) proof induct xs do case empty do \
      show sum(xs)>=toInteger(n) by arithmetic end case append do have \
      sum(take(n-1,xs))>=toInteger(n-1) by induction show sum(xs)>=toInteger(n) by induction end \
      end end";
-    "theorem tooStrong[n:Nat](xs:Integer[n]):(forall value in xs. value>=1) implies \
+    "theorem tooStrong[n:Nat](xs:Array[Integer,n]):(forall value in xs. value>=1) implies \
      sum(xs)>=2*toInteger(n) proof assume forall value in xs. value>=1 induct xs do case empty do \
      show sum(xs)>=2*toInteger(n) by arithmetic end case append do have \
      sum(take(n-1,xs))>=2*toInteger(n-1) by induction show sum(xs)>=2*toInteger(n) by induction \
      end end end";
-    "theorem unsafeHypothesis[n:Nat](xs:Nat[n]):n>0 implies n==1 proof assume n>0 induct xs do \
+    "theorem unsafeHypothesis[n:Nat](xs:Array[Nat,n]):n>0 implies n==1 proof assume n>0 induct xs do \
      case empty do end case append do have size(take(n-1,xs))==1 by induction show n==1 by \
      arithmetic end end end";
-    "theorem repeated[n:Nat](xs:Nat[n]):size(xs)==n proof induct xs do case empty do show \
+    "theorem repeated[n:Nat](xs:Array[Nat,n]):size(xs)==n proof induct xs do case empty do show \
      size(xs)==n by arithmetic end case append do induct xs do case empty do end case append do \
      end end end end end";
-    "theorem shared[n:Nat](xs:Nat[n],ys:Nat[n]):size(xs)==n proof induct xs do case empty do show \
+    "theorem shared[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]):size(xs)==n proof induct xs do case empty do show \
      size(xs)==n by arithmetic end case append do show size(xs)==n by arithmetic end end end";
-    "theorem fixed(xs:Nat[3]):size(xs)==3 proof induct xs do case empty do show size(xs)==3 by \
+    "theorem fixed(xs:Array[Nat,3]):size(xs)==3 proof induct xs do case empty do show size(xs)==3 by \
      arithmetic end case append do show size(xs)==3 by arithmetic end end end";
-    "theorem dependent[n:Nat](xs:Array[Nat[n],n]):size(xs)==n proof induct xs do case empty do \
+    "theorem dependent[n:Nat](xs:Array[Array[Nat,n],n]):size(xs)==n proof induct xs do case empty do \
      show size(xs)==n by arithmetic end case append do show size(xs)==n by arithmetic end end end";
-    "theorem checked[n:Nat](xs:I64[n]):sum(xs)==sum(xs) proof induct xs do case empty do show \
+    "theorem checked[n:Nat](xs:Array[I64,n]):sum(xs)==sum(xs) proof induct xs do case empty do show \
      sum(xs)==sum(xs) by arithmetic end case append do show sum(xs)==sum(xs) by reflexivity end \
      end end";
-    "theorem failure[n:Nat](xs:Nat[n]):size(xs)==n proof induct xs do case empty do have false by \
+    "theorem failure[n:Nat](xs:Array[Nat,n]):size(xs)==n proof induct xs do case empty do have false by \
      arithmetic show size(xs)==n by arithmetic end case append do show size(xs)==n by arithmetic \
      end end end";
-    "theorem branchLeak[n:Nat](xs:Nat[n]):size(xs)==n proof induct xs do case empty do show \
+    "theorem branchLeak[n:Nat](xs:Array[Nat,n]):size(xs)==n proof induct xs do case empty do show \
      size(xs)==n by arithmetic end case append do have false by arithmetic show size(xs)==n by \
      arithmetic end end end";
-    "fn local[n:Nat](xs:Nat[n]) do let other:Nat[n]=iota(n) have size(xs)==n proof induct xs do \
+    "fun local[n:Nat](xs:Array[Nat,n]) do let other:Array[Nat,n]=iota(n) have size(xs)==n proof induct xs do \
      case empty do show size(xs)==n by arithmetic end case append do show size(xs)==n by \
      arithmetic end end end end";
-    "fn assertion[n:Nat](xs:Nat[n]) do have n>0 proof induct xs do case empty do show n>0 by \
+    "fun assertion[n:Nat](xs:Array[Nat,n]) do have n>0 proof induct xs do case empty do show n>0 by \
      arithmetic end case append do show n>0 by arithmetic end end end end";
   ]
 
 let rejected =
   [
     "theorem scalar(n:Nat):true proof induct n do case empty do end case append do end end end";
-    "theorem matrix[n:Nat,m:Nat](xs:Nat[n,m]):true proof induct xs do case empty do end case \
+    "theorem matrix[n:Nat,m:Nat](xs:Array[Nat,n,m]):true proof induct xs do case empty do end case \
      append do end end end";
-    "theorem dimension[n:Nat](xs:Nat[n]):true proof induct n do case empty do end case append do \
+    "theorem dimension[n:Nat](xs:Array[Nat,n]):true proof induct n do case empty do end case append do \
      end end end";
-    "theorem wrong[n:Nat](xs:Nat[n]):true proof induct xs do case zero do end case successor do \
+    "theorem wrong[n:Nat](xs:Array[Nat,n]):true proof induct xs do case zero do end case successor do \
      end end end";
-    "theorem labels[n:Nat](xs:Nat[n]):true proof induct xs do case empty do end case successor do \
+    "theorem labels[n:Nat](xs:Array[Nat,n]):true proof induct xs do case empty do end case successor do \
      end end end";
-    "fn shadow[n:Nat](xs:Nat[n]) do let xs:Nat=0 have true proof induct xs do case empty do end \
+    "fun shadow[n:Nat](xs:Array[Nat,n]) do let xs:Nat=0 have true proof induct xs do case empty do end \
      case append do end end end end";
   ]
 
@@ -183,7 +183,7 @@ let good_program source =
 let () =
   let model =
     Syntax.parse ~file:"array-bound-model.l"
-      "theorem bound[n:Nat](xs:Integer[n]):(forall value in xs. value>=minimumValue) implies \
+      "theorem bound[n:Nat](xs:Array[Integer,n]):(forall value in xs. value>=minimumValue) implies \
        sum(xs)>=perItemBound*toInteger(n) proof assume forall value in xs. value>=minimumValue \
        induct xs do case empty do show sum(xs)>=perItemBound*toInteger(n) by arithmetic end case \
        append do have sum(take(n-1,xs))>=perItemBound*toInteger(n-1) by induction have \
@@ -241,7 +241,7 @@ let () =
   done;
   with_file ".l" (fun source ->
       write source
-        "fn impossible[n:Nat](xs:Nat[n]) do have false proof induct xs do case empty do show false \
+        "fun impossible[n:Nat](xs:Array[Nat,n]) do have false proof induct xs do case empty do show false \
          by arithmetic end case append do show false by arithmetic end end end end";
       with_file "" (fun output ->
           List.iter
@@ -313,7 +313,7 @@ let () =
   ensure (not (Prove.replay program stale)) "pre-array-induction report replayed";
   let model =
     good_program
-      "fn checkedSum[n:Nat](xs:Integer[n]) returns(r:Integer) requires forall value in xs. \
+      "fun checkedSum[n:Nat](xs:Array[Integer,n]) => (r:Integer) requires forall value in xs. \
        value>=1 ensures r>=toInteger(n) do have sum(xs)>=toInteger(n) proof induct xs do case \
        empty do show sum(xs)>=toInteger(n) by arithmetic end case append do have \
        sum(take(n-1,xs))>=toInteger(n-1) by induction have xs[n-1]>=1 by arithmetic show \
@@ -359,11 +359,11 @@ let () =
   done;
   with_file ".l" (fun source ->
       write source
-        "fn naturalLower[n:Nat](input:Nat[n]) returns(result:Nat) requires forall value in input. \
+        "fun naturalLower[n:Nat](input:Array[Nat,n]) => (result:Nat) requires forall value in input. \
          value>=1 ensures result>=n do have sum(input)>=n proof induct input do case empty do show \
          sum(input)>=n by arithmetic end case append do have sum(take(n-1,input))>=n-1 by \
          induction have input[n-1]>=1 by arithmetic show sum(input)>=n by induction end end end \
-         return sum(input) end fn main() returns(r:Nat)do return naturalLower([1,3,7])end";
+         return sum(input) end fun main() => (r:Nat)do return naturalLower([1,3,7])end";
       let executable = read source |> good_program |> Prove.admit in
       ensure
         (match Interpret.run executable ~entry:"main" [] with
@@ -388,12 +388,12 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Lemmas export theorem length[n:Nat](xs:Nat[n]):size(xs)==n proof induct xs do \
+            "module Lemmas export theorem length[n:Nat](xs:Array[Nat,n]):size(xs)==n proof induct xs do \
              case empty do show size(xs)==n by arithmetic end case append do show size(xs)==n by \
              arithmetic end end end";
           write main
-            "import \"lemmas.l\" as L fn count[n:Nat](xs:Nat[n]) returns(r:Nat) ensures r==n do \
-             have size(xs)==n by L::length(xs) return size(xs) end fn main() returns(r:Nat) do \
+            "import \"lemmas.l\" as L fun count[n:Nat](xs:Array[Nat,n]) => (r:Nat) ensures r==n do \
+             have size(xs)==n by L::length(xs) return size(xs) end fun main() => (r:Nat) do \
              return count([3,7,11]) end";
           let program = L_language.Modules.load ~file:main |> Elaborate.check in
           let report = Prove.run program in
@@ -409,7 +409,7 @@ let () =
                report.goals)
             "vector induction dependencies lost through module theorem";
           write library
-            "module Lemmas export theorem length[n:Nat](xs:Nat[n]):size(xs)==n proof induct xs do \
+            "module Lemmas export theorem length[n:Nat](xs:Array[Nat,n]):size(xs)==n proof induct xs do \
              case empty do show size(xs)==n by arithmetic end case append do have false by \
              arithmetic show size(xs)==n by arithmetic end end end";
           let changed = L_language.Modules.load ~file:main |> Elaborate.check in
@@ -422,8 +422,8 @@ let () =
             "failed imported induction supplied erased evidence"));
   let plain =
     checked
-      "fn countBound[n:Nat](input:Nat[n]) returns(result:Nat) ensures result==n do return \
-       size(input) end fn main() returns(result:Nat)do return countBound([3,7,11])end"
+      "fun countBound[n:Nat](input:Array[Nat,n]) => (result:Nat) ensures result==n do return \
+       size(input) end fun main() => (result:Nat)do return countBound([3,7,11])end"
     |> Prove.admit
   in
   for steps = 1 to 30 do

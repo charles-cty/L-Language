@@ -383,7 +383,7 @@ let () =
         in
         List.iter
           (fun fn ->
-            Printf.printf "fn %s\n" fn.Core.source.name;
+            Printf.printf "fun %s\n" fn.Core.source.name;
             block 2 fn.body)
           (Core.functions p)
     | "dump-facts" -> Facts.write !output p

@@ -19,7 +19,7 @@ and stable selection theorem. Both are checked source theorems.
 observations. For example:
 
 ```text
-fn orderedPair[n:Nat](input:I64[n],left:Nat,right:Nat)
+fun orderedPair[n:Nat](input:Array[I64,n],left:Nat,right:Nat)
     requires sorted(input)
     requires left<right
     requires right<n

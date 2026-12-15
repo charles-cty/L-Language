@@ -243,7 +243,7 @@ let scalar_name = function
   | Nat -> "Nat"
   | I64 -> "I64"
   | Integer -> "Integer"
-  | Unit -> "Unit"
+  | Unit -> "()"
   | String -> "String"
 
 (* Dimension binders need a witness that exists in every value of the type.
@@ -313,6 +313,7 @@ let source_type at typ =
     | Function (ps, r) -> Syntax.Function (List.map reify ps, reify r)
     | Ranked (rs, t) ->
         Syntax.Ranked (reify t, List.map (fun n -> Syntax.expr at (Syntax.Number (Z.of_int n))) rs)
+    | Bottom -> Syntax.Never
     | _ -> error at "result cannot be represented as a source value type"
   in
   reify typ
@@ -342,7 +343,8 @@ let rec type_name = function
       if arguments = [] then name else name ^ "[" ^ String.concat "," arguments ^ "]"
   | Sum (name, args, _) ->
       if args = [] then name else name ^ "[" ^ String.concat "," (List.map type_name args) ^ "]"
-  | Function (args, r) -> "(" ^ String.concat "," (List.map type_name args) ^ ") -> " ^ type_name r
+  | Function (args, r) ->
+      "fn(" ^ String.concat ", " (List.map type_name args) ^ ") -> " ^ type_name r
   | Ranked (rs, t) ->
       "Ranked[" ^ type_name t ^ "," ^ String.concat "," (List.map string_of_int rs) ^ "]"
   | Slice (s, r, path) ->
@@ -359,7 +361,7 @@ let rec type_name = function
   | Capability FileSystem -> "FileSystem"
   | Capability RegionScope -> "Region"
   | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
-  | Bottom -> "Never"
+  | Bottom -> "!"
   | Buffer s -> "Buffer[" ^ scalar_name s ^ "]"
 
 let numeric = function Syntax.Nat | I64 | Integer -> true | _ -> false
@@ -658,6 +660,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
                       (fun (n, t) -> (n, Option.map (translate_type ~parameters env at) t))
                       declaration.variants )))
     | Syntax.Scalar s -> Scalar s
+    | Syntax.Never -> Bottom
     | Syntax.Product ts -> Product (List.map recurse ts)
     | Syntax.Result (a, b) -> Result (recurse a, recurse b)
     | Syntax.Bytes -> Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
@@ -739,18 +742,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
       require d.at
         (not
            (List.mem base
-              [
-                "Array";
-                "Ranked";
-                "Result";
-                "Bool";
-                "Nat";
-                "I64";
-                "Integer";
-                "Unit";
-                "String";
-                "Bytes";
-              ]))
+              [ "Array"; "Ranked"; "Result"; "Bool"; "Nat"; "I64"; "Integer"; "String"; "Bytes" ]))
         "built-in type cannot be redeclared as an effect";
       require d.at
         (not
@@ -758,16 +750,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
               (fun parameter ->
                 List.mem parameter
                   [
-                    "Array";
-                    "Ranked";
-                    "Result";
-                    "Bool";
-                    "Nat";
-                    "I64";
-                    "Integer";
-                    "Unit";
-                    "String";
-                    "Bytes";
+                    "Array"; "Ranked"; "Result"; "Bool"; "Nat"; "I64"; "Integer"; "String"; "Bytes";
                   ])
               d.parameters))
         "effect type parameter cannot shadow a built-in type";
@@ -783,16 +766,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
              not
                (List.mem n
                   [
-                    "Array";
-                    "Ranked";
-                    "Result";
-                    "Bool";
-                    "Nat";
-                    "I64";
-                    "Integer";
-                    "Unit";
-                    "String";
-                    "Bytes";
+                    "Array"; "Ranked"; "Result"; "Bool"; "Nat"; "I64"; "Integer"; "String"; "Bytes";
                   ]))
            r.record_types)
         "record type parameter cannot shadow a built-in type";
@@ -805,18 +779,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
         (not
            (List.mem
               (List.hd (List.rev (String.split_on_char ':' r.record_name)))
-              [
-                "Array";
-                "Ranked";
-                "Result";
-                "Bool";
-                "Nat";
-                "I64";
-                "Integer";
-                "Unit";
-                "String";
-                "Bytes";
-              ]))
+              [ "Array"; "Ranked"; "Result"; "Bool"; "Nat"; "I64"; "Integer"; "String"; "Bytes" ]))
         "built-in type cannot be redeclared";
       let dimensions = List.map (fun name -> bind name (Scalar Syntax.Nat)) r.record_dimensions in
       let env = List.map (fun (b : binding) -> (b.name, b)) dimensions in
@@ -847,7 +810,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
       unique d.at (List.map fst d.variants);
       let base name = List.hd (List.rev (String.split_on_char ':' name)) in
       let builtins =
-        [ "Array"; "Ranked"; "Result"; "Bool"; "I64"; "Nat"; "Integer"; "Unit"; "String"; "Bytes" ]
+        [ "Array"; "Ranked"; "Result"; "Bool"; "I64"; "Nat"; "Integer"; "String"; "Bytes" ]
       in
       require d.at (not (List.mem (base d.sum_name) builtins)) "built-in type cannot be redeclared";
       require d.at
@@ -899,7 +862,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
                         "Nat";
                         "I64";
                         "Integer";
-                        "Unit";
                         "String";
                         "Bytes";
                       ]))
@@ -983,7 +945,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
                         "Nat";
                         "I64";
                         "Integer";
-                        "Unit";
                         "String";
                         "Bytes";
                       ]))
@@ -1112,14 +1073,17 @@ let check_program ~interface_only (syntax : Syntax.program) =
             | _ -> assert false)
           variants branches
     | Function (ps, r), Function (qs, s) when List.length ps = List.length qs ->
-        List.iter2 (compatible at) ps qs;
+        List.iter2 (compatible at) qs ps;
         compatible at r s
     | Ranked (rs, t), Ranked (ss, u) when rs = ss -> compatible at t u
-    | Capability (Reader payload), Capability (Reader value)
-    | Capability (Fail payload), Capability (Fail value) ->
-        compatible at payload value
+    | Capability (Reader payload), Capability (Reader value) -> compatible at payload value
+    | Capability (Fail payload), Capability (Fail value) -> compatible at value payload
     | Capability (Declared a), Capability (Declared b) when a.family = b.family ->
-        List.iter2 (compatible at) a.arguments b.arguments
+        List.iter2
+          (fun expected actual ->
+            compatible at expected actual;
+            compatible at actual expected)
+          a.arguments b.arguments
     | Slice (s, _, _), Slice (t, _, _) when s = t -> ()
     | _ when expected = actual -> ()
     | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
@@ -1623,7 +1587,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
                     let argument = recurse ~expected:request argument in
                     compatible e.span request argument.typ;
                     [ argument ]
-                | _ -> error e.span "operation expects one request value (Unit may be omitted)"
+                | _ -> error e.span "operation expects one request value (unit may be omitted)"
               in
               make
                 (match response with Abort -> Bottom | Tail_once t -> t)
@@ -1709,7 +1673,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let result_context =
           match expected with
           | Some (Function (ps, r)) when List.length ps = List.length params ->
-              List.iter2 (fun t (p : binding) -> compatible e.span t p.typ) ps params;
+              List.iter2 (fun (p : binding) t -> compatible e.span p.typ t) params ps;
               Some r
           | _ -> None
         in
@@ -3400,10 +3364,12 @@ let check_program ~interface_only (syntax : Syntax.program) =
               ({ operation; span = s.span } :: rest, env'')
         in
         let body, _ = block env requires source.body in
-        let rec returns = function
+        let rec cannot_fall_through = function
           | [] -> false
           | { operation = Return _; _ } :: _ -> true
-          | { operation = Branch (_, a, b); _ } :: rest -> (returns a && returns b) || returns rest
+          | { operation = Eval x | Bind (_, x) | Set (_, x); _ } :: _ when x.typ = Bottom -> true
+          | { operation = Branch (_, a, b); _ } :: rest ->
+              (cannot_fall_through a && cannot_fall_through b) || cannot_fall_through rest
           | {
               operation =
                 ( Region (_, body)
@@ -3413,14 +3379,14 @@ let check_program ~interface_only (syntax : Syntax.program) =
               _;
             }
             :: rest ->
-              returns body || returns rest
-          | _ :: rest -> returns rest
+              cannot_fall_through body || cannot_fall_through rest
+          | _ :: rest -> cannot_fall_through rest
         in
         if
           (not interface_only)
           && (not (List.mem source.name syntax.externals))
           && result.typ <> unit
-          && not (returns body)
+          && not (cannot_fall_through body)
         then error source.span "function %s may finish without a result" source.name;
         {
           symbol = symbol source.name;
@@ -3641,7 +3607,7 @@ let rec print_term ~ids ~value fmt t =
       fprintf fmt "if %a then %a else %a%s" format_term c format_term a format_term b
         (if ids then "" else " end")
   | Lambda (bs, b) ->
-      fprintf fmt "fn(%s) => %a" (String.concat "," (List.map (fun b -> b.name) bs)) format_term b
+      fprintf fmt "fun(%s) => %a" (String.concat "," (List.map (fun b -> b.name) bs)) format_term b
   | Quantify (q, b, d, p) ->
       fprintf fmt "%s %s in %a. %a" (Operator.name q) b.name format_term d format_term p
   | Old x -> fprintf fmt "old(%a)" format_term x

@@ -9,30 +9,34 @@ effect Ask[A] do
 end
 
 effect Stop[E] do
-    stop: E -> Never resume never
+    stop: E -> ! resume never
 end
 
 effect Service[A] do
-    read: Unit -> A resume tail_once
+    read: () -> A resume tail_once
     adjust: A -> A resume tail_once
-    stop: A -> Never resume never
+    stop: A -> ! resume never
 end
 
 effect Exchange[Request,Response,Error] do
     query: Request -> Response resume tail_once
-    stop: Error -> Never resume never
+    stop: Error -> ! resume never
 end
 
 effect Marker do
-    mark: Unit -> Nat resume tail_once
+    mark: () -> Nat resume tail_once
 end
 ```
 
 The request and response can use scalar, array, record, sum, Result, product,
 and pure function value types under the ordinary type rules. They cannot
 contain resource permissions. A product is one request value, so its operation
-call passes a product argument. `Unit` requests can omit the argument.
-Dependent response types need further rules.
+call passes a product argument. `()` requests can omit the argument.
+An operation can take or return a function value using `fn(...) -> T`, as in
+`apply: (fn(Nat) -> Nat) -> Nat resume tail_once`.
+An abortive operation declares `-> ! resume never`. A function that always
+exits through such an operation can declare `=> (r:!)`. Dependent response
+types need further rules.
 
 All type arguments remain part of the ordered instance interface, including
 parameters that no operation uses. Different families retain different nominal
@@ -58,7 +62,7 @@ Functions can infer all family type arguments from an explicitly forwarded
 instance, including arguments absent from their value parameters and result:
 
 ```text
-fn request[A,B,E,service:Exchange[A,B,E]](input:A) returns(result:B)
+fun request[A,B,E,service:Exchange[A,B,E]](input:A) => (result:B)
     effects {service}
 do
     return perform service.query(input)
@@ -80,13 +84,13 @@ ordinary stored array witness; an effect instance supplies no such value witness
 ## Requests and handlers
 
 ```text
-fn request[service:Ask[Nat]](value:Nat) returns(result:Nat)
+fun request[service:Ask[Nat]](value:Nat) => (result:Nat)
     effects {service}
 do
     return perform service.ask(value)
 end
 
-fn main() returns(result:Nat) do
+fun main() => (result:Nat) do
     return handle service:Ask[Nat] in
         request[service](19)
     with
@@ -115,8 +119,8 @@ end
 ```
 
 The result is 20. The rest of the suspended computation and its return clause
-are skipped. A Unit request can use `operation()` with no binder. An explicit
-Unit binder can also be supplied.
+are skipped. A unit request can use `operation()` or bind the unit value
+explicitly.
 
 An installation covers every declared operation exactly once. Clause order
 can differ from declaration order. Each operation has its own request binder,
@@ -142,7 +146,7 @@ local binders. The installed instance is available only in the handled body.
 
 The parser and checker reject empty families, duplicate operations, missing
 or duplicate clauses, the wrong operation, wrong protocol, missing
-non-Unit request binder, wrong request or response type, and resumption of a
+non-unit request binder, wrong request or response type, and resumption of a
 different continuation. Continuations cannot be saved, duplicated, returned,
 or used in a non-tail position. Operations and handler installation remain
 unavailable in specifications.
@@ -175,8 +179,8 @@ buffer. Unknown resumable capture footprints are rejected for borrowed calls.
 Abortive requests copy their payload into the target handler's destination
 before discarding nested scopes. Intermediate calls release arenas and restore
 borrows through the existing cleanup path. Payload arrays, strings, and other
-values remain valid after their construction regions have exited. Unit aborts
-use the same path even when the clause has no argument binder. Runtime bounds,
+values remain valid after their construction regions have exited. Abortive unit
+requests use the same path even when the clause has no argument binder. Runtime bounds,
 allocation, arithmetic, call-depth, copy-depth, and stack guards remain enabled.
 
 ## Modules, analysis, and proofs
@@ -224,7 +228,7 @@ The [generic-family example](../examples/generic_effects.l) combines a nullary
 marker family with a three-parameter service and prints `(19,"response")`.
 
 [custom_effects.ml](../tests/custom_effects.ml) checks request/response types,
-Unit and product requests, nested identities and forwarding, shape failure
+unit and product requests, nested identities and forwarding, shape failure
 boundaries, argument failures, normal and abortive borrowed state, payload
 lifetime, protocol and capture rejection, module visibility and conformance,
 analysis facts, CLI proof use, replay, and ASan/UBSan native execution. Structured

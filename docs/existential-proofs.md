@@ -5,7 +5,7 @@ predicate. The verifier uses this rule in theorem proofs, local proof blocks,
 normal and failure contracts, and call admission.
 
 ```text
-theorem nonempty[n:Nat](input:I64[n]):
+theorem nonempty[n:Nat](input:Array[I64,n]):
     (exists value in input. value>7) implies n>0
 proof
     assume exists value in input. value>7
@@ -17,7 +17,7 @@ The premise states that a valid position exists. It proves that the vector
 has at least one element. It can also support a weaker existential:
 
 ```text
-theorem weaken[n:Nat](input:I64[n]):
+theorem weaken[n:Nat](input:Array[I64,n]):
     (exists i in iota(n). input[i]>7) implies
     exists i in iota(n). input[i]>0
 proof

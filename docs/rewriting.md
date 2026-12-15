@@ -11,7 +11,7 @@ proof
     show max(x,0)==0 by arithmetic
 end
 
-fn client(x:Integer,y:Integer)
+fun client(x:Integer,y:Integer)
     requires x<0
     ensures max(x,0)*y==0
 do end
@@ -108,7 +108,7 @@ vector induction. The simplifier splits on the last Boolean and uses
 the prefix hypothesis in both branches.
 
 ```text
-rewrite theorem maskedSum[n:Nat](mask:Bool[n],x:Integer[n]):
+rewrite theorem maskedSum[n:Nat](mask:Array[Bool,n],x:Array[Integer,n]):
     sum(compress(mask,x))==sum(select(mask,x,0))
 proof
     induct (mask,x) by auto

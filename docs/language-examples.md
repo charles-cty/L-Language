@@ -15,7 +15,7 @@ Functions use the interface, contract, and body syntax from the language design.
 still requires storage and representation checks.
 
 Normal postconditions describe successful returns. Allocation failure follows
-the resource policy in the language design. A `total fn` must terminate under its
+the resource policy in the language design. A `total fun` must terminate under its
 precondition, including through a declared failure exit. A proof of normal return
 also needs to exclude all applicable failures.
 
@@ -49,8 +49,8 @@ A selection returns a length that depends on the input. The result carries that
 length as an existential witness.
 
 ```text
-fn positives[n: Nat](x: Integer[n])
-    returns exists k: Nat. (r: Integer[k])
+fun positives[n: Nat](x: Array[Integer,n])
+    => exists k: Nat. (r: Array[Integer,k])
     ensures k <= n
     ensures r == compress(x > 0, x)
     ensures all(r > 0)
@@ -58,8 +58,8 @@ do
     return compress(x > 0, x)
 end
 
-fn positiveCount[n: Nat](x: Integer[n])
-    returns (count: Nat)
+fun positiveCount[n: Nat](x: Array[Integer,n])
+    => (count: Nat)
     ensures count == size(compress(x > 0, x))
 do
     let unpack (k, selected) = positives(x)
@@ -75,14 +75,14 @@ natural-number value.
 A different implementation can satisfy a specification written with selection:
 
 ```text
-fn sumPositive[n: Nat](x: Integer[n])
-    returns (s: Integer)
+fun sumPositive[n: Nat](x: Array[Integer,n])
+    => (s: Integer)
     ensures s == sum(compress(x > 0, x))
 do
     return sum(max(0, x))
 end
 
-theorem positiveSum[n: Nat](x: Integer[n]):
+theorem positiveSum[n: Nat](x: Array[Integer,n]):
     sum(compress(x > 0, x)) == sum(max(0, x))
 proof
     calc
@@ -107,10 +107,10 @@ requires the appropriate failure and resource conditions.
 The same vector operation can act on each row of a matrix.
 
 ```text
-fn rowTotals[m: Nat, n: Nat](a: Integer[m,n])
-    returns (r: Integer[m])
+fun rowTotals[m: Nat, n: Nat](a: Array[Integer,m,n])
+    => (r: Array[Integer,m])
     ensures forall i in iota(m).
-        r[i] == sum(tabulate([n], fn(j: Nat) => a[i,j]))
+        r[i] == sum(tabulate([n], fun(j: Nat) => a[i,j]))
 do
     return rank(sum, 1)(a)
 end
@@ -134,8 +134,8 @@ A sequence of signed changes must keep the balance nonnegative after every
 prefix, including the empty prefix.
 
 ```text
-fn requiredOpening[n: Nat](changes: Integer[n])
-    returns (opening: Integer)
+fun requiredOpening[n: Nat](changes: Array[Integer,n])
+    => (opening: Integer)
     ensures opening >= 0
     ensures forall b: Integer.
         all(b + concat([0], sums(changes)) >= 0)
@@ -145,7 +145,7 @@ do
     return -minimum(prefixes)
 end
 
-theorem openingCondition[n: Nat](changes: Integer[n], b: Integer):
+theorem openingCondition[n: Nat](changes: Array[Integer,n], b: Integer):
     all(b + concat([0], sums(changes)) >= 0)
     iff b >= -minimum(concat([0], sums(changes)))
 proof
@@ -179,8 +179,8 @@ and resource conditions.
 An explicit loop can implement the same mathematical function as Example 1.
 
 ```text
-fn sumPositiveLoop[n: Nat](x: Integer[n])
-    returns (r: Integer)
+fun sumPositiveLoop[n: Nat](x: Array[Integer,n])
+    => (r: Integer)
     ensures r == sum(max(0, x))
 do
     var i: Nat = 0
@@ -210,7 +210,7 @@ storage and failure.
 Checked machine arithmetic needs additional care. For example:
 
 ```text
-let x: I64[3] = [9223372036854775807, 1, -1]
+let x: Array[I64,3] = [9223372036854775807, 1, -1]
 let right = foldr(add, 0, x)
 let left = foldl(add, 0, x)
 ```
@@ -222,8 +222,8 @@ specified fold direction unless it proves that the change preserves behavior.
 ## 5. Sorting and selection share reusable facts
 
 ```text
-fn positiveSorted[n: Nat](x: I64[n])
-    returns exists k: Nat. (r: I64[k])
+fun positiveSorted[n: Nat](x: Array[I64,n])
+    => exists k: Nat. (r: Array[I64,k])
     ensures k <= n
     ensures forall i in iota(k). forall j in iota(k).
         i < j implies r[i] <= r[j]
@@ -257,8 +257,8 @@ of node i. A root is its own parent. A natural-number `depth` certificate strict
 decreases on every non-root edge.
 
 ```text
-fn forestRoots[n: Nat](parent: Nat[n], depth: Nat[n])
-    returns (roots: Nat[n])
+fun forestRoots[n: Nat](parent: Array[Nat,n], depth: Array[Nat,n])
+    => (roots: Array[Nat,n])
     requires all(parent < n)
     requires forall i in iota(n).
         parent[i] == i or depth[parent[i]] < depth[i]
@@ -321,7 +321,7 @@ and the borrowed interval determine the permitted footprint within that region.
 The library operation used below has this interface:
 
 ```text
-signature fn fill[r, rho, lo: Nat, hi: Nat](
+signature fun fill[r, rho, lo: Nat, hi: Nat](
     a: borrow MutSlice[r,rho,I64,lo,hi], value: I64)
     effects { State[rho] }
     requires lo <= hi
@@ -335,7 +335,7 @@ the same permission back. This is a library obligation to establish for the
 implementation of `fill`.
 
 ```text
-fn clearPrefix[r, rho, n: Nat](
+fun clearPrefix[r, rho, n: Nat](
     a: borrow MutSlice[r,rho,I64,0,n], k: Nat)
     effects { State[rho] }
     requires k <= n
@@ -383,19 +383,19 @@ action separately from permission return.
 
 ```text
 effect Reader[A] do
-    get: Unit -> A resume tail_once
+    get: () -> A resume tail_once
 end
 
-fn configuredFloor[config: Reader[I64]](x: I64)
-    returns (r: I64)
+fun configuredFloor[config: Reader[I64]](x: I64)
+    => (r: I64)
     effects { config }
 do
     let floor = perform config.get()
     return max(x, floor)
 end
 
-fn atLeast(x: I64, floor: I64)
-    returns (r: I64)
+fun atLeast(x: I64, floor: I64)
+    => (r: I64)
     ensures r == max(x, floor)
 do
     return handle config: Reader[I64] in
@@ -424,11 +424,11 @@ type InputError = EmptyInput
 type Result[A,E] = Ok(A) | Err(E)
 
 effect Fail[E] do
-    fail: E -> Never resume never
+    fail: E -> ! resume never
 end
 
-total fn firstOrFail[errors: Fail[InputError], n: Nat](x: I64[n])
-    returns (r: I64)
+total fun firstOrFail[errors: Fail[InputError], n: Nat](x: Array[I64,n])
+    => (r: I64)
     effects { errors }
     ensures n > 0 and r == x[0]
     fails e: InputError ensures n == 0 and e == EmptyInput
@@ -440,8 +440,8 @@ do
     end
 end
 
-fn tryFirst[n: Nat](x: I64[n])
-    returns (r: Result[I64,InputError])
+fun tryFirst[n: Nat](x: Array[I64,n])
+    => (r: Result[I64,InputError])
     ensures n == 0 implies r == Err(EmptyInput)
     ensures n > 0 implies r == Ok(x[0])
 do
@@ -474,7 +474,7 @@ The host file capability is explicit in the function interface. The operation
 returns an ordinary sum value after it closes its private file handle.
 
 ```text
-fn readOrEmpty(path:String) returns (r:Bytes)
+fun readOrEmpty(path:String) => (r:Bytes)
     effects { files }
 do
     return match perform files.tryRead(path) with
@@ -491,7 +491,7 @@ chooses an empty vector for that outcome. A successful read preserves binary
 bytes, including zero. Resource exhaustion and invalid paths have their own
 execution failures.
 
-`files.tryWrite(path,bytes)` returns `Result[Unit,String]`. It validates the
+`files.tryWrite(path,bytes)` returns `Result[(),String]`. It validates the
 bytes before opening the destination and reports both write and close errors.
 An error can leave partial external output. Result allocation occurs after
 close and can itself fail. The executable
@@ -503,7 +503,7 @@ outcomes separately and returns the byte count on success.
 This function handles a capacity boundary without publishing a partial append.
 
 ```text
-fn buffered() returns (r:I64[3]) do
+fun buffered() => (r:Array[I64,3]) do
     buffer output:I64 capacity 2 do
         assert tryAppend(output,[3,7])
         assert not tryAppend(output,[11])
@@ -535,15 +535,15 @@ A module publishes a function through a signature. Its helper stays private.
 ```text
 module Numbers
 
-signature fn next(value:Integer) returns (result:Integer)
+signature fun next(value:Integer) => (result:Integer)
     ensures result==value+1
 end
 
-fn addOne(value:Integer) returns (result:Integer) do
+fun addOne(value:Integer) => (result:Integer) do
     return value+1
 end
 
-fn next(input:Integer) returns (output:Integer) do
+fun next(input:Integer) => (output:Integer) do
     return addOne(input)
 end
 ```
@@ -553,7 +553,7 @@ In a separate root file:
 ```text
 import "numbers.l" as N
 
-fn main() returns (answer:Integer)
+fun main() => (answer:Integer)
     ensures answer==4
 do
     return N::next(3)

@@ -67,73 +67,73 @@ let native admitted expected =
 
 let good =
   [
-    "fn left[n:Nat](xs:Array[Bytes,n])requires forall x in xs.size(x)==2 ensures \
-     size(scanl(fn(a:Nat[2],x:Nat[2])=>x,iota(2),xs))==n+1 do end";
-    "fn left(seed:Bytes,xs:Nat[2])requires size(seed)==2 ensures \
-     size(scanl(fn(a:Nat[2],x:Nat)=>a,seed,xs))==3 do end";
-    "fn right(seed:Bytes,xs:Nat[2])requires size(seed)==2 ensures \
-     size(foldr(fn(x:Nat,a:Nat[2])=>a,seed,xs))==2 do end";
-    "fn result[n:Nat](xs:Nat[n],value:Bytes)requires size(value)==2 ensures \
-     size(scanl(fn(a:Nat[2],x:Nat)=>value,iota(2),xs))==n+1 do end";
-    "fn empty(seed:Bytes,xs:Nat[0])ensures scanl(fn(a:Nat[2],x:Nat)=>iota(3),seed,xs)==[seed]do end";
-    "fn empty(xs:Nat[0])ensures \
-     scanl(fn(a:Nat[2],x:Nat)=>take(2,iota(1))/0,iota(2),xs)==[iota(2)]do end";
-    "fn product[n:Nat](xs:Array[(Bytes,Nat),n])requires forall x in xs.size(x.0)==2 ensures \
-     size(scanl(fn(a:Nat,x:(Nat[2],Nat))=>a+x.1,size(iota(0)),xs))==n+1 do end";
-    "record Row do values:Bytes end fn rows[n:Nat](xs:Array[Row,n])requires forall x in \
+    "fun left[n:Nat](xs:Array[Bytes,n])requires forall x in xs.size(x)==2 ensures \
+     size(scanl(fun(a:Array[Nat,2],x:Array[Nat,2])=>x,iota(2),xs))==n+1 do end";
+    "fun left(seed:Bytes,xs:Array[Nat,2])requires size(seed)==2 ensures \
+     size(scanl(fun(a:Array[Nat,2],x:Nat)=>a,seed,xs))==3 do end";
+    "fun right(seed:Bytes,xs:Array[Nat,2])requires size(seed)==2 ensures \
+     size(foldr(fun(x:Nat,a:Array[Nat,2])=>a,seed,xs))==2 do end";
+    "fun result[n:Nat](xs:Array[Nat,n],value:Bytes)requires size(value)==2 ensures \
+     size(scanl(fun(a:Array[Nat,2],x:Nat)=>value,iota(2),xs))==n+1 do end";
+    "fun empty(seed:Bytes,xs:Array[Nat,0])ensures scanl(fun(a:Array[Nat,2],x:Nat)=>iota(3),seed,xs)==[seed]do end";
+    "fun empty(xs:Array[Nat,0])ensures \
+     scanl(fun(a:Array[Nat,2],x:Nat)=>take(2,iota(1))/0,iota(2),xs)==[iota(2)]do end";
+    "fun product[n:Nat](xs:Array[(Bytes,Nat),n])requires forall x in xs.size(x.0)==2 ensures \
+     size(scanl(fun(a:Nat,x:(Array[Nat,2],Nat))=>a+x.1,size(iota(0)),xs))==n+1 do end";
+    "record Row do values:Bytes end fun rows[n:Nat](xs:Array[Row,n])requires forall x in \
      xs.size(x.values)==2 ensures \
-     size(scanl(fn(a:Nat,x:Row)=>a+size(x.values),size(iota(0)),xs))==n+1 do end";
-    "fn tuple[n:Nat](xs:Integer[n])ensures \
-     scanl(fn(a:(Integer,Nat),x:Integer)=>(a.0+x,a.1+1),(toInteger(0),size(iota(0))),xs)[0] \
+     size(scanl(fun(a:Nat,x:Row)=>a+size(x.values),size(iota(0)),xs))==n+1 do end";
+    "fun tuple[n:Nat](xs:Array[Integer,n])ensures \
+     scanl(fun(a:(Integer,Nat),x:Integer)=>(a.0+x,a.1+1),(toInteger(0),size(iota(0))),xs)[0] \
      ==(toInteger(0),size(iota(0)))do end";
-    "fn short()ensures foldl(fn(a:Nat[2],x:Nat)=>take(2,iota(3)),iota(2),[0])==iota(2)do end";
-    "fn right()ensures foldr(fn(x:Nat,a:Nat[2])=>take(2,iota(3)),iota(2),[0])==iota(2)do end";
-    "type Entry=Value(Nat[2])fn active(seed:Entry)ensures match \
-     foldl(fn(a:Entry,x:I64)=>Value(take(2,iota(3))), seed,[0])with Value(v)=>size(v)==2 end do \
+    "fun short()ensures foldl(fun(a:Array[Nat,2],x:Nat)=>take(2,iota(3)),iota(2),[0])==iota(2)do end";
+    "fun right()ensures foldr(fun(x:Nat,a:Array[Nat,2])=>take(2,iota(3)),iota(2),[0])==iota(2)do end";
+    "type Entry=Value(Array[Nat,2])fun active(seed:Entry)ensures match \
+     foldl(fun(a:Entry,x:I64)=>Value(take(2,iota(3))), seed,[0])with Value(v)=>size(v)==2 end do \
      end";
-    "record Row[n:Nat]do values:Nat[n]end fn \
-     rows[n:Nat,k:Nat](xs:Array[Row[k],n],shapeData:Nat[k])requires k==2 ensures \
-     size(scanl(fn(a:Nat,x:Row[2])=>a+size(x.values),size(iota(0)),xs))==n+1 do end";
-    "fn nested[n:Nat](xs:Array[Array[Bytes,1],n])requires forall x in xs.forall y in x.size(y)==2 \
-     ensures size(scanl(fn(a:Nat,x:Array[Nat[2],1])=>a+size(x[0]),size(iota(0)),xs))==n+1 do end";
+    "record Row[n:Nat]do values:Array[Nat,n]end fun \
+     rows[n:Nat,k:Nat](xs:Array[Row[k],n],shapeData:Array[Nat,k])requires k==2 ensures \
+     size(scanl(fun(a:Nat,x:Row[2])=>a+size(x.values),size(iota(0)),xs))==n+1 do end";
+    "fun nested[n:Nat](xs:Array[Array[Bytes,1],n])requires forall x in xs.forall y in x.size(y)==2 \
+     ensures size(scanl(fun(a:Nat,x:Array[Array[Nat,2],1])=>a+size(x[0]),size(iota(0)),xs))==n+1 do end";
   ]
 
 let bad =
   [
-    "fn unknown[n:Nat](xs:Array[Bytes,n])ensures \
-     size(scanl(fn(a:Nat[2],x:Nat[2])=>x,iota(2),xs))==n+1 do end";
-    "fn narrow(seed:Bytes,xs:Nat[1])ensures size(scanl(fn(a:Nat[2],x:Nat)=>a,seed,xs))==2 do end";
-    "fn seed(xs:Nat[1])ensures size(scanl(fn(a:Nat[2],x:Nat)=>a,take(3,iota(3)),xs))==2 do end";
-    "fn result(xs:Nat[1],value:Bytes)ensures size(scanl(fn(a:Nat[2],x:Nat)=>value,iota(2),xs))==2 \
+    "fun unknown[n:Nat](xs:Array[Bytes,n])ensures \
+     size(scanl(fun(a:Array[Nat,2],x:Array[Nat,2])=>x,iota(2),xs))==n+1 do end";
+    "fun narrow(seed:Bytes,xs:Array[Nat,1])ensures size(scanl(fun(a:Array[Nat,2],x:Nat)=>a,seed,xs))==2 do end";
+    "fun seed(xs:Array[Nat,1])ensures size(scanl(fun(a:Array[Nat,2],x:Nat)=>a,take(3,iota(3)),xs))==2 do end";
+    "fun result(xs:Array[Nat,1],value:Bytes)ensures size(scanl(fun(a:Array[Nat,2],x:Nat)=>value,iota(2),xs))==2 \
      do end";
-    "fn later()ensures size(scanl(fn(a:Nat[2],x:Nat)=> take(if x==1 then 1 else 2 \
+    "fun later()ensures size(scanl(fun(a:Array[Nat,2],x:Nat)=> take(if x==1 then 1 else 2 \
      end,iota(2)),iota(2),[0,1]))==3 do end";
-    "fn eager()ensures size(scanl(fn(a:Nat[0],x:Nat)=>take(0,iota(1)/0),iota(0),[0]))==2 do end";
-    "fn overflow()ensures scanl(fn(a:(I64,Nat),x:I64)=>((a.0+x)-x,a.1+1), \
+    "fun eager()ensures size(scanl(fun(a:Array[Nat,0],x:Nat)=>take(0,iota(1)/0),iota(0),[0]))==2 do end";
+    "fun overflow()ensures scanl(fun(a:(I64,Nat),x:I64)=>((a.0+x)-x,a.1+1), \
      (9223372036854775807,size(iota(0))),[1])[0].1==0 do end";
-    "fn later()ensures scanl(fn(a:(I64,Nat),x:I64)=>(if x==7 then 1/0 else a.0 end,a.1+1), \
+    "fun later()ensures scanl(fun(a:(I64,Nat),x:I64)=>(if x==7 then 1/0 else a.0 end,a.1+1), \
      (3,size(iota(0))),[3,7])[0].0==3 do end";
-    "fn current(seed:Bytes,xs:Nat[1])requires size(seed)==3 ensures \
-     size(foldl(fn(a:Nat[2],x:Nat)=>a,seed,xs))==3 do end";
-    "fn domain()ensures scanl(fn(a:Nat[2],x:Nat)=>iota(2),iota(2)/0,[])[0]==iota(2)do end";
-    "type Entry=Value(Nat[2])fn payload(seed:Entry)ensures match \
-     foldl(fn(a:Entry,x:I64)=>Value(take(1,iota(2))), seed,[0])with Value(v)=>size(v)==2 end do \
+    "fun current(seed:Bytes,xs:Array[Nat,1])requires size(seed)==3 ensures \
+     size(foldl(fun(a:Array[Nat,2],x:Nat)=>a,seed,xs))==3 do end";
+    "fun domain()ensures scanl(fun(a:Array[Nat,2],x:Nat)=>iota(2),iota(2)/0,[])[0]==iota(2)do end";
+    "type Entry=Value(Array[Nat,2])fun payload(seed:Entry)ensures match \
+     foldl(fun(a:Entry,x:I64)=>Value(take(1,iota(2))), seed,[0])with Value(v)=>size(v)==2 end do \
      end";
-    "fn narrowEmpty[n:Nat](seed:(Bytes,Nat),xs:Nat[n])requires n==0 requires size(seed.0)==3 \
-     ensures size(foldl(fn(a:(Nat[2],Nat),x:Nat)=>a,seed,xs).0)==2 do end";
-    "record Row[n:Nat]do values:Nat[n]end fn \
-     rows[n:Nat,k:Nat](xs:Array[Row[k],n],shapeData:Nat[k])requires k==3 ensures \
-     size(scanl(fn(a:Nat,x:Row[2])=>a+size(x.values),size(iota(0)),xs))==n+1 do end";
-    "fn nested[n:Nat](xs:Array[Array[Bytes,1],n])requires forall x in xs.forall y in x.size(y)==3 \
-     ensures size(scanl(fn(a:Nat,x:Array[Nat[2],1])=>a+size(x[0]),size(iota(0)),xs))==n+1 do end";
+    "fun narrowEmpty[n:Nat](seed:(Bytes,Nat),xs:Array[Nat,n])requires n==0 requires size(seed.0)==3 \
+     ensures size(foldl(fun(a:(Array[Nat,2],Nat),x:Nat)=>a,seed,xs).0)==2 do end";
+    "record Row[n:Nat]do values:Array[Nat,n]end fun \
+     rows[n:Nat,k:Nat](xs:Array[Row[k],n],shapeData:Array[Nat,k])requires k==3 ensures \
+     size(scanl(fun(a:Nat,x:Row[2])=>a+size(x.values),size(iota(0)),xs))==n+1 do end";
+    "fun nested[n:Nat](xs:Array[Array[Bytes,1],n])requires forall x in xs.forall y in x.size(y)==3 \
+     ensures size(scanl(fun(a:Nat,x:Array[Array[Nat,2],1])=>a+size(x[0]),size(iota(0)),xs))==n+1 do end";
   ]
 
 let shape_models () =
   let template =
     Syntax.parse ~file:"structured-fold-shapes.l"
-      "fn model(xs:Array[Bytes,3])requires forall i in iota(3).size(xs[i])== (if i==0 then length0 \
+      "fun model(xs:Array[Bytes,3])requires forall i in iota(3).size(xs[i])== (if i==0 then length0 \
        else if i==1 then length1 else length2 end end) ensures \
-       size(scanl(fn(a:Nat[2],x:Nat[2])=>x,iota(2),xs))==4 do end"
+       size(scanl(fun(a:Array[Nat,2],x:Array[Nat,2])=>x,iota(2),xs))==4 do end"
   in
   for first = 0 to 3 do
     for second = 0 to 3 do
@@ -171,11 +171,11 @@ let shape_models () =
 let execution_models () =
   let admitted =
     checked
-      "fn left[n:Nat](xs:Array[Bytes,n])returns(r:Nat[2])do return \
-       foldl(fn(a:Nat[2],x:Nat[2])=>x,iota(2),xs)end fn \
-       right[n:Nat](xs:Array[Bytes,n])returns(r:Nat[2])do return \
-       foldr(fn(x:Nat[2],a:Nat[2])=>x,iota(2),xs)end fn scan[n:Nat](xs:Array[Bytes,n])returns \
-       exists k:Nat.(r:Array[Nat[2],k])do return scanl(fn(a:Nat[2],x:Nat[2])=>x,iota(2),xs)end"
+      "fun left[n:Nat](xs:Array[Bytes,n]) => (r:Array[Nat,2])do return \
+       foldl(fun(a:Array[Nat,2],x:Array[Nat,2])=>x,iota(2),xs)end fun \
+       right[n:Nat](xs:Array[Bytes,n]) => (r:Array[Nat,2])do return \
+       foldr(fun(x:Array[Nat,2],a:Array[Nat,2])=>x,iota(2),xs)end fun scan[n:Nat](xs:Array[Bytes,n]) => \
+       exists k:Nat.(r:Array[Array[Nat,2],k])do return scanl(fun(a:Array[Nat,2],x:Array[Nat,2])=>x,iota(2),xs)end"
     |> Prove.admit
   in
   let vector length =
@@ -267,43 +267,43 @@ let () =
         "structured fold interpreter boundary";
       native admitted expected)
     [
-      ( "fn main()returns(r:Array[Nat[2],2])do return \
-         scanl(fn(a:Nat[2],x:Nat)=>take(2,iota(3)),iota(2),[0])end",
+      ( "fun main() => (r:Array[Array[Nat,2],2])do return \
+         scanl(fun(a:Array[Nat,2],x:Nat)=>take(2,iota(3)),iota(2),[0])end",
         Ok "[[0,1],[0,1]]" );
-      ( "fn build(value:Bytes)returns(r:Array[Nat[2],2])do return \
-         scanl(fn(a:Nat[2],x:Nat)=>value,iota(2),[0])end fn main()returns(r:Array[Nat[2],2])do \
+      ( "fun build(value:Bytes) => (r:Array[Array[Nat,2],2])do return \
+         scanl(fun(a:Array[Nat,2],x:Nat)=>value,iota(2),[0])end fun main() => (r:Array[Array[Nat,2],2])do \
          return build(iota(3))end",
         Error "ShapeMismatch" );
-      ( "fn build(value:Bytes)returns(r:Array[Nat[2],3])do return scanl(fn(a:Bytes,x:Nat)=>if x==0 \
-         then value else iota(2)end,iota(2),[0,1])end fn main()returns(r:Array[Nat[2],3])do return \
+      ( "fun build(value:Bytes) => (r:Array[Array[Nat,2],3])do return scanl(fun(a:Bytes,x:Nat)=>if x==0 \
+         then value else iota(2)end,iota(2),[0,1])end fun main() => (r:Array[Array[Nat,2],3])do return \
          build(iota(3))end",
         Error "ShapeMismatch" );
-      ( "fn build(value:Bytes)do scanl(fn(a:Bytes,x:Nat)=>if x==0 then value else iota(2)/0 \
-         end,iota(2),[0,1])end fn main()do build(iota(3))end",
+      ( "fun build(value:Bytes)do scanl(fun(a:Bytes,x:Nat)=>if x==0 then value else iota(2)/0 \
+         end,iota(2),[0,1])end fun main()do build(iota(3))end",
         Error "ShapeMismatch" );
-      ( "fn build(value:Bytes)do scanl(fn(a:Bytes,x:Nat)=>value,iota(2),[0])end fn main()do \
+      ( "fun build(value:Bytes)do scanl(fun(a:Bytes,x:Nat)=>value,iota(2),[0])end fun main()do \
          build(iota(3))end",
         Error "ShapeMismatch" );
-      ( "fn build(value:Bytes)returns(r:Array[Nat[2],2])do let step=fn(a:Nat[2],x:Nat)=>value \
-         return scanl(step,iota(2),[0])end fn main()returns(r:Array[Nat[2],2])do return \
+      ( "fun build(value:Bytes) => (r:Array[Array[Nat,2],2])do let step=fun(a:Array[Nat,2],x:Nat)=>value \
+         return scanl(step,iota(2),[0])end fun main() => (r:Array[Array[Nat,2],2])do return \
          build(iota(1))end",
         Error "ShapeMismatch" );
-      ( "fn build(value:Bytes)returns(r:Nat[2])do return \
-         foldr(fn(x:Nat,a:Nat[2])=>value,iota(2),[0])end fn main()returns(r:Nat[2])do return \
+      ( "fun build(value:Bytes) => (r:Array[Nat,2])do return \
+         foldr(fun(x:Nat,a:Array[Nat,2])=>value,iota(2),[0])end fun main() => (r:Array[Nat,2])do return \
          build(iota(3))end",
         Error "ShapeMismatch" );
-      ( "fn main()returns(r:Array[Nat[2],1])do return \
-         scanl(fn(a:Nat[2],x:Nat)=>take(2,iota(1))/0,iota(2),[])end",
+      ( "fun main() => (r:Array[Array[Nat,2],1])do return \
+         scanl(fun(a:Array[Nat,2],x:Nat)=>take(2,iota(1))/0,iota(2),[])end",
         Ok "[[0,1]]" );
-      ( "record Stats do count:Nat,amount:I64 end fn main()returns(r:Stats)do return \
-         foldl(fn(a:Stats,x:I64)=>Stats{count=a.count+1,amount=a.amount+x}, \
+      ( "record Stats do count:Nat,amount:I64 end fun main() => (r:Stats)do return \
+         foldl(fun(a:Stats,x:I64)=>Stats{count=a.count+1,amount=a.amount+x}, \
          Stats{count=0,amount=7},[3,-11])end",
         Ok "Stats{count=2,amount=-1}" );
-      ( "record Stats do count:Nat,amount:I64 end fn main()returns(r:Stats)do return \
-         foldl(fn(a:Stats,x:I64)=>Stats{count=a.count+1,amount=(a.amount+x)-x}, \
+      ( "record Stats do count:Nat,amount:I64 end fun main() => (r:Stats)do return \
+         foldl(fun(a:Stats,x:I64)=>Stats{count=a.count+1,amount=(a.amount+x)-x}, \
          Stats{count=0,amount=9223372036854775807},[1])end",
         Error "Overflow" );
-      ( "fn main()returns(r:Array[(I64,Nat),3])do return scanl(fn(a:(I64,Nat),x:I64)=>(if x==7 \
+      ( "fun main() => (r:Array[(I64,Nat),3])do return scanl(fun(a:(I64,Nat),x:I64)=>(if x==7 \
          then 1/0 else a.0 end,a.1+1), (3,size(iota(0))),[3,7])end",
         Error "DivisionByZero" );
     ];
@@ -313,7 +313,7 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "fn main()do have size(scanl(fn(a:Nat[2],x:Nat)=>take(1,iota(2)), iota(2),[0]))==2 by \
+            "fun main()do have size(scanl(fun(a:Array[Nat,2],x:Nat)=>take(1,iota(2)), iota(2),[0]))==2 by \
              arithmetic end");
       with_file "" (fun output ->
           List.iter

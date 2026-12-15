@@ -91,7 +91,7 @@ let diagnostics () =
   with_file ".l" (fun source ->
       with_file ".json" (fun report ->
           write source
-            {|fn first[n:Nat](xs:I64[n]) returns(r:I64)
+            {|fun first[n:Nat](xs:Array[I64,n]) => (r:I64)
     requires n>=0
     requires n>0
 do return xs[0] end|};
@@ -113,7 +113,7 @@ do return xs[0] end|};
             (failure |> member "outcome" |> to_string = "disproved"
             && failure |> member "location" |> member "line" |> to_int = 3)
             "rejection JSON";
-          write source "fn main() returns (r:I64) ensures r>0 do return 0 end";
+          write source "fun main() => (r:I64) ensures r>0 do return 0 end";
           let status, _, errors = lc [ "prove"; source; "--json"; report ] in
           ensure
             (status = Unix.WEXITED 1 && contains errors "returned: r = 0"
@@ -121,14 +121,14 @@ do return xs[0] end|};
             && Yojson.Basic.from_file report |> member "goals" |> index 0 |> member "outcome"
                |> to_string = "disproved")
             "concrete counterexample";
-          write source "fn f(x:Integer) returns(r:Integer) ensures r>0 do return x end";
+          write source "fun f(x:Integer) => (r:Integer) ensures r>0 do return x end";
           let status, output, _ = lc [ "prove"; source ] in
           ensure
             (status = Unix.WEXITED 1 && contains output "unknown"
             && not (contains output "disproved"))
             "a symbolic obligation has no concrete witness";
-          let unused = "fn unused() returns(r:Integer) ensures r>0 do return 0 end " in
-          write source (unused ^ "fn main() returns(r:Nat) ensures r==7 do return 7 end");
+          let unused = "fun unused() => (r:Integer) ensures r>0 do return 0 end " in
+          write source (unused ^ "fun main() => (r:Nat) ensures r==7 do return 7 end");
           let status, output, _ = lc [ "run"; source ] in
           ensure (status = Unix.WEXITED 1 && output = "") "default whole program";
           let status, output, errors = lc [ "run"; source; "--reachable-only" ] in
@@ -148,7 +148,7 @@ do return xs[0] end|};
               let status, _, errors = lc [ "build"; source; "--reachable-only"; "-o"; exe ] in
               ensure (status = Unix.WEXITED 0) ("skip unreachable native Integer: " ^ errors);
               write source
-                "fn main() returns(r:Nat) do var i:Nat=0 while i<2 do i:=i+1 end return i end";
+                "fun main() => (r:Nat) do var i:Nat=0 while i<2 do i:=i+1 end return i end";
               let status, _, errors = lc [ "run"; source; "--steps"; "1" ] in
               ensure
                 (status = Unix.WEXITED 2 && contains errors source && contains errors "step budget"
@@ -164,18 +164,18 @@ do return xs[0] end|};
                 ("native step location: " ^ errors));
           write source
             (unused
-           ^ "fn middle() returns(r:Integer) do return unused() end fn main() returns(r:Integer) \
+           ^ "fun middle() => (r:Integer) do return unused() end fun main() => (r:Integer) \
               do return middle() end");
           let status, _, _ = lc [ "run"; source; "--reachable-only" ] in
           ensure (status = Unix.WEXITED 1) "transitive callee still needs proof";
           write source
-            "fn bad(x:I64) returns(r:I64) ensures r>0 do return x end fn main() returns(r:I64) do \
-             let transform=fn(value:I64)=>bad(value) return transform(1) end";
+            "fun bad(x:I64) => (r:I64) ensures r>0 do return x end fun main() => (r:I64) do \
+             let transform=fun(value:I64)=>bad(value) return transform(1) end";
           let status, _, errors = lc [ "run"; source; "--reachable-only" ] in
           ensure
             (status = Unix.WEXITED 1 && contains errors "postcondition")
             "call inside a closure";
-          write source "fn use(input:I64) returns(result:I64) requires input>0 do return input end";
+          write source "fun use(input:I64) => (result:I64) requires input>0 do return input end";
           let status, output, _ =
             lc
               [
@@ -195,7 +195,7 @@ do return xs[0] end|};
             && (not (contains output "cli_entry_"))
             && Yojson.Basic.from_file report |> member "reachable_from" |> to_string = "use")
             "adapter preserves the selected source entry";
-          write source "fn unused() do have false by arithmetic end fn main() do end";
+          write source "fun unused() do have false by arithmetic end fun main() do end";
           let status, _, _ = lc [ "run"; source; "--development"; "--reachable-only" ] in
           ensure (status = Unix.WEXITED 1) "unreachable hard admission obligation"))
 
@@ -219,15 +219,15 @@ let () =
                   [ "build"; path; "--development"; "--runtime"; "../runtime/l_runtime.h" ];
                 ])))
     [
-      "fn need(ok:Bool) requires ok do end fn main() do let a=map(fn(v:I64)=>true,[3,7]) \
+      "fun need(ok:Bool) requires ok do end fun main() do let a=map(fun(v:I64)=>true,[3,7]) \
        need(a[[0]]==a[[0,1]]) end";
-      "fn need(i:Nat) requires i==0 do end fn main() do var i:Nat=0 while i<1 invariant i==0 do \
+      "fun need(i:Nat) requires i==0 do end fun main() do var i:Nat=0 while i<1 invariant i==0 do \
        i:=i+1 end need(i) end";
-      "fn need(i:Nat) requires i==0 do end fn main() do var i:Nat=0 while i<2 invariant i==0 do \
+      "fun need(i:Nat) requires i==0 do end fun main() do var i:Nat=0 while i<2 invariant i==0 do \
        need(i) i:=i+1 end end";
-      "fn need(i:Nat) requires i==0 do end fn main() do var i:Nat=1 while i<1 invariant i==0 do \
+      "fun need(i:Nat) requires i==0 do end fun main() do var i:Nat=1 while i<1 invariant i==0 do \
        i:=i+1 end need(i) end";
-      "fn need(i:Nat) requires i==0 do end fn main() do var i:Nat=0 while i<1 invariant i==0 do \
+      "fun need(i:Nat) requires i==0 do end fun main() do var i:Nat=0 while i<1 invariant i==0 do \
        while false invariant false do i:=9 end i:=1 end need(i) end";
     ];
   let status, output, _ =
@@ -268,8 +268,8 @@ let () =
   with_file ".l" (fun source ->
       with_file ".out" (fun output ->
           write source
-            {|total fn main() returns(r:I64) ensures r==7 do
-    let a:I64[1]=[7]
+            {|total fun main() => (r:I64) ensures r==7 do
+    let a:Array[I64,1]=[7]
     let unused=a[1]
     return 7
 end|};
@@ -308,7 +308,7 @@ end|};
           ensure
             (status = Unix.WEXITED 2 && contains errors "W2001" && contains errors "BoundsError")
             "deferred bounds proof retains the runtime guard";
-          write source "fn main() returns (r:I64) ensures r==2 do return 1 end";
+          write source "fun main() => (r:I64) ensures r==2 do return 1 end";
           let status, _, _ = lc [ "prove"; source ] in
           ensure (status = Unix.WEXITED 1) "false contract should remain unproved";
           let status, value, _ = lc [ "run"; source ] in
@@ -345,7 +345,7 @@ end|};
           ensure
             (status = Unix.WEXITED 0 && String.trim value = "1" && errors = "")
             "sanitized native execution";
-          write source "fn main() returns (r:I64) do let x:I64[0]=[] return x[0] end";
+          write source "fun main() => (r:I64) do let x:Array[I64,0]=[] return x[0] end";
           let status, _, _ = lc [ "run"; source ] in
           ensure (status = Unix.WEXITED 2) "interpreted bounds failure";
           let status, _, _ =
@@ -366,7 +366,7 @@ end|};
           ensure
             (status = Unix.WEXITED 2 && String.trim errors = "BoundsError")
             "sanitized native bounds failure and cleanup";
-          write source "fn main() returns (r:I64[3]) do return [1,2,3] end";
+          write source "fun main() => (r:Array[I64,3]) do return [1,2,3] end";
           let status, _, _ = lc [ "run"; source; "--elements"; "2" ] in
           ensure (status = Unix.WEXITED 2) "interpreted allocation failure";
           let status, _, _ =
@@ -429,7 +429,7 @@ end|};
                   let budget = String.length input in
                   write source
                     (Printf.sprintf
-                       "fn main() returns (r:Bytes) effects { files } do return perform \
+                       "fun main() => (r:Bytes) effects { files } do return perform \
                         files.read(%s) end"
                        (argument input));
                   let status, _, _ = lc [ "run"; source; "--elements"; string_of_int budget ] in
@@ -460,7 +460,7 @@ end|};
                     "file close and arena cleanup after allocation failure";
                   write source
                     (Printf.sprintf
-                       "fn main() effects { files } do perform files.write(%s,[256]) end"
+                       "fun main() effects { files } do perform files.write(%s,[256]) end"
                        (argument copy));
                   write copy "preserved";
                   let status, _, _ = lc [ "run"; source ] in

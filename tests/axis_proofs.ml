@@ -46,39 +46,39 @@ let execute executable arguments =
 
 let good =
   [
-    "fn inverse[a:Nat,b:Nat,c:Nat](xs:I64[a,b,c])returns(r:I64[a,b,c])ensures r==xs do return \
+    "fun inverse[a:Nat,b:Nat,c:Nat](xs:Array[I64,a,b,c]) => (r:Array[I64,a,b,c])ensures r==xs do return \
      permuteAxes([2,0,1],permuteAxes([1,2,0],xs))end";
-    "fn outputShape[a:Nat,b:Nat,c:Nat](xs:Integer[a,b,c])ensures \
+    "fun outputShape[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c])ensures \
      shape(permuteAxes([1,2,0],xs))==[b,c,a]do end";
-    "fn coordinate[a:Nat,b:Nat,c:Nat](xs:Integer[a,b,c],i:Nat,j:Nat,k:Nat)requires i<b requires \
+    "fun coordinate[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c],i:Nat,j:Nat,k:Nat)requires i<b requires \
      j<c requires k<a ensures permuteAxes([1,2,0],xs)[i,j,k]==xs[k,i,j]do end";
-    "fn compose[a:Nat,b:Nat,c:Nat](xs:Integer[a,b,c])ensures \
+    "fun compose[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c])ensures \
      permuteAxes([1,0,2],permuteAxes([1,2,0],xs))==permuteAxes([2,1,0],xs)do end";
-    "fn zero(xs:I64[])ensures permuteAxes([],xs)==xs ensures transpose(xs)==xs do end";
-    "fn vector[n:Nat](xs:I64[n])ensures permuteAxes([0],xs)==xs ensures transpose(xs)==xs do end";
-    "fn empty(xs:I64[0,2,3])returns(r:I64[2,3,0])ensures r==permuteAxes([1,2,0],xs)do return \
+    "fun zero(xs:Array[I64])ensures permuteAxes([],xs)==xs ensures transpose(xs)==xs do end";
+    "fun vector[n:Nat](xs:Array[I64,n])ensures permuteAxes([0],xs)==xs ensures transpose(xs)==xs do end";
+    "fun empty(xs:Array[I64,0,2,3]) => (r:Array[I64,2,3,0])ensures r==permuteAxes([1,2,0],xs)do return \
      permuteAxes([1,2,0],xs)end";
-    "fn arithmetic[a:Nat,b:Nat,c:Nat](xs:Integer[a,b,c],ys:Integer[a,b,c])ensures \
+    "fun arithmetic[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c],ys:Array[Integer,a,b,c])ensures \
      permuteAxes([1,2,0],xs+ys)==permuteAxes([1,2,0],xs)+permuteAxes([1,2,0],ys)do end";
   ]
 
 let bad =
   [
-    "fn twice[a:Nat,b:Nat,c:Nat](xs:I64[a,b,c])ensures \
+    "fun twice[a:Nat,b:Nat,c:Nat](xs:Array[I64,a,b,c])ensures \
      permuteAxes([1,2,0],permuteAxes([1,2,0],xs))==xs do end";
-    "fn wrong[a:Nat,b:Nat,c:Nat](xs:Integer[a,b,c],i:Nat,j:Nat,k:Nat)requires i<a requires j<b \
+    "fun wrong[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c],i:Nat,j:Nat,k:Nat)requires i<a requires j<b \
      requires k<c requires a==b requires b==c ensures permuteAxes([1,2,0],xs)[i,j,k]==xs[j,k,i]do \
      end";
-    "fn outside(xs:I64[2,3,1])ensures permuteAxes([1,2,0],xs)[3,0,0]==xs[0,0,0]do end";
-    "fn outside(xs:I64[2,3,1])ensures permuteAxes([1,2,0],xs)[0,1,0]==xs[0,0,0]do end";
-    "fn outside(xs:I64[2,3,1])ensures permuteAxes([1,2,0],xs)[0,0,2]==xs[0,0,0]do end";
-    "fn overflow(xs:I64[2,3,1])ensures permuteAxes([1,2,0],xs+1)==permuteAxes([1,2,0],xs)+1 do end";
+    "fun outside(xs:Array[I64,2,3,1])ensures permuteAxes([1,2,0],xs)[3,0,0]==xs[0,0,0]do end";
+    "fun outside(xs:Array[I64,2,3,1])ensures permuteAxes([1,2,0],xs)[0,1,0]==xs[0,0,0]do end";
+    "fun outside(xs:Array[I64,2,3,1])ensures permuteAxes([1,2,0],xs)[0,0,2]==xs[0,0,0]do end";
+    "fun overflow(xs:Array[I64,2,3,1])ensures permuteAxes([1,2,0],xs+1)==permuteAxes([1,2,0],xs)+1 do end";
   ]
 
 let independent_models () =
   let template =
     Syntax.parse ~file:"axis-model.l"
-      "fn permute[a:Nat,b:Nat,c:Nat](xs:I64[a,b,c])returns(r:I64[b,c,a])do return \
+      "fun permute[a:Nat,b:Nat,c:Nat](xs:Array[I64,a,b,c]) => (r:Array[I64,b,c,a])do return \
        permuteAxes([1,2,0],xs)end"
   in
   let fn = List.hd template.functions in
@@ -126,7 +126,7 @@ let independent_models () =
       let program = Elaborate.check syntax |> Prove.admit in
       let inverse_template =
         Syntax.parse ~file:"axis-inverse-model.l"
-          "fn inverse[a:Nat,b:Nat,c:Nat](xs:I64[a,b,c])returns(r:I64[a,b,c])ensures r==xs do \
+          "fun inverse[a:Nat,b:Nat,c:Nat](xs:Array[I64,a,b,c]) => (r:Array[I64,a,b,c])ensures r==xs do \
            return permuteAxes([2,0,1],permuteAxes([1,2,0],xs))end"
       in
       let inverse_fn = List.hd inverse_template.functions in
@@ -215,10 +215,10 @@ let () =
          with Diagnostic.Error _ -> true)
         "invalid source permutation accepted")
     [
-      "fn bad(xs:I64[2,3])do permuteAxes([0,0],xs)end";
-      "fn bad(xs:I64[2,3])do permuteAxes([0,2],xs)end";
-      "fn bad(xs:I64[2,3])do permuteAxes([0],xs)end";
-      "fn bad(xs:I64[2,3],axis:Nat)do permuteAxes([axis,0],xs)end";
+      "fun bad(xs:Array[I64,2,3])do permuteAxes([0,0],xs)end";
+      "fun bad(xs:Array[I64,2,3])do permuteAxes([0,2],xs)end";
+      "fun bad(xs:Array[I64,2,3])do permuteAxes([0],xs)end";
+      "fun bad(xs:Array[I64,2,3],axis:Nat)do permuteAxes([axis,0],xs)end";
     ];
   let program = L_language.Modules.load ~file:"../examples/axis_proofs.l" |> Elaborate.check in
   let report = Prove.run program in
@@ -283,14 +283,14 @@ let () =
                 else Error ("unexpected exit: " ^ errors)))
             "axis native boundary"))
     [
-      ("fn main()returns(r:I64[])do return permuteAxes([],reshape([],[7]))end", Ok "reshape([],[7])");
-      ( "fn main()returns(r:I64[3,0,2])do let xs:I64[2,3,0]=reshape([2,3,0],[])return \
+      ("fun main() => (r:Array[I64])do return permuteAxes([],reshape([],[7]))end", Ok "reshape([],[7])");
+      ( "fun main() => (r:Array[I64,3,0,2])do let xs:Array[I64,2,3,0]=reshape([2,3,0],[])return \
          permuteAxes([1,2,0],xs)end",
         Ok "reshape([3,0,2],[])" );
-      ( "fn main()returns(r:I64)do let xs:I64[2,3,1]=reshape([2,3,1],[3,7,11,13,17,19])return \
+      ( "fun main() => (r:I64)do let xs:Array[I64,2,3,1]=reshape([2,3,1],[3,7,11,13,17,19])return \
          permuteAxes([1,2,0],xs)[3,0,0]end",
         Error "BoundsError" );
-      ( "fn main()returns(r:I64[1,1])do return \
+      ( "fun main() => (r:Array[I64,1,1])do return \
          permuteAxes([1,0],reshape([1,1],[9223372036854775807])+1)end",
         Error "Overflow" );
     ];
@@ -300,7 +300,7 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "fn main()do let xs:I64[2,3,1]=reshape([2,3,1],[3,7,11,13,17,19])have \
+            "fun main()do let xs:Array[I64,2,3,1]=reshape([2,3,1],[3,7,11,13,17,19])have \
              permuteAxes([1,2,0],xs)[3,0,0]==xs[0,0,0]by arithmetic end");
       with_file "" (fun output ->
           List.iter

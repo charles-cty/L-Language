@@ -11,7 +11,7 @@ Use `induct n by auto` in a theorem or a local proof block. Select one Nat
 parameter, one vector, or a group of vectors with provably equal lengths.
 
 ```text
-theorem sumOrder[n:Nat](left:Integer[n],right:Integer[n]):
+theorem sumOrder[n:Nat](left:Array[Integer,n],right:Array[Integer,n]):
     (forall i in iota(n). left[i]<=right[i]) implies sum(left)<=sum(right)
 proof
     assume forall i in iota(n). left[i]<=right[i]

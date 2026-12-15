@@ -8,12 +8,12 @@ dimension, instance, result, and existential binders.
 ```text
 module Refined
 
-signature fn next(input:Nat) returns (result:Nat)
+signature fun next(input:Nat) => (result:Nat)
     requires input<=100
     ensures result>input
 end
 
-fn next(value:Nat) returns (output:Nat)
+fun next(value:Nat) => (output:Nat)
     requires true
     ensures output==value+1
 do
@@ -54,8 +54,8 @@ forwarding call must establish the implementation's preconditions from the
 public entry conditions. Its normal and failure exits must establish the public
 clauses using only established implementation contracts. A false implementation
 contract supplies no fact to its public function. An unproved public contract
-supplies no fact to its clients. Recursive contracts retain the existing acyclic
-establishment restriction.
+supplies no fact to its clients. A [direct recursive call](vcgen.md) in a total computation may use its own
+contract after proving descent. Mutual recursion has no such rule.
 
 This uses the existing proof fragment. An unresolved implication remains
 unproved. Scalar call results with established postconditions use fresh typed

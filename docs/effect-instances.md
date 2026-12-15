@@ -4,13 +4,13 @@ Functions can receive Reader and Fail instances through explicit header
 parameters. An effect row lists the instances the body can request:
 
 ```text
-fn configuredFloor[config:Reader[I64]](value:I64) returns (result:I64)
+fun configuredFloor[config:Reader[I64]](value:I64) => (result:I64)
     effects { config }
 do
     return max(value,perform config.get())
 end
 
-fn main() returns (result:I64) do
+fun main() => (result:I64) do
     return handle settings:Reader[I64] in
         configuredFloor[settings](3)
     with
@@ -22,7 +22,7 @@ end
 
 Type parameters come first. Nat dimensions and instance parameters can follow
 in either order. A generic failure helper can use
-`fn first[A,errors:Fail[String],n:Nat](values:Array[A,n])`. Calls supply the
+`fun first[A,errors:Fail[String],n:Nat](values:Array[A,n])`. Calls supply the
 instances in their declaration order, for example `first[errors](values)`.
 Type and dimension arguments are inferred. The bracket arguments in this
 implemented call syntax contain instances only.

@@ -1,11 +1,11 @@
 module Refined
 
-signature fn next(input:Nat) returns (result:Nat)
+signature fun next(input:Nat) => (result:Nat)
     requires input<=100
     ensures result>input
 end
 
-fn next(value:Nat) returns (output:Nat)
+fun next(value:Nat) => (output:Nat)
     requires true
     ensures output==value+1
 do

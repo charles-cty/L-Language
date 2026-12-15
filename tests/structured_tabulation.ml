@@ -68,70 +68,70 @@ let native admitted expected =
 
 let good =
   [
-    "fn pairs[n:Nat](xs:Nat[n])returns(r:Array[(Nat,Nat),n])ensures forall i in iota(n). r[i].0==i \
-     and r[i].1==i+7 do return tabulate([n],fn(i:Nat)=>(i,i+7))end";
-    "record Row do index:Nat,values:Nat[2]end fn rows[n:Nat](xs:Nat[n])returns(r:Array[Row,n]) \
+    "fun pairs[n:Nat](xs:Array[Nat,n]) => (r:Array[(Nat,Nat),n])ensures forall i in iota(n). r[i].0==i \
+     and r[i].1==i+7 do return tabulate([n],fun(i:Nat)=>(i,i+7))end";
+    "record Row do index:Nat,values:Array[Nat,2]end fun rows[n:Nat](xs:Array[Nat,n]) => (r:Array[Row,n]) \
      ensures forall i in iota(n). r[i].index==i and r[i].values[1]==i+1 do return \
-     tabulate([n],fn(i:Nat)=>Row{values=[i,i+1],index=i})end";
-    "fn nested[n:Nat](xs:Nat[n])returns(r:Array[Nat[2],n])ensures forall i in iota(n). r[i][0]==i \
-     and r[i][1]==i+7 do return tabulate([n],fn(i:Nat)=>[i,i+7])end";
-    "fn result[n:Nat](xs:Nat[n])returns(r:Array[Result[Nat,String],n])ensures forall i in iota(n). \
+     tabulate([n],fun(i:Nat)=>Row{values=[i,i+1],index=i})end";
+    "fun nested[n:Nat](xs:Array[Nat,n]) => (r:Array[Array[Nat,2],n])ensures forall i in iota(n). r[i][0]==i \
+     and r[i][1]==i+7 do return tabulate([n],fun(i:Nat)=>[i,i+7])end";
+    "fun result[n:Nat](xs:Array[Nat,n]) => (r:Array[Result[Nat,String],n])ensures forall i in iota(n). \
      match r[i]with Ok(value)=>value==i+7 Err(message)=>false end do return \
-     tabulate([n],fn(i:Nat)=>Ok(i+7))end";
-    "type Item=Missing|Value(Nat)fn variants[n:Nat](xs:Nat[n])returns(r:Array[Item,n])ensures \
+     tabulate([n],fun(i:Nat)=>Ok(i+7))end";
+    "type Item=Missing|Value(Nat)fun variants[n:Nat](xs:Array[Nat,n]) => (r:Array[Item,n])ensures \
      forall i in iota(n). match r[i]with Missing=>false Value(value)=>value==i+7 end do return \
-     tabulate([n],fn(i:Nat)=>Value(i+7))end";
-    "record Row do values:Nat[2]end fn shapes()ensures \
-     tabulate([2],fn(i:Nat)=>Row{values=take(2,[3,7,11])})[0].values==[3,7]do end";
-    "fn active()returns(r:Array[Result[Nat[2],String],2])ensures match r[0]with \
-     Ok(value)=>value==[3,7] Err(message)=>false end do return tabulate([2],fn(i:Nat)=> (if i==0 \
+     tabulate([n],fun(i:Nat)=>Value(i+7))end";
+    "record Row do values:Array[Nat,2]end fun shapes()ensures \
+     tabulate([2],fun(i:Nat)=>Row{values=take(2,[3,7,11])})[0].values==[3,7]do end";
+    "fun active() => (r:Array[Result[Array[Nat,2],String],2])ensures match r[0]with \
+     Ok(value)=>value==[3,7] Err(message)=>false end do return tabulate([2],fun(i:Nat)=> (if i==0 \
      then Ok(take(2,[3,7,11]))else Err(\"unused\")end))end";
-    "fn zero()ensures tabulate([],fn(i:Unit)=>(7,11))[()].1==11 do end";
-    "fn empty()ensures size(tabulate([0,3],fn(i:(Nat,Nat))=>(7,1/0)))==0 do end";
-    "fn empty()ensures size(tabulate([2,0],fn(i:(Nat,Nat))=>(7,1/0)))==0 do end";
-    "fn empty()ensures size(tabulate([2,3,0],fn(i:(Nat,Nat,Nat))=>(7,1/0)))==0 do end";
-    "record Row do values:Nat[2]end fn emptyShape()ensures size(tabulate([0],fn(i:Nat)=> \
+    "fun zero()ensures tabulate([],fun(i:())=>(7,11))[()].1==11 do end";
+    "fun empty()ensures size(tabulate([0,3],fun(i:(Nat,Nat))=>(7,1/0)))==0 do end";
+    "fun empty()ensures size(tabulate([2,0],fun(i:(Nat,Nat))=>(7,1/0)))==0 do end";
+    "fun empty()ensures size(tabulate([2,3,0],fun(i:(Nat,Nat,Nat))=>(7,1/0)))==0 do end";
+    "record Row do values:Array[Nat,2]end fun emptyShape()ensures size(tabulate([0],fun(i:Nat)=> \
      Row{values=take(1,[3,7])}))==0 do end";
-    "record Row do values:Array[Nat[2],1]end fn nestedShape()ensures \
-     tabulate([2],fn(i:Nat)=>Row{values=[take(2,[3,7,11])]})[0].values[0]==[3,7]do end";
-    "type Entry=Value(Nat[2])fn sumShape()ensures match tabulate([2],fn(i:Nat)=> \
+    "record Row do values:Array[Array[Nat,2],1]end fun nestedShape()ensures \
+     tabulate([2],fun(i:Nat)=>Row{values=[take(2,[3,7,11])]})[0].values[0]==[3,7]do end";
+    "type Entry=Value(Array[Nat,2])fun sumShape()ensures match tabulate([2],fun(i:Nat)=> \
      Value(take(2,[3,7,11])))[0]with Value(value)=>value==[3,7]end do end";
-    "fn zero()ensures tabulate([],fn(i:Unit)=>[7,11])[()][1]==11 do end";
-    "record Row[n:Nat]do values:Nat[n]end fn rows[n:Nat](xs:Nat[n])returns(r:Array[Row[n],2]) \
-     ensures r[0].values==xs do return tabulate([2],fn(i:Nat)=>Row{values=take(n,xs)})end";
+    "fun zero()ensures tabulate([],fun(i:())=>[7,11])[()][1]==11 do end";
+    "record Row[n:Nat]do values:Array[Nat,n]end fun rows[n:Nat](xs:Array[Nat,n]) => (r:Array[Row[n],2]) \
+     ensures r[0].values==xs do return tabulate([2],fun(i:Nat)=>Row{values=take(n,xs)})end";
   ]
 
 let bad =
   [
-    "fn wrong()ensures tabulate([2],fn(i:Nat)=>(i,i+7))[1].1==7 do end";
-    "fn eager()ensures tabulate([2],fn(i:Nat)=>(7,1/0))[0].0==7 do end";
-    "record Row do first:I64,second:I64 end fn eager()ensures \
-     tabulate([2],fn(i:Nat)=>Row{first=7,second=1/0})[0].first==7 do end";
-    "fn overflow()ensures tabulate([2],fn(i:Nat)=>(7,9223372036854775807+1))[0].0==7 do end";
-    "fn later()ensures tabulate([3],fn(i:Nat)=>(7,if i==2 then 1/0 else 11 end))[0].0==7 do end";
-    "fn zero()ensures tabulate([],fn(i:Unit)=>(7,1/0))[()].0==7 do end";
-    "record Row do values:Nat[2]end fn hidden()ensures size(tabulate([2],fn(i:Nat)=> \
+    "fun wrong()ensures tabulate([2],fun(i:Nat)=>(i,i+7))[1].1==7 do end";
+    "fun eager()ensures tabulate([2],fun(i:Nat)=>(7,1/0))[0].0==7 do end";
+    "record Row do first:I64,second:I64 end fun eager()ensures \
+     tabulate([2],fun(i:Nat)=>Row{first=7,second=1/0})[0].first==7 do end";
+    "fun overflow()ensures tabulate([2],fun(i:Nat)=>(7,9223372036854775807+1))[0].0==7 do end";
+    "fun later()ensures tabulate([3],fun(i:Nat)=>(7,if i==2 then 1/0 else 11 end))[0].0==7 do end";
+    "fun zero()ensures tabulate([],fun(i:())=>(7,1/0))[()].0==7 do end";
+    "record Row do values:Array[Nat,2]end fun hidden()ensures size(tabulate([2],fun(i:Nat)=> \
      Row{values=take(1,[3,7])}))==2 do end";
-    "fn outside()ensures tabulate([2,3],fn(i:(Nat,Nat))=>(i.0,i.1))[0,3].0==0 do end";
-    "fn outside()ensures tabulate([2,3],fn(i:(Nat,Nat))=>(i.0,i.1))[2,0].1==0 do end";
-    "fn nested()ensures tabulate([2],fn(i:Nat)=>[i,i+7])[0][2]==7 do end";
-    "record Row do values:Array[Nat[2],1]end fn nestedShape()ensures size(tabulate([2],fn(i:Nat)=> \
+    "fun outside()ensures tabulate([2,3],fun(i:(Nat,Nat))=>(i.0,i.1))[0,3].0==0 do end";
+    "fun outside()ensures tabulate([2,3],fun(i:(Nat,Nat))=>(i.0,i.1))[2,0].1==0 do end";
+    "fun nested()ensures tabulate([2],fun(i:Nat)=>[i,i+7])[0][2]==7 do end";
+    "record Row do values:Array[Array[Nat,2],1]end fun nestedShape()ensures size(tabulate([2],fun(i:Nat)=> \
      Row{values=[take(1,[3,7])]}))==2 do end";
-    "type Entry=Value(Nat[2])fn sumShape()ensures size(tabulate([2],fn(i:Nat)=> \
+    "type Entry=Value(Array[Nat,2])fun sumShape()ensures size(tabulate([2],fun(i:Nat)=> \
      Value(take(1,[3,7]))))==2 do end";
-    "record Row do values:Nat[2]end fn hiddenCell()ensures tabulate([3],fn(i:Nat)=> \
+    "record Row do values:Array[Nat,2]end fun hiddenCell()ensures tabulate([3],fun(i:Nat)=> \
      Row{values=take(if i==2 then 1 else 2 end,[3,7])})[0].values==[3,7]do end";
-    "record Row do values:Nat[0]end fn eagerEmptyCell()ensures size(tabulate([2],fn(i:Nat)=> \
+    "record Row do values:Array[Nat,0]end fun eagerEmptyCell()ensures size(tabulate([2],fun(i:Nat)=> \
      Row{values=take(0,[1/0])}))==2 do end";
   ]
 
 let models () =
   let program =
     successful
-      "record Cell do row:Nat,column:Nat,values:Nat[2]end fn grid[m:Nat,n:Nat](xs:Nat[m,n]) \
-       returns(r:Array[Cell,m,n])ensures forall i in iota(m).forall j in iota(n). r[i,j].row==i \
+      "record Cell do row:Nat,column:Nat,values:Array[Nat,2]end fun grid[m:Nat,n:Nat](xs:Array[Nat,m,n]) \
+       => (r:Array[Cell,m,n])ensures forall i in iota(m).forall j in iota(n). r[i,j].row==i \
        and r[i,j].column==j and r[i,j].values==[i,j]do return \
-       tabulate([m,n],fn(i:(Nat,Nat))=>Cell{column=i.1,values=[i.0,i.1],row=i.0})end"
+       tabulate([m,n],fun(i:(Nat,Nat))=>Cell{column=i.1,values=[i.0,i.1],row=i.0})end"
   in
   for rows = 0 to 4 do
     for columns = 0 to 4 do
@@ -214,20 +214,20 @@ let () =
         "structured tabulation interpreter boundary";
       native admitted expected)
     [
-      ( "fn main()returns(r:Array[(I64,I64),2])do return tabulate([2],fn(i:Nat)=>(7,11))end",
+      ( "fun main() => (r:Array[(I64,I64),2])do return tabulate([2],fun(i:Nat)=>(7,11))end",
         Ok "[(7,11),(7,11)]" );
-      ( "fn main()returns(r:Array[(I64,I64),2,0])do return \
-         tabulate([2,0],fn(i:(Nat,Nat))=>(7,1/0))end",
+      ( "fun main() => (r:Array[(I64,I64),2,0])do return \
+         tabulate([2,0],fun(i:(Nat,Nat))=>(7,1/0))end",
         Ok "reshape([2,0],[])" );
-      ( "fn main()returns(r:Array[(I64,I64)])do return tabulate([],fn(i:Unit)=>(7,1/0))end",
+      ( "fun main() => (r:Array[(I64,I64)])do return tabulate([],fun(i:())=>(7,1/0))end",
         Error "DivisionByZero" );
-      ( "record Row do values:Nat[2]end fn main()returns(r:Array[Row,2])do return \
-         tabulate([2],fn(i:Nat)=>Row{values=take(1,[3,7])})end",
+      ( "record Row do values:Array[Nat,2]end fun main() => (r:Array[Row,2])do return \
+         tabulate([2],fun(i:Nat)=>Row{values=take(1,[3,7])})end",
         Error "ShapeMismatch" );
-      ( "fn main()returns(r:Array[(I64,I64),3])do return tabulate([3],fn(i:Nat)=>(7,if i==2 then \
+      ( "fun main() => (r:Array[(I64,I64),3])do return tabulate([3],fun(i:Nat)=>(7,if i==2 then \
          1/0 else 11 end))end",
         Error "DivisionByZero" );
-      ( "fn main()returns(r:Array[Nat[2],2])do return tabulate([2],fn(i:Nat)=>[i,i+7])end",
+      ( "fun main() => (r:Array[Array[Nat,2],2])do return tabulate([2],fun(i:Nat)=>[i,i+7])end",
         Ok "[[0,7],[1,8]]" );
     ];
   with_file ".l" (fun path ->
@@ -236,7 +236,7 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "fn main()do have tabulate([2],fn(i:Nat)=>(7,1/0))[0].0==7 by arithmetic end");
+            "fun main()do have tabulate([2],fun(i:Nat)=>(7,1/0))[0].0==7 by arithmetic end");
       with_file "" (fun output ->
           List.iter
             (fun arguments ->

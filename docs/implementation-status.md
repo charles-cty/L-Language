@@ -47,7 +47,7 @@ The following checks apply to both execution modes.
   The [rewrite library](rewriting.md) now proves selection length, extrema
   translations, `iota` extension and summation, ancestor index bounds, step
   composition, renumbering and strict descent in L.
-- `total fn` adds termination and runtime-check goals for the function and
+- `total fun` adds termination and runtime-check goals for the function and
   its transitive callees. Expression checks use the state at evaluation,
   including short-circuit paths and the selected arms of conditionals.
   For `I64` reductions the verifier checks right-fold intermediates on
@@ -476,7 +476,7 @@ wrapping, public specification restrictions, private and imported theorem scope,
 generic witnesses, private nested types, region/closure lifetime, masked output,
 CLI adapters and policies, replay, native sanitizers, and independent
 construction/observation models.
-Custom-effect tests cover typed requests and responses, Unit/product payloads,
+Custom-effect tests cover typed requests and responses, unit and product payloads,
 nested routing and aliasing, shape/argument failures, borrowed capture rejection,
 abortive cleanup and payload lifetime, normal/failure contracts, module export
 and type conformance, relational facts, replay, CLI proofs, native sanitizers,

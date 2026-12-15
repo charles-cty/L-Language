@@ -20,7 +20,7 @@ The input rank fixes the coordinate type:
 
 | Input rank | Coordinate type | Example |
 |---|---|---|
-| Zero | Unit | `()` |
+| Zero | `()` | `()` |
 | One | Nat | `2` |
 | Two or more | Product of Nat values, one per axis | `(1,0)` |
 
@@ -31,7 +31,7 @@ axes. Collection elements are paired in row-major order.
 
 ```text
 let coordinates:Array[(Nat,Nat),2,1]=reshape([2,1],[(0,2),(1,0)])
-let replacements:I64[2,1]=reshape([2,1],[7,11])
+let replacements:Array[I64,2,1]=reshape([2,1],[7,11])
 let result=scatter(reshape([2,3],[1,2,3,4,5,6]),coordinates,replacements)
 ```
 
@@ -41,7 +41,7 @@ shapes also retain their axes, so `[0,2]` and `[0,3]` differ.
 
 A rank-zero collection requests one update. A collection with a zero extent
 requests none and returns an equal copied input. A rank-zero target contains
-one element, so at most one distinct Unit coordinate can select it. A target
+one element, so at most one distinct unit coordinate can select it. A target
 with an empty axis accepts only an empty update collection.
 
 ## Checks and failure order

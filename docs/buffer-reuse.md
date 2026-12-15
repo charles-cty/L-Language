@@ -1,7 +1,7 @@
 # Buffer truncation and capacity reuse
 
 `bufferTruncate(buffer,length)` shrinks a live buffer's initialized prefix.
-It returns Unit and retains the buffer's capacity and backing storage.
+It returns `()` and retains the buffer's capacity and backing storage.
 
 ```text
 buffer work:Nat capacity 4 do

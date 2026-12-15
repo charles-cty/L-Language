@@ -56,94 +56,94 @@ let interpreted program =
 
 let library =
   "module Sealed record Payload do amount:Nat end export opaque record Counter do payload:Payload \
-   end signature fn make(value:Nat) returns(result:Counter) end signature fn read(counter:Counter) \
-   returns(result:Nat) end fn make(value:Nat) returns(result:Counter) do return \
-   Counter{payload=Payload{amount=value}} end fn read(counter:Counter) returns(result:Nat) do \
+   end signature fun make(value:Nat) => (result:Counter) end signature fun read(counter:Counter) \
+   => (result:Nat) end fun make(value:Nat) => (result:Counter) do return \
+   Counter{payload=Payload{amount=value}} end fun read(counter:Counter) => (result:Nat) do \
    return counter.payload.amount end"
 
 let good =
   [
-    ( "module Sealed export opaque record Counter do value:Nat end signature fn make(x:Nat) \
-       returns(r:Counter) end signature fn read(x:Counter) returns(r:Nat) end fn make(x:Nat) \
-       returns(r:Counter) ensures r.value==x do return Counter{value=x} end fn read(x:Counter) \
-       returns(r:Nat) ensures r==x.value do return x.value end",
-      "import \"library.l\" as S fn main() returns(r:Nat) do return S::read(S::make(19)) end",
+    ( "module Sealed export opaque record Counter do value:Nat end signature fun make(x:Nat) \
+       => (r:Counter) end signature fun read(x:Counter) => (r:Nat) end fun make(x:Nat) \
+       => (r:Counter) ensures r.value==x do return Counter{value=x} end fun read(x:Counter) \
+       => (r:Nat) ensures r==x.value do return x.value end",
+      "import \"library.l\" as S fun main() => (r:Nat) do return S::read(S::make(19)) end",
       "19" );
     ( library,
-      "import \"library.l\" as S fn main() returns(r:S::Counter) do return S::make(19) end",
+      "import \"library.l\" as S fun main() => (r:S::Counter) do return S::make(19) end",
       "Sealed::Counter{...}" );
     ( library,
-      "import \"library.l\" as S fn main() returns(r:(S::Counter,Result[S::Counter,Nat])) do \
+      "import \"library.l\" as S fun main() => (r:(S::Counter,Result[S::Counter,Nat])) do \
        return (S::make(19),Ok(S::make(7))) end",
       "(Sealed::Counter{...},Ok(Sealed::Counter{...}))" );
-    ( "module Sealed export opaque record Empty do end signature fn make() returns(r:Empty) end fn \
-       make() returns(r:Empty) do return Empty{} end",
-      "import \"library.l\" as S fn main() returns(r:S::Empty) do return S::make() end",
+    ( "module Sealed export opaque record Empty do end signature fun make() => (r:Empty) end fun \
+       make() => (r:Empty) do return Empty{} end",
+      "import \"library.l\" as S fun main() => (r:S::Empty) do return S::make() end",
       "Sealed::Empty{...}" );
-    ( "module Sealed export opaque record Counter do value:Nat end signature fn make(x:Nat) \
-       returns(r:Counter) end signature fn same(a:Counter,b:Counter) returns(r:Bool) end fn \
-       make(x:Nat) returns(r:Counter) do return Counter{value=x} end fn same(a:Counter,b:Counter) \
-       returns(r:Bool) do return a==b end",
-      "import \"library.l\" as S fn main() returns(r:(Bool,Bool)) do return \
+    ( "module Sealed export opaque record Counter do value:Nat end signature fun make(x:Nat) \
+       => (r:Counter) end signature fun same(a:Counter,b:Counter) => (r:Bool) end fun \
+       make(x:Nat) => (r:Counter) do return Counter{value=x} end fun same(a:Counter,b:Counter) \
+       => (r:Bool) do return a==b end",
+      "import \"library.l\" as S fun main() => (r:(Bool,Bool)) do return \
        (S::same(S::make(19),S::make(7)),S::same(S::make(19),S::make(19))) end",
       "(false,true)" );
     ( library,
-      "import \"library.l\" as S fn main() returns(r:Nat) do let x:S::Counter=S::make(19) let y=x \
+      "import \"library.l\" as S fun main() => (r:Nat) do let x:S::Counter=S::make(19) let y=x \
        return S::read(y) end",
       "19" );
-    ( "module Sealed export opaque record Box[A,n:Nat] do data:Array[A,n] end signature fn \
-       make[A,n:Nat](xs:Array[A,n]) returns(r:Box[A,n]) end signature fn \
-       size[A,n:Nat](box:Box[A,n]) returns(r:Nat) ensures r==n end signature fn \
-       values[A,n:Nat](box:Box[A,n]) returns(r:Array[A,n]) end fn make[A,n:Nat](xs:Array[A,n]) \
-       returns(r:Box[A,n]) do return Box{data=xs} end fn size[A,n:Nat](box:Box[A,n]) \
-       returns(r:Nat) do return n end fn values[A,n:Nat](box:Box[A,n]) returns(r:Array[A,n]) do \
+    ( "module Sealed export opaque record Box[A,n:Nat] do data:Array[A,n] end signature fun \
+       make[A,n:Nat](xs:Array[A,n]) => (r:Box[A,n]) end signature fun \
+       size[A,n:Nat](box:Box[A,n]) => (r:Nat) ensures r==n end signature fun \
+       values[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) end fun make[A,n:Nat](xs:Array[A,n]) \
+       => (r:Box[A,n]) do return Box{data=xs} end fun size[A,n:Nat](box:Box[A,n]) \
+       => (r:Nat) do return n end fun values[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) do \
        return box.data end",
-      "import \"library.l\" as S fn relay[A,n:Nat](x:S::Box[A,n]) returns(r:S::Box[A,n]) do return \
-       x end fn main() returns(r:(Nat, Nat[3])) do let x:S::Box[Nat,3]=S::make([19,7,23]) let \
+      "import \"library.l\" as S fun relay[A,n:Nat](x:S::Box[A,n]) => (r:S::Box[A,n]) do return \
+       x end fun main() => (r:(Nat, Array[Nat,3])) do let x:S::Box[Nat,3]=S::make([19,7,23]) let \
        y=relay(x) return (S::size(y),S::values(y)) end",
       "(3,[19,7,23])" );
     ( library,
-      "import \"library.l\" as S record Public do counter:S::Counter end fn main() returns(r:Nat) \
+      "import \"library.l\" as S record Public do counter:S::Counter end fun main() => (r:Nat) \
        do region work do let pair=(S::make(19),S::make(7)) let \
        xs:Array[S::Counter,2]=[pair.0,pair.1] let saved:Result[S::Counter,Nat]=Ok(xs[1]) return \
        match saved with Ok(value)=> S::read(Public{counter=value}.counter) Err(error)=>error end \
        end end",
       "7" );
     ( library,
-      "import \"library.l\" as S fn capture(x:S::Counter) returns(r:Nat -> Nat) do return \
-       fn(value:Nat)=>S::read(x)+value end fn main() returns(r:Nat) do let f=capture(S::make(19)) \
+      "import \"library.l\" as S fun capture(x:S::Counter) => (r:fn(Nat) -> Nat) do return \
+       fun(value:Nat)=>S::read(x)+value end fun main() => (r:Nat) do let f=capture(S::make(19)) \
        return f(7) end",
       "26" );
-    ( "module Sealed export opaque record Counter do value:Nat end signature fn make(x:Nat) \
-       returns(r:Counter) end signature fn read(x:Counter) returns(r:Nat) end theorem \
+    ( "module Sealed export opaque record Counter do value:Nat end signature fun make(x:Nat) \
+       => (r:Counter) end signature fun read(x:Counter) => (r:Nat) end theorem \
        privateField(x:Counter):x.value==x.value proof show x.value==x.value by reflexivity end \
        export theorem observed(x:Counter):true proof have x.value==x.value by privateField(x) show \
-       true by reflexivity end fn make(x:Nat) returns(r:Counter) do have x==x by reflexivity \
-       return Counter{value=x} end fn read(x:Counter) returns(r:Nat) do have x.value==x.value by \
+       true by reflexivity end fun make(x:Nat) => (r:Counter) do have x==x by reflexivity \
+       return Counter{value=x} end fun read(x:Counter) => (r:Nat) do have x.value==x.value by \
        privateField(x) return x.value end",
       "import \"library.l\" as S theorem observed(x:S::Counter):true proof show true by \
-       S::observed(x) end fn main() returns(r:Nat) do return S::read(S::make(19)) end",
+       S::observed(x) end fun main() => (r:Nat) do return S::read(S::make(19)) end",
       "19" );
   ]
 
 let bad =
   [
-    "import \"library.l\" as S fn main() do let x=S::make(19) let y=x.payload return () end";
-    "import \"library.l\" as S fn main() do let x=S::Counter{payload=()} return () end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x=S::make(19) return x==x end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x=S::make(19) return [x]==[x] end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x=S::make(19) return (x,1)==(x,1) \
+    "import \"library.l\" as S fun main() do let x=S::make(19) let y=x.payload return () end";
+    "import \"library.l\" as S fun main() do let x=S::Counter{payload=()} return () end";
+    "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return x==x end";
+    "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return [x]==[x] end";
+    "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return (x,1)==(x,1) \
      end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x:Result[S::Counter,Nat]= \
+    "import \"library.l\" as S fun main() => (r:Bool) do let x:Result[S::Counter,Nat]= \
      Ok(S::make(19)) return x==x end";
     "import \"library.l\" as S theorem leak(x:S::Counter):x.payload==x.payload proof show \
      x.payload==x.payload by reflexivity end";
-    "import \"library.l\" as S fn inspect(x:S::Counter) returns(r:Nat) ensures r==x.payload.amount \
+    "import \"library.l\" as S fun inspect(x:S::Counter) => (r:Nat) ensures r==x.payload.amount \
      do return 0 end";
-    "import \"library.l\" as S type Hidden=Wrap(S::Counter) fn main() returns(r:Bool) do let \
+    "import \"library.l\" as S type Hidden=Wrap(S::Counter) fun main() => (r:Bool) do let \
      x:Hidden=Wrap(S::make(19)) return x==x end";
-    "import \"library.l\" as S fn main() returns(r:Nat) do return S::make(19).0 end";
-    "import \"library.l\" as S fn main() returns(r:Bool) do let x=S::make(19) return \
+    "import \"library.l\" as S fun main() => (r:Nat) do return S::make(19).0 end";
+    "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return \
      all(eq([x],[x])) end";
   ]
 
@@ -191,23 +191,23 @@ let () =
         (fun library ->
           ensure
             (try
-               ignore (load library "import \"library.l\" as S fn main() do return () end");
+               ignore (load library "import \"library.l\" as S fun main() do return () end");
                false
              with Diagnostic.Error _ -> true)
             "public representation contract accepted")
         [
-          "module Sealed export opaque record Counter do value:Nat end signature fn \
-           read(x:Counter) returns(r:Nat) ensures r==x.value end fn read(x:Counter) returns(r:Nat) \
+          "module Sealed export opaque record Counter do value:Nat end signature fun \
+           read(x:Counter) => (r:Nat) ensures r==x.value end fun read(x:Counter) => (r:Nat) \
            do return x.value end";
           "module Sealed export opaque record Counter do value:Nat end export theorem \
            leaked(x:Counter): x.value==x.value proof show x.value==x.value by reflexivity end";
-          "module Sealed export opaque record Counter do value:Nat end signature fn \
-           same(x:Counter) returns(r:Bool) ensures x==x end fn same(x:Counter) returns(r:Bool) do \
+          "module Sealed export opaque record Counter do value:Nat end signature fun \
+           same(x:Counter) => (r:Bool) ensures x==x end fun same(x:Counter) => (r:Bool) do \
            return true end";
           "module Sealed record Private do value:Nat end export record Exposed do data:Private end";
         ];
       let application =
-        "import \"library.l\" as S fn main() returns(r:Nat) do return S::read(S::make(19)) end"
+        "import \"library.l\" as S fun main() => (r:Nat) do return S::read(S::make(19)) end"
       in
       let program = load library application in
       let report = Prove.run program in
@@ -269,23 +269,23 @@ let () =
         (fun () ->
           write forward
             "module Forward import \"library.l\" as S export record Wrapped do value:S::Counter \
-             end signature fn make(x:Nat) returns(r:Wrapped) end signature fn read(x:Wrapped) \
-             returns(r:Nat) end fn make(x:Nat) returns(r:Wrapped) do return \
-             Wrapped{value=S::make(x)} end fn read(x:Wrapped) returns(r:Nat) do return \
+             end signature fun make(x:Nat) => (r:Wrapped) end signature fun read(x:Wrapped) \
+             => (r:Nat) end fun make(x:Nat) => (r:Wrapped) do return \
+             Wrapped{value=S::make(x)} end fun read(x:Wrapped) => (r:Nat) do return \
              S::read(x.value) end";
           write main_path
-            "import \"forward.l\" as F fn main() returns(r:Nat) do return F::read(F::make(19)) end";
+            "import \"forward.l\" as F fun main() => (r:Nat) do return F::read(F::make(19)) end";
           let program = L_language.Modules.load ~file:main_path |> Elaborate.check in
           ensure (Prove.success (Prove.run program)) "transitive opaque export proof";
           let program = Prove.admit program in
           ensure (interpreted program = "19") "transitive opaque interpreter";
           ensure (native program = "19") "transitive opaque native";
           write forward
-            "module Forward import \"library.l\" as S signature fn read(x:S::Counter) \
-             returns(r:Nat) end fn read(x:S::Counter) returns(r:Nat) do return x.payload.amount \
+            "module Forward import \"library.l\" as S signature fun read(x:S::Counter) \
+             => (r:Nat) end fun read(x:S::Counter) => (r:Nat) do return x.payload.amount \
              end";
           write main_path
-            "import \"forward.l\" as F import \"library.l\" as S fn main() returns(r:Nat) do \
+            "import \"forward.l\" as F import \"library.l\" as S fun main() => (r:Nat) do \
              return F::read(S::make(19)) end";
           ensure
             (try

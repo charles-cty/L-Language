@@ -95,7 +95,7 @@ and typ resolve bound = function
                    (expression resolve bound (Syntax.dimension_expression Diagnostic.nowhere arg))
              | TypeArgument t -> TypeArgument (typ resolve bound t))
            ds)
-  | (Scalar _ | Bytes | Borrowed _) as t -> t
+  | (Scalar _ | Bytes | Never | Borrowed _) as t -> t
 
 let rec proof_block resolve bound commands =
   let expr = expression resolve bound in
@@ -278,7 +278,7 @@ let rec expression_key (e : expr) =
   expr nowhere node
 
 and type_key = function
-  | (Borrowed _ | Scalar _ | Bytes) as t -> t
+  | (Borrowed _ | Scalar _ | Bytes | Never) as t -> t
   | Named (name, ds) ->
       let argument = function
         | TypeArgument t -> TypeArgument (type_key t)

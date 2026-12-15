@@ -5,7 +5,7 @@ established behavior premises. A finite input produces ordinary applications
 in the declared order. Each application keeps its definition-domain obligation.
 
 ```text
-fn left(callback:(Nat,Nat)->Nat) returns(result:Nat)
+fun left(callback:fn(Nat, Nat) -> Nat) => (result:Nat)
     requires callback(0,3)==7
     requires callback(7,11)==19
     ensures result==19

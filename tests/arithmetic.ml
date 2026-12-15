@@ -117,7 +117,7 @@ let local_fragment () =
   let p =
     parse
       {|
-    fn local(x:Integer,y:Integer,n:Nat)
+    fun local(x:Integer,y:Integer,n:Nat)
        requires x==y
        requires y>=3
        requires y<7
@@ -133,7 +133,7 @@ let local_fragment () =
   let p =
     parse
       {|
-    fn guarded(x:Integer,b:Bool)
+    fun guarded(x:Integer,b:Bool)
         requires b implies x>=7
         ensures x>=7
     do end
@@ -141,7 +141,7 @@ let local_fragment () =
   in
   ensure (not (Prove.success (Prove.run p))) "assumption slicing dropped an implication guard";
   let audit =
-    Audit.run (parse "fn inconsistent(x:Integer,y:Integer) requires y<0 requires y>0 do end")
+    Audit.run (parse "fun inconsistent(x:Integer,y:Integer) requires y<0 requires y>0 do end")
   in
   ensure
     (match audit with

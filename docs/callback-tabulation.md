@@ -4,7 +4,7 @@
 behavior premise supplies the result at each coordinate:
 
 ```text
-fn collect[n:Nat](shape:Nat[n],callback:Nat->Nat) returns(result:Nat[n])
+fun collect[n:Nat](shape:Array[Nat,n],callback:fn(Nat) -> Nat) => (result:Array[Nat,n])
     requires forall i in iota(n). callback(i)==i+7
     ensures forall i in iota(n). result[i]==i+7
 do
@@ -13,8 +13,9 @@ end
 ```
 
 The same rule accepts coordinate products for fixed higher ranks. In source
-types, `((Nat,Nat))->Nat` has one product parameter; `(Nat,Nat)->Nat` has two
-Nat parameters. A callback for a matrix receives one product coordinate.
+types, `fn((Nat, Nat)) -> Nat` has one product parameter and
+`fn(Nat, Nat) -> Nat` has two Nat parameters. A callback for a matrix receives
+one product coordinate.
 [callback_grids.l](../stdlib/callback_grids.l) exposes both a direct product
 callback and an explicit wrapper for a two-argument callback. The imported
 [example](../examples/callback_tabulation.l) builds a two-by-three grid and
@@ -35,7 +36,7 @@ callbacks require established application domains. Recursive parameter/result
 shapes use the same rules as direct applications and folds. An observation of
 the first output still requires a later callback's arithmetic and index domains.
 
-A zero axis produces no callback calls. Rank zero has one Unit coordinate and
+A zero axis produces no callback calls. Rank zero has one unit coordinate and
 calls the callback once. The shape and callback expressions still evaluate in
 both cases. Arithmetic, shape, allocation, bounds, and cleanup guards remain
 enabled in both execution backends.

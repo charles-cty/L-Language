@@ -4,14 +4,14 @@ export opaque record Table do data:Bytes,fieldEnds:Bytes,rowEnds:Bytes end
 export type Error = UnexpectedQuote(Nat) | UnclosedQuote(Nat)
                   | MissingSeparator(Nat) | BareCarriageReturn(Nat) | InvalidByte(Nat)
 
-signature total fn parse(input:Bytes) returns(result:Result[Table,Error]) end
-signature total fn layout(table:Table) returns(result:(Bytes,Bytes,Bytes)) end
-signature total fn inspect(input:Bytes) returns(result:Result[(Bytes,Bytes,Bytes),Error]) end
-signature total fn encode(table:Table,limit:Nat) returns(result:Result[Bytes,Nat]) end
+signature total fun parse(input:Bytes) => (result:Result[Table,Error]) end
+signature total fun layout(table:Table) => (result:(Bytes,Bytes,Bytes)) end
+signature total fun inspect(input:Bytes) => (result:Result[(Bytes,Bytes,Bytes),Error]) end
+signature total fun encode(table:Table,limit:Nat) => (result:Result[Bytes,Nat]) end
 
 // Actions: 0/1 append bare/quoted, 2/3 open/close quote, 4/5 end field/row,
 // and 6/7 unexpected quote/missing separator.
-total fn classify(state:Nat,byte:Nat) returns(result:Nat) do
+total fun classify(state:Nat,byte:Nat) => (result:Nat) do
     if state==2 then
         return if byte==34 then 3 else 1 end
     end
@@ -25,13 +25,13 @@ total fn classify(state:Nat,byte:Nat) returns(result:Nat) do
     return 0
 end
 
-total fn publish(data:borrow Buffer[Nat],fields:borrow Buffer[Nat],rows:borrow Buffer[Nat])
-    returns(result:Table)
+total fun publish(data:borrow Buffer[Nat],fields:borrow Buffer[Nat],rows:borrow Buffer[Nat])
+    => (result:Table)
 do
     return Table{data=bufferValues(data),fieldEnds=bufferValues(fields),rowEnds=bufferValues(rows)}
 end
 
-total fn scan[errors:Fail[Error]](input:Bytes) returns(result:Table) effects {errors} do
+total fun scan[errors:Fail[Error]](input:Bytes) => (result:Table) effects {errors} do
     let n=size(input)
     buffer data:Nat capacity n do
         buffer fields:Nat capacity n+1 do
@@ -88,7 +88,7 @@ total fn scan[errors:Fail[Error]](input:Bytes) returns(result:Table) effects {er
     end
 end
 
-total fn parse(input:Bytes) returns(result:Result[Table,Error]) do
+total fun parse(input:Bytes) => (result:Result[Table,Error]) do
     return handle errors:Fail[Error] in
         Ok(scan[errors](input))
     with
@@ -97,19 +97,19 @@ total fn parse(input:Bytes) returns(result:Result[Table,Error]) do
     end
 end
 
-total fn layout(table:Table) returns(result:(Bytes,Bytes,Bytes)) do
+total fun layout(table:Table) => (result:(Bytes,Bytes,Bytes)) do
     return (table.data,table.fieldEnds,table.rowEnds)
 end
 
-total fn inspect(input:Bytes) returns(result:Result[(Bytes,Bytes,Bytes),Error]) do
+total fun inspect(input:Bytes) => (result:Result[(Bytes,Bytes,Bytes),Error]) do
     return match parse(input) with
         Ok(table)=>Ok(layout(table))
         Err(error)=>Err(error)
     end
 end
 
-total fn encodeField(table:Table,field:Nat,begin:Nat,first:Bool,output:borrow Buffer[Nat])
-    returns(result:Result[Nat,Nat])
+total fun encodeField(table:Table,field:Nat,begin:Nat,first:Bool,output:borrow Buffer[Nat])
+    => (result:Result[Nat,Nat])
     requires field<size(table.fieldEnds)
 do
     if not first then
@@ -133,7 +133,7 @@ do
     return Ok(finish)
 end
 
-total fn encode(table:Table,limit:Nat) returns(result:Result[Bytes,Nat]) do
+total fun encode(table:Table,limit:Nat) => (result:Result[Bytes,Nat]) do
     buffer output:Nat capacity limit do
         var row:Nat=0
         var field:Nat=0

@@ -1,4 +1,4 @@
-fn tryCopy(source:String,destination:String) returns (r:Result[Nat,String])
+fun tryCopy(source:String,destination:String) => (r:Result[Nat,String])
     effects { files }
 do
     let attempt = perform files.tryRead(source)

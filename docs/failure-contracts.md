@@ -4,7 +4,7 @@ Functions can specify an escaping `Fail[E]` request with
 `fails error:E ensures condition`. The clause is part of the function header:
 
 ```text
-total fn first[errors:Fail[String],n:Nat](input:I64[n]) returns (result:I64)
+total fun first[errors:Fail[String],n:Nat](input:Array[I64,n]) => (result:I64)
     effects { errors }
     ensures n>0
     ensures n>0 implies result==input[0]
@@ -52,7 +52,7 @@ can have a false normal postcondition when it always exits through Fail.
 
 ## Total functions
 
-Under the function's preconditions, a `total fn` must prove termination
+Under the function's preconditions, a `total fun` must prove termination
 and the safety of evaluated operations. The verifier checks ordinary helpers
 reachable from a total function under each helper's own preconditions.
 Checks cover unused bindings, assignments, guards, arguments, return values
@@ -60,8 +60,10 @@ and failure payloads. A skipped short-circuit operand generates no check.
 For example, `perform errors.fail(x+1)` must establish that an `I64` addition
 fits before the failure contract can describe the payload.
 
-An explicit abortive exit counts as termination. Unknown Reader protocols and
-recursive call graphs retain unresolved termination obligations. A proved call
+An explicit abortive exit counts as termination. [Direct recursion](vcgen.md)
+uses lexicographic descent on the scalar Nat parameters in declaration order.
+Unknown Reader protocols, mutual recursion and unresolved dynamic applications
+can leave termination obligations open. A proved call
 graph alone says nothing about bounds or overflow. The guarantee assumes
 sufficient resources and valid external contracts. Allocation, stack, step
 budgets and backend representation limits remain runtime concerns. In

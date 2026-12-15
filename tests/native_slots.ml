@@ -181,7 +181,7 @@ let () =
       ensure (native allocated = expected) "allocated CFG disagrees with model")
     cases;
   let at = Diagnostic.nowhere in
-  let syntax = Syntax.parse ~file:"stack-stress.l" "fn main() returns(r:Nat) do return 0 end" in
+  let syntax = Syntax.parse ~file:"stack-stress.l" "fun main() => (r:Nat) do return 0 end" in
   let fn = List.hd syntax.functions in
   let expression node = Syntax.expr at node in
   let literal n = expression (Syntax.Number (Z.of_int n)) in

@@ -66,77 +66,77 @@ let matches expected actual =
 
 let good =
   [
-    "fn nested(x:Bytes,y:Bytes,n:Nat) returns (r:Nat) requires (x==y and y==iota(n)) and n>0 \
+    "fun nested(x:Bytes,y:Bytes,n:Nat) => (r:Nat) requires (x==y and y==iota(n)) and n>0 \
      ensures r==n-1 do return x[n-1] end";
-    "fn empty(x:Bytes) returns (r:Nat) requires x==iota(0) ensures r==0 do return size(x) end";
-    "fn partial[n:Nat](input:I64[n],k:Nat) returns (r:I64[n]) requires k<=n ensures \
+    "fun empty(x:Bytes) => (r:Nat) requires x==iota(0) ensures r==0 do return size(x) end";
+    "fun partial[n:Nat](input:Array[I64,n],k:Nat) => (r:Array[I64,n]) requires k<=n ensures \
      size(drop(k,input))==n-k do return input end";
-    "fn frames[m:Nat,n:Nat](xs:Nat[m,n],ys:Nat[2,3]) returns(r:Nat) requires xs==ys ensures m==2 \
+    "fun frames[m:Nat,n:Nat](xs:Array[Nat,m,n],ys:Array[Nat,2,3]) => (r:Nat) requires xs==ys ensures m==2 \
      and n==3 do return m end";
-    "fn chain(x:Bytes,y:Bytes,n:Nat) returns (r:Bytes) requires x==y requires y==iota(n) ensures \
+    "fun chain(x:Bytes,y:Bytes,n:Nat) => (r:Bytes) requires x==y requires y==iota(n) ensures \
      r==iota(n) do return x end";
-    "fn reversed(x:Bytes,y:Bytes,n:Nat) returns (r:Bytes) requires iota(n)==y requires y==x \
+    "fun reversed(x:Bytes,y:Bytes,n:Nat) => (r:Bytes) requires iota(n)==y requires y==x \
      ensures r==iota(n) do return x end";
-    "fn length(b:borrow Buffer[Nat],n:Nat) returns (r:Nat) requires bufferValues(b)==iota(n) \
+    "fun length(b:borrow Buffer[Nat],n:Nat) => (r:Nat) requires bufferValues(b)==iota(n) \
      ensures r==n do return bufferLength(b) end";
-    "fn append(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) requires \
+    "fun append(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) requires \
      n<bufferCapacity(b) ensures bufferValues(b)==iota(n+1) do assert tryAppend(b,[n]) end";
-    "fn replace(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
+    "fun replace(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
      bufferValues(b)==iota(n) do bufferReserve(b,n+1) end";
-    "fn step[n:Nat](input:Nat[n],k:Nat) returns exists j:Nat. (r:Nat[j]) requires k<=n ensures \
+    "fun step[n:Nat](input:Array[Nat,n],k:Nat) => exists j:Nat. (r:Array[Nat,j]) requires k<=n ensures \
      j==k ensures r==take(k,input) do return take(k,input) end";
     "theorem extend(n:Nat):concat(iota(n),[n])==iota(n+1) proof show \
      concat(iota(n),[n])==iota(n+1) by reflexivity end";
-    "theorem prefix[n:Nat](input:I64[n],k:Nat):k<n implies \
+    "theorem prefix[n:Nat](input:Array[I64,n],k:Nat):k<n implies \
      concat(take(k,input),[input[k]])==take(k+1,input) proof assume k<n show \
      concat(take(k,input),[input[k]])==take(k+1,input) by arithmetic end";
-    "fn snapshots(n:Nat) returns (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
+    "fun snapshots(n:Nat) => (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
      i:Nat=0 while i<n invariant i<=n invariant bufferCapacity(b)==n invariant \
      bufferValues(b)==iota(i) do let saved=bufferValues(b) assert saved==iota(i) assert \
      tryAppend(b,[i]) assert saved==iota(i) i:=i+1 end return bufferValues(b) end end";
-    "fn throughMatch(n:Nat) returns (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
+    "fun throughMatch(n:Nat) => (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
      i:Nat=0 while i<n invariant i<=n invariant bufferCapacity(b)==n invariant \
      bufferValues(b)==iota(i) do let input:Result[Nat,Nat]=Ok(i) assert match input with \
      Ok(value)=>tryAppend(b,[value]) Err(value)=>false end i:=i+1 end return bufferValues(b) end \
      end";
-    "fn fail[e:Fail[Nat]](n:Nat,b:borrow Buffer[Nat]) effects {e} requires \
+    "fun fail[e:Fail[Nat]](n:Nat,b:borrow Buffer[Nat]) effects {e} requires \
      bufferValues(b)==iota(n) requires n<bufferCapacity(b) ensures false fails error:Nat ensures \
      bufferValues(b)==iota(n+1) and error==n do assert tryAppend(b,[n]) perform e.fail(n) end";
-    "fn cycle(x:Bytes,y:Bytes) returns (r:Bytes) requires x==y requires y==x ensures r==y do \
+    "fun cycle(x:Bytes,y:Bytes) => (r:Bytes) requires x==y requires y==x ensures r==y do \
      return x end";
   ]
 
 let bad =
   [
-    "fn noPremise(x:Bytes,y:Bytes,n:Nat) returns(r:Bytes) requires x==y or y==iota(n) ensures \
+    "fun noPremise(x:Bytes,y:Bytes,n:Nat) => (r:Bytes) requires x==y or y==iota(n) ensures \
      r==iota(n) do return x end";
-    "fn wrongPrefix[n:Nat](input:I64[n],k:Nat) returns(r:I64[n]) requires k<n ensures \
+    "fun wrongPrefix[n:Nat](input:Array[I64,n],k:Nat) => (r:Array[I64,n]) requires k<n ensures \
      concat(take(k,input),[input[0]])==take(k+1,input) do return input end";
-    "fn unsafePrefix[n:Nat](input:I64[n],k:Nat) returns(r:I64[n]) requires k<=n ensures \
+    "fun unsafePrefix[n:Nat](input:Array[I64,n],k:Nat) => (r:Array[I64,n]) requires k<=n ensures \
      concat(take(k,input),[input[k]])==take(k+1,input) do return input end";
-    "fn shrink(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
+    "fun shrink(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
      bufferLength(b)==n+1 do bufferReserve(b,n+1) end";
-    "fn wrong(n:Nat) returns (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
+    "fun wrong(n:Nat) => (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
      i:Nat=0 while i<n invariant i<=n invariant bufferCapacity(b)==n invariant \
      bufferValues(b)==iota(i) do assert tryAppend(b,[i+1]) i:=i+1 end return bufferValues(b) end \
      end";
-    "fn wrong(n:Nat) returns (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
+    "fun wrong(n:Nat) => (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
      i:Nat=0 while i<n invariant i<=n invariant bufferCapacity(b)==n invariant \
      bufferValues(b)==iota(i) do assert tryAppend(b,[i]) i:=i+2 end return bufferValues(b) end end";
-    "fn uninitialized(n:Nat) returns (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do \
+    "fun uninitialized(n:Nat) => (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do \
      var i:Nat=1 while i<n invariant i<=n invariant bufferCapacity(b)==n invariant \
      bufferValues(b)==iota(i) do assert tryAppend(b,[i]) i:=i+1 end return bufferValues(b) end end";
-    "fn stale(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
+    "fun stale(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
      bufferValues(b)==iota(n) do tryAppend(b,[n]) end";
-    "fn alias(x:Bytes,y:Bytes) returns (r:Bytes) requires x==y requires y==x ensures r==[0] do \
+    "fun alias(x:Bytes,y:Bytes) => (r:Bytes) requires x==y requires y==x ensures r==[0] do \
      return x end";
-    "fn conditional(x:Bytes,n:Nat) returns (r:Bytes) requires n==0 implies x==iota(n) ensures \
+    "fun conditional(x:Bytes,n:Nat) => (r:Bytes) requires n==0 implies x==iota(n) ensures \
      r==iota(n) do return x end";
-    "fn domain(n:Nat) returns (r:Bytes) ensures r==iota(n/0) do return iota(n) end";
-    "fn bounds(x:Bytes) returns (r:Nat) requires x==iota(0) ensures r==x[0]-x[0] do return 0 end";
-    "fn oldState(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) requires \
+    "fun domain(n:Nat) => (r:Bytes) ensures r==iota(n/0) do return iota(n) end";
+    "fun bounds(x:Bytes) => (r:Nat) requires x==iota(0) ensures r==x[0]-x[0] do return 0 end";
+    "fun oldState(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) requires \
      n<bufferCapacity(b) ensures old(bufferValues(b))==iota(n+1) do assert tryAppend(b,[n]) end";
-    "fn wrongPrefix[n:Nat](input:I64[n],k:Nat) returns (r:I64[n]) requires k<n ensures \
+    "fun wrongPrefix[n:Nat](input:Array[I64,n],k:Nat) => (r:Array[I64,n]) requires k<n ensures \
      concat(take(k,input),[input[k]+1])==take(k+1,input) do return input end";
   ]
 
@@ -187,12 +187,12 @@ let () =
         "content loop empty/singleton interpreter";
       ensure (matches (Ok expected) (native program)) "content loop empty/singleton native")
     [
-      ( "fn main() returns (r:Bytes) do buffer output:Nat capacity 0 do var i:Nat=0 while i<0 \
+      ( "fun main() => (r:Bytes) do buffer output:Nat capacity 0 do var i:Nat=0 while i<0 \
          invariant i<=0 invariant bufferValues(output)==iota(i) invariant \
          bufferCapacity(output)==0 do assert tryAppend(output,[i]) i:=i+1 end return \
          bufferValues(output) end end",
         "[]" );
-      ( "fn main() returns (r:Bytes) do buffer output:Nat capacity 1 do var i:Nat=0 while i<1 \
+      ( "fun main() => (r:Bytes) do buffer output:Nat capacity 1 do var i:Nat=0 while i<1 \
          invariant i<=1 invariant bufferValues(output)==iota(i) invariant \
          bufferCapacity(output)==1 do assert tryAppend(output,[i]) i:=i+1 end return \
          bufferValues(output) end end",
@@ -200,7 +200,7 @@ let () =
     ];
   let budget =
     checked
-      "fn main() returns (r:Nat[1]) do buffer output:Nat capacity 1 do var i:Nat=0 while i<1 \
+      "fun main() => (r:Array[Nat,1]) do buffer output:Nat capacity 1 do var i:Nat=0 while i<1 \
        invariant i<=1 invariant bufferValues(output)==iota(i) invariant bufferCapacity(output)==1 \
        do assert tryAppend(output,[i]) i:=i+1 end return bufferValues(output) end end"
     |> Prove.admit
@@ -232,12 +232,12 @@ let () =
   done;
   let slices =
     checked
-      "fn copySlice(xs:borrow MutSlice[Nat]) returns exists k:Nat.(r:Nat[k]) ensures \
+      "fun copySlice(xs:borrow MutSlice[Nat]) => exists k:Nat.(r:Array[Nat,k]) ensures \
        r==old(values(xs)) ensures values(xs)==old(values(xs)) do let n=viewLength(xs) buffer b:Nat \
        capacity n do var i:Nat=0 while i<n invariant i<=n invariant \
        bufferValues(b)==take(i,values(xs)) invariant values(xs)==old(values(xs)) invariant \
        bufferCapacity(b)==n do assert tryAppend(b,[xs[i]]) i:=i+1 end return bufferValues(b) end \
-       end fn main() returns (r:Nat[3]) do var xs:Nat[3]=[19,7,23] borrow splitMut(xs,0) as \
+       end fun main() => (r:Array[Nat,3]) do var xs:Array[Nat,3]=[19,7,23] borrow splitMut(xs,0) as \
        (left,right) do return copySlice(right) end end"
   in
   ensure (Prove.success (Prove.run slices)) "borrowed slice content loop";
@@ -246,7 +246,7 @@ let () =
   ensure (matches (Ok "[19,7,23]") (native slices)) "borrowed slice loop native";
   let unsafe =
     checked
-      "fn main() do buffer b:Nat capacity 2 do var i:Nat=0 while i<2 invariant i<=2 invariant \
+      "fun main() do buffer b:Nat capacity 2 do var i:Nat=0 while i<2 invariant i<=2 invariant \
        bufferCapacity(b)==2 invariant bufferValues(b)==iota(i) do assert tryAppend(b,[i+1]) i:=i+1 \
        have bufferValues(b)==iota(i) by reflexivity end end end"
   in
@@ -271,14 +271,14 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module S signature fn sequence(n:Nat) returns exists k:Nat.(r:Nat[k]) ensures k==n \
-             ensures r==iota(n) end fn sequence(count:Nat) returns exists \
-             length:Nat.(result:Nat[length]) do buffer b:Nat capacity count do var i:Nat=0 while \
+            "module S signature fun sequence(n:Nat) => exists k:Nat.(r:Array[Nat,k]) ensures k==n \
+             ensures r==iota(n) end fun sequence(count:Nat) => exists \
+             length:Nat.(result:Array[Nat,length]) do buffer b:Nat capacity count do var i:Nat=0 while \
              i<count invariant i<=count invariant bufferCapacity(b)==count invariant \
              bufferValues(b)==iota(i) do assert tryAppend(b,[i]) i:=i+1 end return bufferValues(b) \
              end end";
           write application
-            "import \"sequence.l\" as S fn main() returns (r:Nat[3]) ensures r==[0,1,2] do return \
+            "import \"sequence.l\" as S fun main() => (r:Array[Nat,3]) ensures r==[0,1,2] do return \
              S::sequence(3) end";
           let program = L_language.Modules.load ~file:application |> Elaborate.check in
           ensure (Prove.success (Prove.run program)) "opaque module content contract";

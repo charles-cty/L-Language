@@ -46,7 +46,7 @@ Each call must establish its requirements. After a call, fresh result and
 modified resource values are constrained by established contracts and frame
 facts. `old` observes the corresponding entry state.
 
-The implementation uses WP for `total fn` and its reachable callees. It adds
+The implementation uses WP for `total fun` and its reachable callees. It adds
 evaluation safety and termination checks. Ordinary functions use the liberal
 rule (WLP) for normal returns. Assertions, call requirements, proof claims and
 specification domains still have to be checked. Host resource limits remain
@@ -114,7 +114,7 @@ lexicographic measure. For example, both calls below decrease the pair
 `(n,m)`, even when the second coordinate resets.
 
 ```text
-total fn lex(n:Nat,m:Nat) returns (r:Nat) ensures r==0
+total fun lex(n:Nat,m:Nat) => (r:Nat) ensures r==0
 do
     if m>0 then return lex(n,m-1)
     else if n>0 then return lex(n-1,3) else return 0 end end

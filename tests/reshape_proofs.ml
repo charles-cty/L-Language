@@ -53,44 +53,44 @@ let execute executable arguments =
 
 let good =
   [
-    "fn matrix(xs:Integer[6],i:Nat,j:Nat)requires i<2 requires j<3 ensures \
+    "fun matrix(xs:Array[Integer,6],i:Nat,j:Nat)requires i<2 requires j<3 ensures \
      reshape([2,3],xs)[i,j]==xs[i*3+j]do end";
-    "fn cube(xs:Integer[24],i:Nat,j:Nat,k:Nat)requires i<2 requires j<3 requires k<4 ensures \
+    "fun cube(xs:Array[Integer,24],i:Nat,j:Nat,k:Nat)requires i<2 requires j<3 requires k<4 ensures \
      reshape([2,3,4],xs)[i,j,k]==xs[i*12+j*4+k]do end";
-    "fn zero(xs:I64[1])ensures reshape([],xs)[()]==xs[0]do end";
-    "fn vector[n:Nat](xs:I64[n])ensures reshape([n],xs)==xs do end";
-    "fn symbolic[n:Nat](xs:Integer[n],a:Nat,i:Nat,j:Nat)requires n==a*3 requires i<a requires j<3 \
+    "fun zero(xs:Array[I64,1])ensures reshape([],xs)[()]==xs[0]do end";
+    "fun vector[n:Nat](xs:Array[I64,n])ensures reshape([n],xs)==xs do end";
+    "fun symbolic[n:Nat](xs:Array[Integer,n],a:Nat,i:Nat,j:Nat)requires n==a*3 requires i<a requires j<3 \
      ensures reshape([a,3],xs)[i,j]==xs[i*3+j]do end";
-    "fn translated(xs:Integer[6])ensures reshape([2,3],xs+7)==reshape([2,3],xs)+7 do end";
-    "fn cycle(xs:Integer[24],i:Nat,j:Nat,k:Nat)requires i<3 requires j<4 requires k<2 ensures \
+    "fun translated(xs:Array[Integer,6])ensures reshape([2,3],xs+7)==reshape([2,3],xs)+7 do end";
+    "fun cycle(xs:Array[Integer,24],i:Nat,j:Nat,k:Nat)requires i<3 requires j<4 requires k<2 ensures \
      permuteAxes([1,2,0],reshape([2,3,4],xs))[i,j,k]==xs[k*12+i*4+j]do end";
-    "fn empty(xs:Integer[0])ensures reshape([2,0,3],xs)==tabulate([2,0,3],fn(i:(Nat,Nat,Nat))=>0) \
+    "fun empty(xs:Array[Integer,0])ensures reshape([2,0,3],xs)==tabulate([2,0,3],fun(i:(Nat,Nat,Nat))=>0) \
      do end";
-    "fn selection(xs:I64[3])ensures reshape([3],xs)[[2,0]]==xs[[2,0]]do end";
+    "fun selection(xs:Array[I64,3])ensures reshape([3],xs)[[2,0]]==xs[[2,0]]do end";
   ]
 
 let bad =
   [
-    "fn wrong(xs:Integer[6],i:Nat,j:Nat)requires i<2 requires j<3 ensures \
+    "fun wrong(xs:Array[Integer,6],i:Nat,j:Nat)requires i<2 requires j<3 ensures \
      reshape([2,3],xs)[i,j]==xs[j*2+i]do end";
-    "fn wrong(xs:I64[5])ensures reshape([2,3],xs)==reshape([2,3],xs)do end";
-    "fn wrong(xs:I64[0])ensures reshape([],xs)==reshape([],xs)do end";
-    "fn wrong(xs:I64[1])ensures reshape([2,0,3],xs)==reshape([2,0,3],xs)do end";
-    "fn outside(xs:I64[6])ensures reshape([2,3],xs)[0,3]==xs[3]do end";
-    "fn outside(xs:I64[6])ensures reshape([2,3],xs)[2,0]==xs[0]do end";
-    "fn outside(xs:I64[0])ensures reshape([2,0,3],xs)[0,0,0]==0 do end";
-    "fn overflow(xs:I64[6])ensures reshape([2,3],xs+1)==reshape([2,3],xs)+1 do end";
-    "fn eager(xs:I64[1])ensures reshape([1],xs+(1/0))==reshape([1],xs+(1/0))do end";
-    "fn distinct(xs:Integer[6],ys:Integer[6],i:Nat,j:Nat)requires i<2 requires j<3 ensures \
+    "fun wrong(xs:Array[I64,5])ensures reshape([2,3],xs)==reshape([2,3],xs)do end";
+    "fun wrong(xs:Array[I64,0])ensures reshape([],xs)==reshape([],xs)do end";
+    "fun wrong(xs:Array[I64,1])ensures reshape([2,0,3],xs)==reshape([2,0,3],xs)do end";
+    "fun outside(xs:Array[I64,6])ensures reshape([2,3],xs)[0,3]==xs[3]do end";
+    "fun outside(xs:Array[I64,6])ensures reshape([2,3],xs)[2,0]==xs[0]do end";
+    "fun outside(xs:Array[I64,0])ensures reshape([2,0,3],xs)[0,0,0]==0 do end";
+    "fun overflow(xs:Array[I64,6])ensures reshape([2,3],xs+1)==reshape([2,3],xs)+1 do end";
+    "fun eager(xs:Array[I64,1])ensures reshape([1],xs+(1/0))==reshape([1],xs+(1/0))do end";
+    "fun distinct(xs:Array[Integer,6],ys:Array[Integer,6],i:Nat,j:Nat)requires i<2 requires j<3 ensures \
      reshape([2,3],xs)[i,j]==ys[i*3+j]do end";
-    "fn symbolic[n:Nat](xs:Integer[n],a:Nat,i:Nat,j:Nat)requires i<a requires j<3 ensures \
+    "fun symbolic[n:Nat](xs:Array[Integer,n],a:Nat,i:Nat,j:Nat)requires i<a requires j<3 ensures \
      reshape([a,3],xs)[i,j]==xs[i*3+j]do end";
   ]
 
 let coordinate_models () =
   let template =
     Syntax.parse ~file:"reshape-model.l"
-      "fn observe(xs:I64[24],i:Nat,j:Nat,k:Nat)returns(r:I64)requires i<2 requires j<3 requires \
+      "fun observe(xs:Array[I64,24],i:Nat,j:Nat,k:Nat) => (r:I64)requires i<2 requires j<3 requires \
        k<4 ensures r==xs[0]do return reshape([2,3,4],xs)[i,j,k]end"
   in
   let fn = List.hd template.functions in
@@ -160,10 +160,10 @@ let () =
          with Diagnostic.Error _ -> true)
         "incorrect expected permutation shape accepted")
     [
-      "fn matrix(xs:I64[2,3])returns(r:I64[2,3])do return xs end fn main()returns(r:I64[2,3])do \
+      "fun matrix(xs:Array[I64,2,3]) => (r:Array[I64,2,3])do return xs end fun main() => (r:Array[I64,2,3])do \
        return transpose(matrix(reshape([2,3],[1,2,3,4,5,6])))end";
-      "fn cube(xs:I64[2,3,1])returns(r:I64[2,3,1])do return xs end fn \
-       main()returns(r:I64[1,3,2])do return \
+      "fun cube(xs:Array[I64,2,3,1]) => (r:Array[I64,2,3,1])do return xs end fun \
+       main() => (r:Array[I64,1,3,2])do return \
        permuteAxes([1,2,0],cube(reshape([2,3,1],[1,2,3,4,5,6])))end";
     ];
   coordinate_models ();
@@ -228,23 +228,23 @@ let () =
                 else Error ("unexpected exit: " ^ errors)))
             "reshape native boundary"))
     [
-      ("fn main()returns(r:I64)do return reshape([],[7])[()]end", Ok "7");
-      ("fn main()returns(r:I64[2,0,3])do return reshape([2,0,3],[])end", Ok "reshape([2,0,3],[])");
-      ("fn main()returns(r:I64[0,2,3])do return reshape([0,2,3],[])end", Ok "reshape([0,2,3],[])");
-      ("fn main()returns(r:I64[2,3,0])do return reshape([2,3,0],[])end", Ok "reshape([2,3,0],[])");
-      ( "fn cube(xs:I64[2,3,1])returns(r:I64[2,3,1])do return xs end fn \
-         main()returns(r:I64[3,1,2])ensures r[2,0,1]==19 do return \
+      ("fun main() => (r:I64)do return reshape([],[7])[()]end", Ok "7");
+      ("fun main() => (r:Array[I64,2,0,3])do return reshape([2,0,3],[])end", Ok "reshape([2,0,3],[])");
+      ("fun main() => (r:Array[I64,0,2,3])do return reshape([0,2,3],[])end", Ok "reshape([0,2,3],[])");
+      ("fun main() => (r:Array[I64,2,3,0])do return reshape([2,3,0],[])end", Ok "reshape([2,3,0],[])");
+      ( "fun cube(xs:Array[I64,2,3,1]) => (r:Array[I64,2,3,1])do return xs end fun \
+         main() => (r:Array[I64,3,1,2])ensures r[2,0,1]==19 do return \
          permuteAxes([1,2,0],cube(reshape([2,3,1],[3,7,11,13,17,19])))end",
         Ok "reshape([3,1,2],[3,13,7,17,11,19])" );
-      ( "fn main()returns(r:I64[2,3])do return reshape([2,3],[3,7,11,13,17])end",
+      ( "fun main() => (r:Array[I64,2,3])do return reshape([2,3],[3,7,11,13,17])end",
         Error "ShapeMismatch" );
-      ( "fn main()returns(r:I64)do return reshape([2,3],[3,7,11,13,17,19])[0,3]end",
+      ( "fun main() => (r:I64)do return reshape([2,3],[3,7,11,13,17,19])[0,3]end",
         Error "BoundsError" );
-      ( "fn main()returns(r:I64[1,1])do return reshape([1,1],[9223372036854775807]+1)end",
+      ( "fun main() => (r:Array[I64,1,1])do return reshape([1,1],[9223372036854775807]+1)end",
         Error "Overflow" );
     ];
   let identity =
-    prove "fn main()returns(r:I64[3])ensures r==[3,7,11]do return reshape([3],[3,7,11])end"
+    prove "fun main() => (r:Array[I64,3])ensures r==[3,7,11]do return reshape([3],[3,7,11])end"
   in
   List.iter
     (fun elements ->
@@ -278,7 +278,7 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "fn main()do have reshape([2,3],[7])==reshape([2,3],[7])by arithmetic end");
+            "fun main()do have reshape([2,3],[7])==reshape([2,3],[7])by arithmetic end");
       with_file "" (fun output ->
           List.iter
             (fun arguments ->

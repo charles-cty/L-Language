@@ -1,4 +1,4 @@
-total fn forestRoots[n: Nat](parent: Nat[n],depth: Nat[n]) returns (roots: Nat[n])
+total fun forestRoots[n: Nat](parent: Array[Nat,n],depth: Array[Nat,n]) => (roots: Array[Nat,n])
     requires all(parent < n)
     requires forall i in iota(n).
         parent[i] == i or depth[parent[i]] < depth[i]
@@ -20,6 +20,6 @@ do
     return jumps
 end
 
-fn main() returns (r: Nat[5]) do
+fun main() => (r: Array[Nat,5]) do
     return forestRoots([0,0,1,3,3],[0,1,2,0,1])
 end

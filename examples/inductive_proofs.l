@@ -31,6 +31,6 @@ proof
     show k==k by reflexivity
 end
 
-fn main() returns (result:Nat) do
+fun main() => (result:Nat) do
     return sum(iota(5))
 end

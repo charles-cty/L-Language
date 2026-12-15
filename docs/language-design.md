@@ -46,14 +46,14 @@ L 保留 APL 的数组值、整体运算、秩提升、索引代数、高阶组�
 
 | 类别 | 规范拼写及含义 |
 |---|---|
-| 数值及基本类型 | `Bool`、`Nat`、`Integer`、`I64`、`Unit`、`Never`；可执行范围见 §5.4 |
-| 类型与形状 | `x: A`、`A -> B`、`A[n]`、`A[m,n]` |
-| 产品与数组 | `(a, b)`、`(A, B)` 为产品值与类型；`()` 为单位值，`[a,b]` 为向量字面量，`[]` 为空向量（由上下文确定元素类型）；拼接用 `concat` |
+| 数值及基本类型 | `Bool`、`Nat`、`Integer`、`I64`、`()`、`!`；可执行范围见 §5.4 |
+| 类型与形状 | `x: A`、`fn(A) -> B`、`Array[A,n]`、`Array[A,m,n]` |
+| 产品与数组 | `(a, b)`、`(A, B)` 为产品值与类型；`()` 为单位类型及其唯一值，`[a,b]` 为向量字面量，`[]` 为空向量（由上下文确定元素类型）；拼接用 `concat` |
 | 绑定与状态 | `let x = e` 计算一次并绑定不可变值；`var x = e` 创建局部可变位置（可写 `var x: A = e`）；`x := e` 修改已有位置，需写权限；`let (a,b) = e` 解构产品 |
-| 函数与计算 | `fn f(x: A) returns (r: B) ... do ... end`；`f(x)`；`fn(x: A) => e` 为匿名函数；`return e` 返回值 |
+| 函数与计算 | `fun f(x: A) => (r: B) ... do ... end`；`f(x)`；`fun(x: A) => e` 为匿名函数；`return e` 返回值 |
 | 算术与关系 | `+ - * /`；`< <= > >=` 可按 §5 提升；`==` 是结构值相等（标量 Bool），`eq(a,b)` 是可提升的逐元素相等 |
 | 逻辑 | `true`、`false`、`not`、`and`、`or`、`implies`、`iff`、`forall`、`exists`；数组布尔组合使用 `boolNot`、`boolAnd`、`boolOr` 和 `all`、`any` |
-| 契约 | `requires P`、`ensures Q`、`fails e: E ensures R`、`total fn`、`old(e)`、`assert P`、`invariant P`、`decreases e` |
+| 契约 | `requires P`、`ensures Q`、`fails e: E ensures R`、`total fun`、`old(e)`、`assert P`、`invariant P`、`decreases e` |
 | 规格关系 | `independent(a,b)` |
 | 效应 | `effects { ... }`、`effect`、`perform`、`handle`、`resume` |
 | 证明 | `theorem`、`proof`、`calc`、`by`、`assume`、`have`、`show`、`induct`、`case`、`witness`、`end` |
@@ -61,7 +61,9 @@ L 保留 APL 的数组值、整体运算、秩提升、索引代数、高阶组�
 
 ### 3.2 应用、求值和表达式
 
-命名函数可直接接受多个显式参数；不引入隐式柯里化或偏应用。需要派生函数时使用普通函数值，例如 `fn(x: A) => f(a,x)`；捕获受 SCI 及区域纪律约束。`rank(f,1)` 是正常返回函数值的高阶组合子。静态形状参数用 `fn f[n: Nat](...)` 声明，可由实参推断。
+命名函数可直接接受多个显式参数；不引入隐式柯里化或偏应用。需要派生函数时使用普通函数值，例如 `fun(x: A) => f(a,x)`；捕获受 SCI 及区域纪律约束。`rank(f,1)` 是正常返回函数值的高阶组合子。静态形状参数用 `fun f[n: Nat](...)` 声明，可由实参推断。
+
+函数类型用 `fn(参数类型列表) -> 结果类型` 表示。`fn() -> A` 有零个参数，`fn(()) -> A` 有一个 unit 参数。`fn(A, B) -> C` 有两个参数，`fn((A, B)) -> C` 有一个二元组参数。`!` 是无值的类型。声明 `fun stop(...) => (r: !)` 表示该函数没有正常返回值，例如它总是通过终止型效应请求退出。
 
 产品分量可用 `.0`、`.1` 等零基投影访问。索引从 0 开始，`x[i]` 是标量索引，`x[I]` 是相应的 gather；形状、合法范围及 cell 规则见 §5。`-` 同时作为一元取负和二元减法。`add`、`sub`、`mul` 等普通函数绑定可作为高阶参数，遵循相同的标量数值语义。基本运算符具有常规优先级，按从紧到松排列：调用/索引/字段访问；一元 `-` 与 `not`；`* /`；`+ -`；比较与 `==`（不允许连写）；`and`；`or`；`implies`（右结合）；`iff`（不允许连写）。算术二元运算及 `and`、`or` 左结合。量词体延伸到当前公式边界，可用括号限定。复杂函数与数组操作统一用显式参数边界，不引入用户自定义中缀优先级。
 
@@ -69,15 +71,15 @@ L 保留 APL 的数组值、整体运算、秩提升、索引代数、高阶组�
 
 ### 3.3 函数接口、契约与动态形状
 
-函数接口按“函数头 → 契约 → `do` → 可执行体 → `end`”排列。`requires` 在入口解释，`ensures` 在正常返回时解释；重复条款取合取，省略 `requires` 等价于 `requires true`。`returns` 显式命名正常结果，结果名不在函数体入口或前置条件中绑定。`return` 的值由声明的类型检查。不存在隐式 `result` 名称。没有正常返回值时可省略 `returns`，结果类型为 Unit。
+函数接口按“函数头 → 契约 → `do` → 可执行体 → `end`”排列。`requires` 在入口解释，`ensures` 在正常返回时解释。重复条款取合取，省略 `requires` 等价于 `requires true`。`=> (r: T)` 为正常结果声明名称和类型，名称只在正常后置条件中使用。`return` 的值按声明的类型检查。省略结果子句时，结果类型为 `()`。
 
-`returns exists k: Nat. (r: A[k])` 中 k 是本次正常返回产生的形状见证，不是入口参数。返回时根据形状构造存在包；调用者以 `let unpack (k, r) = f(x)` 解包，k 在该局部作用域中新鲜，不能未经重新打包逃出。失败条款不绑定正常结果或其见证。只有接口没有函数体的声明用 `signature fn ... end`，在模块接口或原语规范中出现；实现必须满足其规格，或作为明确的可信依赖报告。
+`=> exists k: Nat. (r: Array[A,k])` 中 k 是本次正常返回产生的形状见证，不是入口参数。返回时根据形状构造存在包；调用者以 `let unpack (k, r) = f(x)` 解包，k 在该局部作用域中新鲜，不能未经重新打包逃出。失败条款不绑定正常结果或其见证。只有接口没有函数体的声明用 `signature fun ... end`，在模块接口或原语规范中出现；实现必须满足其规格，或作为明确的可信依赖报告。
 
 以下例子采用数学 `Integer`，Bool 与 Integer 不作隐式转换：
 
 ```text
-fn positives[n: Nat](x: Integer[n])
-    returns exists k: Nat. (r: Integer[k])
+fun positives[n: Nat](x: Array[Integer,n])
+    => exists k: Nat. (r: Array[Integer,k])
     ensures k <= n
     ensures r == compress(x > 0, x)
     ensures all(r > 0)
@@ -85,8 +87,8 @@ do
     return compress(x > 0, x)
 end
 
-fn sumPositive[n: Nat](x: Integer[n])
-    returns (s: Integer)
+fun sumPositive[n: Nat](x: Array[Integer,n])
+    => (s: Integer)
     ensures s == sum(compress(x > 0, x))
 do
     return sum(max(0, x))
@@ -97,16 +99,16 @@ end
 
 | 类别 | 例中的内容 | 检查责任 |
 |---|---|---|
-| 输入类型约束 | `n: Nat`、`x: Integer[n]` | 调用实参必须满足类型与形状要求；n 可为 0 |
+| 输入类型约束 | `n: Nat`、`x: Array[Integer,n]` | 调用实参必须满足类型与形状要求；n 可为 0 |
 | 前置条件 | 省略，即 true | 调用者无需证明额外的入口命题 |
-| 结果类型 | `exists k: Nat. Integer[k]` | 实现正常返回长度见证及对应向量；已有 `k >= 0` |
+| 结果类型 | `exists k: Nat. Array[Integer,k]` | 实现正常返回长度见证及对应向量；已有 `k >= 0` |
 | 后置条件 | `k <= n`、结果等式、元素为正 | 实现须在正常返回时建立；调用者在正常返回后可使用 |
 
 非空要求是实际的前置条件：
 
 ```text
-fn first[n: Nat](x: Integer[n])
-    returns (r: Integer)
+fun first[n: Nat](x: Array[Integer,n])
+    => (r: Integer)
     requires n > 0
     ensures r == x[0]
 do
@@ -166,13 +168,15 @@ bind (bind M k) h ≃ bind M (λx. bind (k x) h)
 
 ### 5.1 逻辑数组模型
 
-数组 `Array(A,s)` 是一对 `(s, f)`，其中 `s ∈ ℕ*`，`f : Index(s) → A`，`Index(s) = ∏ⱼ [0,sⱼ)`。L 的固定秩数组可写成 `A[m,n]`。秩为形状长度，元素数为形状各维乘积；零秩数组包含一个元素，任一维为零则为空数组。值相等指形状相同且元素逐一相等。
+数组 `Array(A,s)` 是一对 `(s, f)`，其中 `s ∈ ℕ*`，`f : Index(s) → A`，`Index(s) = ∏ⱼ [0,sⱼ)`。L 统一用 `Array[A,d0,...]` 声明固定秩数组类型，首项是元素类型，其余各项是轴的长度。秩为形状长度，元素数为各维乘积。零秩数组 `Array[A]` 包含一个元素，任一维为零则为空数组。值相等指形状相同且元素逐一相等。
 
 默认规则数组、同质元素类型。记录与和类型可以作为元素。异构列表用和类型或产品。逻辑数组不承诺具体的 AoS/SoA 或连续布局。
 
 ### 5.2 形状与秩
 
 形状是类型索引；允许静态未知、运行时确定的自然数维度，以及显式存在形状。普通类型采用参数多态和受限依赖索引。
+
+命名类型可绑定自身的维度参数。`Block[n]` 应用 `Block` 的维度参数，`Array[Block[n],m]` 表示由 `m` 个这种块组成的数组。数组各轴的长度可写为非负常量或稳定的 `Nat` 绑定。
 
 静态秩多态允许通过 frame/cell 分解提升函数：函数作用于规定秩的 cell，输出 frame 与结果 cell shape 的拼接。规则只接受相同 frame 或空 frame 的复制。标量算术及比较的纯标量函数默认按该规则提升，例如 `x + 1`、`max(0,x)`、`x > 0`；普通用户函数默认按声明的参数类型直接应用，需要数组化时显式使用 `map` 或 `rank`，不隐式提升有外部效应的函数。
 
@@ -265,8 +269,8 @@ entry snapshots such as `old(e)` remain logical values after a state change.
 
 ```text
 effect State[A] do
-    get: Unit -> A resume tail_once
-    put: A -> Unit resume tail_once
+    get: () -> A resume tail_once
+    put: A -> () resume tail_once
 end
 ```
 
@@ -369,7 +373,7 @@ M # P             M 不改变 P 的观察
 
 失败、外部效应与发散应在行为模型中显式区分。一般计算规格使用正常后置条件 `Qok(v,σ')`、失败后置条件 `Qerr(e,σ')` 和初始状态 `σ`。总性和正常返回保证可单独声明。状态包含必要的抽象资源。
 
-L 的接口在 `do` 之前使用 `requires P`、`ensures Q` 和 `fails e: E ensures R`；e 仅在 R 内绑定，R 在相应失败出口解释。正常 `ensures` 不能排除失败；省略失败条款不提供额外无失败保证。要排除指定失败需证明 `fails e: E ensures false`，并覆盖全部可能失败类别。`total fn` 在入口条件成立时，要求函数及其传递调用的函数终止，并证明执行路径上的源语言运行时检查，例如下标、形状和 `I64` 溢出检查。显式失败可以作为终止出口。要保证正常返回并满足后置条件，还需排除显式失败并证明 `ensures`。这些证明以资源充足为前提，后端表示上限仍由运行时检查。资源耗尽政策见 §8。中间断言、循环不变量和终止度量使用 `assert`、`invariant`、`decreases`。
+L 的接口在 `do` 之前使用 `requires P`、`ensures Q` 和 `fails e: E ensures R`；e 仅在 R 内绑定，R 在相应失败出口解释。正常 `ensures` 不能排除失败；省略失败条款不提供额外无失败保证。要排除指定失败需证明 `fails e: E ensures false`，并覆盖全部可能失败类别。`total fun` 在入口条件成立时，要求函数及其传递调用的函数终止，并证明执行路径上的源语言运行时检查，例如下标、形状和 `I64` 溢出检查。显式失败可以作为终止出口。要保证正常返回并满足后置条件，还需排除显式失败并证明 `ensures`。这些证明以资源充足为前提，后端表示上限仍由运行时检查。资源耗尽政策见 §8。中间断言、循环不变量和终止度量使用 `assert`、`invariant`、`decreases`。
 
 标准顺序规则：
 
@@ -395,7 +399,7 @@ SCI 支持以下框架原则（数学元语言）：
 证明语言首先支持等式链、蕴含链、定理应用、全称引入、存在见证、分类讨论、归纳、循环不变量。英文结构化证明与普通代码共享表达式；不要求把所有论证压缩成数学符号。例：
 
 ```text
-theorem positiveSum[n: Nat](x: Integer[n]):
+theorem positiveSum[n: Nat](x: Array[Integer,n]):
     sum(compress(x > 0, x)) == sum(max(0, x))
 proof
     calc
@@ -429,8 +433,8 @@ s == foldl(f, e, take(i, x)) and 0 <= i and i <= n
 显式循环示例（精确整数）：
 
 ```text
-fn sumPositiveLoop[n: Nat](x: Integer[n])
-    returns (r: Integer)
+fun sumPositiveLoop[n: Nat](x: Array[Integer,n])
+    => (r: Integer)
     ensures r == sum(max(0, x))
 do
     var i: Nat = 0

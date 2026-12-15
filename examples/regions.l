@@ -1,5 +1,5 @@
-fn main() returns (r:I64[3]) do
-    var result:I64[3]=[1,2,3]
+fun main() => (r:Array[I64,3]) do
+    var result:Array[I64,3]=[1,2,3]
     region work do
         let temporary=[5,6,7]
         result:=temporary

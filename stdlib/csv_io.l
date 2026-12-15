@@ -4,12 +4,12 @@ import "csv.l" as C
 export type Error = ReadError(String) | ParseError(C::Error)
                   | OutputLimit(Nat) | WriteError(String)
 
-signature fn normalize(source:String,destination:String,limit:Nat)
-    returns(result:Result[Nat,Error]) effects {files}
+signature fun normalize(source:String,destination:String,limit:Nat)
+    => (result:Result[Nat,Error]) effects {files}
 end
 
-fn normalize(source:String,destination:String,limit:Nat)
-    returns(result:Result[Nat,Error]) effects {files}
+fun normalize(source:String,destination:String,limit:Nat)
+    => (result:Result[Nat,Error]) effects {files}
 do
     return match perform files.tryRead(source) with
         Err(reason)=>Err(ReadError(reason))

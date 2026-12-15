@@ -3,16 +3,16 @@ effect Ask[A] do
 end
 
 effect Stop[E] do
-    stop: E -> Never resume never
+    stop: E -> ! resume never
 end
 
-fn request[service:Ask[Nat]](value:Nat) returns(result:Nat)
+fun request[service:Ask[Nat]](value:Nat) => (result:Nat)
     effects {service}
 do
     return perform service.ask(value)
 end
 
-fn main() returns(result:Nat) do
+fun main() => (result:Nat) do
     let answer=handle service:Ask[Nat] in
         request[service](19)
     with

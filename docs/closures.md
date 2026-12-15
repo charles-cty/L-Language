@@ -5,17 +5,21 @@ selected by a branch, stored in products or Result, captured by another closure,
 and passed through a checked arrow-typed parameter. Source closures still reject
 mutable captures, resource permissions, and effectful bodies.
 
+Write an anonymous function as `fun(x:T) => expression`. Each parameter has a
+type annotation. The expression determines the result type and can use
+immutable bindings from the surrounding scope.
+
 [Pure callback contracts](callback-contracts.md) now verify scalar and bounded
 behavior premises for these values, including returned public interfaces.
 
 ```text
-fn makeOffset(amount:I64) returns (r:I64 -> I64) do
+fun makeOffset(amount:I64) => (r:fn(I64) -> I64) do
     region work do
-        return fn(value:I64)=>value-amount
+        return fun(value:I64)=>value-amount
     end
 end
 
-fn main() returns (r:I64) do
+fun main() => (r:I64) do
     let subtract=makeOffset(7)
     return subtract(3)
 end
@@ -61,14 +65,15 @@ shape cannot bypass a call through a dynamic array interface.
 
 Result dimensions local to a lambda's parameters become dynamic dimensions in
 its exposed function type. The body retains its actual witnesses and checks.
-For example, `fn(n:Nat)=>iota(n)` returns a dynamic vector; `let unpack(k,x)=f(3)`
+For example, `fun(n:Nat)=>iota(n)` returns a dynamic vector; `let unpack(k,x)=f(3)`
 can open its length. The parameter's local binder never becomes an unbound name
 in the caller. A closure returned from that body can retain n for its own checks.
 This does not add a general dependent-function calculus.
 
-Zero-argument arrows use `() -> A`. The type parser also treats `Unit -> A` as
-zero arguments. A single explicit Unit parameter uses `(Unit) -> A` and receives
-one unit value. This follows the current product-parameter syntax.
+A closure written `fun() => expression` has a zero-argument type `fn() -> A` and
+is called as `f()`. A closure written `fun(x:()) => expression` has a
+single-argument type `fn(()) -> A` and is called as `f(())`. A function that
+returns another function can have a type such as `fn(I64) -> fn(I64) -> I64`.
 
 Rank, tabulate, folds, and scanl can call nonliteral pure function values in the
 native backend. Rank derives cell and result shapes from the declared callback

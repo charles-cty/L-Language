@@ -69,101 +69,101 @@ let native admitted expected =
 
 let good =
   [
-    "fn saved[n:Nat](xs:Nat[n],f:Nat->Nat)returns(r:Nat[n])requires forall i in iota(n). \
+    "fun saved[n:Nat](xs:Array[Nat,n],f:fn(Nat)->Nat) => (r:Array[Nat,n])requires forall i in iota(n). \
      f(xs[i])==xs[i]+7 ensures forall i in iota(n).r[i]==xs[i]+7 do let lifted=rank(f,0)return \
      lifted(xs)end";
-    "fn saved[n:Nat](xs:Nat[n],f:Ranked[Nat->Nat,0])returns(r:Nat[n])requires forall i in \
+    "fun saved[n:Nat](xs:Array[Nat,n],f:Ranked[fn(Nat)->Nat,0]) => (r:Array[Nat,n])requires forall i in \
      iota(n).f(xs[i])==xs[i]+7 ensures forall i in iota(n).r[i]==xs[i]+7 do return f(xs)end";
-    "fn apply[n:Nat](xs:Nat[n],f:Nat->Nat)returns(r:Nat[n])requires forall i in iota(n). \
+    "fun apply[n:Nat](xs:Array[Nat,n],f:fn(Nat)->Nat) => (r:Array[Nat,n])requires forall i in iota(n). \
      f(xs[i])==xs[i]+7 ensures forall i in iota(n).r[i]==xs[i]+7 do return rank(f,0)(xs)end";
-    "fn rows[m:Nat,n:Nat](xs:Nat[m,n],f:Nat[n]->Nat)returns(r:Nat[m])requires forall i in \
-     iota(m).f(tabulate([n],fn(j:Nat)=>xs[i,j]))==n ensures forall i in iota(m).r[i]==n do return \
+    "fun rows[m:Nat,n:Nat](xs:Array[Nat,m,n],f:fn(Array[Nat,n])->Nat) => (r:Array[Nat,m])requires forall i in \
+     iota(m).f(tabulate([n],fun(j:Nat)=>xs[i,j]))==n ensures forall i in iota(m).r[i]==n do return \
      rank(f,1)(xs)end";
-    "fn whole[n:Nat](xs:Nat[n],f:Nat[n]->Nat)requires f(xs)==7 ensures rank(f,1)(xs)==7 do end";
-    "fn scalar(f:Nat->Nat,x:Nat)requires f(x)==7 ensures rank(f,0)(x)==7 do end";
-    "fn zero(f:Nat->Nat,xs:Nat[])requires f(xs[()])==7 ensures rank(f,0)(xs)==7 do end";
-    "fn empty(f:Nat->Nat,xs:Nat[0])ensures size(rank(f,0)(xs))==0 do end";
-    "fn empty(f:Nat[0]->Nat,xs:Nat[0,0])ensures size(rank(f,1)(xs))==0 do end";
-    "fn emptyCells(f:Nat[0]->Nat,xs:Nat[2,0])requires f(take(0,iota(0)))==7 ensures \
+    "fun whole[n:Nat](xs:Array[Nat,n],f:fn(Array[Nat,n])->Nat)requires f(xs)==7 ensures rank(f,1)(xs)==7 do end";
+    "fun scalar(f:fn(Nat)->Nat,x:Nat)requires f(x)==7 ensures rank(f,0)(x)==7 do end";
+    "fun zero(f:fn(Nat)->Nat,xs:Array[Nat])requires f(xs[()])==7 ensures rank(f,0)(xs)==7 do end";
+    "fun empty(f:fn(Nat)->Nat,xs:Array[Nat,0])ensures size(rank(f,0)(xs))==0 do end";
+    "fun empty(f:fn(Array[Nat,0])->Nat,xs:Array[Nat,0,0])ensures size(rank(f,1)(xs))==0 do end";
+    "fun emptyCells(f:fn(Array[Nat,0])->Nat,xs:Array[Nat,2,0])requires f(take(0,iota(0)))==7 ensures \
      rank(f,1)(xs)==[7,7]do end";
-    "fn shape[m:Nat,n:Nat](xs:Nat[m,n],f:Nat[2]->Nat)requires n==2 requires forall i in \
-     iota(m).f(tabulate([n],fn(j:Nat)=>xs[i,j]))==7 ensures forall i in iota(m). \
+    "fun shape[m:Nat,n:Nat](xs:Array[Nat,m,n],f:fn(Array[Nat,2])->Nat)requires n==2 requires forall i in \
+     iota(m).f(tabulate([n],fun(j:Nat)=>xs[i,j]))==7 ensures forall i in iota(m). \
      rank(f,1)(xs)[i]==7 do end";
-    "fn emptyResult(f:Nat->Nat[0],xs:Nat[2])requires forall i in iota(2).f(xs[i])==iota(0) ensures \
+    "fun emptyResult(f:fn(Nat)->Array[Nat,0],xs:Array[Nat,2])requires forall i in iota(2).f(xs[i])==iota(0) ensures \
      size(rank(f,0)(xs))==0 do end";
-    "record Pair do first:Nat,second:Nat end fn replicate[n:Nat](xs:Nat[n],p:Pair, \
-     f:(Nat,Pair)->Nat)requires forall i in iota(n).f(xs[i],p)==xs[i]+p.second ensures forall i in \
+    "record Pair do first:Nat,second:Nat end fun replicate[n:Nat](xs:Array[Nat,n],p:Pair, \
+     f:fn(Nat,Pair)->Nat)requires forall i in iota(n).f(xs[i],p)==xs[i]+p.second ensures forall i in \
      iota(n).rank(f,(0,0))(xs,p)[i]==xs[i]+p.second do end";
-    "fn triple[n:Nat](xs:Nat[n],ys:Nat[n],offset:Nat,f:(Nat,Nat,Nat)->Nat)requires forall i in \
+    "fun triple[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n],offset:Nat,f:fn(Nat,Nat,Nat)->Nat)requires forall i in \
      iota(n).f(xs[i],ys[i],offset)==xs[i]*3+ys[i]+offset ensures forall i in iota(n). \
      rank(f,(0,0,0))(xs,ys,offset)[i]==xs[i]*3+ys[i]+offset do end";
-    "fn paired[n:Nat](xs:Nat[n],ys:Nat[n],f:(Nat,Nat)->Nat)requires forall i in iota(n). \
+    "fun paired[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n],f:fn(Nat,Nat)->Nat)requires forall i in iota(n). \
      f(xs[i],ys[i])==xs[i]*3+ys[i]ensures forall i in iota(n). \
      rank(f,(0,0))(xs,ys)[i]==xs[i]*3+ys[i]do end";
-    "fn replicate[n:Nat](xs:Nat[n],offset:Nat,f:(Nat,Nat)->Nat)requires forall i in iota(n). \
+    "fun replicate[n:Nat](xs:Array[Nat,n],offset:Nat,f:fn(Nat,Nat)->Nat)requires forall i in iota(n). \
      f(xs[i],offset)==xs[i]+offset ensures forall i in iota(n). \
      rank(f,(0,0))(xs,offset)[i]==xs[i]+offset do end";
-    "fn cells(f:Nat->Nat[2],xs:Nat[3])requires forall i in iota(3).f(xs[i])==[xs[i],xs[i]+7] \
+    "fun cells(f:fn(Nat)->Array[Nat,2],xs:Array[Nat,3])requires forall i in iota(3).f(xs[i])==[xs[i],xs[i]+7] \
      ensures forall i in iota(3).rank(f,0)(xs)[i,0]==xs[i] ensures forall i in iota(3). \
      rank(f,0)(xs)[i,1]==xs[i]+7 do end";
-    "record Pair do first:Nat,second:Nat end fn pairs[n:Nat](xs:Nat[n],f:Nat->Pair)requires forall \
+    "record Pair do first:Nat,second:Nat end fun pairs[n:Nat](xs:Array[Nat,n],f:fn(Nat)->Pair)requires forall \
      i in iota(n). f(xs[i])==Pair{first=xs[i],second=xs[i]+7}ensures forall i in iota(n). \
      rank(f,0)(xs)[i].first==xs[i]and rank(f,0)(xs)[i].second==xs[i]+7 do end";
-    "fn main()returns(r:Nat[3])ensures r==iota(3)+7 do let f=fn(x:Nat)=>x+7 have \
+    "fun main() => (r:Array[Nat,3])ensures r==iota(3)+7 do let f=fun(x:Nat)=>x+7 have \
      rank(f,0)(iota(3))==iota(3)+7 by arithmetic return rank(f,0)(iota(3))end";
-    "fn main()returns(r:Nat[3])ensures r==iota(3)+7 do let fs=[fn(x:Nat)=>x+7] have \
+    "fun main() => (r:Array[Nat,3])ensures r==iota(3)+7 do let fs=[fun(x:Nat)=>x+7] have \
      rank(fs[0],0)(iota(3))==iota(3)+7 by arithmetic return rank(fs[0],0)(iota(3))end";
-    "fn main()returns(r:Nat[3])ensures r==iota(3)+7 do let make=fn()=>fn(x:Nat)=>x+7 have \
+    "fun main() => (r:Array[Nat,3])ensures r==iota(3)+7 do let make=fun()=>fun(x:Nat)=>x+7 have \
      rank(make(),0)(iota(3))==iota(3)+7 by arithmetic return rank(make(),0)(iota(3))end";
-    "fn main()returns(r:Nat[3])ensures r==iota(3)+11 do var f:Nat->Nat=fn(x:Nat)=>x+7 have \
-     rank(f,0)(iota(3))==iota(3)+7 by arithmetic f:=fn(x:Nat)=>x+11 return rank(f,0)(iota(3))end";
+    "fun main() => (r:Array[Nat,3])ensures r==iota(3)+11 do var f:fn(Nat)->Nat=fun(x:Nat)=>x+7 have \
+     rank(f,0)(iota(3))==iota(3)+7 by arithmetic f:=fun(x:Nat)=>x+11 return rank(f,0)(iota(3))end";
   ]
 
 let bad =
   [
-    "fn diagonal[n:Nat](xs:Nat[n,n],f:Nat[n]->Nat)requires forall i in iota(n). \
-     f(tabulate([n],fn(j:Nat)=>xs[i,j]))==7 ensures f(tabulate([n],fn(j:Nat)=>xs[j,j]))==7 do end";
-    "fn missing(f:Nat->Nat,xs:Nat[2])ensures rank(f,0)(xs)==xs do end";
-    "fn later(f:Nat->Nat)requires f(0)==7 ensures rank(f,0)(iota(2))[0]==7 do end";
-    "fn wrong(f:Nat->Nat,xs:Nat[2])requires forall i in iota(2).f(xs[i])==xs[i]+7 ensures \
+    "fun diagonal[n:Nat](xs:Array[Nat,n,n],f:fn(Array[Nat,n])->Nat)requires forall i in iota(n). \
+     f(tabulate([n],fun(j:Nat)=>xs[i,j]))==7 ensures f(tabulate([n],fun(j:Nat)=>xs[j,j]))==7 do end";
+    "fun missing(f:fn(Nat)->Nat,xs:Array[Nat,2])ensures rank(f,0)(xs)==xs do end";
+    "fun later(f:fn(Nat)->Nat)requires f(0)==7 ensures rank(f,0)(iota(2))[0]==7 do end";
+    "fun wrong(f:fn(Nat)->Nat,xs:Array[Nat,2])requires forall i in iota(2).f(xs[i])==xs[i]+7 ensures \
      rank(f,0)(xs)==xs+8 do end";
-    "fn different(f:Nat->Nat,g:Nat->Nat,xs:Nat[2])requires forall i in iota(2).f(xs[i])==7 ensures \
+    "fun different(f:fn(Nat)->Nat,g:fn(Nat)->Nat,xs:Array[Nat,2])requires forall i in iota(2).f(xs[i])==7 ensures \
      rank(g,0)(xs)==[7,7]do end";
-    "fn order(f:(Nat,Nat)->Nat,x:Nat,y:Nat)requires f(x,y)==7 ensures rank(f,(0,0))(y,x)==7 do end";
-    "fn shape[m:Nat,n:Nat](xs:Nat[m,n],f:Nat[2]->Nat)requires forall i in iota(m). \
-     f(tabulate([n],fn(j:Nat)=>xs[i,j]))==7 ensures size(rank(f,1)(xs))==m do end";
-    "fn emptyShape[n:Nat](xs:Nat[0,n],f:Nat[2]->Nat)ensures size(rank(f,1)(xs))==0 do end";
-    "fn frames[n:Nat,m:Nat](xs:Nat[n],ys:Nat[m],f:(Nat,Nat)->Nat)ensures \
+    "fun order(f:fn(Nat,Nat)->Nat,x:Nat,y:Nat)requires f(x,y)==7 ensures rank(f,(0,0))(y,x)==7 do end";
+    "fun shape[m:Nat,n:Nat](xs:Array[Nat,m,n],f:fn(Array[Nat,2])->Nat)requires forall i in iota(m). \
+     f(tabulate([n],fun(j:Nat)=>xs[i,j]))==7 ensures size(rank(f,1)(xs))==m do end";
+    "fun emptyShape[n:Nat](xs:Array[Nat,0,n],f:fn(Array[Nat,2])->Nat)ensures size(rank(f,1)(xs))==0 do end";
+    "fun frames[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m],f:fn(Nat,Nat)->Nat)ensures \
      size(rank(f,(0,0))(xs,ys))==n do end";
-    "fn nested(xs:Array[Bytes,2],f:Nat[2]->Nat)requires forall i in iota(2).f(xs[i])==7 ensures \
+    "fun nested(xs:Array[Bytes,2],f:fn(Array[Nat,2])->Nat)requires forall i in iota(2).f(xs[i])==7 ensures \
      rank(f,0)(xs)==[7,7]do end";
-    "fn main()do let f=fn(x:I64)=>(x+1)-1 have \
+    "fun main()do let f=fun(x:I64)=>(x+1)-1 have \
      rank(f,0)([9223372036854775807])==[9223372036854775807]by arithmetic end";
-    "fn main()do let f=fn(x:Nat)=>if x==1 then 1/0 else 7 end have rank(f,0)(iota(2))[0]==7 by \
+    "fun main()do let f=fun(x:Nat)=>if x==1 then 1/0 else 7 end have rank(f,0)(iota(2))[0]==7 by \
      arithmetic end";
-    "fn main()returns(r:Nat[3])ensures r==iota(3)+7 do var f:Nat->Nat=fn(x:Nat)=>x+7 have \
-     rank(f,0)(iota(3))==iota(3)+7 by arithmetic f:=fn(x:Nat)=>x+11 return rank(f,0)(iota(3))end";
-    "total fn unknown(f:Nat->Nat)returns(r:Nat[2])requires forall i in iota(2).f(i)==7 ensures \
+    "fun main() => (r:Array[Nat,3])ensures r==iota(3)+7 do var f:fn(Nat)->Nat=fun(x:Nat)=>x+7 have \
+     rank(f,0)(iota(3))==iota(3)+7 by arithmetic f:=fun(x:Nat)=>x+11 return rank(f,0)(iota(3))end";
+    "total fun unknown(f:fn(Nat)->Nat) => (r:Array[Nat,2])requires forall i in iota(2).f(i)==7 ensures \
      r==[7,7]do return rank(f,0)(iota(2))end";
-    "fn main()do let fs=[fn(x:Nat)=>7]have size(rank(fs[1],0)(iota(0)))==0 by arithmetic end";
-    "fn main()do let f:Nat->Nat[0]=fn(x:Nat)=>take(0,iota(1)/0) have size(rank(f,0)(iota(2)))==0 \
+    "fun main()do let fs=[fun(x:Nat)=>7]have size(rank(fs[1],0)(iota(0)))==0 by arithmetic end";
+    "fun main()do let f:fn(Nat)->Array[Nat,0]=fun(x:Nat)=>take(0,iota(1)/0) have size(rank(f,0)(iota(2)))==0 \
      by arithmetic end";
-    "fn rows[m:Nat,n:Nat](xs:Nat[m,n],f:Nat[n]->Nat)requires forall i in iota(m). \
-     f(tabulate([n],fn(j:Nat)=>xs[i,n-1-j]))==7 ensures forall i in iota(m). rank(f,1)(xs)[i]==7 \
+    "fun rows[m:Nat,n:Nat](xs:Array[Nat,m,n],f:fn(Array[Nat,n])->Nat)requires forall i in iota(m). \
+     f(tabulate([n],fun(j:Nat)=>xs[i,n-1-j]))==7 ensures forall i in iota(m). rank(f,1)(xs)[i]==7 \
      do end";
-    "fn rows[m:Nat,n:Nat](xs:Nat[m,n],ys:Nat[m,n],f:Nat[n]->Nat)requires forall i in iota(m). \
-     f(tabulate([n],fn(j:Nat)=>xs[i,j]))==7 ensures forall i in iota(m).rank(f,1)(ys)[i]==7 do end";
+    "fun rows[m:Nat,n:Nat](xs:Array[Nat,m,n],ys:Array[Nat,m,n],f:fn(Array[Nat,n])->Nat)requires forall i in iota(m). \
+     f(tabulate([n],fun(j:Nat)=>xs[i,j]))==7 ensures forall i in iota(m).rank(f,1)(ys)[i]==7 do end";
   ]
 
 let models () =
   let admitted =
     successful
       (checked
-         "fn widths[m:Nat,n:Nat](xs:Nat[m,n],offset:Nat)returns(r:Nat[m])ensures forall i in \
-          iota(m).r[i]==n+offset do let f=fn(cell:Nat[n])=>size(cell)+offset return \
-          rank(f,1)(xs)end fn \
-          paired[m:Nat,n:Nat](xs:Integer[m,n],ys:Integer[m,n])returns(r:Integer[m,n])ensures \
-          r==xs*3+ys do let f=fn(x:Integer,y:Integer)=>x*3+y return rank(f,(0,0))(xs,ys)end")
+         "fun widths[m:Nat,n:Nat](xs:Array[Nat,m,n],offset:Nat) => (r:Array[Nat,m])ensures forall i in \
+          iota(m).r[i]==n+offset do let f=fun(cell:Array[Nat,n])=>size(cell)+offset return \
+          rank(f,1)(xs)end fun \
+          paired[m:Nat,n:Nat](xs:Array[Integer,m,n],ys:Array[Integer,m,n]) => (r:Array[Integer,m,n])ensures \
+          r==xs*3+ys do let f=fun(x:Integer,y:Integer)=>x*3+y return rank(f,(0,0))(xs,ys)end")
   in
   let nat n = Interpret.Num (Syntax.Nat, Z.of_int n)
   and integer n = Interpret.Num (Syntax.Integer, Z.of_int n) in
@@ -192,8 +192,8 @@ let models () =
 let proof_models () =
   let template =
     Syntax.parse ~file:"callback-rank-model.l"
-      "fn rows[m:Nat,n:Nat](xs:Nat[m,n],f:Nat[n]->Nat)requires m==rowCount requires n==width \
-       requires forall i in iota(m).f(tabulate([n],fn(j:Nat)=>xs[i,j]))==n+7 ensures forall i in \
+      "fun rows[m:Nat,n:Nat](xs:Array[Nat,m,n],f:fn(Array[Nat,n])->Nat)requires m==rowCount requires n==width \
+       requires forall i in iota(m).f(tabulate([n],fun(j:Nat)=>xs[i,j]))==n+7 ensures forall i in \
        iota(m).rank(f,1)(xs)[i]==n+claim do end"
   in
   for rows = 0 to 2 do
@@ -276,40 +276,40 @@ let () =
         "callback rank execution boundary";
       native admitted expected)
     [
-      ( "fn use(f:Nat->Nat)returns(r:Nat[3])do let lifted=rank(f,0)return lifted(iota(3))end fn \
-         main()returns(r:Nat[3])do let offset:Nat=7 return use(fn(x:Nat)=>x+offset)end",
+      ( "fun use(f:fn(Nat)->Nat) => (r:Array[Nat,3])do let lifted=rank(f,0)return lifted(iota(3))end fun \
+         main() => (r:Array[Nat,3])do let offset:Nat=7 return use(fun(x:Nat)=>x+offset)end",
         Ok "[7,8,9]" );
-      ( "fn use(f:Ranked[Nat->Nat,0])returns(r:Nat[3])do return f(iota(3))end fn \
-         main()returns(r:Nat[3])do return use(rank(fn(x:Nat)=>x+7,0))end",
+      ( "fun use(f:Ranked[fn(Nat)->Nat,0]) => (r:Array[Nat,3])do return f(iota(3))end fun \
+         main() => (r:Array[Nat,3])do return use(rank(fun(x:Nat)=>x+7,0))end",
         Ok "[7,8,9]" );
-      ( "fn use(f:Nat->Nat)returns(r:Nat[2])do return rank(f,0)(iota(2))end fn \
-         main()returns(r:Nat[2])do return use(fn(x:Nat)=>if x==1 then 1/0 else 7 end)end",
+      ( "fun use(f:fn(Nat)->Nat) => (r:Array[Nat,2])do return rank(f,0)(iota(2))end fun \
+         main() => (r:Array[Nat,2])do return use(fun(x:Nat)=>if x==1 then 1/0 else 7 end)end",
         Error "DivisionByZero" );
-      ( "fn use(f:I64->I64)returns(r:I64[1])do return rank(f,0)([9223372036854775807])end fn \
-         main()returns(r:I64[1])do return use(fn(x:I64)=>(x+1)-1)end",
+      ( "fun use(f:fn(I64)->I64) => (r:Array[I64,1])do return rank(f,0)([9223372036854775807])end fun \
+         main() => (r:Array[I64,1])do return use(fun(x:I64)=>(x+1)-1)end",
         Error "Overflow" );
-      ( "fn use(f:Nat[0]->Nat)returns(r:Nat[2])do return rank(f,1)(reshape([2,0],iota(0)))end fn \
-         main()returns(r:Nat[2])do return use(fn(x:Nat[0])=>7)end",
+      ( "fun use(f:fn(Array[Nat,0])->Nat) => (r:Array[Nat,2])do return rank(f,1)(reshape([2,0],iota(0)))end fun \
+         main() => (r:Array[Nat,2])do return use(fun(x:Array[Nat,0])=>7)end",
         Ok "[7,7]" );
-      ( "fn use(f:Nat[0]->Nat)returns(r:Nat[0])do return rank(f,1)(reshape([0,0],iota(0)))end fn \
-         main()returns(r:Nat[0])do return use(fn(x:Nat[0])=>1/0)end",
+      ( "fun use(f:fn(Array[Nat,0])->Nat) => (r:Array[Nat,0])do return rank(f,1)(reshape([0,0],iota(0)))end fun \
+         main() => (r:Array[Nat,0])do return use(fun(x:Array[Nat,0])=>1/0)end",
         Ok "[]" );
-      ( "fn use(f:Nat->Nat)returns(r:Nat)do return rank(f,0)(reshape([],iota(1)))end fn \
-         main()returns(r:Nat)do return use(fn(x:Nat)=>1/0)end",
+      ( "fun use(f:fn(Nat)->Nat) => (r:Nat)do return rank(f,0)(reshape([],iota(1)))end fun \
+         main() => (r:Nat)do return use(fun(x:Nat)=>1/0)end",
         Error "DivisionByZero" );
-      ( "fn use(f:Nat->Nat[2])returns(r:Nat[3,2])do return rank(f,0)(iota(3))end fn \
-         main()returns(r:Nat[3,2])do return use(fn(x:Nat)=>[x,x+7])end",
+      ( "fun use(f:fn(Nat)->Array[Nat,2]) => (r:Array[Nat,3,2])do return rank(f,0)(iota(3))end fun \
+         main() => (r:Array[Nat,3,2])do return use(fun(x:Nat)=>[x,x+7])end",
         Ok "reshape([3,2],[0,7,1,8,2,9])" );
-      ( "record Pair do left:Nat,right:Nat end fn use(f:Nat->Pair)returns(r:Array[Pair,2])do \
-         return rank(f,0)(iota(2))end fn main()returns(r:Array[Pair,2])do return \
-         use(fn(x:Nat)=>Pair{left=x,right=x+7})end",
+      ( "record Pair do left:Nat,right:Nat end fun use(f:fn(Nat)->Pair) => (r:Array[Pair,2])do \
+         return rank(f,0)(iota(2))end fun main() => (r:Array[Pair,2])do return \
+         use(fun(x:Nat)=>Pair{left=x,right=x+7})end",
         Ok "[Pair{left=0,right=7},Pair{left=1,right=8}]" );
-      ( "fn use[n:Nat,m:Nat](xs:Nat[n],ys:Nat[m],f:(Nat,Nat)->Nat)returns(r:Nat[n])do return \
-         rank(f,(0,0))(xs,ys)end fn main()returns(r:Nat[2])do return \
-         use(iota(2),iota(3),fn(x:Nat,y:Nat)=>x+y)end",
+      ( "fun use[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m],f:fn(Nat,Nat)->Nat) => (r:Array[Nat,n])do return \
+         rank(f,(0,0))(xs,ys)end fun main() => (r:Array[Nat,2])do return \
+         use(iota(2),iota(3),fun(x:Nat,y:Nat)=>x+y)end",
         Error "ShapeMismatch" );
-      ( "fn use[n:Nat](xs:Nat[0,n],f:Nat[2]->Nat)returns(r:Nat[0])do return rank(f,1)(xs)end fn \
-         main()returns(r:Nat[0])do return use(reshape([0,3],iota(0)),fn(x:Nat[2])=>7)end",
+      ( "fun use[n:Nat](xs:Array[Nat,0,n],f:fn(Array[Nat,2])->Nat) => (r:Array[Nat,0])do return rank(f,1)(xs)end fun \
+         main() => (r:Array[Nat,0])do return use(reshape([0,3],iota(0)),fun(x:Array[Nat,2])=>7)end",
         Error "ShapeMismatch" );
     ];
   List.iter
@@ -341,11 +341,11 @@ let () =
                   [ "build"; path; "--development"; "-o"; output ];
                 ])))
     [
-      "fn use(f:Nat->Nat)requires rank(f,0)(iota(2))==[7,7]do end fn main()do use(fn(x:Nat)=>if \
+      "fun use(f:fn(Nat)->Nat)requires rank(f,0)(iota(2))==[7,7]do end fun main()do use(fun(x:Nat)=>if \
        x==1 then 1/0 else 7 end)end";
-      "fn use(f:I64->I64)requires rank(f,0)([9223372036854775807])==[9223372036854775807]do end fn \
-       main()do use(fn(x:I64)=>(x+1)-1)end";
-      "fn use(f:Nat->Nat[2])requires rank(f,0)(iota(2))==reshape([2,2],[0,1,1,2])do end fn \
-       main()do use(fn(x:Nat)=>take(if x==1 then 1 else 2 end,[x,x+1]))end";
+      "fun use(f:fn(I64)->I64)requires rank(f,0)([9223372036854775807])==[9223372036854775807]do end fun \
+       main()do use(fun(x:I64)=>(x+1)-1)end";
+      "fun use(f:fn(Nat)->Array[Nat,2])requires rank(f,0)(iota(2))==reshape([2,2],[0,1,1,2])do end fun \
+       main()do use(fun(x:Nat)=>take(if x==1 then 1 else 2 end,[x,x+1]))end";
     ];
   Printf.printf "%d callback rank, frame, domain, model, replay, and native checks passed\n" !checks

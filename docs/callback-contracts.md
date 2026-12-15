@@ -4,7 +4,7 @@ Pure function parameters can occur in ordinary source contracts. A bounded
 behavior requirement can describe exactly the inputs that a function uses:
 
 ```text
-fn boundedValue(callback:Nat -> Nat,limit:Nat,index:Nat) returns(result:Nat)
+fun boundedValue(callback:fn(Nat) -> Nat,limit:Nat,index:Nat) => (result:Nat)
     requires index<limit
     requires forall i in iota(limit). callback(i)==i+3
     ensures result==index+3
@@ -84,7 +84,7 @@ Source closures retain their immutable capture and SCI restrictions. Both
 execution backends retain their arithmetic, access, shape, allocation, and
 cleanup checks. This change adds proof rules and no execution optimization.
 
-Plain arrows supply no general termination evidence. A `total fn` that invokes
+Plain arrows supply no general termination evidence. A `total fun` that invokes
 an unknown callback remains unproved. Effectful callback interfaces, resource
 captures, general higher-order termination and exceptional protocols still
 need their own rules. Named calls inside specifications also retain their

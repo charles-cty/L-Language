@@ -7,15 +7,15 @@ record Counter do
     invariant value>=0
 end
 
-fn read(counter:Counter) returns (result:Nat) do
+fun read(counter:Counter) => (result:Nat) do
     return counter.value
 end
 
-fn make(value:Nat) returns (result:Counter) do
+fun make(value:Nat) => (result:Counter) do
     return Counter{value=value}
 end
 
-fn increment(counter:Counter) returns (result:Counter) do
+fun increment(counter:Counter) => (result:Counter) do
     return Counter{value=counter.value+1}
 end
 

@@ -50,9 +50,9 @@ let execute executable arguments =
 
 let good =
   [
-    "theorem twice[n:Nat](x:Integer[n]):x*2==x+x proof show x*2==x+x by arithmetic end theorem \
-     infer[m:Nat](y:Integer[m]):y*2==y+y proof show y*2==y+y by twice end";
-    "record Pair[n:Nat] do first:Nat[n],second:Nat[n] end theorem \
+    "theorem twice[n:Nat](x:Array[Integer,n]):x*2==x+x proof show x*2==x+x by arithmetic end theorem \
+     infer[m:Nat](y:Array[Integer,m]):y*2==y+y proof show y*2==y+y by twice end";
+    "record Pair[n:Nat] do first:Array[Nat,n],second:Array[Nat,n] end theorem \
      same[n:Nat](p:Pair[n]):size(p.first)==size(p.second) proof show size(p.first)==size(p.second) \
      by arithmetic end theorem wrapped[m:Nat](value:Pair[m]):size(value.first)==size(value.second) \
      proof show size(value.first)==size(value.second) by same(value) end";
@@ -73,8 +73,8 @@ let good =
      y>=x show y+1>0 by arithmetic end";
     "theorem calcWithPremise(x:Integer): x>=0 implies x+1>=1 proof calc (x>=0) implies (x+1>=1) by \
      arithmetic end end";
-    "theorem length[n:Nat](x:Nat[n]): size(x)==n proof show size(x)==n by arithmetic end theorem \
-     renamed[m:Nat](y:Nat[m]): size(y)==m proof show size(y)==m by length(y) end";
+    "theorem length[n:Nat](x:Array[Nat,n]): size(x)==n proof show size(x)==n by arithmetic end theorem \
+     renamed[m:Nat](y:Array[Nat,m]): size(y)==m proof show size(y)==m by length(y) end";
     "theorem bounded(n:Nat): forall i in iota(n). i<n proof show forall j in iota(n). j<n by \
      arithmetic end theorem alpha(m:Nat): forall k in iota(m). k<m proof show forall q in iota(m). \
      q<m by bounded(m) end";
@@ -82,7 +82,7 @@ let good =
      theorem inferred(y:Integer): y>=0 implies y+1>0 proof assume y>=0 show y+1>0 by bounded end";
     "theorem nonnegative(x:Nat): x>=0 proof show x>=0 by arithmetic end theorem constant(): 7>=0 \
      proof show 7>=0 by nonnegative(7) end";
-    "theorem ordered[n:Nat](x:Nat[n]): (forall i in iota(n). x[i]>0) implies (forall i in iota(n). \
+    "theorem ordered[n:Nat](x:Array[Nat,n]): (forall i in iota(n). x[i]>0) implies (forall i in iota(n). \
      x[i]>=0) proof assume forall j in iota(n). x[j]>0 show forall k in iota(n). x[k]>=0 by \
      arithmetic end";
   ]
@@ -92,8 +92,8 @@ let unproved =
     "theorem arithmetic(x:Integer):false proof show false by arithmetic end";
     "theorem hidden(n:Nat):forall i in iota(n). i<n proof assume false show forall i in iota(n). \
      i<n by arithmetic end";
-    "theorem same[n:Nat](x:Nat[n],y:Nat[n]):size(x)==size(y) proof show size(x)==size(y) by \
-     arithmetic end theorem wrong[m:Nat,k:Nat](a:Nat[m],b:Nat[k]):size(a)==size(b) proof show \
+    "theorem same[n:Nat](x:Array[Nat,n],y:Array[Nat,n]):size(x)==size(y) proof show size(x)==size(y) by \
+     arithmetic end theorem wrong[m:Nat,k:Nat](a:Array[Nat,m],b:Array[Nat,k]):size(a)==size(b) proof show \
      size(a)==size(b) by same(a,b) end";
     "theorem natural(x:Nat):x>=0 proof show x>=0 by arithmetic end theorem noCapture(): forall i \
      in iota(3). i>=0 proof show forall i in iota(3). i>=0 by natural end";
@@ -121,7 +121,7 @@ let unproved =
     "theorem domain(x:Integer): x==x proof have 1/0==1/0 by reflexivity show x==x by reflexivity \
      end";
     "theorem empty(): false proof end";
-    "theorem unsafe[n:Nat](x:I64[n]): x[n]==x[n] proof show x[n]==x[n] by reflexivity end";
+    "theorem unsafe[n:Nat](x:Array[I64,n]): x[n]==x[n] proof show x[n]==x[n] by reflexivity end";
     "theorem natural(x:Nat): x>=0 proof show x>=0 by arithmetic end theorem bad(): -1>=0 proof \
      show -1>=0 by natural end";
     "theorem ignored(x:I64): true proof show true by arithmetic end theorem unsafe(): true proof \
@@ -134,7 +134,7 @@ let rejected =
     "theorem bad(x:Integer): x==x proof show x==x by arithmetic(x) end";
     "theorem duplicate(x:Integer): x==x proof show x==x by arithmetic end theorem \
      duplicate(y:Integer): y==y proof show y==y by arithmetic end";
-    "fn same() do end theorem same(x:Integer):x==x proof show x==x by arithmetic end";
+    "fun same() do end theorem same(x:Integer):x==x proof show x==x by arithmetic end";
     "theorem f(x:Integer): x==x proof show x==x by arithmetic end theorem bad(): true proof show \
      true by f(true) end";
     "theorem f(x:Integer): x==x proof show x==x by arithmetic end theorem bad(): true proof show \
@@ -221,7 +221,7 @@ let () =
              x==x by reflexivity end";
           write application
             "import \"lemmas.l\" as L theorem client(y:Integer): y>=0 implies y+1>0 proof assume \
-             y>=0 show y+1>0 by L::positive(y) end fn main() returns (r:Nat) do return 7 end";
+             y>=0 show y+1>0 by L::positive(y) end fun main() => (r:Nat) do return 7 end";
           let load () = L_language.Modules.load ~file:application |> Elaborate.check in
           let p = load () in
           let report = Prove.run p in
@@ -257,7 +257,7 @@ let () =
             "failed exported theorem reached client";
           ensure (not (Prove.replay changed record)) "changed theorem replayed";
           write library
-            "module Lemmas fn hidden(x:Integer) returns (r:Integer) do return x end export theorem \
+            "module Lemmas fun hidden(x:Integer) => (r:Integer) do return x end export theorem \
              leak(x:Integer):hidden(x)==hidden(x) proof show hidden(x)==hidden(x) by reflexivity \
              end";
           ensure
@@ -268,7 +268,7 @@ let () =
             "public theorem exposed a private function"));
   with_file ".l" (fun source ->
       write source
-        "theorem invalid():false proof show false by invalid() end fn main() returns (r:Nat) do \
+        "theorem invalid():false proof show false by invalid() end fun main() => (r:Nat) do \
          return 7 end";
       let status, _, _ = execute "../bin/main.exe" [ "prove"; source ] in
       ensure (status = Unix.WEXITED 1) "CLI accepted circular theorem";
@@ -292,7 +292,7 @@ let () =
     "theorem positive(x:Integer,y:Integer):x>=0 implies y>=x implies x+2*y>=0 proof assume x>=0 \
      assume y>=x show x+2*y>=0 by arithmetic end theorem instance(a:Integer,b:Integer):a>=0 \
      implies b>=a implies a+2*b>=0 proof assume a>=0 assume b>=a show a+2*b>=0 by positive(a,b) \
-     end fn observe(x:Integer,y:Integer) returns (r:Bool) do return x>=0 implies y>=x implies \
+     end fun observe(x:Integer,y:Integer) => (r:Bool) do return x>=0 implies y>=x implies \
      x+2*y>=0 end"
   in
   let model, _ = prove model_source in

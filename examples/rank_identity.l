@@ -1,10 +1,10 @@
-fn identity[m:Nat,n:Nat](x:I64[m,n]) returns (r:I64[m,n])
+fun identity[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,m,n])
     ensures r==x
-    ensures r==rank(fn(row:I64[n])=>row,1)(x)
+    ensures r==rank(fun(row:Array[I64,n])=>row,1)(x)
 do
-    return rank(fn(value:I64)=>value,0)(x)
+    return rank(fun(value:I64)=>value,0)(x)
 end
 
-fn main() returns (r:I64[2,3]) do
+fun main() => (r:Array[I64,2,3]) do
     return identity(reshape([2,3],[1,3,9,2,5,10]))
 end

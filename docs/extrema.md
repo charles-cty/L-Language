@@ -21,7 +21,7 @@ variable becomes available when that variable enters the local proof context.
 bounds, nonnegative vectors, and scalar translations. For example:
 
 ```text
-theorem allNonnegative[n:Nat](input:Integer[n]):
+theorem allNonnegative[n:Nat](input:Array[Integer,n]):
     n>0 implies (all(input>=0) iff minimum(input)>=0)
 proof
     assume n>0

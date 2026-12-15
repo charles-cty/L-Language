@@ -1,4 +1,4 @@
-fn safeFirst[n:Nat](x:I64[n]) returns (r:Result[I64,I64]) do
+fun safeFirst[n:Nat](x:Array[I64,n]) => (r:Result[I64,I64]) do
     return handle errors:Fail[I64] in
         if n == 0 then perform errors.fail(1) else x[0] end
     with
@@ -7,7 +7,7 @@ fn safeFirst[n:Nat](x:I64[n]) returns (r:Result[I64,I64]) do
     end
 end
 
-fn main() returns (r:I64) do
+fun main() => (r:I64) do
     let attempt:Result[I64,I64] = safeFirst([])
     return match attempt with
         Ok(value) => value

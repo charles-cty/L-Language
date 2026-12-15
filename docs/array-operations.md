@@ -12,7 +12,7 @@ Core, the proof translator, and CBPV validation share `index_signature`.
 |---|---|---|
 | Vector of T | Numeric scalar | T |
 | Array of T with rank at least two | One numeric scalar per axis | T |
-| Rank-zero array of T | Unit | T |
+| Rank-zero array of T | `()` | T |
 | Vector of T | Numeric array of shape S | Array of T with shape S |
 
 A gather checks each selected position. The index shape determines the
@@ -37,16 +37,16 @@ sums, products, closures, and nested arrays; see [value arrays](value-arrays.md)
 
 | Shape rank | Callback argument |
 |---|---|
-| Zero | Unit |
+| Zero | `()` |
 | One | Nat index |
 | Two or more | Product of Nat coordinates, one per axis |
 
 ```text
-tabulate([2,3],fn(index:(Nat,Nat))=>index.0*10+index.1)
+tabulate([2,3],fun(index:(Nat,Nat))=>index.0*10+index.1)
 ```
 
 The result is `reshape([2,3],[0,1,2,10,11,12])`. A rank-zero shape invokes
-the callback once with unit. Any zero dimension gives an empty array and makes
+the callback once with `()`. Any zero dimension gives an empty array and makes
 no callback calls. The result's element type comes from the callback even when
 there are no cells.
 
@@ -66,7 +66,7 @@ For fixed-rank tabulation with a literal scalar callback, the proof engine
 retains the axes and rewrites a valid element observation to that callback at
 the selected coordinate. Numeric and Boolean scalar results retain callback
 domains at every position, even when a specification observes one element.
-Rank zero checks the body once with Unit. Any zero axis gives no callback
+Rank zero checks the body once with `()`. Any zero axis gives no callback
 obligations. Higher ranks use one fresh bounded Nat per axis and a coordinate
 product. [Structured tabulation](structured-tabulation.md) extends complete
 callback-domain checks to products, records, Result/sum values, and nested
@@ -94,7 +94,7 @@ the index of a rank-zero array is unit. The constructor checks every coordinate
 before it allocates and copies the result. Input values remain unchanged.
 
 `scatter(x,indices,values)` updates an array of any fixed rank. Its index array
-contains Unit, Nat, or coordinate-product values according to the input rank.
+contains unit, Nat, or coordinate-product values according to the input rank.
 It has the same shape as the replacement array. Scatter first checks replacement
 element shapes and collection shapes, then all bounds, then index uniqueness. Duplicate indices give
 `DomainError: duplicate scatter index`. It allocates the result only after

@@ -198,10 +198,10 @@ let () =
       let program = Elaborate.parse_and_check ~file:"field-lengths.l" source in
       ensure (Prove.success (Prove.run program) = success) "independent dynamic field lengths")
     [
-      ( "record Data do left:Bytes,right:Bytes end fn length(x:Data) returns(r:Nat) ensures r>=0 \
+      ( "record Data do left:Bytes,right:Bytes end fun length(x:Data) => (r:Nat) ensures r>=0 \
          do return size(x.left) end",
         true );
-      ( "record Data do left:Bytes,right:Bytes end fn equal(x:Data) returns(r:Nat) ensures \
+      ( "record Data do left:Bytes,right:Bytes end fun equal(x:Data) => (r:Nat) ensures \
          size(x.left)==size(x.right) do return 0 end",
         false );
     ];
@@ -492,9 +492,9 @@ let () =
                             "CSV interpreted file descriptor leak"))))));
   let no_access =
     [
-      "import \"../stdlib/csv.l\" as C fn main() returns(r:C::Table) do return \
+      "import \"../stdlib/csv.l\" as C fun main() => (r:C::Table) do return \
        C::Table{data=[],fieldEnds=[],rowEnds=[]} end";
-      "import \"../stdlib/csv.l\" as C fn main(x:C::Table) returns(r:Bytes) do return x.data end";
+      "import \"../stdlib/csv.l\" as C fun main(x:C::Table) => (r:Bytes) do return x.data end";
     ]
   in
   List.iter

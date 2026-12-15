@@ -3,11 +3,11 @@
 Named functions can bind value types before their Nat dimensions:
 
 ```text
-fn identity[A](value:A) returns (result:A) do
+fun identity[A](value:A) => (result:A) do
     return value
 end
 
-fn first[A,n:Nat](values:Array[A,n]) returns (result:A)
+fun first[A,n:Nat](values:Array[A,n]) => (result:A)
     requires n>0
 do
     return values[0]
@@ -34,18 +34,18 @@ argument is unified before the next argument is checked. This lets a callback
 parameter determine the numeric type of later literal arguments:
 
 ```text
-fn apply[A,B](f:A -> B,value:A) returns (result:B) do
+fun apply[A,B](f:fn(A) -> B,value:A) => (result:B) do
     return f(value)
 end
 
-fn main() returns (result:Nat) do
-    return apply(fn(x:Nat)=>x+1,7)
+fun main() => (result:Nat) do
+    return apply(fun(x:Nat)=>x+1,7)
 end
 ```
 
 Calls infer types from nested arrays, products, records, sums, Result values,
 and pure arrows. Result context also permits a parameter that appears only
-in the result, such as `empty[A]() returns (result:Array[A,0])`. An unresolved
+in the result, such as `empty[A]() => (result:Array[A,0])`. An unresolved
 parameter is an error. There is no explicit type-application syntax.
 
 Unconstrained numeric literals use I64. An annotation supplies another type
@@ -89,9 +89,9 @@ Module signatures can rename type, dimension, parameter, and result binders:
 ```text
 module Generic
 
-signature fn identity[A](value:A) returns (result:A) end
+signature fun identity[A](value:A) => (result:A) end
 
-fn identity[B](input:B) returns (output:B) do
+fun identity[B](input:B) => (output:B) do
     return input
 end
 ```

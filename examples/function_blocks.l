@@ -1,4 +1,4 @@
-fn prefixBound(n:Nat) returns (result:Nat)
+fun prefixBound(n:Nat) => (result:Nat)
     ensures result>=2*n
 do
     have sum(iota(n))+3>=2*n proof
@@ -15,7 +15,7 @@ do
     return sum(iota(n))+3
 end
 
-fn present(n:Nat,k:Nat) returns (result:Nat)
+fun present(n:Nat,k:Nat) => (result:Nat)
     requires k<n
     ensures result<n
 do
@@ -29,6 +29,6 @@ do
     return k
 end
 
-fn main() returns (result:(Nat,Nat)) do
+fun main() => (result:(Nat,Nat)) do
     return (prefixBound(5),present(4,3))
 end

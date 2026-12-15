@@ -5,13 +5,13 @@ extensionality, and pointwise arithmetic. These rules use the existing source
 syntax and keep all runtime checks.
 
 ```text
-fn double[n:Nat](input:Nat[n]) returns (result:Nat[n])
+fun double[n:Nat](input:Array[Nat,n]) => (result:Array[Nat,n])
     ensures result==input+input
 do
     return 2*input
 end
 
-fn clear(view:borrow MutSlice[Nat])
+fun clear(view:borrow MutSlice[Nat])
     ensures forall i in iota(viewLength(view)). view[i]==0
 do
     fill(view,0)
@@ -110,7 +110,7 @@ or general quantified axioms. Unsupported fragments remain unproved.
 `Integer` equations use exact arithmetic. `Nat` expressions retain
 nonnegative-result obligations. Every relevant intermediate `I64` operation
 must remain within its signed bounds. For example, an unconstrained
-`I64[n]` input cannot establish `input+input==2*input` as a defined
+`Array[I64,n]` input cannot establish `input+input==2*input` as a defined
 specification. Bounds such as `0<=input[i]<=10` can establish that equation.
 Runtime resource exhaustion remains a separate possible failure.
 

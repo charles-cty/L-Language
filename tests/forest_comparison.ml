@@ -187,21 +187,21 @@ let () =
     paths admitted;
   let good =
     [
-      "fn table[n:Nat](xs:Integer[n])returns(r:Integer[n])ensures r==xs+3 do return \
-       tabulate([n],fn(i:Nat)=>xs[i]+3)end";
-      "fn bound[n:Nat](xs:Integer[n],i:Nat)requires i<n ensures \
-       tabulate([n],fn(j:Nat)=>xs[j]+3)[i]==xs[i]+3 do end";
-      "fn empty()ensures size(tabulate([0],fn(i:Nat)=>1/0))==0 do end";
+      "fun table[n:Nat](xs:Array[Integer,n]) => (r:Array[Integer,n])ensures r==xs+3 do return \
+       tabulate([n],fun(i:Nat)=>xs[i]+3)end";
+      "fun bound[n:Nat](xs:Array[Integer,n],i:Nat)requires i<n ensures \
+       tabulate([n],fun(j:Nat)=>xs[j]+3)[i]==xs[i]+3 do end";
+      "fun empty()ensures size(tabulate([0],fun(i:Nat)=>1/0))==0 do end";
     ]
   and bad =
     [
-      "fn wrong[n:Nat](xs:Integer[n])returns(r:Integer[n])ensures r==xs+4 do return \
-       tabulate([n],fn(i:Nat)=>xs[i]+3)end";
-      "fn domain()ensures tabulate([3],fn(i:Nat)=>toInteger(7)/(toInteger(i)-1))[0]==-7 do end";
-      "fn domain(xs:I64[2])ensures size(tabulate([2],fn(i:Nat)=>xs[i]+1))==2 do end";
-      "fn domain(xs:I64[1])ensures tabulate([2],fn(i:Nat)=>xs[i])[0]==xs[0]do end";
-      "fn domain()ensures size(tabulate([2],fn(i:Nat)=>i-1))==2 do end";
-      "fn aggregate()ensures size(tabulate([2],fn(i:Nat)=>reshape([i],[7])))==2 do end";
+      "fun wrong[n:Nat](xs:Array[Integer,n]) => (r:Array[Integer,n])ensures r==xs+4 do return \
+       tabulate([n],fun(i:Nat)=>xs[i]+3)end";
+      "fun domain()ensures tabulate([3],fun(i:Nat)=>toInteger(7)/(toInteger(i)-1))[0]==-7 do end";
+      "fun domain(xs:Array[I64,2])ensures size(tabulate([2],fun(i:Nat)=>xs[i]+1))==2 do end";
+      "fun domain(xs:Array[I64,1])ensures tabulate([2],fun(i:Nat)=>xs[i])[0]==xs[0]do end";
+      "fun domain()ensures size(tabulate([2],fun(i:Nat)=>i-1))==2 do end";
+      "fun aggregate()ensures size(tabulate([2],fun(i:Nat)=>reshape([i],[7])))==2 do end";
     ]
   in
   List.iter (fun source -> ensure (Prove.success (Prove.run (checked source))) source) good;
@@ -215,7 +215,7 @@ let () =
   List.iter (fun source -> ensure (not (Prove.success (Prove.run (checked source)))) source) bad;
   with_file ".l" (fun path ->
       write path
-        "fn main()do have tabulate([2],fn(i:Nat)=>toInteger(7)/(toInteger(i)-1))[0]==-7 by \
+        "fun main()do have tabulate([2],fun(i:Nat)=>toInteger(7)/(toInteger(i)-1))[0]==-7 by \
          arithmetic end";
       with_file "" (fun output ->
           List.iter

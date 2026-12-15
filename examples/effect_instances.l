@@ -1,10 +1,10 @@
-fn configuredFloor[config:Reader[I64]](value:I64) returns (result:I64)
+fun configuredFloor[config:Reader[I64]](value:I64) => (result:I64)
     effects { config }
 do
     return max(value,perform config.get())
 end
 
-fn firstOrFail[A,errors:Fail[String],n:Nat](values:Array[A,n]) returns (result:A)
+fun firstOrFail[A,errors:Fail[String],n:Nat](values:Array[A,n]) => (result:A)
     effects { errors }
 do
     if n==0 then
@@ -14,7 +14,7 @@ do
     end
 end
 
-fn main() returns (result:Result[I64,String]) do
+fun main() => (result:Result[I64,String]) do
     return handle errors:Fail[String] in
         handle config:Reader[I64] in
             configuredFloor[config](firstOrFail[errors]([3,7]))

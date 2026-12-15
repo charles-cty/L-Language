@@ -7,12 +7,12 @@ CSV files. The application code uses the existing language constructs and
 runtime primitives.
 
 ```text
-signature total fn parse(input:Bytes) returns(result:Result[Table,Error]) end
-signature total fn layout(table:Table) returns(result:(Bytes,Bytes,Bytes)) end
-signature total fn inspect(input:Bytes)
-    returns(result:Result[(Bytes,Bytes,Bytes),Error]) end
-signature total fn encode(table:Table,limit:Nat)
-    returns(result:Result[Bytes,Nat]) end
+signature total fun parse(input:Bytes) => (result:Result[Table,Error]) end
+signature total fun layout(table:Table) => (result:(Bytes,Bytes,Bytes)) end
+signature total fun inspect(input:Bytes)
+    => (result:Result[(Bytes,Bytes,Bytes),Error]) end
+signature total fun encode(table:Table,limit:Nat)
+    => (result:Result[Bytes,Nat]) end
 ```
 
 ## Accepted grammar
@@ -83,8 +83,8 @@ CRLF are two-byte chunks. The partial buffer stays private and is reclaimed.
 The file interface is:
 
 ```text
-fn normalize(source:String,destination:String,limit:Nat)
-    returns(result:Result[Nat,Error]) effects {files}
+fun normalize(source:String,destination:String,limit:Nat)
+    => (result:Result[Nat,Error]) effects {files}
 ```
 
 It reads and closes the input, parses it, completes canonical encoding, then

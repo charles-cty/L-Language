@@ -3,7 +3,7 @@
 `reshape(shape,input)` takes a vector and returns an array of the specified
 fixed rank. Shape entries are constants or stable Nat values. The product of
 the output dimensions must equal the input length. The empty shape has product
-one: `reshape([],[7])` contains one element, observed at Unit index `()`.
+one: `reshape([],[7])` contains one element, observed at unit index `()`.
 Any zero dimension gives an empty array and requires an empty input.
 
 The verifier maps each output coordinate to the original vector in row-major

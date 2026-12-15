@@ -37,14 +37,14 @@ representation invariants and private lemmas.
 ```text
 signature CELL do
     type T
-    model fn value(cell:T) returns (result:Nat) end
-    total fn make(x:Nat) returns (cell:T) ensures value(cell)==x end
+    model fun value(cell:T) => (result:Nat) end
+    total fun make(x:Nat) => (cell:T) ensures value(cell)==x end
 end
 
 signature STORE do
     module Cell : CELL
     alias type Pair[A] = (A,A)
-    fn seed() returns (cell:Cell::T) ensures Cell::value(cell)==7 end
+    fun seed() => (cell:Cell::T) ensures Cell::value(cell)==7 end
 end
 ```
 
@@ -54,11 +54,11 @@ A provider can implement the nested structure in the same file:
 module Store
 module Cell do
     record T do data:Nat end
-    model fn value(cell:T) returns (result:Nat) do return cell.data end
-    fn make(x:Nat) returns (cell:T) do return T{data=x} end
+    model fun value(cell:T) => (result:Nat) do return cell.data end
+    fun make(x:Nat) => (cell:T) do return T{data=x} end
 end
 alias type Pair[A] = (A,A)
-fn seed() returns (cell:Cell::T) do return Cell::make(7) end
+fun seed() => (cell:Cell::T) do return Cell::make(7) end
 ```
 
 Use `module View = Store::Cell` for another path to the same module.

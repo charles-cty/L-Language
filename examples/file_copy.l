@@ -1,5 +1,5 @@
 // Grant this entry the host file capability. Paths are UTF-8 strings.
-fn copyBytes(source:String,destination:String) returns (count:Nat)
+fun copyBytes(source:String,destination:String) => (count:Nat)
     effects { files }
 do
     let bytes:Bytes = perform files.read(source)

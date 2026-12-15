@@ -69,80 +69,80 @@ let native admitted expected =
 
 let good =
   [
-    "fn main()returns(r:Nat)ensures r==2 do let row=(iota(2),size(iota(7))) let \
-     f=fn(x:(Bytes,Nat))=>size(x.0) have f(row)==2 by arithmetic return f(row)end";
-    "fn use(f:(Bytes,Nat)->Nat,x:Bytes)requires size(x)==2 requires f(x,7)==9 do end fn main()do \
-     use(fn(x:Nat[2],y:Nat)=>size(x)+y,iota(2))end";
-    "fn main()do let rows=[iota(2),iota(2)]let f=fn(x:Array[Nat[2],2])=>size(x[0]) have f(rows)==2 \
+    "fun main() => (r:Nat)ensures r==2 do let row=(iota(2),size(iota(7))) let \
+     f=fun(x:(Bytes,Nat))=>size(x.0) have f(row)==2 by arithmetic return f(row)end";
+    "fun use(f:fn(Bytes,Nat)->Nat,x:Bytes)requires size(x)==2 requires f(x,7)==9 do end fun main()do \
+     use(fun(x:Array[Nat,2],y:Nat)=>size(x)+y,iota(2))end";
+    "fun main()do let rows=[iota(2),iota(2)]let f=fun(x:Array[Array[Nat,2],2])=>size(x[0]) have f(rows)==2 \
      by arithmetic end";
-    "fn left(f:(Nat,Nat)->Nat)requires f(0,3)==7 requires f(7,11)==19 ensures \
+    "fun left(f:fn(Nat,Nat)->Nat)requires f(0,3)==7 requires f(7,11)==19 ensures \
      foldl(f,size(iota(0)),[3,11])==19 ensures scanl(f,size(iota(0)),[3,11])==[0,7,19]do end";
-    "fn right(f:(Nat,Nat)->Nat)requires f(11,0)==7 requires f(3,7)==19 ensures \
+    "fun right(f:fn(Nat,Nat)->Nat)requires f(11,0)==7 requires f(3,7)==19 ensures \
      foldr(f,size(iota(0)),[3,11])==19 do end";
-    "fn lower(f:(Nat,Nat)->Nat)requires f(0,3)>=7 requires forall a in iota(10).f(a,11)>=a+3 \
+    "fun lower(f:fn(Nat,Nat)->Nat)requires f(0,3)>=7 requires forall a in iota(10).f(a,11)>=a+3 \
      requires f(0,3)<10 ensures foldl(f,size(iota(0)),[3,11])>=10 do end";
-    "fn empty(f:(Nat,Nat)->Nat,xs:Nat[0])ensures foldl(f,size(iota(7)),xs)==7 ensures \
+    "fun empty(f:fn(Nat,Nat)->Nat,xs:Array[Nat,0])ensures foldl(f,size(iota(7)),xs)==7 ensures \
      foldr(f,size(iota(7)),xs)==7 ensures scanl(f,size(iota(7)),xs)==[7]do end";
-    "fn folded(f:(Nat,Nat)->Nat)returns(r:Nat)requires foldl(f,size(iota(0)),[3,11])==19 ensures \
-     r==19 do return foldl(f,0,[3,11])end fn main()returns(r:Nat)ensures r==19 do return \
-     folded(fn(a:Nat,x:Nat)=>if x==3 then 7 else a+12 end)end";
-    "fn stored[n:Nat](xs:Integer[n])ensures \
-     foldl((fn(a:Integer,x:Integer)=>a-x),toInteger(7),xs)==foldl(sub,toInteger(7),xs)do end";
-    "fn symbolic[n:Nat](xs:Integer[n])do let f=fn(a:Integer,x:Integer)=>a-x have \
+    "fun folded(f:fn(Nat,Nat)->Nat) => (r:Nat)requires foldl(f,size(iota(0)),[3,11])==19 ensures \
+     r==19 do return foldl(f,0,[3,11])end fun main() => (r:Nat)ensures r==19 do return \
+     folded(fun(a:Nat,x:Nat)=>if x==3 then 7 else a+12 end)end";
+    "fun stored[n:Nat](xs:Array[Integer,n])ensures \
+     foldl((fun(a:Integer,x:Integer)=>a-x),toInteger(7),xs)==foldl(sub,toInteger(7),xs)do end";
+    "fun symbolic[n:Nat](xs:Array[Integer,n])do let f=fun(a:Integer,x:Integer)=>a-x have \
      foldl(f,toInteger(7),xs)==foldl(sub,toInteger(7),xs)by arithmetic have \
      scanl(f,toInteger(7),xs)[0]==7 by arithmetic end";
-    "fn stored()ensures foldl((fn(a:I64,x:I64)=>a+x),7,[3,11])==21 do end";
-    "fn main()returns(r:Nat)ensures r==21 do let saved=(fn(a:Nat,x:Nat)=>a+x,7) have \
+    "fun stored()ensures foldl((fun(a:I64,x:I64)=>a+x),7,[3,11])==21 do end";
+    "fun main() => (r:Nat)ensures r==21 do let saved=(fun(a:Nat,x:Nat)=>a+x,7) have \
      foldl(saved.0,size(iota(7)),[3,11])==21 by arithmetic return foldl(saved.0,7,[3,11])end";
-    "record Box do step:(Nat,Nat)->Nat end fn main()returns(r:Nat[3])ensures r==[7,10,21]do let \
-     box=Box{step=fn(a:Nat,x:Nat)=>a+x} have scanl(box.step,size(iota(7)),[3,11])==[7,10,21] by \
+    "record Box do step:fn(Nat,Nat)->Nat end fun main() => (r:Array[Nat,3])ensures r==[7,10,21]do let \
+     box=Box{step=fun(a:Nat,x:Nat)=>a+x} have scanl(box.step,size(iota(7)),[3,11])==[7,10,21] by \
      arithmetic return scanl(box.step,7,[3,11])end";
-    "fn main()returns(r:Nat)ensures r==21 do let saved=[fn(a:Nat,x:Nat)=>a+x] have \
+    "fun main() => (r:Nat)ensures r==21 do let saved=[fun(a:Nat,x:Nat)=>a+x] have \
      foldr(saved[0],size(iota(7)),[3,11])==21 by arithmetic return foldr(saved[0],7,[3,11])end";
-    "fn main()returns(r:Nat)ensures r==21 do let factory=fn()=>fn(a:Nat,x:Nat)=>a+x have \
+    "fun main() => (r:Nat)ensures r==21 do let factory=fun()=>fun(a:Nat,x:Nat)=>a+x have \
      foldl(factory(),size(iota(7)),[3,11])==21 by arithmetic return foldl(factory(),7,[3,11])end";
-    "fn shape(seed:Bytes)requires size(seed)==2 ensures \
-     size(scanl((fn(a:Nat[2],x:Nat)=>a),seed,[0]))==2 do end";
-    "fn first(f:(Nat,Nat)->Nat)requires exists i in iota(2). f(0,i)==7 ensures \
+    "fun shape(seed:Bytes)requires size(seed)==2 ensures \
+     size(scanl((fun(a:Array[Nat,2],x:Nat)=>a),seed,[0]))==2 do end";
+    "fun first(f:fn(Nat,Nat)->Nat)requires exists i in iota(2). f(0,i)==7 ensures \
      foldl(f,size(iota(0)),[0])==f(0,0)do end";
-    "fn main()returns(r:Nat)ensures r==11 do var f:(Nat,Nat)->Nat=fn(a:Nat,x:Nat)=>a+x have \
-     foldl(f,size(iota(0)),[3])==3 by arithmetic f:=fn(a:Nat,x:Nat)=>a+x+8 return \
+    "fun main() => (r:Nat)ensures r==11 do var f:fn(Nat,Nat)->Nat=fun(a:Nat,x:Nat)=>a+x have \
+     foldl(f,size(iota(0)),[3])==3 by arithmetic f:=fun(a:Nat,x:Nat)=>a+x+8 return \
      foldl(f,0,[3])end";
   ]
 
 let bad =
   [
-    "total fn unknown(f:(Nat,Nat)->Nat)returns(r:Nat)requires f(0,3)==7 requires f(7,11)==19 \
+    "total fun unknown(f:fn(Nat,Nat)->Nat) => (r:Nat)requires f(0,3)==7 requires f(7,11)==19 \
      ensures r==19 do return foldl(f,0,[3,11])end";
-    "fn main()do let rows=[take(1,iota(2)),take(2,iota(2))] let f=fn(x:Array[Nat[2],2])=>size(x) \
+    "fun main()do let rows=[take(1,iota(2)),take(2,iota(2))] let f=fun(x:Array[Array[Nat,2],2])=>size(x) \
      have f(rows)==2 by arithmetic end";
-    "fn missing(f:(Nat,Nat)->Nat)ensures foldl(f,size(iota(0)),[3,11])==19 do end";
-    "fn later(f:(Nat,Nat)->Nat)requires f(0,3)==7 ensures scanl(f,size(iota(0)),[3,11])[0]==0 do \
+    "fun missing(f:fn(Nat,Nat)->Nat)ensures foldl(f,size(iota(0)),[3,11])==19 do end";
+    "fun later(f:fn(Nat,Nat)->Nat)requires f(0,3)==7 ensures scanl(f,size(iota(0)),[3,11])[0]==0 do \
      end";
-    "fn wrong(f:(Nat,Nat)->Nat)requires f(0,3)==7 requires f(11,7)==19 ensures \
+    "fun wrong(f:fn(Nat,Nat)->Nat)requires f(0,3)==7 requires f(11,7)==19 ensures \
      foldl(f,size(iota(0)),[3,11])==19 do end";
-    "fn different(f:(Nat,Nat)->Nat,g:(Nat,Nat)->Nat)requires f(0,3)==7 requires f(7,11)==19 \
+    "fun different(f:fn(Nat,Nat)->Nat,g:fn(Nat,Nat)->Nat)requires f(0,3)==7 requires f(7,11)==19 \
      ensures foldl(g,size(iota(0)),[3,11])==19 do end";
-    "fn stale()returns(r:Nat)ensures r==3 do var f:(Nat,Nat)->Nat=fn(a:Nat,x:Nat)=>a+x have \
-     foldl(f,size(iota(0)),[3])==3 by arithmetic f:=fn(a:Nat,x:Nat)=>a+x+8 return \
+    "fun stale() => (r:Nat)ensures r==3 do var f:fn(Nat,Nat)->Nat=fun(a:Nat,x:Nat)=>a+x have \
+     foldl(f,size(iota(0)),[3])==3 by arithmetic f:=fun(a:Nat,x:Nat)=>a+x+8 return \
      foldl(f,0,[3])end";
-    "fn later(f:(Nat,Nat)->Nat)requires exists i in iota(2). f(0,i)==7 ensures \
+    "fun later(f:fn(Nat,Nat)->Nat)requires exists i in iota(2). f(0,i)==7 ensures \
      foldl(f,size(iota(0)),[1])==f(0,1)do end";
-    "fn main()do let f=fn(a:I64,x:I64)=>if x==11 then 1/0 else 7 end have scanl(f,0,[3,11])[0]==0 \
+    "fun main()do let f=fun(a:I64,x:I64)=>if x==11 then 1/0 else 7 end have scanl(f,0,[3,11])[0]==0 \
      by arithmetic end";
-    "fn main()do let f=fn(a:I64,x:I64)=>(a+x)-x have \
+    "fun main()do let f=fun(a:I64,x:I64)=>(a+x)-x have \
      foldl(f,9223372036854775807,[1])==9223372036854775807 by arithmetic end";
-    "fn main()do let values:I64[2]=[3,7]let f=fn(a:I64,x:I64)=>a+values[2]-values[2] have \
+    "fun main()do let values:Array[I64,2]=[3,7]let f=fun(a:I64,x:I64)=>a+values[2]-values[2] have \
      foldl(f,7,[3])==7 by arithmetic end";
-    "fn main()do let f=fn(a:Nat[2],x:Nat)=>a have size(scanl(f,take(3,iota(3)),[0]))==2 by \
+    "fun main()do let f=fun(a:Array[Nat,2],x:Nat)=>a have size(scanl(f,take(3,iota(3)),[0]))==2 by \
      arithmetic end";
-    "fn empty(f:(Nat,Nat)->Nat)ensures foldl(f,size(iota(0))/0,[])==0 do end";
+    "fun empty(f:fn(Nat,Nat)->Nat)ensures foldl(f,size(iota(0))/0,[])==0 do end";
   ]
 
 let finite_models () =
   let template =
     Syntax.parse ~file:"finite-callback-fold-model.l"
-      "fn model(f:(Integer,Integer)->Integer)requires f(firstLeft,firstRight)==middleValue \
+      "fun model(f:fn(Integer,Integer)->Integer)requires f(firstLeft,firstRight)==middleValue \
        requires f(secondLeft,secondRight)==finalValue ensures \
        foldl(f,toInteger(seedValue),[item0,item1])==expectedValue do end"
   in
@@ -220,12 +220,12 @@ let finite_models () =
 let execution_models () =
   let admitted =
     checked
-      "fn left[n:Nat](xs:Integer[n],seed:Integer)returns(r:Integer)do let offset:Integer=2 let \
-       f=fn(a:Integer,x:Integer)=>3*a-x+offset return foldl(f,seed,xs)end fn \
-       right[n:Nat](xs:Integer[n],seed:Integer)returns(r:Integer)do let \
-       f=fn(a:Integer,x:Integer)=>3*a-x+2 return foldr(f,seed,xs)end fn \
-       scan[n:Nat](xs:Integer[n],seed:Integer)returns exists k:Nat.(r:Integer[k])do let \
-       f=fn(a:Integer,x:Integer)=>3*a-x+2 return scanl(f,seed,xs)end"
+      "fun left[n:Nat](xs:Array[Integer,n],seed:Integer) => (r:Integer)do let offset:Integer=2 let \
+       f=fun(a:Integer,x:Integer)=>3*a-x+offset return foldl(f,seed,xs)end fun \
+       right[n:Nat](xs:Array[Integer,n],seed:Integer) => (r:Integer)do let \
+       f=fun(a:Integer,x:Integer)=>3*a-x+2 return foldr(f,seed,xs)end fun \
+       scan[n:Nat](xs:Array[Integer,n],seed:Integer) => exists k:Nat.(r:Array[Integer,k])do let \
+       f=fun(a:Integer,x:Integer)=>3*a-x+2 return scanl(f,seed,xs)end"
     |> Prove.admit
   in
   let random = Random.State.make [| 0x45584543; 0x464f4c44 |] in
@@ -277,16 +277,16 @@ let state_domains () =
         (not (Prove.success (Prove.run (Elaborate.check { syntax with functions }))))
         "fold postcondition domains made reachable exit inconsistent")
     [
-      "fn wipe(b:borrow Buffer[Nat],f:(Nat,Nat)->Nat)requires f(0,3)==7 requires \
+      "fun wipe(b:borrow Buffer[Nat],f:fn(Nat,Nat)->Nat)requires f(0,3)==7 requires \
        bufferLength(b)==1 ensures bufferLength(b)==0 ensures foldl(f,size(iota(0)),[3])==7 and \
-       old(bufferValues(b))[0]==old(bufferValues(b))[0]do bufferTruncate(b,0)end fn \
-       main()returns(r:Nat)ensures r==0 do let f=fn(a:Nat,x:Nat)=>a+x+4 buffer b:Nat capacity 1 do \
+       old(bufferValues(b))[0]==old(bufferValues(b))[0]do bufferTruncate(b,0)end fun \
+       main() => (r:Nat)ensures r==0 do let f=fun(a:Nat,x:Nat)=>a+x+4 buffer b:Nat capacity 1 do \
        assert tryAppend(b,[3]) wipe(b,f) return bufferLength(b)end end";
-      "fn wipe[e:Fail[Nat]](b:borrow Buffer[Nat],f:(Nat,Nat)->Nat)returns(r:Nat)effects {e} \
+      "fun wipe[e:Fail[Nat]](b:borrow Buffer[Nat],f:fn(Nat,Nat)->Nat) => (r:Nat)effects {e} \
        requires f(0,3)==7 requires bufferLength(b)==1 ensures false fails code:Nat ensures \
        foldl(f,size(iota(0)),[3])==7 and code==7 and bufferLength(b)==0 and \
        old(bufferValues(b))[0]==old(bufferValues(b))[0]do bufferTruncate(b,0)return perform \
-       e.fail(7)end fn main()returns(r:Nat)ensures r==0 do let f=fn(a:Nat,x:Nat)=>a+x+4 buffer \
+       e.fail(7)end fun main() => (r:Nat)ensures r==0 do let f=fun(a:Nat,x:Nat)=>a+x+4 buffer \
        b:Nat capacity 1 do assert tryAppend(b,[3]) let caught=handle e:Fail[Nat]in \
        wipe[e](b,f)with return value=>value fail(code)=>code end assert caught==7 return \
        bufferLength(b)end end";
@@ -348,37 +348,37 @@ let () =
         "callback fold interpreter boundary";
       native admitted expected)
     [
-      ( "fn left(f:(I64,I64)->I64)returns(r:I64)do return foldl(f,7,[3,11])end fn \
-         right(f:(I64,I64)->I64)returns(r:I64)do return foldr(f,7,[3,11])end fn \
-         main()returns(r:(I64,I64))do let f=fn(a:I64,x:I64)=>a-x return (left(f),right(f))end",
+      ( "fun left(f:fn(I64,I64)->I64) => (r:I64)do return foldl(f,7,[3,11])end fun \
+         right(f:fn(I64,I64)->I64) => (r:I64)do return foldr(f,7,[3,11])end fun \
+         main() => (r:(I64,I64))do let f=fun(a:I64,x:I64)=>a-x return (left(f),right(f))end",
         Ok "(-7,-1)" );
-      ( "fn use(f:(I64,I64)->I64)returns(r:I64[3])do return scanl(f,0,[3,11])end fn \
-         main()returns(r:I64[3])do let offset:I64=7 return use(fn(a:I64,x:I64)=>a-x+offset)end",
+      ( "fun use(f:fn(I64,I64)->I64) => (r:Array[I64,3])do return scanl(f,0,[3,11])end fun \
+         main() => (r:Array[I64,3])do let offset:I64=7 return use(fun(a:I64,x:I64)=>a-x+offset)end",
         Ok "[0,4,0]" );
-      ( "fn use(f:(I64,I64)->I64)returns(r:I64[3])do return scanl(f,0,[3,11])end fn \
-         main()returns(r:I64[3])do return use(fn(a:I64,x:I64)=>if x==11 then 1/0 else 7 end)end",
+      ( "fun use(f:fn(I64,I64)->I64) => (r:Array[I64,3])do return scanl(f,0,[3,11])end fun \
+         main() => (r:Array[I64,3])do return use(fun(a:I64,x:I64)=>if x==11 then 1/0 else 7 end)end",
         Error "DivisionByZero" );
-      ( "fn use(f:(I64,I64)->I64)returns(r:I64)do return foldl(f,9223372036854775807,[1])end fn \
-         main()returns(r:I64)do return use(fn(a:I64,x:I64)=>(a+x)-x)end",
+      ( "fun use(f:fn(I64,I64)->I64) => (r:I64)do return foldl(f,9223372036854775807,[1])end fun \
+         main() => (r:I64)do return use(fun(a:I64,x:I64)=>(a+x)-x)end",
         Error "Overflow" );
-      ( "fn use(f:(I64,I64)->I64)returns(r:I64)do return foldl(f,7,[])end fn \
-         main()returns(r:I64)ensures r==7 do return use(fn(a:I64,x:I64)=>1/0)end",
+      ( "fun use(f:fn(I64,I64)->I64) => (r:I64)do return foldl(f,7,[])end fun \
+         main() => (r:I64)ensures r==7 do return use(fun(a:I64,x:I64)=>1/0)end",
         Ok "7" );
-      ( "fn use(f:(Bytes,Nat)->Bytes)returns exists n:Nat.(r:Array[Nat[2],n])do return \
-         scanl(f,iota(2),[0])end fn main()returns exists n:Nat.(r:Array[Nat[2],n])do return \
-         use(fn(a:Nat[2],x:Nat)=>take(3,iota(3)))end",
+      ( "fun use(f:fn(Bytes,Nat)->Bytes) => exists n:Nat.(r:Array[Array[Nat,2],n])do return \
+         scanl(f,iota(2),[0])end fun main() => exists n:Nat.(r:Array[Array[Nat,2],n])do return \
+         use(fun(a:Array[Nat,2],x:Nat)=>take(3,iota(3)))end",
         Error "ShapeMismatch" );
     ];
   let rejected =
     [
-      "fn use(f:(I64,I64)->I64)requires foldl(f,0,[3,11])==7 do end fn main()do \
-       use(fn(a:I64,x:I64)=>if x==11 then 1/0 else 7 end)end";
-      "fn use(f:(I64,I64)->I64)requires foldl(f,9223372036854775807,[1])==9223372036854775807 do \
-       end fn main()do use(fn(a:I64,x:I64)=>(a+x)-x)end";
-      "fn use(f:(I64,I64)->I64)requires f(0,3)==7 requires f(7,11)==19 do end fn main()do \
-       use(fn(a:I64,x:I64)=>if x==11 then 20 else 7 end)end";
-      "fn use(f:(Bytes,Nat)->Bytes)requires size(scanl(f,iota(2),[0]))==2 do end fn main()do \
-       use(fn(a:Nat[2],x:Nat)=>take(1,iota(2)))end";
+      "fun use(f:fn(I64,I64)->I64)requires foldl(f,0,[3,11])==7 do end fun main()do \
+       use(fun(a:I64,x:I64)=>if x==11 then 1/0 else 7 end)end";
+      "fun use(f:fn(I64,I64)->I64)requires foldl(f,9223372036854775807,[1])==9223372036854775807 do \
+       end fun main()do use(fun(a:I64,x:I64)=>(a+x)-x)end";
+      "fun use(f:fn(I64,I64)->I64)requires f(0,3)==7 requires f(7,11)==19 do end fun main()do \
+       use(fun(a:I64,x:I64)=>if x==11 then 20 else 7 end)end";
+      "fun use(f:fn(Bytes,Nat)->Bytes)requires size(scanl(f,iota(2),[0]))==2 do end fun main()do \
+       use(fun(a:Array[Nat,2],x:Nat)=>take(1,iota(2)))end";
     ]
   in
   List.iter

@@ -5,7 +5,7 @@ through ordinary source execution. Observations can occur in assertions and
 loop invariants:
 
 ```text
-fn copy[n:Nat](input:Nat[n]) returns (result:Nat[n])
+fun copy[n:Nat](input:Array[Nat,n]) => (result:Array[Nat,n])
     ensures result==input
 do
     buffer output:Nat capacity n do

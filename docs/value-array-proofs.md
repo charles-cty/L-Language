@@ -14,10 +14,10 @@ opaque representation equality retain their source restrictions.
 ```text
 record Point do x:Integer,y:Integer end
 
-fn rebuild[n:Nat](points:Array[Point,n]) returns(result:Array[Point,n])
+fun rebuild[n:Nat](points:Array[Point,n]) => (result:Array[Point,n])
     ensures result==points
 do
-    return map(fn(point:Point)=>Point{y=point.y,x=point.x},points)
+    return map(fun(point:Point)=>Point{y=point.y,x=point.x},points)
 end
 ```
 

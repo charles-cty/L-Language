@@ -60,69 +60,69 @@ let native admitted expected =
 
 let good =
   [
-    "record Point do x:Integer,y:Integer end fn rebuild[n:Nat](xs:Array[Point,n])ensures \
-     map(fn(p:Point)=>Point{y=p.y,x=p.x},xs)==xs do end";
-    "fn rebuild[n:Nat](xs:Array[(Integer,Integer),n])ensures \
-     map(fn(p:(Integer,Integer))=>(p.0,p.1),xs)==xs do end";
-    "fn nested[n:Nat](xs:Array[Integer[2],n])ensures map(fn(p:Integer[2])=>p+0,xs)==xs do end";
-    "record Box do item:(Integer,Integer)end fn nested[n:Nat](xs:Array[Box,n])ensures \
-     map(fn(p:Box)=>Box{item=(p.item.0,p.item.1)},xs)==xs do end";
-    "fn result[n:Nat](xs:Array[Result[Integer,Bool],n])returns(r:Array[Result[Integer,Bool],n]) \
-     ensures r==xs do return map(fn(x:Result[Integer,Bool])=>match x with \
+    "record Point do x:Integer,y:Integer end fun rebuild[n:Nat](xs:Array[Point,n])ensures \
+     map(fun(p:Point)=>Point{y=p.y,x=p.x},xs)==xs do end";
+    "fun rebuild[n:Nat](xs:Array[(Integer,Integer),n])ensures \
+     map(fun(p:(Integer,Integer))=>(p.0,p.1),xs)==xs do end";
+    "fun nested[n:Nat](xs:Array[Array[Integer,2],n])ensures map(fun(p:Array[Integer,2])=>p+0,xs)==xs do end";
+    "record Box do item:(Integer,Integer)end fun nested[n:Nat](xs:Array[Box,n])ensures \
+     map(fun(p:Box)=>Box{item=(p.item.0,p.item.1)},xs)==xs do end";
+    "fun result[n:Nat](xs:Array[Result[Integer,Bool],n]) => (r:Array[Result[Integer,Bool],n]) \
+     ensures r==xs do return map(fun(x:Result[Integer,Bool])=>match x with \
      Ok(v)=>Ok(v)Err(e)=>Err(e)end,xs)end";
-    "type Item=Missing|Value(Integer)fn variant[n:Nat](xs:Array[Item,n])ensures \
-     map(fn(x:Item)=>match x with Missing=>Missing Value(v)=>Value(v)end,xs)==xs do end";
-    "record Point do x:Integer,y:Integer end fn point(p:Point)ensures Point{x=p.x,y=p.y}==p do end";
-    "fn pair(p:(Integer,Integer))ensures (p.0,p.1)==p do end";
-    "record Empty do end fn identity[n:Nat](xs:Array[Empty,n])ensures \
-     map(fn(p:Empty)=>Empty{},xs)==xs do end";
-    "record Point do x:Integer,y:Integer end fn matrix[m:Nat,n:Nat](xs:Array[Point,m,n])ensures \
-     tabulate([m,n],fn(i:(Nat,Nat))=>Point{x=xs[i.0,i.1].x,y=xs[i.0,i.1].y})==xs do end";
-    "fn zero(xs:Array[(Integer,Integer)])ensures tabulate([],fn(i:Unit)=>(xs[()].0,xs[()].1))==xs \
+    "type Item=Missing|Value(Integer)fun variant[n:Nat](xs:Array[Item,n])ensures \
+     map(fun(x:Item)=>match x with Missing=>Missing Value(v)=>Value(v)end,xs)==xs do end";
+    "record Point do x:Integer,y:Integer end fun point(p:Point)ensures Point{x=p.x,y=p.y}==p do end";
+    "fun pair(p:(Integer,Integer))ensures (p.0,p.1)==p do end";
+    "record Empty do end fun identity[n:Nat](xs:Array[Empty,n])ensures \
+     map(fun(p:Empty)=>Empty{},xs)==xs do end";
+    "record Point do x:Integer,y:Integer end fun matrix[m:Nat,n:Nat](xs:Array[Point,m,n])ensures \
+     tabulate([m,n],fun(i:(Nat,Nat))=>Point{x=xs[i.0,i.1].x,y=xs[i.0,i.1].y})==xs do end";
+    "fun zero(xs:Array[(Integer,Integer)])ensures tabulate([],fun(i:())=>(xs[()].0,xs[()].1))==xs \
      do end";
-    "record Point do x:Integer,y:Integer end fn empty(xs:Array[Point,0,3])ensures \
-     tabulate([0,3],fn(i:(Nat,Nat))=>Point{x=0,y=0})==xs do end";
-    "record Point do x:I64,y:I64 end fn bounds[n:Nat](xs:Array[Point,n])ensures forall i in \
+    "record Point do x:Integer,y:Integer end fun empty(xs:Array[Point,0,3])ensures \
+     tabulate([0,3],fun(i:(Nat,Nat))=>Point{x=0,y=0})==xs do end";
+    "record Point do x:I64,y:I64 end fun bounds[n:Nat](xs:Array[Point,n])ensures forall i in \
      iota(n). xs[i].x<=9223372036854775807 do end";
-    "record Point do x:Integer,y:Integer end fn fields(p:Point,q:Point)requires p==q ensures \
+    "record Point do x:Integer,y:Integer end fun fields(p:Point,q:Point)requires p==q ensures \
      p.x==q.x and p.y==q.y do end";
-    "record Point do x:Integer,y:Integer end fn fields[n:Nat](xs:Array[Point,n],ys:Array[Point,n]) \
+    "record Point do x:Integer,y:Integer end fun fields[n:Nat](xs:Array[Point,n],ys:Array[Point,n]) \
      requires xs==ys ensures forall i in iota(n). xs[i].x==ys[i].x do end";
-    "fn emptyRecord()ensures [()][0]==()do end";
+    "fun emptyRecord()ensures [()][0]==()do end";
   ]
 
 let bad =
   [
-    "record Point do x:Integer,y:Integer end fn changed[n:Nat](xs:Array[Point,n])ensures \
-     map(fn(p:Point)=>Point{x=p.x+1,y=p.y},xs)==xs do end";
-    "record Point do x:Integer,y:Integer end fn swapped[n:Nat](xs:Array[Point,n])ensures \
-     map(fn(p:Point)=>Point{x=p.y,y=p.x},xs)==xs do end";
-    "fn swapped[n:Nat](xs:Array[(Integer,Integer),n])ensures \
-     map(fn(p:(Integer,Integer))=>(p.1,p.0),xs)==xs do end";
-    "fn changed[n:Nat](xs:Array[Integer[2],n])ensures map(fn(p:Integer[2])=>p+1,xs)==xs do end";
-    "record Point do x:Integer,y:Integer end fn shape(xs:Array[Point,0,2],ys:Array[Point,0,3]) \
+    "record Point do x:Integer,y:Integer end fun changed[n:Nat](xs:Array[Point,n])ensures \
+     map(fun(p:Point)=>Point{x=p.x+1,y=p.y},xs)==xs do end";
+    "record Point do x:Integer,y:Integer end fun swapped[n:Nat](xs:Array[Point,n])ensures \
+     map(fun(p:Point)=>Point{x=p.y,y=p.x},xs)==xs do end";
+    "fun swapped[n:Nat](xs:Array[(Integer,Integer),n])ensures \
+     map(fun(p:(Integer,Integer))=>(p.1,p.0),xs)==xs do end";
+    "fun changed[n:Nat](xs:Array[Array[Integer,2],n])ensures map(fun(p:Array[Integer,2])=>p+1,xs)==xs do end";
+    "record Point do x:Integer,y:Integer end fun shape(xs:Array[Point,0,2],ys:Array[Point,0,3]) \
      ensures xs==ys do end";
-    "record Point do x:Integer,y:Integer end fn later(xs:Array[Point,2])ensures xs[0].x==xs[1].x \
+    "record Point do x:Integer,y:Integer end fun later(xs:Array[Point,2])ensures xs[0].x==xs[1].x \
      do end";
-    "record Point do x:Integer,y:Integer end fn array(xs:Array[Point,2],ys:Array[Point,2])ensures \
+    "record Point do x:Integer,y:Integer end fun array(xs:Array[Point,2],ys:Array[Point,2])ensures \
      xs[0].x==ys[0].x do end";
-    "record Point do x:Integer,y:Integer end fn fields(p:Point)ensures p.x==p.y do end";
-    "record Point do x:Integer,y:Integer end fn eager()ensures \
-     tabulate([2],fn(i:Nat)=>Point{x=0,y=toInteger(1)/toInteger(0)})== \
-     tabulate([2],fn(i:Nat)=>Point{x=0,y=toInteger(1)/toInteger(0)})do end";
-    "record Box do contents:Integer[2]end fn nested(xs:Array[Box,1],ys:Array[Box,1])ensures xs==ys \
+    "record Point do x:Integer,y:Integer end fun fields(p:Point)ensures p.x==p.y do end";
+    "record Point do x:Integer,y:Integer end fun eager()ensures \
+     tabulate([2],fun(i:Nat)=>Point{x=0,y=toInteger(1)/toInteger(0)})== \
+     tabulate([2],fun(i:Nat)=>Point{x=0,y=toInteger(1)/toInteger(0)})do end";
+    "record Box do contents:Array[Integer,2]end fun nested(xs:Array[Box,1],ys:Array[Box,1])ensures xs==ys \
      do end";
-    "fn nested(xs:Array[Bytes,1],ys:Array[Bytes,1])ensures xs==ys do end";
-    "record Empty do end fn shape(xs:Array[Empty,0,2],ys:Array[Empty,0,3])ensures xs==ys do end";
-    "record Point do x:I64,y:I64 end fn eager()ensures \
+    "fun nested(xs:Array[Bytes,1],ys:Array[Bytes,1])ensures xs==ys do end";
+    "record Empty do end fun shape(xs:Array[Empty,0,2],ys:Array[Empty,0,3])ensures xs==ys do end";
+    "record Point do x:I64,y:I64 end fun eager()ensures \
      [Point{x=7,y=9223372036854775807+1}]==[Point{x=7,y=9223372036854775807+1}]do end";
   ]
 
 let independent_models () =
   let source =
-    "record Point do x:Integer,y:Integer end fn transform[n:Nat](xs:Array[Point,n]) \
-     returns(r:Array[Point,n])ensures r==map(fn(p:Point)=>Point{x=(p.x+3)*2,y=p.y},xs)do return \
-     map(fn(p:Point)=>Point{x=p.x*2,y=p.y},map(fn(p:Point)=>Point{x=p.x+3,y=p.y},xs))end"
+    "record Point do x:Integer,y:Integer end fun transform[n:Nat](xs:Array[Point,n]) \
+     => (r:Array[Point,n])ensures r==map(fun(p:Point)=>Point{x=(p.x+3)*2,y=p.y},xs)do return \
+     map(fun(p:Point)=>Point{x=p.x*2,y=p.y},map(fun(p:Point)=>Point{x=p.x+3,y=p.y},xs))end"
   in
   let program = checked source |> successful in
   let random = Random.State.make [| 0x56414c; 52 |] in
@@ -193,22 +193,22 @@ let () =
         "structured equality native model";
       native admitted expected)
     [
-      ( "fn rebuild[n:Nat](xs:Array[Result[I64,Bool],n])returns(r:Array[Result[I64,Bool],n]) \
-         ensures r==xs do return map(fn(x:Result[I64,Bool])=>match x with \
-         Ok(v)=>Ok(v)Err(e)=>Err(e)end,xs)end fn main()returns(r:Array[Result[I64,Bool],3])do \
+      ( "fun rebuild[n:Nat](xs:Array[Result[I64,Bool],n]) => (r:Array[Result[I64,Bool],n]) \
+         ensures r==xs do return map(fun(x:Result[I64,Bool])=>match x with \
+         Ok(v)=>Ok(v)Err(e)=>Err(e)end,xs)end fun main() => (r:Array[Result[I64,Bool],3])do \
          return rebuild([Ok(3),Err(true),Ok(7)])end",
         "[Ok(3),Err(true),Ok(7)]" );
-      ( "type Item=Missing|Value(I64)fn rebuild[n:Nat](xs:Array[Item,n])returns(r:Array[Item,n]) \
-         ensures r==xs do return map(fn(x:Item)=>match x with Missing=>Missing \
-         Value(v)=>Value(v)end,xs)end fn main()returns(r:Array[Item,3])do return \
+      ( "type Item=Missing|Value(I64)fun rebuild[n:Nat](xs:Array[Item,n]) => (r:Array[Item,n]) \
+         ensures r==xs do return map(fun(x:Item)=>match x with Missing=>Missing \
+         Value(v)=>Value(v)end,xs)end fun main() => (r:Array[Item,3])do return \
          rebuild([Value(3),Missing,Value(7)])end",
         "[Value(3),Missing,Value(7)]" );
-      ( "record Empty do end fn rebuild[n:Nat](xs:Array[Empty,n])returns(r:Array[Empty,n])ensures \
-         r==xs do return map(fn(x:Empty)=>Empty{},xs)end fn main()returns(r:Array[Empty,2])do \
+      ( "record Empty do end fun rebuild[n:Nat](xs:Array[Empty,n]) => (r:Array[Empty,n])ensures \
+         r==xs do return map(fun(x:Empty)=>Empty{},xs)end fun main() => (r:Array[Empty,2])do \
          return rebuild([Empty{},Empty{}])end",
         "[Empty{},Empty{}]" );
-      ( "fn rebuild[n:Nat](xs:Array[I64[2],n])returns(r:Array[I64[2],n])ensures r==xs do return \
-         map(fn(x:I64[2])=>x,xs)end fn main()returns(r:Array[I64[2],2])do return \
+      ( "fun rebuild[n:Nat](xs:Array[Array[I64,2],n]) => (r:Array[Array[I64,2],n])ensures r==xs do return \
+         map(fun(x:Array[I64,2])=>x,xs)end fun main() => (r:Array[Array[I64,2],2])do return \
          rebuild([[3,7],[11,13]])end",
         "[[3,7],[11,13]]" );
     ];
@@ -218,8 +218,8 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "record Point do x:Integer,y:Integer end fn main()do let a=[Point{x=3,y=7}] have \
-             map(fn(p:Point)=>Point{x=p.y,y=p.x},a)==a by arithmetic end");
+            "record Point do x:Integer,y:Integer end fun main()do let a=[Point{x=3,y=7}] have \
+             map(fun(p:Point)=>Point{x=p.y,y=p.x},a)==a by arithmetic end");
       with_file "" (fun output ->
           List.iter
             (fun arguments ->

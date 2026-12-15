@@ -10,14 +10,14 @@ module Sealed
 record Payload do amount:Nat end
 export opaque record Counter do payload:Payload end
 
-signature fn make(value:Nat) returns(result:Counter) end
-signature fn read(counter:Counter) returns(result:Nat) end
+signature fun make(value:Nat) => (result:Counter) end
+signature fun read(counter:Counter) => (result:Nat) end
 
-fn make(value:Nat) returns(result:Counter) do
+fun make(value:Nat) => (result:Counter) do
     return Counter{payload=Payload{amount=value}}
 end
 
-fn read(counter:Counter) returns(result:Nat) do
+fun read(counter:Counter) => (result:Nat) do
     return counter.payload.amount
 end
 ```
@@ -28,7 +28,7 @@ public functions:
 ```text
 import "sealed.l" as S
 
-fn main() returns(result:Nat) do
+fun main() => (result:Nat) do
     let counter:S::Counter=S::make(19)
     return S::read(counter)
 end

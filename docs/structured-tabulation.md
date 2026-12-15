@@ -7,14 +7,14 @@ coordinate into the callback body. Field projection, product projection,
 payload matching, and nested array observations then use the existing rules.
 
 ```text
-record Cell do row:Nat,column:Nat,coordinates:Nat[2] end
+record Cell do row:Nat,column:Nat,coordinates:Array[Nat,2] end
 
-fn grid[m:Nat,n:Nat](shape:Nat[m,n]) returns(result:Array[Cell,m,n])
+fun grid[m:Nat,n:Nat](shape:Array[Nat,m,n]) => (result:Array[Cell,m,n])
     ensures forall i in iota(m). forall j in iota(n).
         result[i,j].row==i and result[i,j].column==j
         and result[i,j].coordinates==[i,j]
 do
-    return tabulate([m,n],fn(index:(Nat,Nat))=>Cell{
+    return tabulate([m,n],fun(index:(Nat,Nat))=>Cell{
         row=index.0,column=index.1,coordinates=[index.0,index.1]
     })
 end
@@ -38,7 +38,7 @@ component is 7. The second component fails before the pair is complete. The
 proof also retains I64 intermediate overflow and nested index bounds. No
 partially constructed value can establish an erased `have` claim.
 
-Rank zero has one Unit coordinate and checks the callback once. A zero axis
+Rank zero has one unit coordinate and checks the callback once. A zero axis
 gives an empty frame and no callback invocation. This can make a failing
 callback irrelevant to that empty result. A zero-length nested array is still
 one constructed element: its eager operands and containing record fields must
@@ -57,7 +57,7 @@ declared field or payload type differs from an operand's checked shape:
 - Unresolved representations and payload choices retain an unproved shape
   obligation.
 
-Thus `Row{values=take(2,[3,7,11])}` can establish a `Nat[2]` field. Replacing 2
+Thus `Row{values=take(2,[3,7,11])}` can establish a `Array[Nat,2]` field. Replacing 2
 with 1 fails the shape obligation. A later cell with a different dynamic shape
 cannot be hidden by observing an earlier cell. The proof uses value equations;
 source constructor domains are checked separately.

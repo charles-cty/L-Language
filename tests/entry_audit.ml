@@ -46,37 +46,37 @@ let execute executable arguments =
 
 let cases =
   [
-    (Audit.Satisfiable, "fn entry()do end");
-    (Audit.Satisfiable, "fn entry(x:I64)requires x>=-3 requires x<=7 do end");
-    (Audit.Inconsistent, "fn entry(x:Integer)requires x>7 requires x<3 do end");
-    (Audit.Inconsistent, "fn entry(x:Nat)requires x<0 do end");
-    (Audit.Satisfiable, "fn entry(x:I64)requires x==-9223372036854775808 do end");
-    (Audit.Inconsistent, "fn entry(x:I64)requires toInteger(x)>9223372036854775807 do end");
-    (Audit.Inconsistent, "fn entry(x:I64)requires x==9223372036854775807 requires x+1==x+1 do end");
+    (Audit.Satisfiable, "fun entry()do end");
+    (Audit.Satisfiable, "fun entry(x:I64)requires x>=-3 requires x<=7 do end");
+    (Audit.Inconsistent, "fun entry(x:Integer)requires x>7 requires x<3 do end");
+    (Audit.Inconsistent, "fun entry(x:Nat)requires x<0 do end");
+    (Audit.Satisfiable, "fun entry(x:I64)requires x==-9223372036854775808 do end");
+    (Audit.Inconsistent, "fun entry(x:I64)requires toInteger(x)>9223372036854775807 do end");
+    (Audit.Inconsistent, "fun entry(x:I64)requires x==9223372036854775807 requires x+1==x+1 do end");
     ( Audit.Satisfiable,
-      "fn entry(x:I64)requires x==9223372036854775806 requires x+1==9223372036854775807 do end" );
-    (Audit.Satisfiable, "fn entry(x:Nat)requires x==0 requires x==0 or x-1==0 do end");
-    (Audit.Inconsistent, "fn entry(x:Nat)requires x==0 requires x-1==x-1 do end");
+      "fun entry(x:I64)requires x==9223372036854775806 requires x+1==9223372036854775807 do end" );
+    (Audit.Satisfiable, "fun entry(x:Nat)requires x==0 requires x==0 or x-1==0 do end");
+    (Audit.Inconsistent, "fun entry(x:Nat)requires x==0 requires x-1==x-1 do end");
     ( Audit.Satisfiable,
-      "fn entry(x:I64,b:Bool)requires b requires if b then x==3 else x+9223372036854775807==x end \
+      "fun entry(x:I64,b:Bool)requires b requires if b then x==3 else x+9223372036854775807==x end \
        do end" );
-    (Audit.Inconsistent, "fn entry(b:Bool)requires b requires not b do end");
-    (Audit.Undetermined, "fn entry(x:Integer)requires x*x==2 do end");
-    (Audit.Undetermined, "fn entry[n:Nat](xs:Integer[n])requires all(xs>=0)do end");
+    (Audit.Inconsistent, "fun entry(b:Bool)requires b requires not b do end");
+    (Audit.Undetermined, "fun entry(x:Integer)requires x*x==2 do end");
+    (Audit.Undetermined, "fun entry[n:Nat](xs:Array[Integer,n])requires all(xs>=0)do end");
     ( Audit.Inconsistent,
-      "fn entry[n:Nat](xs:Integer[n])requires n==0 requires minimum(xs)==minimum(xs)do end" );
-    (Audit.Undetermined, "fn entry[n:Nat](xs:Integer[n])requires n>0 requires minimum(xs)>=0 do end");
+      "fun entry[n:Nat](xs:Array[Integer,n])requires n==0 requires minimum(xs)==minimum(xs)do end" );
+    (Audit.Undetermined, "fun entry[n:Nat](xs:Array[Integer,n])requires n>0 requires minimum(xs)>=0 do end");
     ( Audit.Inconsistent,
-      "fn entry[n:Nat](xs:Integer[n])requires n==0 requires n>0 requires all(xs>=0)do end" );
-    (Audit.Undetermined, "fn entry(b:borrow Buffer[Nat])requires bufferLength(b)>0 do end");
-    (Audit.Undetermined, "fn entry(f:(I64)->I64)requires f(0)==0 do end");
-    (Audit.Satisfiable, "fn entry(x:Integer)requires min(x,3)==x requires max(x,7)==7 do end");
+      "fun entry[n:Nat](xs:Array[Integer,n])requires n==0 requires n>0 requires all(xs>=0)do end" );
+    (Audit.Undetermined, "fun entry(b:borrow Buffer[Nat])requires bufferLength(b)>0 do end");
+    (Audit.Undetermined, "fun entry(f:fn(I64)->I64)requires f(0)==0 do end");
+    (Audit.Satisfiable, "fun entry(x:Integer)requires min(x,3)==x requires max(x,7)==7 do end");
   ]
 
 let independent_model () =
   let template =
     Syntax.parse ~file:"bounded-entry-model.l"
-      "fn entry(x:Integer,y:Integer,b:Bool)requires x>=-3 requires x<=3 requires y>=-3 requires \
+      "fun entry(x:Integer,y:Integer,b:Bool)requires x>=-3 requires x<=3 requires y>=-3 requires \
        y<=3 requires x>=lowerBound requires x<=upperBound requires b iff x<y requires b implies \
        y==2 requires b do end"
   in
@@ -130,7 +130,7 @@ let () =
   independent_model ();
   let program =
     checked
-      "fn entry(x:Integer)returns(r:Integer)requires x>7 requires x<3 ensures r==0 do return 1 end"
+      "fun entry(x:Integer) => (r:Integer)requires x>7 requires x<3 ensures r==0 do return 1 end"
   in
   ensure
     (Prove.success (Prove.run program))
@@ -151,7 +151,7 @@ let () =
   ensure (Yojson.Basic.Util.member "certificate_checked" record = `Bool false) "audit trust label";
   with_file ".l" (fun source ->
       with_file ".json" (fun report ->
-          write source "fn entry(x:Integer)requires x>7 requires x<3 do end fn main()do end";
+          write source "fun entry(x:Integer)requires x>7 requires x<3 do end fun main()do end";
           let status, output, errors =
             execute "../bin/main.exe" [ "audit"; source; "--json"; report ]
           in
@@ -171,12 +171,12 @@ let () =
             = [ (`String "entry", `String "inconsistent"); (`String "main", `String "satisfiable") ]
             )
             "CLI audit record";
-          write source "fn main()do have false by arithmetic end";
+          write source "fun main()do have false by arithmetic end";
           let status, _, _ = execute "../bin/main.exe" [ "audit"; source ] in
           ensure (status = Unix.WEXITED 0) "entry audit must remain available before body admission";
           let status, _, _ = execute "../bin/main.exe" [ "run"; source ] in
           ensure (status = Unix.WEXITED 1) "audit result authorized unproved execution";
-          write source "fn main(xs:Integer[3])requires all(xs>=0)do end";
+          write source "fun main(xs:Array[Integer,3])requires all(xs>=0)do end";
           let status, output, _ = execute "../bin/main.exe" [ "audit"; source ] in
           ensure
             (status = Unix.WEXITED 0
@@ -187,7 +187,7 @@ let () =
     ~finally:(fun () -> Unix.putenv "L_CVC5" (Option.value executable ~default:"cvc5"))
     (fun () ->
       Unix.putenv "L_CVC5" (Filename.concat (Temp.directory ()) "missing-entry-audit-solver");
-      let entry = List.hd (Audit.run (checked "fn entry(x:I64)requires x==3 do end")) in
+      let entry = List.hd (Audit.run (checked "fun entry(x:I64)requires x==3 do end")) in
       ensure (entry.status = Audit.Undetermined) "missing solver reported feasible");
   Printf.printf
     "%d entry feasibility, scalar boundary, domain, abstraction, and CLI checks passed\n" !checks

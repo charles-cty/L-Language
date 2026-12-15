@@ -62,88 +62,88 @@ let native ?(entry = "main") admitted expected =
 
 let good =
   [
-    "fn bound(f:Nat -> Nat,n:Nat,k:Nat)returns(r:Nat)requires k<n requires forall i in iota(n). \
+    "fun bound(f:fn(Nat) -> Nat,n:Nat,k:Nat) => (r:Nat)requires k<n requires forall i in iota(n). \
      f(i)>=i+3 ensures r>=k+3 do return f(k)end";
-    "fn zero(f:() -> Nat)returns(r:Nat)requires f()==7 ensures r==7 do return f()end fn \
-     main()returns(r:Nat)ensures r==7 do return zero(fn()=>7)end";
-    "fn two(f:(Nat,Nat) -> Nat,a:Nat,b:Nat)returns(r:Nat)requires f(a,b)==a*3+b ensures r==a*3+b \
-     do return f(a,b)end fn main()returns(r:Nat)ensures r==13 do return \
-     two(fn(x:Nat,y:Nat)=>x*3+y,2,7)end";
-    "fn bit(f:Nat -> Bool)returns(r:Bool)requires f(0)ensures r do return f(0)end fn \
-     main()returns(r:Bool)ensures r do return bit(fn(i:Nat)=>i==0)end";
-    "fn use(f:Nat -> Nat)returns(r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fn \
-     main()returns(r:Nat)ensures r==7 do let saved=(fn(i:Nat)=>i+7,3) return use(saved.0)end";
-    "record Box do callback:Nat -> Nat end fn use(f:Nat -> Nat)returns(r:Nat)requires f(0)==7 \
-     ensures r==7 do return f(0)end fn main()returns(r:Nat)ensures r==7 do let \
-     saved=Box{callback=fn(i:Nat)=>i+7} return use(saved.callback)end";
-    "fn use(f:Nat -> Nat)returns(r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fn \
-     main()returns(r:Nat)ensures r==7 do let saved=[fn(i:Nat)=>i+7] return use(saved[0])end";
-    "fn use(f:Nat -> Nat)returns(r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fn \
-     main()returns(r:Nat)ensures r==7 do return use((fn()=>fn(i:Nat)=>i+7)())end";
-    "fn use(f:Bytes -> Nat,xs:Bytes)returns(r:Nat)requires f(xs)==7 ensures r==7 do return \
-     f(xs)end fn main()returns(r:Nat)ensures r==7 do return use(fn(xs:Nat[2])=>7,[3,7])end";
-    "fn result(f:Nat -> Bytes)returns(r:Nat[2])requires size(f(0))==2 ensures r==f(0)do return \
-     f(0)end fn main()returns(r:Nat[2])ensures r==[3,7]do return result(fn(i:Nat)=>[3,7])end";
-    "fn use(f:Nat -> Nat)returns(r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fn \
-     forward(f:Nat -> Nat)returns(r:Nat)requires f(0)==7 ensures r==7 do return use(f)end";
-    "fn compare(f:Nat -> Nat,g:Nat -> Nat,i:Nat)requires f(i)==7 requires g(i)==11 ensures \
+    "fun zero(f:fn() -> Nat) => (r:Nat)requires f()==7 ensures r==7 do return f()end fun \
+     main() => (r:Nat)ensures r==7 do return zero(fun()=>7)end";
+    "fun two(f:fn(Nat,Nat) -> Nat,a:Nat,b:Nat) => (r:Nat)requires f(a,b)==a*3+b ensures r==a*3+b \
+     do return f(a,b)end fun main() => (r:Nat)ensures r==13 do return \
+     two(fun(x:Nat,y:Nat)=>x*3+y,2,7)end";
+    "fun bit(f:fn(Nat) -> Bool) => (r:Bool)requires f(0)ensures r do return f(0)end fun \
+     main() => (r:Bool)ensures r do return bit(fun(i:Nat)=>i==0)end";
+    "fun use(f:fn(Nat) -> Nat) => (r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fun \
+     main() => (r:Nat)ensures r==7 do let saved=(fun(i:Nat)=>i+7,3) return use(saved.0)end";
+    "record Box do callback:fn(Nat) -> Nat end fun use(f:fn(Nat) -> Nat) => (r:Nat)requires f(0)==7 \
+     ensures r==7 do return f(0)end fun main() => (r:Nat)ensures r==7 do let \
+     saved=Box{callback=fun(i:Nat)=>i+7} return use(saved.callback)end";
+    "fun use(f:fn(Nat) -> Nat) => (r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fun \
+     main() => (r:Nat)ensures r==7 do let saved=[fun(i:Nat)=>i+7] return use(saved[0])end";
+    "fun use(f:fn(Nat) -> Nat) => (r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fun \
+     main() => (r:Nat)ensures r==7 do return use((fun()=>fun(i:Nat)=>i+7)())end";
+    "fun use(f:fn(Bytes) -> Nat,xs:Bytes) => (r:Nat)requires f(xs)==7 ensures r==7 do return \
+     f(xs)end fun main() => (r:Nat)ensures r==7 do return use(fun(xs:Array[Nat,2])=>7,[3,7])end";
+    "fun result(f:fn(Nat) -> Bytes) => (r:Array[Nat,2])requires size(f(0))==2 ensures r==f(0)do return \
+     f(0)end fun main() => (r:Array[Nat,2])ensures r==[3,7]do return result(fun(i:Nat)=>[3,7])end";
+    "fun use(f:fn(Nat) -> Nat) => (r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fun \
+     forward(f:fn(Nat) -> Nat) => (r:Nat)requires f(0)==7 ensures r==7 do return use(f)end";
+    "fun compare(f:fn(Nat) -> Nat,g:fn(Nat) -> Nat,i:Nat)requires f(i)==7 requires g(i)==11 ensures \
      f(i)+g(i)==18 do end";
-    "fn short(f:Nat -> Bool)requires f(0)ensures f(0) or 1/0==0 do end";
-    "fn first(f:Nat -> Nat)requires exists i in iota(2). f(i)==7 ensures f(0)==f(0)do end";
-    "fn make()returns(r:Nat -> Nat)ensures r(0)==7 do return fn(i:Nat)=>i+7 end fn use(f:Nat -> \
-     Nat)returns(r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fn \
-     main()returns(r:Nat)ensures r==7 do return use(make())end";
-    "fn main()returns(r:Nat)ensures r==11 do var f:Nat -> Nat=fn(i:Nat)=>i+7 have f(0)==7 by \
-     arithmetic f:=fn(i:Nat)=>i+11 return f(0)end";
-    "fn congruence(f:Nat -> Nat,a:Nat,b:Nat)requires a==b requires f(a)==7 ensures f(b)==7 do end";
-    "fn use(f:I64 -> I64,x:I64)returns(r:I64)requires f(x)==x ensures r==x do return f(x)end fn \
-     main()returns(r:I64)ensures r==7 do return use(fn(x:I64)=>(x+1)-1,7)end";
+    "fun short(f:fn(Nat) -> Bool)requires f(0)ensures f(0) or 1/0==0 do end";
+    "fun first(f:fn(Nat) -> Nat)requires exists i in iota(2). f(i)==7 ensures f(0)==f(0)do end";
+    "fun make() => (r:fn(Nat) -> Nat)ensures r(0)==7 do return fun(i:Nat)=>i+7 end fun use(f:fn(Nat) -> \
+     Nat) => (r:Nat)requires f(0)==7 ensures r==7 do return f(0)end fun \
+     main() => (r:Nat)ensures r==7 do return use(make())end";
+    "fun main() => (r:Nat)ensures r==11 do var f:fn(Nat) -> Nat=fun(i:Nat)=>i+7 have f(0)==7 by \
+     arithmetic f:=fun(i:Nat)=>i+11 return f(0)end";
+    "fun congruence(f:fn(Nat) -> Nat,a:Nat,b:Nat)requires a==b requires f(a)==7 ensures f(b)==7 do end";
+    "fun use(f:fn(I64) -> I64,x:I64) => (r:I64)requires f(x)==x ensures r==x do return f(x)end fun \
+     main() => (r:I64)ensures r==7 do return use(fun(x:I64)=>(x+1)-1,7)end";
   ]
 
 let bad =
   [
-    "fn missing(f:Nat -> Nat,i:Nat)ensures f(i)==f(i)do end";
-    "fn wrong(f:Nat -> Nat)requires f(0)==7 ensures f(1)==7 do end";
-    "fn wrong(f:Nat -> Nat,g:Nat -> Nat)requires f(0)==7 ensures g(0)==7 do end";
-    "fn wrong(f:(Nat,Nat) -> Nat)requires f(2,7)==13 ensures f(7,2)==13 do end";
-    "fn outside(f:Nat -> Nat,n:Nat)requires forall i in iota(n). f(i)==7 ensures f(n)==7 do end";
-    "fn unknown(f:Nat -> Nat)returns(r:Nat)ensures r==7 do return f(0)end";
-    "total fn unknown(f:Nat -> Nat)returns(r:Nat)requires f(0)==7 ensures r==7 do return f(0)end";
-    "fn later(f:Nat -> Nat)requires exists i in iota(2). f(i)==7 ensures f(1)==f(1)do end";
-    "fn stale()returns(r:Nat)ensures r==7 do var f:Nat -> Nat=fn(i:Nat)=>i+7 have f(0)==7 by \
-     arithmetic f:=fn(i:Nat)=>i+11 return f(0)end";
+    "fun missing(f:fn(Nat) -> Nat,i:Nat)ensures f(i)==f(i)do end";
+    "fun wrong(f:fn(Nat) -> Nat)requires f(0)==7 ensures f(1)==7 do end";
+    "fun wrong(f:fn(Nat) -> Nat,g:fn(Nat) -> Nat)requires f(0)==7 ensures g(0)==7 do end";
+    "fun wrong(f:fn(Nat,Nat) -> Nat)requires f(2,7)==13 ensures f(7,2)==13 do end";
+    "fun outside(f:fn(Nat) -> Nat,n:Nat)requires forall i in iota(n). f(i)==7 ensures f(n)==7 do end";
+    "fun unknown(f:fn(Nat) -> Nat) => (r:Nat)ensures r==7 do return f(0)end";
+    "total fun unknown(f:fn(Nat) -> Nat) => (r:Nat)requires f(0)==7 ensures r==7 do return f(0)end";
+    "fun later(f:fn(Nat) -> Nat)requires exists i in iota(2). f(i)==7 ensures f(1)==f(1)do end";
+    "fun stale() => (r:Nat)ensures r==7 do var f:fn(Nat) -> Nat=fun(i:Nat)=>i+7 have f(0)==7 by \
+     arithmetic f:=fun(i:Nat)=>i+11 return f(0)end";
   ]
 
 let rejected_calls =
   [
-    "fn use(f:Nat -> Nat)requires f(0)==7 do end fn main()do use(fn(i:Nat)=>8)end";
-    "fn use(f:Nat -> I64)requires f(0)==0 do end fn main()do use(fn(i:Nat)=> \
+    "fun use(f:fn(Nat) -> Nat)requires f(0)==7 do end fun main()do use(fun(i:Nat)=>8)end";
+    "fun use(f:fn(Nat) -> I64)requires f(0)==0 do end fun main()do use(fun(i:Nat)=> \
      (9223372036854775807+1)-(9223372036854775807+1))end";
-    "fn use(f:Nat -> Nat)requires f(0)==0 do end fn main()do let xs:Nat[2]=[3,7] \
-     use(fn(i:Nat)=>xs[2]-xs[2])end";
-    "fn use(f:Nat -> Nat)requires forall i in iota(3). f(i)==i+3 do end fn main()do \
-     use(fn(i:Nat)=>if i==2 then 1/0 else i+3 end)end";
-    "fn use(f:() -> Nat)requires f()==0 do end fn main()do use(fn()=>1/0)end";
-    "fn use(f:Bytes -> Nat,xs:Bytes)requires f(xs)==7 do end fn main()do \
-     use(fn(xs:Nat[2])=>7,[3])end";
-    "fn use(f:I64 -> I64)requires f(1/0)==7 do end fn main()do use(fn(i:I64)=>7)end";
-    "fn use(f:Nat -> Nat)requires f(0)==7 do end fn main()do let saved:Array[Nat -> \
-     Nat,1]=[fn(i:Nat)=>1/0] use(saved[0])end";
-    "fn make()returns(r:Nat -> Nat)ensures r(0)==7 do return fn(i:Nat)=>8 end fn use(f:Nat -> \
-     Nat)requires f(0)==7 do end fn main()do use(make())end";
-    "fn use(f:I64 -> I64)requires f(0)==0 do end fn main()do let saved:(I64 -> \
-     I64,Nat)=(fn(i:I64)=>(9223372036854775807+1)-(9223372036854775807+1),3) use(saved.0)end";
-    "record Box do callback:I64 -> I64 end fn use(f:I64 -> I64)requires f(0)==0 do end fn main()do \
-     let saved=Box{callback=fn(i:I64)=>(9223372036854775807+1)-(9223372036854775807+1)} \
+    "fun use(f:fn(Nat) -> Nat)requires f(0)==0 do end fun main()do let xs:Array[Nat,2]=[3,7] \
+     use(fun(i:Nat)=>xs[2]-xs[2])end";
+    "fun use(f:fn(Nat) -> Nat)requires forall i in iota(3). f(i)==i+3 do end fun main()do \
+     use(fun(i:Nat)=>if i==2 then 1/0 else i+3 end)end";
+    "fun use(f:fn() -> Nat)requires f()==0 do end fun main()do use(fun()=>1/0)end";
+    "fun use(f:fn(Bytes) -> Nat,xs:Bytes)requires f(xs)==7 do end fun main()do \
+     use(fun(xs:Array[Nat,2])=>7,[3])end";
+    "fun use(f:fn(I64) -> I64)requires f(1/0)==7 do end fun main()do use(fun(i:I64)=>7)end";
+    "fun use(f:fn(Nat) -> Nat)requires f(0)==7 do end fun main()do let saved:Array[fn(Nat) -> \
+     Nat,1]=[fun(i:Nat)=>1/0] use(saved[0])end";
+    "fun make() => (r:fn(Nat) -> Nat)ensures r(0)==7 do return fun(i:Nat)=>8 end fun use(f:fn(Nat) -> \
+     Nat)requires f(0)==7 do end fun main()do use(make())end";
+    "fun use(f:fn(I64) -> I64)requires f(0)==0 do end fun main()do let saved:(fn(I64) -> \
+     I64,Nat)=(fun(i:I64)=>(9223372036854775807+1)-(9223372036854775807+1),3) use(saved.0)end";
+    "record Box do callback:fn(I64) -> I64 end fun use(f:fn(I64) -> I64)requires f(0)==0 do end fun main()do \
+     let saved=Box{callback=fun(i:I64)=>(9223372036854775807+1)-(9223372036854775807+1)} \
      use(saved.callback)end";
   ]
 
 let independent_model () =
   let syntax =
     Syntax.parse ~file:"callback-model.l"
-      "fn use(f:Nat -> Nat,n:Nat,k:Nat)returns(r:Nat)requires k<n requires forall i in iota(n). \
-       f(i)==i+7 ensures r==k+7 do return f(k)end fn main(n:Nat,k:Nat)returns(r:Nat)requires k<n \
-       ensures r==k+7 do let offset:Nat=7 let f=fn(i:Nat)=>i+offset return use(f,n,k)end"
+      "fun use(f:fn(Nat) -> Nat,n:Nat,k:Nat) => (r:Nat)requires k<n requires forall i in iota(n). \
+       f(i)==i+7 ensures r==k+7 do return f(k)end fun main(n:Nat,k:Nat) => (r:Nat)requires k<n \
+       ensures r==k+7 do let offset:Nat=7 let f=fun(i:Nat)=>i+offset return use(f,n,k)end"
   in
   let program = Elaborate.check syntax |> successful in
   for length = 1 to 6 do
@@ -179,16 +179,16 @@ let state_domains () =
         (not (Prove.success (Prove.run (Elaborate.check { syntax with functions }))))
         "old postcondition domains made a reachable exit inconsistent")
     [
-      "fn wipe(b:borrow Buffer[Nat],f:Nat -> Nat)requires f(0)==7 requires bufferLength(b)==1 \
+      "fun wipe(b:borrow Buffer[Nat],f:fn(Nat) -> Nat)requires f(0)==7 requires bufferLength(b)==1 \
        ensures bufferLength(b)==0 ensures f(0)==7 and \
-       old(bufferValues(b))[0]==old(bufferValues(b))[0]do bufferTruncate(b,0)end fn \
-       main()returns(r:Nat)ensures r==0 do let f:Nat -> Nat=fn(i:Nat)=>7 buffer b:Nat capacity 1 \
+       old(bufferValues(b))[0]==old(bufferValues(b))[0]do bufferTruncate(b,0)end fun \
+       main() => (r:Nat)ensures r==0 do let f:fn(Nat) -> Nat=fun(i:Nat)=>7 buffer b:Nat capacity 1 \
        do assert tryAppend(b,[3]) wipe(b,f) return bufferLength(b)end end";
-      "fn wipe[e:Fail[Nat]](b:borrow Buffer[Nat],f:Nat -> Nat)returns(r:Nat)effects {e} requires \
+      "fun wipe[e:Fail[Nat]](b:borrow Buffer[Nat],f:fn(Nat) -> Nat) => (r:Nat)effects {e} requires \
        f(0)==7 requires bufferLength(b)==1 ensures false fails code:Nat ensures f(0)==7 and \
        code==7 and bufferLength(b)==0 and old(bufferValues(b))[0]==old(bufferValues(b))[0]do \
-       bufferTruncate(b,0)return perform e.fail(7)end fn main()returns(r:Nat)ensures r==0 do let \
-       f:Nat -> Nat=fn(i:Nat)=>7 buffer b:Nat capacity 1 do assert tryAppend(b,[3])let \
+       bufferTruncate(b,0)return perform e.fail(7)end fun main() => (r:Nat)ensures r==0 do let \
+       f:fn(Nat) -> Nat=fun(i:Nat)=>7 buffer b:Nat capacity 1 do assert tryAppend(b,[3])let \
        caught=handle e:Fail[Nat] in wipe[e](b,f) with return value=>value fail(code)=>code end \
        assert caught==7 return bufferLength(b)end end";
     ]

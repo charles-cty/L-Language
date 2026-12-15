@@ -5,7 +5,7 @@ slice parameters. The checker uses the existing `requires`, `ensures`, and
 `old(...)` syntax:
 
 ```text
-fn appendOne(output:borrow Buffer[Nat],value:Nat)
+fun appendOne(output:borrow Buffer[Nat],value:Nat)
     requires bufferLength(output)<bufferCapacity(output)
     ensures bufferValues(output)==concat(old(bufferValues(output)),[value])
     ensures bufferCapacity(output)==old(bufferCapacity(output))
@@ -13,7 +13,7 @@ do
     assert tryAppend(output,[value])
 end
 
-fn put(view:borrow MutSlice[Nat],index:Nat,value:Nat)
+fun put(view:borrow MutSlice[Nat],index:Nat,value:Nat)
     requires index<viewLength(view)
     ensures values(view)==update(old(values(view)),index,value)
 do
@@ -41,7 +41,7 @@ The verifier checks the domain of the complete source expression. For example,
 `old(view[0])==old(view[0])` still requires a nonempty entry slice. The equality
 cannot erase that requirement. A postcondition that uses
 `update(old(values(view)),index,value)` must also establish its index bounds.
-Functions that return `Unit` check their postconditions at an implicit return
+Functions that return `()` check their postconditions at an implicit return
 as well as at each explicit return.
 
 ## Calls and frames

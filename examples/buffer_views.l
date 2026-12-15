@@ -1,4 +1,4 @@
-fn main() returns (result:Nat[4]) do
+fun main() => (result:Array[Nat,4]) do
     buffer output:Nat capacity 6 do
         assert tryAppend(output,[3,7,11,13])
         borrow bufferView(output) as prefix do

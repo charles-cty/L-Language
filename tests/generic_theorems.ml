@@ -21,33 +21,33 @@ let prove source =
 
 let good =
   [
-    "theorem collect[A,n:Nat](xs:Array[A,n]):size(tabulate([n],fn(i:Nat)=>xs[i]))==n proof show \
-     size(tabulate([n],fn(i:Nat)=>xs[i]))==n by arithmetic end theorem client[m:Nat](xs:Nat[m]): \
-     size(tabulate([m],fn(i:Nat)=>xs[i]))==m proof show size(tabulate([m],fn(i:Nat)=>xs[i]))==m by \
+    "theorem collect[A,n:Nat](xs:Array[A,n]):size(tabulate([n],fun(i:Nat)=>xs[i]))==n proof show \
+     size(tabulate([n],fun(i:Nat)=>xs[i]))==n by arithmetic end theorem client[m:Nat](xs:Array[Nat,m]): \
+     size(tabulate([m],fun(i:Nat)=>xs[i]))==m proof show size(tabulate([m],fun(i:Nat)=>xs[i]))==m by \
      collect(xs)end";
     "theorem present[A,n:Nat](xs:Array[A,n]):n>0 implies exists x in xs.true proof assume n>0 \
      witness xs[0]show true by arithmetic end";
     "theorem length[A,n:Nat](xs:Array[A,n]):size(xs)==n proof show size(xs)==n by arithmetic end \
      theorem client[B,m:Nat](xs:Array[B,m]):size(xs)==m proof show size(xs)==m by length end";
     "record Box[A,n:Nat]do data:Array[A,n]end theorem width[A,n:Nat](x:Box[A,n]):size(x.data)==n \
-     proof show size(x.data)==n by arithmetic end theorem client[m:Nat](x:Box[Nat[2],m]): \
+     proof show size(x.data)==n by arithmetic end theorem client[m:Nat](x:Box[Array[Nat,2],m]): \
      size(x.data)==m proof show size(x.data)==m by width(x)end";
     "theorem same[A,n:Nat](x:Array[A,n],y:Array[A,n]):size(x)==size(y)proof show \
-     size(x)==size(y)by arithmetic end theorem client[m:Nat](x:String[m],y:String[m]): \
+     size(x)==size(y)by arithmetic end theorem client[m:Nat](x:Array[String,m],y:Array[String,m]): \
      size(x)==size(y)proof show size(x)==size(y)by same end";
     "theorem sizes[A,B,m:Nat,n:Nat](p:(Array[A,m],Array[B,n])):size(p.0)+size(p.1)==m+n proof show \
-     size(p.0)+size(p.1)==m+n by arithmetic end theorem client(x:(Nat[2],String[3])): \
+     size(p.0)+size(p.1)==m+n by arithmetic end theorem client(x:(Array[Nat,2],Array[String,3])): \
      size(x.0)+size(x.1)==5 proof show size(x.0)+size(x.1)==5 by sizes(x)end";
     "theorem bounded[A,n:Nat](xs:Array[A,n]):forall i in iota(size(xs)).i<n proof show forall i in \
      iota(size(xs)).i<n by arithmetic end theorem client[B,m:Nat](xs:Array[B,m]): forall j in \
      iota(size(xs)).j<m proof show forall k in iota(size(xs)).k<m by bounded end";
     "theorem premise[A,n:Nat](xs:Array[A,n]):n>0 implies size(xs)>0 proof assume n>0 show \
-     size(xs)>0 by arithmetic end theorem client[m:Nat](xs:Nat[m]):m>0 implies size(xs)>0 proof \
+     size(xs)>0 by arithmetic end theorem client[m:Nat](xs:Array[Nat,m]):m>0 implies size(xs)>0 proof \
      assume m>0 show size(xs)>0 by premise(xs)end";
     "theorem bridge[A,n:Nat](xs:Array[A,n]):size(xs)==n proof show size(xs)==n by later(xs)end \
      theorem later[B,m:Nat](ys:Array[B,m]):size(ys)==m proof show size(ys)==m by arithmetic end";
     "theorem length[A,n:Nat](xs:Array[A,n]):size(xs)==n proof show size(xs)==n by arithmetic end \
-     fn count[B,n:Nat](xs:Array[B,n])returns(r:Nat)ensures r==n do have size(xs)==n proof show \
+     fun count[B,n:Nat](xs:Array[B,n]) => (r:Nat)ensures r==n do have size(xs)==n proof show \
      size(xs)==n by length(xs)end return size(xs)end";
   ]
 
@@ -62,7 +62,7 @@ let rejected =
     "theorem bad[A](x:A):x==x proof show x==x by reflexivity end";
     "theorem bad[A](x:A):size(x)==0 proof show size(x)==0 by arithmetic end";
     "theorem same[A,n:Nat](x:Array[A,n],y:Array[A,n]):size(x)==size(y)proof show \
-     size(x)==size(y)by arithmetic end theorem client(x:Nat[2],y:I64[2]):size(x)==size(y) proof \
+     size(x)==size(y)by arithmetic end theorem client(x:Array[Nat,2],y:Array[I64,2]):size(x)==size(y) proof \
      show size(x)==size(y)by same(x,y)end";
     "theorem unused[A](x:Nat):x>=0 proof show x>=0 by arithmetic end theorem client(n:Nat):n>=0 \
      proof show n>=0 by unused(n)end";
@@ -70,22 +70,22 @@ let rejected =
 
 let unproved =
   [
-    "theorem fixed[A,n:Nat](xs:Array[A,n],ys:Nat[2]):size(xs)==n proof show size(xs)==n by \
-     arithmetic end fn client(xs:Nat[1],ys:Bytes)do have size(xs)==1 by fixed(xs,ys)end";
+    "theorem fixed[A,n:Nat](xs:Array[A,n],ys:Array[Nat,2]):size(xs)==n proof show size(xs)==n by \
+     arithmetic end fun client(xs:Array[Nat,1],ys:Bytes)do have size(xs)==1 by fixed(xs,ys)end";
     "theorem present[A,n:Nat](xs:Array[A,n]):exists x in xs.true proof witness xs[0]show true by \
      arithmetic end";
     "theorem bad[A,n:Nat](xs:Array[A,n]):false proof show false by arithmetic end";
     "theorem bad[A,n:Nat](xs:Array[A,n]):size(xs)==n proof show size(xs)==n by bad(xs)end";
     "theorem same[A,n:Nat](x:Array[A,n],y:Array[A,n]):size(x)==size(y)proof show \
-     size(x)==size(y)by arithmetic end theorem mismatch(x:Nat[2],y:I64[2]):size(x)==size(y) proof \
+     size(x)==size(y)by arithmetic end theorem mismatch(x:Array[Nat,2],y:Array[I64,2]):size(x)==size(y) proof \
      show size(x)==size(y)by same end";
     "theorem premise[A,n:Nat](xs:Array[A,n]):n>0 implies size(xs)>0 proof assume n>0 show \
-     size(xs)>0 by arithmetic end theorem missing[m:Nat](xs:Nat[m]):size(xs)>0 proof show \
+     size(xs)>0 by arithmetic end theorem missing[m:Nat](xs:Array[Nat,m]):size(xs)>0 proof show \
      size(xs)>0 by premise(xs)end";
     "theorem safe[A,n:Nat](xs:Array[A,n],i:Nat):i<n implies i<n proof assume i<n show i<n by \
-     arithmetic end theorem unsafe(xs:Nat[1]):true proof show true by safe([xs[1]],0)end";
-    "theorem wrong[A,n:Nat](xs:Array[A,n]):size(xs)>n proof show size(xs)>n by arithmetic end fn \
-     caller(xs:Nat[0])do have size(xs)>0 by wrong(xs)end";
+     arithmetic end theorem unsafe(xs:Array[Nat,1]):true proof show true by safe([xs[1]],0)end";
+    "theorem wrong[A,n:Nat](xs:Array[A,n]):size(xs)>n proof show size(xs)>n by arithmetic end fun \
+     caller(xs:Array[Nat,0])do have size(xs)>0 by wrong(xs)end";
   ]
 
 let with_file suffix action =
@@ -197,7 +197,7 @@ let () =
   let model =
     prove
       "theorem length[A,n:Nat](xs:Array[A,n]):size(xs)==n proof show size(xs)==n by arithmetic end \
-       fn count[A,n:Nat](xs:Array[A,n])returns(r:Nat)ensures r==n do have size(xs)==n by \
+       fun count[A,n:Nat](xs:Array[A,n]) => (r:Nat)ensures r==n do have size(xs)==n by \
        length(xs)return size(xs)end"
     |> Prove.admit
   in
@@ -233,7 +233,7 @@ let () =
             "module Generic export theorem length[A,n:Nat](xs:Array[A,n]):size(xs)==n proof show \
              size(xs)==n by arithmetic end";
           write client
-            "import \"library.l\" as G fn main()returns(r:Nat)do let xs:Nat[2]=[3,7] have \
+            "import \"library.l\" as G fun main() => (r:Nat)do let xs:Array[Nat,2]=[3,7] have \
              size(xs)==2 by G::length(xs)return size(xs)end";
           let load () = L_language.Modules.load ~file:client |> Elaborate.check in
           let original = load () in

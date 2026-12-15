@@ -6,7 +6,7 @@ array. The following example shows the explicit steps. The executable
 example uses `induct k by auto` to discharge the same two branches.
 
 ```text
-theorem positivePrefix[n:Nat](input:Integer[n],k:Nat):
+theorem positivePrefix[n:Nat](input:Array[Integer,n],k:Nat):
     (forall i in iota(n). input[i]>=1) implies k<=n implies
     sum(take(k,input))>=toInteger(k)
 proof

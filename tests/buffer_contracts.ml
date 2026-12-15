@@ -66,114 +66,114 @@ let matches expected actual =
 
 let proved =
   [
-    ( "fn main() returns (r:Nat) ensures r==0 do buffer b:Nat capacity 3 do return bufferLength(b) \
+    ( "fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity 3 do return bufferLength(b) \
        end end",
       Ok "0" );
-    ( "fn main() returns (r:Nat[3]) ensures r==[3,7,11] do buffer b:Nat capacity 4 do assert \
+    ( "fun main() => (r:Array[Nat,3]) ensures r==[3,7,11] do buffer b:Nat capacity 4 do assert \
        tryAppend(b,[3,7]) assert tryAppend(b,[11]) return bufferValues(b) end end",
       Ok "[3,7,11]" );
-    ( "fn main() returns (r:Nat[2]) ensures r==[3,7] do buffer b:Nat capacity 2 do assert \
+    ( "fun main() => (r:Array[Nat,2]) ensures r==[3,7] do buffer b:Nat capacity 2 do assert \
        tryAppend(b,[3,7]) assert not tryAppend(b,[11]) assert bufferLength(b)==2 return \
        bufferValues(b) end end",
       Ok "[3,7]" );
-    ( "fn main() returns (r:(Nat,Nat)) ensures r==(2,7) do buffer b:Nat capacity 2 do let \
+    ( "fun main() => (r:(Nat,Nat)) ensures r==(2,7) do buffer b:Nat capacity 2 do let \
        ok=tryAppend(b,[3,7]) bufferReserve(b,7) assert bufferLength(b)<=bufferCapacity(b) return \
        (bufferLength(b),bufferCapacity(b)) end end",
       Ok "(2,7)" );
-    ( "fn main() returns (r:(Nat,Nat)) ensures r==(2,3) do buffer b:Nat capacity 3 do let \
+    ( "fun main() => (r:(Nat,Nat)) ensures r==(2,3) do buffer b:Nat capacity 3 do let \
        ok=tryAppend(b,[3,7]) bufferReserve(b,1) return (bufferLength(b),bufferCapacity(b)) end end",
       Ok "(2,3)" );
-    ( "fn main() returns (r:Nat[3]) ensures r==[17,19,23] do buffer b:Nat capacity 3 do assert \
+    ( "fun main() => (r:Array[Nat,3]) ensures r==[17,19,23] do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[3,7,11]) borrow bufferView(b) as view do borrow splitMutChecked(view,2) as \
        (left,right) do borrow splitMutChecked(left,1) as (a,c) do fill(a,17) fill(c,19) \
        viewWrite(right,0,23) end end end return bufferValues(b) end end",
       Ok "[17,19,23]" );
-    ( "fn main() returns (r:(Bool,Nat)) ensures r==(false,0) do buffer b:Nat capacity 3 do let \
+    ( "fun main() => (r:(Bool,Nat)) ensures r==(false,0) do buffer b:Nat capacity 3 do let \
        ok=false and tryAppend(b,[3]) return (ok,bufferLength(b)) end end",
       Ok "(false,0)" );
-    ( "fn main() returns (r:(Bool,Nat)) ensures r==(true,0) do buffer b:Nat capacity 3 do let \
+    ( "fun main() => (r:(Bool,Nat)) ensures r==(true,0) do buffer b:Nat capacity 3 do let \
        ok=true or tryAppend(b,[3]) return (ok,bufferLength(b)) end end",
       Ok "(true,0)" );
-    ( "fn main() returns (r:(Bool,Nat)) ensures r==(true,1) do buffer b:Nat capacity 3 do let \
+    ( "fun main() => (r:(Bool,Nat)) ensures r==(true,1) do buffer b:Nat capacity 3 do let \
        ok=true and tryAppend(b,[3]) return (ok,bufferLength(b)) end end",
       Ok "(true,1)" );
-    ( "fn main() returns (r:(Nat,Bool,Nat)) ensures r==(0,true,2) do buffer b:Nat capacity 3 do \
+    ( "fun main() => (r:(Nat,Bool,Nat)) ensures r==(0,true,2) do buffer b:Nat capacity 3 do \
        return (bufferLength(b),tryAppend(b,[3,7]),bufferLength(b)) end end",
       Ok "(0,true,2)" );
-    ( "fn main() returns (r:(Nat[1],Nat[2])) ensures r==([3],[3,7]) do buffer b:Nat capacity 3 do \
+    ( "fun main() => (r:(Array[Nat,1],Array[Nat,2])) ensures r==([3],[3,7]) do buffer b:Nat capacity 3 do \
        let first=tryAppend(b,[3]) let saved=bufferValues(b) let second=tryAppend(b,[7]) return \
        (saved,bufferValues(b)) end end",
       Ok "([3],[3,7])" );
-    ( "fn main() returns (r:Nat) ensures r==7 do buffer b:Nat capacity 2 do assert \
+    ( "fun main() => (r:Nat) ensures r==7 do buffer b:Nat capacity 2 do assert \
        tryAppend(b,[3,7]) borrow bufferView(b) as view do assert view[0]==3 viewWrite(view,0,11) \
        assert view[0]==11 return view[1] end end end",
       Ok "7" );
-    ( "fn main() returns (r:Nat) ensures r==3 do buffer b:Nat capacity 3 do assert \
+    ( "fun main() => (r:Nat) ensures r==3 do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[3,7]) borrow bufferView(b) as view do let saved=values(view) fill(view,11) \
        return saved[0] end end end",
       Ok "3" );
-    ( "fn main() returns (r:Bool) ensures r do buffer b:Nat capacity 2 do let \
+    ( "fun main() => (r:Bool) ensures r do buffer b:Nat capacity 2 do let \
        ok=tryAppend(b,[3,7]) return ok end end",
       Ok "true" );
-    ( "fn main() returns (r:Nat) ensures r==2 do buffer b:Nat capacity 2 do assert \
+    ( "fun main() => (r:Nat) ensures r==2 do buffer b:Nat capacity 2 do assert \
        tryAppend(b,[3,7]) assert not tryAppend(b,[11]) return bufferLength(b) end end",
       Ok "2" );
-    ( "fn main() returns (r:Nat) ensures r==0 do buffer b:Nat capacity 0 do assert tryAppend(b,[]) \
+    ( "fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity 0 do assert tryAppend(b,[]) \
        return bufferLength(b) end end",
       Ok "0" );
   ]
 
 let parametric =
   [
-    "fn clear[n:Nat](xs:I64[n],k:Nat) returns (r:I64[n]) requires k<=n ensures \
+    "fun clear[n:Nat](xs:Array[I64,n],k:Nat) => (r:Array[I64,n]) requires k<=n ensures \
      drop(k,r)==drop(k,xs) do buffer b:I64 capacity n do assert tryAppend(b,xs) borrow \
      splitMutChecked(b,k) as (left,right) do fill(left,0) end return bufferValues(b) end end";
-    "fn copy[n:Nat](xs:I64[n]) returns (r:I64[n]) ensures r==xs do buffer b:I64 capacity n do \
+    "fun copy[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n]) ensures r==xs do buffer b:I64 capacity n do \
      assert tryAppend(b,xs) return bufferValues(b) end end";
-    "fn capacity[n:Nat](xs:Nat[n]) returns (r:Nat) ensures r==n do buffer b:Nat capacity n do \
+    "fun capacity[n:Nat](xs:Array[Nat,n]) => (r:Nat) ensures r==n do buffer b:Nat capacity n do \
      assert tryAppend(b,xs) return bufferCapacity(b) end end";
-    "fn choose[n:Nat](xs:Nat[n],capacity:Nat) returns (r:Bool) ensures r==(n<=capacity) do buffer \
+    "fun choose[n:Nat](xs:Array[Nat,n],capacity:Nat) => (r:Bool) ensures r==(n<=capacity) do buffer \
      b:Nat capacity capacity do return tryAppend(b,xs) end end";
-    "fn length[n:Nat](xs:Nat[n],capacity:Nat) returns (r:Nat) ensures r<=capacity do buffer b:Nat \
+    "fun length[n:Nat](xs:Array[Nat,n],capacity:Nat) => (r:Nat) ensures r<=capacity do buffer b:Nat \
      capacity capacity do let accepted=tryAppend(b,xs) return bufferLength(b) end end";
-    "fn reserve[n:Nat](xs:Nat[n],capacity:Nat) returns (r:Nat) ensures r>=n ensures r>=capacity do \
+    "fun reserve[n:Nat](xs:Array[Nat,n],capacity:Nat) => (r:Nat) ensures r>=n ensures r>=capacity do \
      buffer b:Nat capacity n do assert tryAppend(b,xs) bufferReserve(b,capacity) return \
      bufferCapacity(b) end end";
-    "fn snap[n:Nat](xs:Nat[n]) returns (r:Nat[n]) ensures r==xs do buffer b:Nat capacity n do \
+    "fun snap[n:Nat](xs:Array[Nat,n]) => (r:Array[Nat,n]) ensures r==xs do buffer b:Nat capacity n do \
      assert tryAppend(b,xs) let saved=bufferValues(b) borrow bufferView(b) as view do \
      fill(view,11) end return saved end end";
-    "fn length() returns (r:Nat) ensures r==3 do buffer b:Nat capacity 3 do var i:Nat=0 while i<3 \
+    "fun length() => (r:Nat) ensures r==3 do buffer b:Nat capacity 3 do var i:Nat=0 while i<3 \
      invariant i<=3 invariant bufferLength(b)==i invariant bufferCapacity(b)==3 do assert \
      tryAppend(b,[7]) i:=i+1 end return bufferLength(b) end end";
   ]
 
 let unproved =
   [
-    "fn main() returns (r:Nat) ensures r==0 do buffer b:Nat capacity 2 do let \
+    "fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity 2 do let \
      before=bufferLength(b) let ok=tryAppend(b,[7]) assert bufferLength(b)==before return 0 end \
      end";
-    "fn main() returns (r:Nat) ensures r==0 do buffer b:Nat capacity 2 do let ok=tryAppend(b,[3]) \
+    "fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity 2 do let ok=tryAppend(b,[3]) \
      let changed=handle c:Reader[Bool] in perform c.get() with return x=>x get() resume k=>resume \
      k(tryAppend(b,[7])) end return bufferLength(b) end end";
-    "type Option[A]=None | Some(A) fn main() returns (r:Nat) ensures r==0 do buffer b:Nat capacity \
+    "type Option[A]=None | Some(A) fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity \
      2 do let input:Option[Nat]=Some(7) let ignored=match input with None=>false \
      Some(value)=>tryAppend(b,[value]) end return bufferLength(b) end end";
-    "fn main() returns (r:Nat) ensures r==0 do buffer b:Nat capacity 2 do let ok=tryAppend(b,[3]) \
+    "fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity 2 do let ok=tryAppend(b,[3]) \
      return bufferLength(b) end end";
-    "fn main() returns (r:Nat) ensures r==3 do buffer b:Nat capacity 2 do let \
+    "fun main() => (r:Nat) ensures r==3 do buffer b:Nat capacity 2 do let \
      ok=tryAppend(b,[3,7,11]) return bufferLength(b) end end";
-    "fn main() returns (r:Nat[2]) ensures r==[3,7] do buffer b:Nat capacity 2 do assert \
+    "fun main() => (r:Array[Nat,2]) ensures r==[3,7] do buffer b:Nat capacity 2 do assert \
      tryAppend(b,[3,7]) borrow bufferView(b) as view do fill(view,11) end return bufferValues(b) \
      end end";
-    "fn main() returns (r:Nat) ensures r==0 do buffer b:Nat capacity 3 do var i:Nat=0 while i<2 do \
+    "fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity 3 do var i:Nat=0 while i<2 do \
      let ok=tryAppend(b,[7]) i:=i+1 end return bufferLength(b) end end";
-    "fn main() returns (r:Nat) do buffer b:Nat capacity 2 do assert tryAppend(b,[1/0]) return 7 \
+    "fun main() => (r:Nat) do buffer b:Nat capacity 2 do assert tryAppend(b,[1/0]) return 7 \
      end end";
-    "fn main() returns (r:Nat) do buffer b:Nat capacity 0 do assert bufferLength(b)==(1/0) return \
+    "fun main() => (r:Nat) do buffer b:Nat capacity 0 do assert bufferLength(b)==(1/0) return \
      7 end end";
-    "fn main() returns (r:Nat) do buffer b:Nat capacity 0 do borrow bufferView(b) as view do \
+    "fun main() => (r:Nat) do buffer b:Nat capacity 0 do borrow bufferView(b) as view do \
      assert view[0]==7 end return 7 end end";
-    "fn main() returns (r:Nat) do buffer b:Nat capacity 0 do assert tryAppend(b,[7]) return 7 end \
+    "fun main() => (r:Nat) do buffer b:Nat capacity 0 do assert tryAppend(b,[7]) return 7 end \
      end";
   ]
 
@@ -222,7 +222,7 @@ let () =
   ensure (not (Prove.replay replay stale)) "old state proof semantics replayed";
   let changed =
     checked
-      "fn clear[n:Nat](xs:I64[n],k:Nat) returns (r:I64[n]) requires k<=n ensures \
+      "fun clear[n:Nat](xs:Array[I64,n],k:Nat) => (r:Array[I64,n]) requires k<=n ensures \
        drop(k,r)==drop(k,xs) do buffer b:I64 capacity n do assert tryAppend(b,xs) borrow \
        splitMutChecked(b,k) as (left,right) do fill(left,11) end return bufferValues(b) end end"
   in
@@ -240,11 +240,11 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Copy signature fn copy[n:Nat](xs:Nat[n]) returns (r:Nat[n]) ensures r==xs end \
-             fn copy[m:Nat](input:Nat[m]) returns (result:Nat[m]) do buffer b:Nat capacity m do \
+            "module Copy signature fun copy[n:Nat](xs:Array[Nat,n]) => (r:Array[Nat,n]) ensures r==xs end \
+             fun copy[m:Nat](input:Array[Nat,m]) => (result:Array[Nat,m]) do buffer b:Nat capacity m do \
              assert tryAppend(b,input) return bufferValues(b) end end";
           write application
-            "import \"copy.l\" as C fn main() returns (r:Nat[2]) ensures r==[3,7] do return \
+            "import \"copy.l\" as C fun main() => (r:Array[Nat,2]) ensures r==[3,7] do return \
              C::copy([3,7]) end";
           let load () = L_language.Modules.load ~file:application |> Elaborate.check in
           let p = load () in
@@ -255,8 +255,8 @@ let () =
             (matches (Ok "[3,7]") (native (Prove.admit p)))
             "modular buffer contract native execution";
           write library
-            "module Copy signature fn copy[n:Nat](xs:Nat[n]) returns (r:Nat[n]) ensures r==xs end \
-             fn copy[m:Nat](input:Nat[m]) returns (result:Nat[m]) do buffer b:Nat capacity m do \
+            "module Copy signature fun copy[n:Nat](xs:Array[Nat,n]) => (r:Array[Nat,n]) ensures r==xs end \
+             fun copy[m:Nat](input:Array[Nat,m]) => (result:Array[Nat,m]) do buffer b:Nat capacity m do \
              assert tryAppend(b,input) borrow bufferView(b) as view do fill(view,11) end return \
              bufferValues(b) end end";
           ensure
@@ -264,7 +264,7 @@ let () =
             "false exported buffer contract became a caller assumption"));
   let model =
     checked
-      "fn append[n:Nat](xs:I64[n],capacity:Nat) returns (r:(Bool,Nat,Nat,Bytes)) ensures \
+      "fun append[n:Nat](xs:Array[I64,n],capacity:Nat) => (r:(Bool,Nat,Nat,Bytes)) ensures \
        r.1<=capacity ensures r.2>=capacity do buffer b:I64 capacity capacity do let \
        accepted=tryAppend(b,xs) let length=bufferLength(b) bufferReserve(b,capacity+1) return \
        (accepted,length,bufferCapacity(b),iota(length)) end end"

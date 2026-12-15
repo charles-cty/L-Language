@@ -1,5 +1,5 @@
-fn main() returns (r: I64[3]) do
-    var a: I64[3] = [5,6,7]
+fun main() => (r: Array[I64,3]) do
+    var a: Array[I64,3] = [5,6,7]
     let before = a
     borrow splitMut(a,1) as (left,right) do
         assert independent(left,right)

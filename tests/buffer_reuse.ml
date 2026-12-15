@@ -74,118 +74,118 @@ let matches expected actual =
 
 let cases =
   [
-    ( "fn length[f:Fail[Nat]](b:borrow Buffer[Nat])returns(r:Nat)effects{f}do return perform \
-       f.fail(7)end fn main()returns(r:Nat[2])do buffer b:Nat capacity 2 do assert \
+    ( "fun length[f:Fail[Nat]](b:borrow Buffer[Nat]) => (r:Nat)effects{f}do return perform \
+       f.fail(7)end fun main() => (r:Array[Nat,2])do buffer b:Nat capacity 2 do assert \
        tryAppend(b,[3,7])return handle f:Fail[Nat]in if bufferTruncate(b,length[f](b))==()then \
        bufferValues(b)else bufferValues(b)end with return result=>result \
        fail(error)=>bufferValues(b)end end end",
       Ok "[3,7]" );
-    ( "fn main()returns(r:Nat[1])do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7])return \
+    ( "fun main() => (r:Array[Nat,1])do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7])return \
        handle f:Fail[Nat]in if bufferTruncate(b,1)==()then perform f.fail(7)else \
        bufferValues(b)end with return result=>result fail(error)=>bufferValues(b)end end end",
       Ok "[3]" );
-    ( "fn main()returns(r:Nat[0])do buffer b:Nat capacity 0 do bufferTruncate(b,0) return \
+    ( "fun main() => (r:Array[Nat,0])do buffer b:Nat capacity 0 do bufferTruncate(b,0) return \
        bufferValues(b)end end",
       Ok "[]" );
-    ( "fn main()returns(r:(Nat,Nat))do buffer b:Nat capacity 7 do bufferTruncate(b,0) \
+    ( "fun main() => (r:(Nat,Nat))do buffer b:Nat capacity 7 do bufferTruncate(b,0) \
        return(bufferLength(b),bufferCapacity(b))end end",
       Ok "(0,7)" );
-    ( "fn main()returns(r:Nat[3])do buffer b:Nat capacity 3 do assert \
+    ( "fun main() => (r:Array[Nat,3])do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[3,7,11])bufferTruncate(b,3)return bufferValues(b)end end",
       Ok "[3,7,11]" );
-    ( "fn main()returns(r:Nat[2])do buffer b:Nat capacity 4 do assert \
+    ( "fun main() => (r:Array[Nat,2])do buffer b:Nat capacity 4 do assert \
        tryAppend(b,[3,7,11])bufferTruncate(b,1)assert tryAppend(b,[19])return bufferValues(b)end \
        end",
       Ok "[3,19]" );
-    ( "fn main()returns(r:(Nat[3],Nat[2]))do buffer b:Nat capacity 4 do assert \
+    ( "fun main() => (r:(Array[Nat,3],Array[Nat,2]))do buffer b:Nat capacity 4 do assert \
        tryAppend(b,[3,7,11])let saved=bufferValues(b) bufferTruncate(b,0)assert \
        tryAppend(b,[19,23])return(saved,bufferValues(b))end end",
       Ok "([3,7,11],[19,23])" );
-    ( "fn main()returns(r:Bool[2])do buffer b:Bool capacity 3 do assert \
+    ( "fun main() => (r:Array[Bool,2])do buffer b:Bool capacity 3 do assert \
        tryAppend(b,[true,false,true])bufferTruncate(b,1)assert tryAppend(b,[false])return \
        bufferValues(b)end end",
       Ok "[true,false]" );
-    ( "fn main()returns(r:I64[2])do buffer b:I64 capacity 3 do assert \
+    ( "fun main() => (r:Array[I64,2])do buffer b:I64 capacity 3 do assert \
        tryAppend(b,[-3,7,11])bufferTruncate(b,1)assert tryAppend(b,[-19])return bufferValues(b)end \
        end",
       Ok "[-3,-19]" );
-    ( "fn main()returns(r:Nat[2])do buffer b:Nat capacity 3 do assert \
+    ( "fun main() => (r:Array[Nat,2])do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[3,7,11])bufferTruncate(b,1)bufferReserve(b,5)assert tryAppend(b,[19])return \
        bufferValues(b)end end",
       Ok "[3,19]" );
-    ( "fn main()returns(r:Nat[2])do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7])region \
+    ( "fun main() => (r:Array[Nat,2])do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7])region \
        scratch do bufferTruncate(b,1)end assert tryAppend(b,[11])return bufferValues(b)end end",
       Ok "[3,11]" );
-    ( "fn main()returns(r:Nat[2])do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11])borrow \
+    ( "fun main() => (r:Array[Nat,2])do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11])borrow \
        bufferView(b)as view do fill(view,19)end bufferTruncate(b,2)borrow bufferView(b)as view do \
        viewWrite(view,1,23)end return bufferValues(b)end end",
       Ok "[19,23]" );
-    ("fn main()do buffer b:Nat capacity 1 do bufferTruncate(b,1)end end", Error "BoundsError");
-    ( "fn main()do buffer b:Nat capacity 4 do assert tryAppend(b,[3,7])bufferTruncate(b,3)end end",
+    ("fun main()do buffer b:Nat capacity 1 do bufferTruncate(b,1)end end", Error "BoundsError");
+    ( "fun main()do buffer b:Nat capacity 4 do assert tryAppend(b,[3,7])bufferTruncate(b,3)end end",
       Error "BoundsError" );
-    ( "fn main()do buffer b:Nat capacity 1 do bufferTruncate(b,9223372036854775807)end end",
+    ( "fun main()do buffer b:Nat capacity 1 do bufferTruncate(b,9223372036854775807)end end",
       Error "BoundsError" );
-    ( "fn main()returns(r:Nat)do buffer b:Nat capacity 3 do assert \
+    ( "fun main() => (r:Nat)do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[3,7,11])bufferTruncate(b,1)borrow bufferView(b)as view do return view[1]end \
        end end",
       Error "BoundsError" );
-    ( "fn main()returns(r:Nat)do buffer b:Nat capacity 3 do assert \
+    ( "fun main() => (r:Nat)do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[3,7,11])bufferTruncate(b,0)return bufferValues(b)[0]end end",
       Error "BoundsError" );
   ]
 
 let good =
   [
-    "total fn drain(b:borrow Buffer[Nat])ensures bufferLength(b)==0 ensures \
+    "total fun drain(b:borrow Buffer[Nat])ensures bufferLength(b)==0 ensures \
      bufferCapacity(b)==old(bufferCapacity(b))do var remaining=bufferLength(b) while remaining>0 \
      invariant remaining==bufferLength(b) invariant bufferCapacity(b)==old(bufferCapacity(b)) \
      decreases remaining do bufferTruncate(b,remaining-1) remaining:=remaining-1 end end";
-    "fn trim(b:borrow Buffer[Nat],n:Nat)requires n<=bufferLength(b)ensures bufferLength(b)==n \
+    "fun trim(b:borrow Buffer[Nat],n:Nat)requires n<=bufferLength(b)ensures bufferLength(b)==n \
      ensures bufferValues(b)==take(n,old(bufferValues(b)))ensures \
      bufferCapacity(b)==old(bufferCapacity(b))do bufferTruncate(b,n)end";
-    "fn reset(b:borrow Buffer[Nat])ensures bufferLength(b)==0 ensures \
+    "fun reset(b:borrow Buffer[Nat])ensures bufferLength(b)==0 ensures \
      bufferCapacity(b)==old(bufferCapacity(b))do bufferTruncate(b,0)end";
-    "fn same(b:borrow Buffer[Nat])ensures bufferValues(b)==old(bufferValues(b))do \
+    "fun same(b:borrow Buffer[Nat])ensures bufferValues(b)==old(bufferValues(b))do \
      bufferTruncate(b,bufferLength(b))end";
-    "fn separate(a:borrow Buffer[Nat],b:borrow Buffer[Nat])ensures \
+    "fun separate(a:borrow Buffer[Nat],b:borrow Buffer[Nat])ensures \
      bufferValues(b)==old(bufferValues(b))do bufferTruncate(a,0)end";
-    "fn reuse(b:borrow Buffer[Nat])requires bufferCapacity(b)>=1 ensures bufferValues(b)==[19]do \
+    "fun reuse(b:borrow Buffer[Nat])requires bufferCapacity(b)>=1 ensures bufferValues(b)==[19]do \
      bufferTruncate(b,0)assert tryAppend(b,[19])end";
-    "fn failure[f:Fail[Nat]](b:borrow Buffer[Nat])effects{f}fails error:Nat ensures error==7 and \
+    "fun failure[f:Fail[Nat]](b:borrow Buffer[Nat])effects{f}fails error:Nat ensures error==7 and \
      bufferLength(b)==0 do bufferTruncate(b,0)return perform f.fail(7)end";
   ]
 
 let bad =
   [
-    "fn stale(b:borrow Buffer[Nat])requires bufferLength(b)>0 ensures \
+    "fun stale(b:borrow Buffer[Nat])requires bufferLength(b)>0 ensures \
      bufferLength(b)==old(bufferLength(b))do bufferTruncate(b,0)end";
-    "fn unchanged(b:borrow Buffer[Nat])requires bufferLength(b)>0 ensures \
+    "fun unchanged(b:borrow Buffer[Nat])requires bufferLength(b)>0 ensures \
      bufferValues(b)==old(bufferValues(b))do bufferTruncate(b,0)end";
-    "fn capacity(b:borrow Buffer[Nat])requires bufferCapacity(b)>0 ensures bufferCapacity(b)==0 do \
+    "fun capacity(b:borrow Buffer[Nat])requires bufferCapacity(b)>0 ensures bufferCapacity(b)==0 do \
      bufferTruncate(b,0)end";
-    "fn falseClaim()do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7])have bufferLength(b)==2 \
+    "fun falseClaim()do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7])have bufferLength(b)==2 \
      by arithmetic bufferTruncate(b,1)have bufferLength(b)==2 by arithmetic end end";
-    "fn noTail()do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7])bufferTruncate(b,1)have \
+    "fun noTail()do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7])bufferTruncate(b,1)have \
      bufferValues(b)[1]==7 by arithmetic end end";
-    "fn loop()do var i:Nat=0 buffer b:Nat capacity 1 do while i<1 invariant false do \
+    "fun loop()do var i:Nat=0 buffer b:Nat capacity 1 do while i<1 invariant false do \
      bufferTruncate(b,0)have false by arithmetic i:=i+1 end end end";
   ]
 
 let rejected =
   [
-    "fn bad()do buffer b:Nat capacity 1 do borrow bufferView(b)as v do bufferTruncate(b,0)end end \
+    "fun bad()do buffer b:Nat capacity 1 do borrow bufferView(b)as v do bufferTruncate(b,0)end end \
      end";
-    "fn bad()do buffer b:Nat capacity 1 do borrow splitMutChecked(b,0)as(a,c)do \
+    "fun bad()do buffer b:Nat capacity 1 do borrow splitMutChecked(b,0)as(a,c)do \
      bufferTruncate(b,0)end end end";
-    "fn trim(b:borrow Buffer[Nat])do bufferTruncate(b,0)end fn bad()do buffer b:Nat capacity 1 do \
+    "fun trim(b:borrow Buffer[Nat])do bufferTruncate(b,0)end fun bad()do buffer b:Nat capacity 1 do \
      borrow bufferView(b)as v do trim(b)end end end";
-    "fn spec(b:borrow Buffer[Nat])ensures bufferTruncate(b,0)==()do end";
-    "fn bad()do buffer b:Nat capacity 1 do bufferTruncate(b,true)end end";
-    "fn bad()do buffer b:Nat capacity 1 do bufferTruncate(b,-1)end end";
-    "fn bad()do buffer b:Nat capacity 1 do bufferTruncate(b)end end";
-    "fn bad()do buffer b:Nat capacity 1 do bufferTruncate(if true then b else b end,0)end end";
-    "fn bad(v:borrow MutSlice[Nat])do bufferTruncate(v,0)end";
-    "fn bad()do let b=[1]bufferTruncate(b,0)end";
+    "fun spec(b:borrow Buffer[Nat])ensures bufferTruncate(b,0)==()do end";
+    "fun bad()do buffer b:Nat capacity 1 do bufferTruncate(b,true)end end";
+    "fun bad()do buffer b:Nat capacity 1 do bufferTruncate(b,-1)end end";
+    "fun bad()do buffer b:Nat capacity 1 do bufferTruncate(b)end end";
+    "fun bad()do buffer b:Nat capacity 1 do bufferTruncate(if true then b else b end,0)end end";
+    "fun bad(v:borrow MutSlice[Nat])do bufferTruncate(v,0)end";
+    "fun bad()do let b=[1]bufferTruncate(b,0)end";
   ]
 
 let () =
@@ -236,7 +236,7 @@ let () =
   ensure (interpreted program = Ok "([3,7,11],[19,23],4)") "buffer reuse example interpreter";
   ensure (native program = Ok "([3,7,11],[19,23],4)") "buffer reuse example native";
   let trim =
-    checked "fn trim(b:borrow Buffer[Nat],n:Nat)do bufferTruncate(b,n)end" |> Prove.admit
+    checked "fun trim(b:borrow Buffer[Nat],n:Nat)do bufferTruncate(b,n)end" |> Prove.admit
   in
   for used = 0 to 5 do
     for cut = 0 to 6 do
@@ -262,7 +262,7 @@ let () =
   done;
   let argument_order =
     checked
-      "fn clearThenLength(b:borrow Buffer[Nat])returns(r:Nat)do bufferTruncate(b,0)return 1 end fn \
+      "fun clearThenLength(b:borrow Buffer[Nat]) => (r:Nat)do bufferTruncate(b,0)return 1 end fun \
        outer(b:borrow Buffer[Nat])do bufferTruncate(b,clearThenLength(b))end"
     |> Prove.admit
   in
@@ -281,10 +281,10 @@ let () =
     "truncate boundary checked before or rolled back argument effects";
   let operations =
     checked
-      "fn truncate(b:borrow Buffer[Nat],n:Nat)do bufferTruncate(b,n)end fn append(b:borrow \
-       Buffer[Nat],x:Nat)returns(r:Bool)do return tryAppend(b,[x])end fn reserve(b:borrow \
-       Buffer[Nat],n:Nat)do bufferReserve(b,n)end fn snapshot(b:borrow Buffer[Nat])returns exists \
-       n:Nat.(r:Nat[n])do return bufferValues(b)end"
+      "fun truncate(b:borrow Buffer[Nat],n:Nat)do bufferTruncate(b,n)end fun append(b:borrow \
+       Buffer[Nat],x:Nat) => (r:Bool)do return tryAppend(b,[x])end fun reserve(b:borrow \
+       Buffer[Nat],n:Nat)do bufferReserve(b,n)end fun snapshot(b:borrow Buffer[Nat]) => exists \
+       n:Nat.(r:Array[Nat,n])do return bufferValues(b)end"
     |> Prove.admit
   in
   let random = Random.State.make [| 0x524553; 0x555345 |] in
@@ -353,7 +353,7 @@ let () =
   done;
   let budget =
     checked
-      "fn main()returns(r:Nat[2])do buffer b:Nat capacity 4 do assert tryAppend(b,[3,7,11]) \
+      "fun main() => (r:Array[Nat,2])do buffer b:Nat capacity 4 do assert tryAppend(b,[3,7,11]) \
        bufferTruncate(b,1)assert tryAppend(b,[19])return bufferValues(b)end end"
     |> Prove.admit
   in
@@ -365,7 +365,7 @@ let () =
   done;
   let reclamation =
     checked
-      "fn main()returns(r:Nat)do buffer b:Nat capacity 20000 do var i:Nat=0 while i<128 do region \
+      "fun main() => (r:Nat)do buffer b:Nat capacity 20000 do var i:Nat=0 while i<128 do region \
        scratch do assert tryAppend(b,iota(20000))bufferTruncate(b,0)end i:=i+1 end return \
        bufferCapacity(b)end end"
     |> Prove.admit
@@ -388,8 +388,8 @@ let () =
         (fun () ->
           let program =
             checked
-              "fn truncate(b:borrow Buffer[Nat])do bufferTruncate(b,0)end fn forward(b:borrow \
-               Buffer[Nat])do truncate(b)end fn main()do buffer owner:Nat capacity 3 do \
+              "fun truncate(b:borrow Buffer[Nat])do bufferTruncate(b,0)end fun forward(b:borrow \
+               Buffer[Nat])do truncate(b)end fun main()do buffer owner:Nat capacity 3 do \
                forward(owner)end end"
           in
           let projection = Facts.project program in
@@ -418,13 +418,13 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Buffers signature fn trim(b:borrow Buffer[Nat],n:Nat) requires \
+            "module Buffers signature fun trim(b:borrow Buffer[Nat],n:Nat) requires \
              n<=bufferLength(b)ensures bufferLength(b)==n ensures \
              bufferValues(b)==take(n,old(bufferValues(b))) ensures \
-             bufferCapacity(b)==old(bufferCapacity(b))end fn trim(b:borrow Buffer[Nat],n:Nat)do \
+             bufferCapacity(b)==old(bufferCapacity(b))end fun trim(b:borrow Buffer[Nat],n:Nat)do \
              bufferTruncate(b,n)end";
           write main
-            "import \"buffer.l\"as B fn main()returns(r:Nat[3])ensures r==[3,19,23]do buffer \
+            "import \"buffer.l\"as B fun main() => (r:Array[Nat,3])ensures r==[3,19,23]do buffer \
              work:Nat capacity 3 do assert tryAppend(work,[3,7,11])B::trim(work,1) have \
              bufferLength(work)==1 by arithmetic assert tryAppend(work,[19,23])return \
              bufferValues(work)end end";
@@ -437,10 +437,10 @@ let () =
           ensure (interpreted admitted = Ok "[3,19,23]") "imported truncate interpreter";
           ensure (native admitted = Ok "[3,19,23]") "imported truncate native";
           write library
-            "module Buffers signature fn trim(b:borrow Buffer[Nat],n:Nat) requires \
+            "module Buffers signature fun trim(b:borrow Buffer[Nat],n:Nat) requires \
              n<=bufferLength(b)ensures bufferLength(b)==n ensures \
              bufferValues(b)==take(n,old(bufferValues(b))) ensures \
-             bufferCapacity(b)==old(bufferCapacity(b))end fn trim(b:borrow Buffer[Nat],n:Nat)do \
+             bufferCapacity(b)==old(bufferCapacity(b))end fun trim(b:borrow Buffer[Nat],n:Nat)do \
              bufferTruncate(b,0)end";
           let changed = L_language.Modules.load ~file:main |> Elaborate.check in
           ensure (not (Prove.replay changed saved)) "changed truncate implementation replayed";
@@ -452,8 +452,8 @@ let () =
             "unproved truncate contract admitted append capacity"));
   with_file ".l" (fun source ->
       write source
-        "fn trim(b:borrow Buffer[Nat],n:Nat)requires n<=bufferLength(b)do bufferTruncate(b,n)end \
-         fn main()do buffer b:Nat capacity 2 do trim(b,1)end end";
+        "fun trim(b:borrow Buffer[Nat],n:Nat)requires n<=bufferLength(b)do bufferTruncate(b,n)end \
+         fun main()do buffer b:Nat capacity 2 do trim(b,1)end end";
       with_file "" (fun output ->
           List.iter
             (fun arguments ->

@@ -68,114 +68,114 @@ let describe = function Ok value -> value | Error message -> message
 
 let cases =
   [
-    ( "fn main() returns (r:Nat[2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
+    ( "fun main() => (r:Array[Nat,2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do borrow splitMut(view,0) as (left,right) do fill(right,11) end end \
        return bufferValues(b) end end",
       Ok "[11,11]" );
-    ( "fn main() returns (r:Nat[2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
+    ( "fun main() => (r:Array[Nat,2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do borrow splitMut(view,viewLength(view)) as (left,right) do \
        fill(left,11) end end return bufferValues(b) end end",
       Ok "[11,11]" );
-    ( "fn main() returns (r:Unit) do buffer b:Nat capacity 0 do borrow bufferView(b) as view do \
+    ( "fun main() => (r:()) do buffer b:Nat capacity 0 do borrow bufferView(b) as view do \
        viewWrite(view,0,1/0) end end return () end",
       Error "DivisionByZero" );
-    ( "fn main() returns (r:Unit) do buffer b:Nat capacity 0 do borrow \
+    ( "fun main() => (r:()) do buffer b:Nat capacity 0 do borrow \
        splitMutChecked(b,9223372036854775807) as (left,right) do end end return () end",
       Error "BoundsError" );
-    ( "fn aborted[e:Fail[Bytes]]() returns (r:Bytes) effects {e} do region work do buffer b:Nat \
+    ( "fun aborted[e:Fail[Bytes]]() => (r:Bytes) effects {e} do region work do buffer b:Nat \
        capacity 4 do assert tryAppend(b,[3,7,11]) borrow bufferView(b) as view do borrow \
        splitMutChecked(view,1) as (left,right) do viewWrite(right,0,13) return perform \
-       e.fail(values(right)) end end end end end fn main() returns (r:Bytes) do return handle \
+       e.fail(values(right)) end end end end end fun main() => (r:Bytes) do return handle \
        e:Fail[Bytes] in aborted[e]() with return x=>x fail(xs)=>xs end end",
       Ok "[13,11]" );
-    ( "fn get[c:Reader[Unit]]() returns (r:Unit) effects {c} do return perform c.get() end fn \
-       main() returns (r:Nat[2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
+    ( "fun get[c:Reader[()]]() => (r:()) effects {c} do return perform c.get() end fun \
+       main() => (r:Array[Nat,2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do borrow splitMutChecked(view,1) as (left,right) do let \
-       applied=handle c:Reader[Unit] in get[c]() with return x=>x get() resume k=>resume \
+       applied=handle c:Reader[()] in get[c]() with return x=>x get() resume k=>resume \
        k(viewWrite(right,0,left[0]+1)) end end end return bufferValues(b) end end",
       Ok "[3,4]" );
-    ( "fn main() returns (r:Nat[3]) do buffer b:Nat capacity 5 do assert tryAppend(b,[3,7,11]) \
+    ( "fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 5 do assert tryAppend(b,[3,7,11]) \
        borrow bufferView(b) as view do fill(view,5) end return bufferValues(b) end end",
       Ok "[5,5,5]" );
-    ( "fn main() returns (r:Nat) do buffer b:Nat capacity 100 do return (handle c:Reader[Nat] in \
+    ( "fun main() => (r:Nat) do buffer b:Nat capacity 100 do return (handle c:Reader[Nat] in \
        perform c.get() with return x=>x get() resume k=>resume k(0) end) end end",
       Ok "0" );
-    ( "fn main() returns (r:Nat[0]) do buffer b:Nat capacity 5 do borrow bufferView(b) as view do \
+    ( "fun main() => (r:Array[Nat,0]) do buffer b:Nat capacity 5 do borrow bufferView(b) as view do \
        assert viewLength(view)==0 fill(view,7) end return bufferValues(b) end end",
       Ok "[]" );
-    ( "fn main() returns (r:Nat[4]) do buffer b:Nat capacity 4 do assert tryAppend(b,[3,7]) let \
+    ( "fun main() => (r:Array[Nat,4]) do buffer b:Nat capacity 4 do assert tryAppend(b,[3,7]) let \
        before=bufferValues(b) borrow bufferView(b) as view do viewWrite(view,1,11) assert \
        view[0]==3 end bufferReserve(b,7) assert tryAppend(b,[13,17]) assert before==[3,7] return \
        bufferValues(b) end end",
       Ok "[3,11,13,17]" );
-    ( "fn main() returns (r:Nat[3]) do buffer b:Nat capacity 5 do assert tryAppend(b,[3,7,11]) \
+    ( "fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 5 do assert tryAppend(b,[3,7,11]) \
        borrow splitMutChecked(b,1) as (left,right) do assert independent(left,right) fill(left,13) \
        fill(right,17) end return bufferValues(b) end end",
       Ok "[13,17,17]" );
-    ( "fn main() returns (r:Nat[4]) do buffer b:Nat capacity 8 do assert tryAppend(b,[3,7,11,13]) \
+    ( "fun main() => (r:Array[Nat,4]) do buffer b:Nat capacity 8 do assert tryAppend(b,[3,7,11,13]) \
        borrow bufferView(b) as view do borrow splitMutChecked(view,3) as (left,right) do borrow \
        splitMutChecked(left,1) as (a,c) do assert independent(a,c) assert independent(a,right) \
        assert independent(c,right) fill(a,17) fill(c,19) fill(right,23) end end end return \
        bufferValues(b) end end",
       Ok "[17,19,19,23]" );
-    ( "fn main() returns (r:Nat[4]) do var xs:Nat[4]=[3,7,11,13] let before=xs borrow \
+    ( "fun main() => (r:Array[Nat,4]) do var xs:Array[Nat,4]=[3,7,11,13] let before=xs borrow \
        splitMut(xs,3) as (left,right) do borrow splitMutChecked(left,1) as (a,c) do fill(a,17) \
        fill(c,19) fill(right,23) end end assert before==[3,7,11,13] return xs end",
       Ok "[17,19,19,23]" );
-    ( "fn main() returns (r:Nat[3]) do var xs:Nat[3]=[3,7,11] borrow splitMutChecked(xs,1) as \
+    ( "fun main() => (r:Array[Nat,3]) do var xs:Array[Nat,3]=[3,7,11] borrow splitMutChecked(xs,1) as \
        (left,right) do region work do fill(left,13) end fill(right,17) end return xs end",
       Ok "[13,17,17]" );
-    ( "fn main() returns (r:Nat[3]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11]) \
+    ( "fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11]) \
        borrow bufferView(b) as view do return values(view) end end end",
       Ok "[3,7,11]" );
-    ( "fn main() returns (r:Nat[2]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11]) \
+    ( "fun main() => (r:Array[Nat,2]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11]) \
        borrow splitMutChecked(b,1) as (left,right) do return values(right) end end end",
       Ok "[7,11]" );
-    ( "fn main() returns (r:Nat[2]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) var \
-       published:Nat[2]=[0,0] borrow bufferView(b) as view do region work do \
+    ( "fun main() => (r:Array[Nat,2]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) var \
+       published:Array[Nat,2]=[0,0] borrow bufferView(b) as view do region work do \
        published:=values(view) end fill(view,11) end return published end end",
       Ok "[3,7]" );
-    ( "fn main() returns (r:Nat[3]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) let \
+    ( "fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) let \
        ignored=handle e:Fail[Nat] in (handle c:Reader[Nat] in perform c.get() with return x=>x \
        get() resume k=>resume k(7) end) with return x=>x fail(code)=>code end borrow bufferView(b) \
        as view do fill(view,11) end assert tryAppend(b,[13]) return bufferValues(b) end end",
       Ok "[11,11,13]" );
-    ( "fn abort[e:Fail[Nat]]() returns (r:Nat) effects {e} do buffer temporary:Nat capacity 3 do \
+    ( "fun abort[e:Fail[Nat]]() => (r:Nat) effects {e} do buffer temporary:Nat capacity 3 do \
        borrow bufferView(temporary) as view do return perform e.fail(viewLength(view)) end end end \
-       fn main() returns (r:Nat) do return handle e:Fail[Nat] in abort[e]() with return x=>x \
+       fun main() => (r:Nat) do return handle e:Fail[Nat] in abort[e]() with return x=>x \
        fail(code)=>code+1 end end",
       Ok "1" );
-    ( "fn main() returns (r:Nat[2]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) borrow \
+    ( "fun main() => (r:Array[Nat,2]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do fill(view,11) end borrow bufferView(b) as next do \
        viewWrite(next,1,13) end return bufferValues(b) end end",
       Ok "[11,13]" );
-    ( "fn main() returns (r:Nat[0]) do buffer b:Nat capacity 0 do borrow splitMutChecked(b,0) as \
+    ( "fun main() => (r:Array[Nat,0]) do buffer b:Nat capacity 0 do borrow splitMutChecked(b,0) as \
        (left,right) do assert independent(left,right) fill(left,7) fill(right,11) end return \
        bufferValues(b) end end",
       Ok "[]" );
-    ( "fn main() returns (r:Nat) do buffer b:Nat capacity 8 do assert tryAppend(b,[3,7]) borrow \
+    ( "fun main() => (r:Nat) do buffer b:Nat capacity 8 do assert tryAppend(b,[3,7]) borrow \
        splitMutChecked(b,3) as (left,right) do fill(left,11) end return 7 end end",
       Error "BoundsError" );
-    ( "fn main() returns (r:Nat) do buffer b:Nat capacity 8 do assert tryAppend(b,[3,7]) borrow \
+    ( "fun main() => (r:Nat) do buffer b:Nat capacity 8 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do return view[2] end end end",
       Error "BoundsError" );
-    ( "fn main() returns (r:Nat) do buffer b:Nat capacity 8 do assert tryAppend(b,[3,7]) borrow \
+    ( "fun main() => (r:Nat) do buffer b:Nat capacity 8 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do viewWrite(view,2,11) end return 7 end end",
       Error "BoundsError" );
-    ( "fn main() returns (r:Nat) do buffer b:Nat capacity 0 do borrow bufferView(b) as view do \
+    ( "fun main() => (r:Nat) do buffer b:Nat capacity 0 do borrow bufferView(b) as view do \
        return view[0] end end end",
       Error "BoundsError" );
-    ( "fn main() returns (r:Nat) do var xs:Nat[2]=[3,7] borrow splitMutChecked(xs,3) as \
+    ( "fun main() => (r:Nat) do var xs:Array[Nat,2]=[3,7] borrow splitMutChecked(xs,3) as \
        (left,right) do fill(left,11) end return 7 end",
       Error "BoundsError" );
-    ( "fn main() returns (r:Nat) do var xs:Nat[2]=[3,7] borrow splitMut(xs,1) as (left,right) do \
+    ( "fun main() => (r:Nat) do var xs:Array[Nat,2]=[3,7] borrow splitMut(xs,1) as (left,right) do \
        borrow splitMutChecked(left,2) as (a,b) do fill(a,11) end end return 7 end",
       Error "BoundsError" );
-    ( "fn main() returns (r:Nat[2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
-       bufferView(b) as view do let applied=handle c:Reader[Unit] in perform c.get() with return \
+    ( "fun main() => (r:Array[Nat,2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
+       bufferView(b) as view do let applied=handle c:Reader[()] in perform c.get() with return \
        x=>x get() resume k=>resume k(fill(view,11)) end end return bufferValues(b) end end",
       Ok "[11,11]" );
-    ( "fn main() returns (r:Bool[2]) do buffer b:Bool capacity 2 do assert \
+    ( "fun main() => (r:Array[Bool,2]) do buffer b:Bool capacity 2 do assert \
        tryAppend(b,[true,false]) borrow bufferView(b) as view do viewWrite(view,0,false) assert \
        not view[0] end return bufferValues(b) end end",
       Ok "[false,false]" );
@@ -183,37 +183,37 @@ let cases =
 
 let rejected =
   [
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do \
      bufferReserve(b,3) end end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
      ok=tryAppend(b,[3]) end end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
      n=bufferLength(b) end end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do \
      borrow bufferView(b) as other do fill(other,3) end end end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
      alias=view end end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
-     f=fn()=>viewLength(view) end end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
+     f=fun()=>viewLength(view) end end return () end";
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do let \
      v=[view] end end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow splitMutChecked(b,0) as \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow splitMutChecked(b,0) as \
      (left,right) do borrow splitMutChecked(left,0) as (a,c) do fill(left,7) end end end return () \
      end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do \
      assert independent(view,view) end end return () end";
-    "fn main() returns (r:Unit) do buffer a:Nat capacity 2 do buffer b:Nat capacity 2 do borrow \
+    "fun main() => (r:()) do buffer a:Nat capacity 2 do buffer b:Nat capacity 2 do borrow \
      bufferView(a) as left do borrow bufferView(b) as right do assert independent(left,right) end \
      end end end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow splitMut(b,0) as (left,right) \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow splitMut(b,0) as (left,right) \
      do fill(left,7) end end return () end";
-    "fn main() returns (r:Unit) do var xs:Nat[2]=[3,7] borrow bufferView(xs) as view do \
+    "fun main() => (r:()) do var xs:Array[Nat,2]=[3,7] borrow bufferView(xs) as view do \
      fill(view,7) end return () end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as b do \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as b do \
      fill(b,7) end end return () end";
-    "fn main() returns (r:Nat) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do end \
+    "fun main() => (r:Nat) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do end \
      return viewLength(view) end end";
-    "fn main() returns (r:Unit) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do \
+    "fun main() => (r:()) do buffer b:Nat capacity 2 do borrow bufferView(b) as view do \
      viewWrite(view,0,true) end end return () end";
   ]
 
@@ -242,7 +242,7 @@ let () =
     rejected;
   let no_allocation =
     checked
-      "fn main() returns (r:Nat) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) borrow \
+      "fun main() => (r:Nat) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do borrow splitMutChecked(view,1) as (left,right) do fill(right,11) \
        return left[0] end end end end"
     |> Prove.admit
@@ -259,7 +259,7 @@ let () =
   done;
   let invalid =
     checked
-      "fn main() returns (r:Nat) do var xs:Nat[1]=[3] borrow splitMutChecked(xs,2) as (left,right) \
+      "fun main() => (r:Nat) do var xs:Array[Nat,1]=[3] borrow splitMutChecked(xs,2) as (left,right) \
        do end return 7 end"
     |> Prove.admit
   in
@@ -272,7 +272,7 @@ let () =
     "checked split bounds must precede snapshot allocation native";
   let repeated =
     checked
-      "fn main() returns (r:Nat) do buffer b:Nat capacity 20000 do assert tryAppend(b,iota(20000)) \
+      "fun main() => (r:Nat) do buffer b:Nat capacity 20000 do assert tryAppend(b,iota(20000)) \
        var i:Nat=0 while i<256 do borrow bufferView(b) as view do borrow \
        splitMutChecked(view,10000) as (left,right) do fill(left,17) fill(right,23) end end i:=i+1 \
        end borrow bufferView(b) as view do return view[19999] end end end"
@@ -293,7 +293,7 @@ let () =
         ("repeated native views must share initialized storage: " ^ errors));
   let model =
     checked
-      "fn edit[n:Nat](xs:I64[n],first:Nat,second:Nat) returns (r:I64[n]) do buffer b:I64 capacity \
+      "fun edit[n:Nat](xs:Array[I64,n],first:Nat,second:Nat) => (r:Array[I64,n]) do buffer b:I64 capacity \
        n do assert tryAppend(b,xs) borrow bufferView(b) as view do borrow \
        splitMutChecked(view,first) as (left,right) do borrow splitMutChecked(left,second) as (a,c) \
        do fill(a,17) fill(c,19) fill(right,23) end end end return bufferValues(b) end end"
@@ -325,7 +325,7 @@ let () =
   done;
   let proof =
     checked
-      "fn change[n:Nat](xs:I64[n]) returns (r:Nat) ensures r==7 do buffer b:I64 capacity n do let \
+      "fun change[n:Nat](xs:Array[I64,n]) => (r:Nat) ensures r==7 do buffer b:I64 capacity n do let \
        appended=tryAppend(b,xs) borrow bufferView(b) as view do fill(view,11) end return 7 end end"
   in
   let report = Prove.run proof in
@@ -345,13 +345,13 @@ let () =
   ensure (not (Prove.replay proof stale)) "pre-view proof rules replayed";
   let length_proof =
     checked
-      "fn length() returns (r:Nat) ensures r>=0 do buffer b:Nat capacity 3 do borrow bufferView(b) \
+      "fun length() => (r:Nat) ensures r>=0 do buffer b:Nat capacity 3 do borrow bufferView(b) \
        as view do return viewLength(view) end end end"
   in
   ensure (Prove.success (Prove.run length_proof)) "view length nonnegative proof";
   let wrong =
     checked
-      "fn change(xs:Nat[2]) returns (r:Nat[2]) ensures r==xs do buffer b:Nat capacity 2 do assert \
+      "fun change(xs:Array[Nat,2]) => (r:Array[Nat,2]) ensures r==xs do buffer b:Nat capacity 2 do assert \
        tryAppend(b,xs) borrow bufferView(b) as view do fill(view,11) end return bufferValues(b) \
        end end"
   in
@@ -369,13 +369,13 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Views signature fn change[n:Nat](xs:I64[n]) returns (r:I64[n]) end fn \
-             change[m:Nat](input:I64[m]) returns (result:I64[m]) do buffer b:I64 capacity m do \
+            "module Views signature fun change[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n]) end fun \
+             change[m:Nat](input:Array[I64,m]) => (result:Array[I64,m]) do buffer b:I64 capacity m do \
              assert tryAppend(b,input) borrow bufferView(b) as view do borrow \
              splitMutChecked(view,0) as (left,right) do fill(right,11) end end return \
              bufferValues(b) end end";
           write application
-            "import \"views.l\" as V fn main() returns (r:I64[2]) do return V::change([3,7]) end";
+            "import \"views.l\" as V fun main() => (r:Array[I64,2]) do return V::change([3,7]) end";
           let p = L_language.Modules.load ~file:application |> Elaborate.check |> Prove.admit in
           ensure (matches (Ok "[11,11]") (interpreted p)) "module view binding interpreter";
           ensure (matches (Ok "[11,11]") (native p)) "module view binding native"));
@@ -391,7 +391,7 @@ let () =
         (fun () ->
           let p =
             checked
-              "fn main() returns (r:Unit) do buffer b:Nat capacity 4 do assert \
+              "fun main() => (r:()) do buffer b:Nat capacity 4 do assert \
                tryAppend(b,[3,7,11,13]) borrow bufferView(b) as view do borrow \
                splitMutChecked(view,3) as (left,right) do borrow splitMutChecked(left,1) as (a,c) \
                do viewWrite(a,0,right[0]) fill(c,17) end end end borrow splitMutChecked(b,2) as \
@@ -432,7 +432,7 @@ let () =
         ("view CLI: " ^ errors));
   with_file ".l" (fun file ->
       write file
-        "fn main() returns (r:Nat) do var xs:Nat[1]=[3] borrow splitMutChecked(xs,2) as \
+        "fun main() => (r:Nat) do var xs:Array[Nat,1]=[3] borrow splitMutChecked(xs,2) as \
          (left,right) do end return 7 end";
       let status, _, errors = execute "../bin/main.exe" [ "check"; file ] in
       ensure (status = Unix.WEXITED 0 && errors = "") "checked split CLI structural admission";

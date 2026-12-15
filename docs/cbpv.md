@@ -75,7 +75,7 @@ mutable reads from values, thunk signatures, branch representations, aggregate
 construction, and the supported handler protocols. Shape comparisons retain
 the checked Core's runtime obligations. A dynamic shape can share an array
 representation with a static shape; the required shape guard still executes.
-An abortive computation has type `Never` and can occur where no value returns.
+An abortive computation has type `!` and can occur where no value returns.
 
 Direct calls carry the instantiated formal types from checked Core. This keeps
 concrete shape obligations at [generic function](generic-functions.md) calls

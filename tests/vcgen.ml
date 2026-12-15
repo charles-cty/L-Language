@@ -23,7 +23,7 @@ let diamond statement =
   in
   let report =
     verify
-      (Printf.sprintf "total fn f(%s) returns (r:Nat) ensures r<=%d do var x:Nat=0 %s return x end"
+      (Printf.sprintf "total fun f(%s) => (r:Nat) ensures r<=%d do var x:Nat=0 %s return x end"
          parameters count body)
   in
   let posts = List.filter (fun e -> Prove.goal_kind e = "postcondition") report.goals in
@@ -35,27 +35,27 @@ let () =
   let merged =
     verify
       {|
-total fn select(b:Bool,x:Nat,y:Nat) returns (result:Nat)
+total fun select(b:Bool,x:Nat,y:Nat) => (result:Nat)
     ensures result==(if b then x else y end)
 do
-    var a:Nat[2]=[0,0]
+    var a:Array[Nat,2]=[0,0]
     if b then a:=[x,3] else a:=[y,3] end
     return a[0]
 end
-total fn pick[n:Nat](b:Bool,x:Nat[n],y:Nat[n],i:Nat) returns (r:Nat)
+total fun pick[n:Nat](b:Bool,x:Array[Nat,n],y:Array[Nat,n],i:Nat) => (r:Nat)
     requires i<n
     ensures r==(if b then x[i] else y[i] end)
 do
     let a=if b then x else y end
     return a[i]
 end
-total fn choosePair(p:Bool,a:Nat,b:Nat) returns (r:Nat)
+total fun choosePair(p:Bool,a:Nat,b:Nat) => (r:Nat)
     ensures r==a+b
 do
     let pair=if p then (a,b) else (b,a) end
     return pair.0+pair.1
 end
-total fn buf(b:Bool) returns (r:Nat)
+total fun buf(b:Bool) => (r:Nat)
     ensures r==(if b then 5 else 6 end)
 do
     buffer xs:Nat capacity 1 do
@@ -80,9 +80,9 @@ end
   let induction =
     verify
       {|
-total fn count(n:Nat) returns (r:Nat) ensures r==n
+total fun count(n:Nat) => (r:Nat) ensures r==n
 do if n==0 then return 0 else return 1+count(n-1) end end
-total fn lex(n:Nat,m:Nat) returns (r:Nat) ensures r==0
+total fun lex(n:Nat,m:Nat) => (r:Nat) ensures r==0
 do if m>0 then return lex(n,m-1) else if n>0 then return lex(n-1,3) else return 0 end end end
 |}
   in
@@ -100,13 +100,13 @@ do if m>0 then return lex(n,m-1) else if n>0 then return lex(n-1,3) else return 
       "a dependent obligation passed admission without its required proof"
   in
   let guarded =
-    "total fn inc(x:Nat) returns (r:Nat) requires x>0 ensures r==x+1 do return x+1 end "
+    "total fun inc(x:Nat) => (r:Nat) requires x>0 ensures r==x+1 do return x+1 end "
   in
   reject
     (guarded
    ^ {|
-total fn multi(x:Nat) returns (r:Nat) do
-    let f=fn(i:Nat)=>inc(i)
+total fun multi(x:Nat) => (r:Nat) do
+    let f=fun(i:Nat)=>inc(i)
     let good=f(1)
     return f(x)
 end
@@ -115,8 +115,8 @@ end
   reject
     (guarded
    ^ {|
-fn escape() returns (r:Nat->Nat) do
-    let f=fn(i:Nat)=>inc(i)
+fun escape() => (r:fn(Nat)->Nat) do
+    let f=fun(i:Nat)=>inc(i)
     let good=f(1)
     return f
 end
@@ -124,86 +124,86 @@ end
     );
   reject
     {|
-total fn fake(n:Nat) returns (r:Nat) ensures false
+total fun fake(n:Nat) => (r:Nat) ensures false
 do if n==0 then return 0 else let z=fake(n-1) have false by auto return z end end
 |};
   reject
     {|
-total fn pred(i:Nat,n:Nat) returns (r:Bool) requires i+1<n ensures r do return true end
-total fn bad(n:Nat) requires n>2 do assert forall i in iota(n). pred(i,n) end
+total fun pred(i:Nat,n:Nat) => (r:Bool) requires i+1<n ensures r do return true end
+total fun bad(n:Nat) requires n>2 do assert forall i in iota(n). pred(i,n) end
 |};
   ignore
     (verify
        {|
-total fn positive(i:Nat,n:Nat) returns (v:Bool)
+total fun positive(i:Nat,n:Nat) => (v:Bool)
     requires i<n
     ensures v
 do return i<n end
-total fn allOk(n:Nat) returns (r:Bool) ensures r
+total fun allOk(n:Nat) => (r:Bool) ensures r
 do return forall i in iota(n). positive(i,n) end
-total fn big() returns (r:Bool) ensures r
+total fun big() => (r:Bool) ensures r
 do return forall i in iota(10000). positive(i,10000) end
-total fn stop(n:Nat) returns (r:Bool) ensures r
+total fun stop(n:Nat) => (r:Bool) ensures r
 do return handle e:Fail[Nat] in (forall i in iota(n). if i==0 then perform e.fail(i) else 1/0==0 end) with return b=>b fail(code)=>code==0 end end
-total fn successor(n:Nat) returns (r:Nat) requires n>0 ensures r==n+1 do return n+1 end
-total fn call(x:Nat) returns (r:Nat) ensures r==x+2
-do return (fn(n:Nat)=>successor(n))(x+1) end
-total fn twice(x:Nat) returns (r:Nat) ensures r==x+3
+total fun successor(n:Nat) => (r:Nat) requires n>0 ensures r==n+1 do return n+1 end
+total fun call(x:Nat) => (r:Nat) ensures r==x+2
+do return (fun(n:Nat)=>successor(n))(x+1) end
+total fun twice(x:Nat) => (r:Nat) ensures r==x+3
 do
-    let f=fn(n:Nat)=>successor(n)
+    let f=fun(n:Nat)=>successor(n)
     return f(f(x+1))
 end
 |});
   ignore
     (verify
        {|
-total fn choose(p:Bool,x:Nat) returns (r:Nat)
+total fun choose(p:Bool,x:Nat) => (r:Nat)
     ensures (p implies r==x+1) and ((not p) implies r==x)
 do
     var y:Nat=x
     if p then y:=y+1 else y:=x end
     return y
 end
-total fn guard(p:Bool) returns (r:Nat)
+total fun guard(p:Bool) => (r:Nat)
     ensures r==1
 do
     if p then return 1 else assert not p end
     return 1
 end
-total fn aborting(p:Bool) returns (r:I64)
+total fun aborting(p:Bool) => (r:I64)
     ensures r==(if p then 7 else 4 end)
 do
     return handle e:Fail[I64] in max(if p then perform e.fail(7) else 4 end,2)
            with return value=>value fail(code)=>code end
 end
-total fn variant(n:Nat) do
+total fun variant(n:Nat) do
     var i:Nat=0
     while i<n invariant i<=n decreases n-i do i:=i+1 end
 end
-total fn short(p:Bool) returns (r:Bool)
+total fun short(p:Bool) => (r:Bool)
     requires not p
     ensures not r
 do return p and (1/0==0) end
-total fn inc(x:Nat) returns (r:Nat) requires x>0 ensures r==x+1 do return x+1 end
-total fn call(p:Bool,x:Nat) returns (r:Nat)
+total fun inc(x:Nat) => (r:Nat) requires x>0 ensures r==x+1 do return x+1 end
+total fun call(p:Bool,x:Nat) => (r:Nat)
     requires p implies x>0
     ensures r>0
 do return if p then inc(x) else 1 end end
-total fn below(i:Nat) returns (v:Bool)
+total fun below(i:Nat) => (v:Bool)
     requires i<2
     ensures v iff i==0
 do return i==0 end
-total fn shortForall() returns (r:Bool) ensures not r
+total fun shortForall() => (r:Bool) ensures not r
 do return forall i in iota(3). below(i) end
-total fn shortExists() returns (r:Bool) ensures r
+total fun shortExists() => (r:Bool) ensures r
 do return exists i in iota(3). below(i) end
-total fn abortPrefix() returns (r:Bool) ensures r
+total fun abortPrefix() => (r:Bool) ensures r
 do
     return handle e:Fail[Nat] in
         (forall i in iota(3). if i==0 then perform e.fail(i) else true end)
         with return b=>b fail(code)=>code==0 end
 end
-total fn reads(x:Nat) returns (r:Nat) ensures r==2*x+1 do
+total fun reads(x:Nat) => (r:Nat) ensures r==2*x+1 do
     var m:Nat=x
     let before=m
     m:=m+1
@@ -213,33 +213,33 @@ end
   List.iter
     (fun source -> check (not (Prove.success (Prove.run (program source)))) source)
     [
-      "fn bad(p:Bool) returns (r:Nat) ensures r==1 do var x:Nat=0 if p then x:=1 else x:=2 end \
+      "fun bad(p:Bool) => (r:Nat) ensures r==1 do var x:Nat=0 if p then x:=1 else x:=2 end \
        return x end";
-      "fn early(p:Bool) returns (r:Nat) ensures r==1 do if p then return 0 else assert not p end \
+      "fun early(p:Bool) => (r:Nat) ensures r==1 do if p then return 0 else assert not p end \
        return 1 end";
-      "total fn predicate(i:Nat) returns (r:Bool) requires i<2 ensures r do return true end total \
-       fn bad() returns (r:Bool) do return forall i in iota(3). predicate(i) end";
-      "total fn bad(x:Nat) returns (r:Nat) do let f=fn(n:Nat)=>n-1 return f(x) end";
-      "fn spin(n:Nat) returns (r:Nat) do return spin(n) end total fn bad(x:Nat) returns (r:Nat) do \
-       let f=fn(n:Nat)=>spin(n) return f(x) end";
-      "total fn cycle(i:Nat) returns (r:Nat) do return cycle(i) end";
-      "total fn cycle(i:Nat,j:Nat) returns (r:Nat) do if i==0 then return cycle(1,0) else return \
+      "total fun predicate(i:Nat) => (r:Bool) requires i<2 ensures r do return true end total \
+       fun bad() => (r:Bool) do return forall i in iota(3). predicate(i) end";
+      "total fun bad(x:Nat) => (r:Nat) do let f=fun(n:Nat)=>n-1 return f(x) end";
+      "fun spin(n:Nat) => (r:Nat) do return spin(n) end total fun bad(x:Nat) => (r:Nat) do \
+       let f=fun(n:Nat)=>spin(n) return f(x) end";
+      "total fun cycle(i:Nat) => (r:Nat) do return cycle(i) end";
+      "total fun cycle(i:Nat,j:Nat) => (r:Nat) do if i==0 then return cycle(1,0) else return \
        cycle(0,1) end end";
-      "total fn wrong(i:Nat) returns (r:Nat) ensures r==0 do if i==0 then return 1 else return \
+      "total fun wrong(i:Nat) => (r:Nat) ensures r==0 do if i==0 then return 1 else return \
        wrong(i-1) end end";
-      "total fn bad(p:Bool,x:Nat,y:Nat) returns (r:Nat) ensures r==x do let z=if p then [x] else \
+      "total fun bad(p:Bool,x:Nat,y:Nat) => (r:Nat) ensures r==x do let z=if p then [x] else \
        [y] end return z[0] end";
-      "fn leak(p:Bool) do if p then assert p else assert not p end assert p end";
-      "total fn bad(p:Bool) returns (r:Bool) do return p and (1/0==0) end";
-      "total fn bad(p:Bool) returns (r:I64) do return if p then 9223372036854775807+1 else 0 end end";
-      "total fn bad(n:Nat) do var i:Nat=0 while i<n invariant i<=n decreases n-i do i:=i end end";
-      "total fn bad() do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i+1/0 do i:=i+1 end end";
-      "total fn bad() do var i:Nat=0 while i<1 invariant i==0 decreases 1-i do i:=i+1 end end";
-      "total fn bad() do while true do assert true end end";
-      "fn bad[e:Fail[Nat]](p:Bool) effects {e} fails code:Nat ensures code==0 do if p then perform \
+      "fun leak(p:Bool) do if p then assert p else assert not p end assert p end";
+      "total fun bad(p:Bool) => (r:Bool) do return p and (1/0==0) end";
+      "total fun bad(p:Bool) => (r:I64) do return if p then 9223372036854775807+1 else 0 end end";
+      "total fun bad(n:Nat) do var i:Nat=0 while i<n invariant i<=n decreases n-i do i:=i end end";
+      "total fun bad() do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i+1/0 do i:=i+1 end end";
+      "total fun bad() do var i:Nat=0 while i<1 invariant i==0 decreases 1-i do i:=i+1 end end";
+      "total fun bad() do while true do assert true end end";
+      "fun bad[e:Fail[Nat]](p:Bool) effects {e} fails code:Nat ensures code==0 do if p then perform \
        e.fail(1) else assert not p end end";
     ];
-  ignore (verify "fn partial() do while true do assert true end end");
+  ignore (verify "fun partial() do while true do assert true end end");
   let p = L_language.Modules.load ~file:"../examples/math_models.l" |> Elaborate.check in
   let report = Prove.run p in
   check (Prove.success report) "model client";

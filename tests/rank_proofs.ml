@@ -46,40 +46,40 @@ let execute executable arguments =
 
 let good =
   [
-    "fn shifted[m:Nat,n:Nat](xs:Integer[m,n])returns(r:Integer[m,n])ensures r==xs+3 do return \
-     rank(fn(x:Integer)=>x+3,0)(xs)end";
-    "fn rowSizes[m:Nat,n:Nat](xs:Integer[m,n])returns(r:Nat[m])ensures \
-     r==tabulate([m],fn(i:Nat)=>n)do return rank(size,1)(xs)end";
-    "fn minimumRows[m:Nat,n:Nat](xs:Integer[m,n])returns(r:Integer[m])requires n>0 ensures forall \
-     i in iota(m).r[i]==minimum(tabulate([n],fn(j:Nat)=>xs[i,j]))do return rank(minimum,1)(xs)end";
-    "fn cube[a:Nat,b:Nat,c:Nat](xs:Integer[a,b,c])returns(r:Integer[a,b])ensures forall i in \
-     iota(a).forall j in iota(b).r[i,j]==sum(tabulate([c],fn(k:Nat)=>xs[i,j,k]))do return \
+    "fun shifted[m:Nat,n:Nat](xs:Array[Integer,m,n]) => (r:Array[Integer,m,n])ensures r==xs+3 do return \
+     rank(fun(x:Integer)=>x+3,0)(xs)end";
+    "fun rowSizes[m:Nat,n:Nat](xs:Array[Integer,m,n]) => (r:Array[Nat,m])ensures \
+     r==tabulate([m],fun(i:Nat)=>n)do return rank(size,1)(xs)end";
+    "fun minimumRows[m:Nat,n:Nat](xs:Array[Integer,m,n]) => (r:Array[Integer,m])requires n>0 ensures forall \
+     i in iota(m).r[i]==minimum(tabulate([n],fun(j:Nat)=>xs[i,j]))do return rank(minimum,1)(xs)end";
+    "fun cube[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c]) => (r:Array[Integer,a,b])ensures forall i in \
+     iota(a).forall j in iota(b).r[i,j]==sum(tabulate([c],fun(k:Nat)=>xs[i,j,k]))do return \
      rank(sum,1)(xs)end";
-    "fn whole[n:Nat](xs:Integer[n])returns(r:Integer)ensures r==sum(xs)do return rank(sum,1)(xs)end";
-    "fn empty(xs:Integer[0,0])ensures size(rank(minimum,1)(xs))==0 do end";
-    "fn empty(xs:Integer[2,0])returns(r:Integer[2])ensures forall i in iota(2).r[i]==0 do return \
+    "fun whole[n:Nat](xs:Array[Integer,n]) => (r:Integer)ensures r==sum(xs)do return rank(sum,1)(xs)end";
+    "fun empty(xs:Array[Integer,0,0])ensures size(rank(minimum,1)(xs))==0 do end";
+    "fun empty(xs:Array[Integer,2,0]) => (r:Array[Integer,2])ensures forall i in iota(2).r[i]==0 do return \
      rank(sum,1)(xs)end";
-    "fn constant[n:Nat](xs:I64[n])returns(r:I64[n])ensures r==tabulate([n],fn(i:Nat)=>7)do return \
-     rank(fn(x:I64)=>7,0)(xs)end";
-    "fn zero(xs:Integer[])returns(r:Integer)ensures r==xs[()]+3 do return \
-     rank(fn(x:Integer)=>x+3,0)(xs)end";
-    "fn matched[m:Nat,n:Nat](xs:Integer[m,n])requires n==2 ensures \
-     size(rank(fn(x:Integer[2])=>sum(x),1)(xs))==m do end";
-    "fn positive[n:Nat](xs:Integer[n])returns(r:Bool[n])ensures r==(xs>0)do return \
-     rank(fn(x:Integer)=>x>0,0)(xs)end";
+    "fun constant[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n])ensures r==tabulate([n],fun(i:Nat)=>7)do return \
+     rank(fun(x:I64)=>7,0)(xs)end";
+    "fun zero(xs:Array[Integer]) => (r:Integer)ensures r==xs[()]+3 do return \
+     rank(fun(x:Integer)=>x+3,0)(xs)end";
+    "fun matched[m:Nat,n:Nat](xs:Array[Integer,m,n])requires n==2 ensures \
+     size(rank(fun(x:Array[Integer,2])=>sum(x),1)(xs))==m do end";
+    "fun positive[n:Nat](xs:Array[Integer,n]) => (r:Array[Bool,n])ensures r==(xs>0)do return \
+     rank(fun(x:Integer)=>x>0,0)(xs)end";
   ]
 
 let bad =
   [
-    "fn wrong[m:Nat,n:Nat](xs:Integer[m,n])returns(r:Integer[m])ensures forall i in \
-     iota(m).r[i]==sum(tabulate([n],fn(j:Nat)=>xs[i,j]))+1 do return rank(sum,1)(xs)end";
-    "fn minimumRows[m:Nat,n:Nat](xs:Integer[m,n])ensures size(rank(minimum,1)(xs))==m do end";
-    "fn zeroCell(xs:Integer[1,0])ensures rank(minimum,1)(xs)==rank(minimum,1)(xs)do end";
-    "fn overflow[m:Nat,n:Nat](xs:I64[m,n])ensures rank(sum,1)(xs)==rank(sum,1)(xs)do end";
-    "fn scalarOverflow[n:Nat](xs:I64[n])ensures rank(fn(x:I64)=>(x+1)-1,0)(xs)==xs do end";
-    "fn storedOverflow[n:Nat](xs:I64[n])do let f=rank(fn(x:I64)=>(x+1)-1,0) have f(xs)==xs by \
+    "fun wrong[m:Nat,n:Nat](xs:Array[Integer,m,n]) => (r:Array[Integer,m])ensures forall i in \
+     iota(m).r[i]==sum(tabulate([n],fun(j:Nat)=>xs[i,j]))+1 do return rank(sum,1)(xs)end";
+    "fun minimumRows[m:Nat,n:Nat](xs:Array[Integer,m,n])ensures size(rank(minimum,1)(xs))==m do end";
+    "fun zeroCell(xs:Array[Integer,1,0])ensures rank(minimum,1)(xs)==rank(minimum,1)(xs)do end";
+    "fun overflow[m:Nat,n:Nat](xs:Array[I64,m,n])ensures rank(sum,1)(xs)==rank(sum,1)(xs)do end";
+    "fun scalarOverflow[n:Nat](xs:Array[I64,n])ensures rank(fun(x:I64)=>(x+1)-1,0)(xs)==xs do end";
+    "fun storedOverflow[n:Nat](xs:Array[I64,n])do let f=rank(fun(x:I64)=>(x+1)-1,0) have f(xs)==xs by \
      arithmetic end";
-    "fn shape[m:Nat,n:Nat](xs:Integer[m,n])ensures size(rank(fn(x:Integer[2])=>sum(x),1)(xs))==m \
+    "fun shape[m:Nat,n:Nat](xs:Array[Integer,m,n])ensures size(rank(fun(x:Array[Integer,2])=>sum(x),1)(xs))==m \
      do end";
   ]
 
@@ -100,7 +100,7 @@ let () =
     (try
        ignore
          (Elaborate.parse_and_check ~file:"rank-shape-rejection.l"
-            "fn shape(xs:Integer[0,3])ensures size(rank(fn(x:Integer[2])=>sum(x),1)(xs))==0 do end");
+            "fun shape(xs:Array[Integer,0,3])ensures size(rank(fun(x:Array[Integer,2])=>sum(x),1)(xs))==0 do end");
        false
      with Diagnostic.Error _ -> true)
     "constant empty-frame cell mismatch rejected";
@@ -189,18 +189,18 @@ let () =
                 else Error ("unexpected exit: " ^ errors)))
             "rank native boundary"))
     [
-      ( "fn main()returns(r:I64[0])do let x:I64[0,0]=reshape([0,0],[])return rank(minimum,1)(x)end",
+      ( "fun main() => (r:Array[I64,0])do let x:Array[I64,0,0]=reshape([0,0],[])return rank(minimum,1)(x)end",
         Ok "[]" );
-      ( "fn main()returns(r:I64[2])do let x:I64[2,0]=reshape([2,0],[])return rank(sum,1)(x)end",
+      ( "fun main() => (r:Array[I64,2])do let x:Array[I64,2,0]=reshape([2,0],[])return rank(sum,1)(x)end",
         Ok "[0,0]" );
-      ( "fn main()returns(r:I64[1])do let x:I64[1,0]=reshape([1,0],[])return rank(minimum,1)(x)end",
+      ( "fun main() => (r:Array[I64,1])do let x:Array[I64,1,0]=reshape([1,0],[])return rank(minimum,1)(x)end",
         Error "DomainError" );
-      ( "fn main()returns(r:I64[1])do return rank(fn(x:I64)=>(x+1)-1,0)([9223372036854775807])end",
+      ( "fun main() => (r:Array[I64,1])do return rank(fun(x:I64)=>(x+1)-1,0)([9223372036854775807])end",
         Error "Overflow" );
-      ( "fn main()returns(r:I64[1])do return \
+      ( "fun main() => (r:Array[I64,1])do return \
          rank(sum,1)(reshape([1,3],[-1,1,9223372036854775807]))end",
         Error "Overflow" );
-      ( "fn main()returns(r:I64[1])do return \
+      ( "fun main() => (r:Array[I64,1])do return \
          rank(sum,1)(reshape([1,3],[9223372036854775807,1,-1]))end",
         Ok "[9223372036854775807]" );
     ];
@@ -210,8 +210,8 @@ let () =
         ~finally:(fun () -> close_out channel)
         (fun () ->
           output_string channel
-            "fn main()do have \
-             rank(fn(x:I64)=>(x+1)-1,0)([9223372036854775807])==[9223372036854775807]by arithmetic \
+            "fun main()do have \
+             rank(fun(x:I64)=>(x+1)-1,0)([9223372036854775807])==[9223372036854775807]by arithmetic \
              end");
       with_file "" (fun output ->
           List.iter

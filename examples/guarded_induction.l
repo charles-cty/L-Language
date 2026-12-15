@@ -1,4 +1,4 @@
-theorem positivePrefix[n:Nat](input:Integer[n],k:Nat):
+theorem positivePrefix[n:Nat](input:Array[Integer,n],k:Nat):
     (forall i in iota(n). input[i]>=1) implies k<=n implies
     sum(take(k,input))>=toInteger(k)
 proof
@@ -24,7 +24,7 @@ proof
     end
 end
 
-fn main() returns (result:Nat)
+fun main() => (result:Nat)
     ensures result==10
 do
     return sum(iota(5))

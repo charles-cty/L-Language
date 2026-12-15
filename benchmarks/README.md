@@ -39,8 +39,8 @@ define the measurements and their scope.
 [array.l](stable-selection/array.l) uses `compress`. Both specify:
 
 ```text
-total fn select[n:Nat](mask:Bool[n],input:I64[n])
-    returns exists k:Nat. (result:I64[k])
+total fun select[n:Nat](mask:Array[Bool,n],input:Array[I64,n])
+    => exists k:Nat. (result:Array[I64,k])
     ensures k<=n
     ensures result==compress(mask,input)
 ```

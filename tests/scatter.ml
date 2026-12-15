@@ -68,115 +68,115 @@ let describe = function Ok value -> value | Error failure -> failure
 
 let cases =
   [
-    ( "fn main() returns (r:I64[2,3]) do let indices:Array[(Nat,Nat),0,2]=reshape([0,2],[]) let \
-       values:I64[0,2]=reshape([0,2],[]) return \
+    ( "fun main() => (r:Array[I64,2,3]) do let indices:Array[(Nat,Nat),0,2]=reshape([0,2],[]) let \
+       values:Array[I64,0,2]=reshape([0,2],[]) return \
        scatter(reshape([2,3],[1,2,3,4,5,6]),indices,values) end",
       Ok "reshape([2,3],[1,2,3,4,5,6])" );
-    ( "fn \
-       change[m:Nat,n:Nat,a:Nat,b:Nat,c:Nat,d:Nat](x:I64[m,n],i:Array[(Nat,Nat),a,b],v:I64[c,d]) \
-       returns (r:I64[m,n]) do return scatter(x,i,v) end fn main() returns (r:I64[2,3]) do return \
+    ( "fun \
+       change[m:Nat,n:Nat,a:Nat,b:Nat,c:Nat,d:Nat](x:Array[I64,m,n],i:Array[(Nat,Nat),a,b],v:Array[I64,c,d]) \
+       => (r:Array[I64,m,n]) do return scatter(x,i,v) end fun main() => (r:Array[I64,2,3]) do return \
        change(reshape([2,3],[1,2,3,4,5,6]),reshape([0,2],[]),reshape([0,3],[])) end",
       Error "ShapeMismatch" );
-    ( "fn main() returns (r:I64[]) do return \
+    ( "fun main() => (r:Array[I64]) do return \
        scatter(reshape([],[3]),reshape([1,1],[()]),reshape([1,1],[7])) end",
       Ok "reshape([],[7])" );
-    ( "fn main() returns (r:I64[2,3]) do let i:Array[(Nat,Nat),2]=tabulate([2],fn(k:Nat)=>(k,2)) \
+    ( "fun main() => (r:Array[I64,2,3]) do let i:Array[(Nat,Nat),2]=tabulate([2],fun(k:Nat)=>(k,2)) \
        return scatter(reshape([2,3],[1,2,3,4,5,6]),i,[7,11]) end",
       Ok "reshape([2,3],[1,2,7,4,5,11])" );
-    ( "fn main() returns (r:I64[2,3]) do return \
+    ( "fun main() => (r:Array[I64,2,3]) do return \
        scatter(reshape([2,3],[3,7,11,13,17,19]),[(1,0),(0,2)],[23,29]) end",
       Ok "reshape([2,3],[3,7,29,23,17,19])" );
-    ( "fn main() returns (r:I64[]) do return scatter(reshape([],[3]),[()],[7]) end",
+    ( "fun main() => (r:Array[I64]) do return scatter(reshape([],[3]),[()],[7]) end",
       Ok "reshape([],[7])" );
-    ( "fn main() returns (r:I64[]) do return scatter(reshape([],[3]),[],[]) end",
+    ( "fun main() => (r:Array[I64]) do return scatter(reshape([],[3]),[],[]) end",
       Ok "reshape([],[3])" );
-    ( "fn main() returns (r:I64[]) do return scatter(reshape([],[3]),[(),()],[7,11]) end",
+    ( "fun main() => (r:Array[I64]) do return scatter(reshape([],[3]),[(),()],[7,11]) end",
       Error "DomainError: duplicate scatter index" );
-    ( "fn main() returns (r:I64[0,3]) do return scatter(reshape([0,3],[]),[],[]) end",
+    ( "fun main() => (r:Array[I64,0,3]) do return scatter(reshape([0,3],[]),[],[]) end",
       Ok "reshape([0,3],[])" );
-    ( "fn main() returns (r:I64[0,3]) do return scatter(reshape([0,3],[]),[(0,0)],[7]) end",
+    ( "fun main() => (r:Array[I64,0,3]) do return scatter(reshape([0,3],[]),[(0,0)],[7]) end",
       Error "BoundsError" );
-    ( "fn main() returns (r:I64[2,0]) do return scatter(reshape([2,0],[]),[(1,0)],[7]) end",
+    ( "fun main() => (r:Array[I64,2,0]) do return scatter(reshape([2,0],[]),[(1,0)],[7]) end",
       Error "BoundsError" );
-    ( "fn main() returns (r:I64[2,3]) do return scatter(reshape([2,3],[1,2,3,4,5,6]),[(0,3)],[7]) \
+    ( "fun main() => (r:Array[I64,2,3]) do return scatter(reshape([2,3],[1,2,3,4,5,6]),[(0,3)],[7]) \
        end",
       Error "BoundsError" );
-    ( "fn main() returns (r:I64[2,3]) do return scatter(reshape([2,3],[1,2,3,4,5,6]),[(2,0)],[7]) \
+    ( "fun main() => (r:Array[I64,2,3]) do return scatter(reshape([2,3],[1,2,3,4,5,6]),[(2,0)],[7]) \
        end",
       Error "BoundsError" );
-    ( "fn main() returns (r:I64[2,3]) do return \
+    ( "fun main() => (r:Array[I64,2,3]) do return \
        scatter(reshape([2,3],[1,2,3,4,5,6]),[(1,2),(1,2)],[7,11]) end",
       Error "DomainError: duplicate scatter index" );
-    ( "fn main() returns (r:I64[2,3]) do return \
+    ( "fun main() => (r:Array[I64,2,3]) do return \
        scatter(reshape([2,3],[1,2,3,4,5,6]),[(1,2),(1,2),(2,0)],[7,11,13]) end",
       Error "BoundsError" );
-    ( "fn main() returns (r:I64[2,3]) do return \
+    ( "fun main() => (r:Array[I64,2,3]) do return \
        scatter(reshape([2,3],[1,2,3,4,5,6]),[(1,2),(1,2),(2,0)],compress([true,true,false],[7,11,13])) \
        end",
       Error "ShapeMismatch" );
-    ( "fn main() returns (r:I64[2,3]) do let \
+    ( "fun main() => (r:Array[I64,2,3]) do let \
        indices:Array[(Nat,Nat),2,1]=reshape([2,1],[(0,2),(1,0)]) let \
-       values:I64[2,1]=reshape([2,1],[7,11]) return \
+       values:Array[I64,2,1]=reshape([2,1],[7,11]) return \
        scatter(reshape([2,3],[1,2,3,4,5,6]),indices,values) end",
       Ok "reshape([2,3],[1,2,7,11,5,6])" );
-    ( "fn main() returns (r:I64[3]) do return \
+    ( "fun main() => (r:Array[I64,3]) do return \
        scatter([3,7,11],reshape([2,1],[0,2]),reshape([2,1],[13,17])) end",
       Ok "[13,7,17]" );
-    ( "fn main() returns (r:I64[3]) do return scatter([3,7,11],reshape([],[1]),reshape([],[13])) end",
+    ( "fun main() => (r:Array[I64,3]) do return scatter([3,7,11],reshape([],[1]),reshape([],[13])) end",
       Ok "[3,13,11]" );
-    ( "fn main() returns (r:I64[2,3]) do return \
+    ( "fun main() => (r:Array[I64,2,3]) do return \
        scatter(reshape([2,3],[1,2,3,4,5,6]),reshape([],[(1,2)]),reshape([],[7])) end",
       Ok "reshape([2,3],[1,2,3,4,5,7])" );
-    ( "fn updateShape[a:Nat,b:Nat,c:Nat,d:Nat](indices:Array[(Nat,Nat),a,b],values:I64[c,d]) \
-       returns (r:I64[2,3]) do return scatter(reshape([2,3],[1,2,3,4,5,6]),indices,values) end fn \
-       main() returns (r:I64[2,3]) do return \
+    ( "fun updateShape[a:Nat,b:Nat,c:Nat,d:Nat](indices:Array[(Nat,Nat),a,b],values:Array[I64,c,d]) \
+       => (r:Array[I64,2,3]) do return scatter(reshape([2,3],[1,2,3,4,5,6]),indices,values) end fun \
+       main() => (r:Array[I64,2,3]) do return \
        updateShape(reshape([2,1],[(0,1),(1,0)]),reshape([1,2],[7,11])) end",
       Error "ShapeMismatch" );
-    ( "fn main() returns (r:I64[2,2,2]) do return \
+    ( "fun main() => (r:Array[I64,2,2,2]) do return \
        scatter(reshape([2,2,2],[0,1,2,3,4,5,6,7]),[(1,0,1),(0,1,0)],[11,13]) end",
       Ok "reshape([2,2,2],[0,1,13,3,4,11,6,7])" );
-    ( "record Point do x:I64,y:I64 end fn main() returns (r:Array[Point,1,2]) do let \
+    ( "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,1,2]) do let \
        x:Array[Point,1,2]=reshape([1,2],[Point{x=3,y=7},Point{x=11,y=13}]) return \
        scatter(x,[(0,1)],[Point{x=17,y=19}]) end",
       Ok "reshape([1,2],[Point{x=3,y=7},Point{x=17,y=19}])" );
-    ( "type Option[A] = None | Some(A) fn main() returns (r:Array[Option[I64],1,2]) do let \
+    ( "type Option[A] = None | Some(A) fun main() => (r:Array[Option[I64],1,2]) do let \
        x:Array[Option[I64],1,2]=reshape([1,2],[None,Some(3)]) return scatter(x,[(0,0)],[Some(7)]) \
        end",
       Ok "reshape([1,2],[Some(7),Some(3)])" );
-    ( "fn main() returns (r:Array[Bytes,1,2]) do let \
+    ( "fun main() => (r:Array[Bytes,1,2]) do let \
        x:Array[Bytes,1,2]=reshape([1,2],[iota(1),iota(2)]) return scatter(x,[(0,1)],[iota(3)]) end",
       Ok "reshape([1,2],[[0],[0,1,2]])" );
-    ( "fn main() returns (r:Nat) do let x:Array[Nat[2],1,2]=reshape([1,2],[[3,7],[11,13]]) let \
+    ( "fun main() => (r:Nat) do let x:Array[Array[Nat,2],1,2]=reshape([1,2],[[3,7],[11,13]]) let \
        values:Array[Bytes,1]=[iota(1)] return size(scatter(x,[(0,0)],values)) end",
       Error "ShapeMismatch" );
-    ( "fn make() returns (r:I64[2,3]) do region local do let x=reshape([2,3],[1,2,3,4,5,6]) return \
-       scatter(x,[(1,2)],[7]) end end fn main() returns (r:I64) do return make()[1,2] end",
+    ( "fun make() => (r:Array[I64,2,3]) do region local do let x=reshape([2,3],[1,2,3,4,5,6]) return \
+       scatter(x,[(1,2)],[7]) end end fun main() => (r:I64) do return make()[1,2] end",
       Ok "7" );
-    ( "fn main() returns (r:I64) do var x:I64[2,3]=reshape([2,3],[1,2,3,4,5,6]) let saved=x region \
+    ( "fun main() => (r:I64) do var x:Array[I64,2,3]=reshape([2,3],[1,2,3,4,5,6]) let saved=x region \
        local do x:=scatter(x,[(1,2)],[7]) end return saved[1,2] end",
       Ok "6" );
-    ( "fn make() returns (r:Array[Nat -> I64,1,2]) do region local do let x:Array[Nat -> \
-       I64,1,2]=reshape([1,2],[fn(i:Nat)=>3,fn(i:Nat)=>7]) let captured=[11,13] return \
-       scatter(x,[(0,1)],[fn(i:Nat)=>captured[i]]) end end fn main() returns (r:I64) do return \
+    ( "fun make() => (r:Array[fn(Nat) -> I64,1,2]) do region local do let x:Array[fn(Nat) -> \
+       I64,1,2]=reshape([1,2],[fun(i:Nat)=>3,fun(i:Nat)=>7]) let captured=[11,13] return \
+       scatter(x,[(0,1)],[fun(i:Nat)=>captured[i]]) end end fun main() => (r:I64) do return \
        make()[0,1](1) end",
       Ok "13" );
-    ( "fn main() returns (r:I64[2,3]) do return \
+    ( "fun main() => (r:Array[I64,2,3]) do return \
        scatter(reshape([2,3],[1/0,2,3,4,5,6]),[(2,0)],[9223372036854775807+1]) end",
       Error "DivisionByZero" );
-    ( "fn main() returns (r:I64[2,3]) do return \
+    ( "fun main() => (r:Array[I64,2,3]) do return \
        scatter(reshape([2,3],[1,2,3,4,5,6]),[(2,0)],[1/0]) end",
       Error "DivisionByZero" );
   ]
 
 let rejected =
   [
-    "fn main() returns (r:I64[2,2]) do return scatter(reshape([2,2],[1,2,3,4]),[0],[7]) end";
-    "fn main() returns (r:I64[2,2]) do return scatter(reshape([2,2],[1,2,3,4]),[(0,0,0)],[7]) end";
-    "fn main() returns (r:I64[2]) do return scatter([3,7],[(0,0)],[11]) end";
-    "fn main() returns (r:I64[]) do return scatter(reshape([],[3]),[0],[7]) end";
-    "fn main() returns (r:I64[2]) do return scatter([3,7],[true],[11]) end";
-    "fn main() returns (r:I64[2]) do return scatter([3,7],[0],[true]) end";
-    "fn main() returns (r:I64[2,2]) do return \
+    "fun main() => (r:Array[I64,2,2]) do return scatter(reshape([2,2],[1,2,3,4]),[0],[7]) end";
+    "fun main() => (r:Array[I64,2,2]) do return scatter(reshape([2,2],[1,2,3,4]),[(0,0,0)],[7]) end";
+    "fun main() => (r:Array[I64,2]) do return scatter([3,7],[(0,0)],[11]) end";
+    "fun main() => (r:Array[I64]) do return scatter(reshape([],[3]),[0],[7]) end";
+    "fun main() => (r:Array[I64,2]) do return scatter([3,7],[true],[11]) end";
+    "fun main() => (r:Array[I64,2]) do return scatter([3,7],[0],[true]) end";
+    "fun main() => (r:Array[I64,2,2]) do return \
      scatter(reshape([2,2],[1,2,3,4]),[(0,0)],reshape([1,1],[7])) end";
   ]
 
@@ -206,7 +206,7 @@ let () =
     rejected;
   let budget =
     checked
-      "fn main() returns (r:I64[2,3]) do return \
+      "fun main() => (r:Array[I64,2,3]) do return \
        scatter(reshape([2,3],[1,2,3,4,5,6]),[(0,1),(1,2)],[7,11]) end"
     |> Prove.admit
   in
@@ -220,9 +220,9 @@ let () =
   done;
   let proof =
     checked
-      "fn change[m:Nat,n:Nat](x:I64[m,n],a:I64,b:I64) returns (r:I64[m,n]) requires m>=2 requires \
+      "fun change[m:Nat,n:Nat](x:Array[I64,m,n],a:I64,b:I64) => (r:Array[I64,m,n]) requires m>=2 requires \
        n>=3 ensures r[1,0]==a ensures r[0,2]==b ensures r[0,0]==x[0,0] do return \
-       scatter(x,[(1,0),(0,2)],[a,b]) end fn zero(x:I64[]) returns (r:I64[]) ensures r[()]==7 do \
+       scatter(x,[(1,0),(0,2)],[a,b]) end fun zero(x:Array[I64]) => (r:Array[I64]) ensures r[()]==7 do \
        return scatter(x,[()],[7]) end"
   in
   ensure (Prove.success (Prove.run proof)) "coordinate replacement and frame laws";
@@ -240,10 +240,10 @@ let () =
   ensure (not (Prove.replay proof stale)) "old scatter rules replayed";
   let symbolic =
     checked
-      "fn change[m:Nat,n:Nat](x:I64[m,n],i:Nat,j:Nat,p:Nat,q:Nat,a:I64,b:I64) returns (r:I64[m,n]) \
+      "fun change[m:Nat,n:Nat](x:Array[I64,m,n],i:Nat,j:Nat,p:Nat,q:Nat,a:I64,b:I64) => (r:Array[I64,m,n]) \
        requires i<m requires j<n requires p<m requires q<n requires i!=p ensures r[i,j]==a ensures \
-       r[p,q]==b do return scatter(x,[(i,j),(p,q)],[a,b]) end fn \
-       frame[m:Nat,n:Nat](x:I64[m,n],i:Nat,j:Nat,p:Nat,q:Nat,value:I64) returns (r:I64[m,n]) \
+       r[p,q]==b do return scatter(x,[(i,j),(p,q)],[a,b]) end fun \
+       frame[m:Nat,n:Nat](x:Array[I64,m,n],i:Nat,j:Nat,p:Nat,q:Nat,value:I64) => (r:Array[I64,m,n]) \
        requires i<m requires j<n requires p<m requires q<n requires i!=p ensures r[p,q]==x[p,q] do \
        return scatter(x,[(i,j)],[value]) end"
   in
@@ -259,7 +259,7 @@ let () =
     "explicit coordinate separation should establish the frame locally";
   let separated_domain =
     checked
-      "fn check[m:Nat,n:Nat](x:I64[m,n],i:Nat,j:Nat,p:Nat,q:Nat) returns (r:Nat) requires i<m \
+      "fun check[m:Nat,n:Nat](x:Array[I64,m,n],i:Nat,j:Nat,p:Nat,q:Nat) => (r:Nat) requires i<m \
        requires j<n requires p<m requires q<n requires i!=p ensures \
        size(scatter(x,[(i,j),(p,q)],[7,11]))==size(x) do return size(x) end"
   in
@@ -274,7 +274,7 @@ let () =
     "explicit separation should discharge the disjunction locally";
   let unsafe_index =
     checked
-      "fn changed(x:I64[2,3]) returns (r:I64) ensures scatter(x,[(0,1)],[7])[2,0]==x[2,0] do \
+      "fun changed(x:Array[I64,2,3]) => (r:I64) ensures scatter(x,[(0,1)],[7])[2,0]==x[2,0] do \
        return 0 end"
   in
   ensure
@@ -282,13 +282,13 @@ let () =
     "scatter frame rule erased projection bounds";
   let wrong =
     checked
-      "fn change(x:I64[2,3]) returns (r:I64[2,3]) ensures r[1,0]==7 do return \
+      "fun change(x:Array[I64,2,3]) => (r:Array[I64,2,3]) ensures r[1,0]==7 do return \
        scatter(x,[(0,1)],[7]) end"
   in
   ensure (not (Prove.success (Prove.run wrong))) "coordinate axes were swapped in proof";
   let bad_bound =
     checked
-      "fn main() returns (r:Nat) ensures \
+      "fun main() => (r:Nat) ensures \
        size(scatter(reshape([2,3],[1,2,3,4,5,6]),[(0,3)],[7]))==6 do return 6 end"
   in
   ensure
@@ -296,7 +296,7 @@ let () =
     "scatter size rule erased out-of-bounds coordinates";
   let duplicate =
     checked
-      "fn main() returns (r:Bool) ensures \
+      "fun main() => (r:Bool) ensures \
        shape(scatter(reshape([2,3],[1,2,3,4,5,6]),[(0,1),(0,1)],[7,11]))==[2,3] do return true end"
   in
   ensure
@@ -304,7 +304,7 @@ let () =
     "scatter shape rule erased duplicate coordinates";
   let bad_payload =
     checked
-      "fn main() returns (r:I64) ensures \
+      "fun main() => (r:I64) ensures \
        scatter(reshape([2,3],[1,2,3,4,5,6]),[(0,1)],[1/0])[0,1]==7 do return 7 end"
   in
   ensure
@@ -312,7 +312,7 @@ let () =
     "scatter changed-element rule erased replacement failure";
   let duplicate_selected =
     checked
-      "fn main() returns (r:I64) ensures \
+      "fun main() => (r:I64) ensures \
        scatter(reshape([2,3],[1,2,3,4,5,6]),[(0,1),(0,1)],[7,11])[0,1]==7 do return 7 end"
   in
   ensure
@@ -320,22 +320,22 @@ let () =
     "selected-element rule erased duplicate coordinates";
   let rankzero =
     checked
-      "fn main() returns (r:Nat) ensures size(scatter(reshape([],[3]),[(),()],[7,11]))==1 do \
+      "fun main() => (r:Nat) ensures size(scatter(reshape([],[3]),[(),()],[7,11]))==1 do \
        return 1 end"
   in
   ensure (not (Prove.success (Prove.run rankzero))) "rank-zero coordinate uniqueness was proved";
   let valid_domain =
     checked
-      "fn check(x:I64[2,3]) returns (r:Nat) ensures size(scatter(x,[(0,1),(1,2)],[7,11]))==size(x) \
+      "fun check(x:Array[I64,2,3]) => (r:Nat) ensures size(scatter(x,[(0,1),(1,2)],[7,11]))==size(x) \
        do return size(x) end"
   in
   ensure (Prove.success (Prove.run valid_domain)) "valid constant-coordinate scatter domain";
   let model =
     checked
-      "fn change[m:Nat,n:Nat,k:Nat,j:Nat](x:I64[m,n],indices:Array[(Nat,Nat),k],values:I64[j]) \
-       returns (r:I64[m,n]) do return scatter(x,indices,values) end fn \
-       frame[m:Nat,n:Nat,a:Nat,b:Nat,c:Nat,d:Nat](x:I64[m,n],indices:Array[(Nat,Nat),a,b],values:I64[c,d]) \
-       returns (r:I64[m,n]) do return scatter(x,indices,values) end"
+      "fun change[m:Nat,n:Nat,k:Nat,j:Nat](x:Array[I64,m,n],indices:Array[(Nat,Nat),k],values:Array[I64,j]) \
+       => (r:Array[I64,m,n]) do return scatter(x,indices,values) end fun \
+       frame[m:Nat,n:Nat,a:Nat,b:Nat,c:Nat,d:Nat](x:Array[I64,m,n],indices:Array[(Nat,Nat),a,b],values:Array[I64,c,d]) \
+       => (r:Array[I64,m,n]) do return scatter(x,indices,values) end"
     |> Prove.admit
   in
   let random = Random.State.make [| 0x534341; 2026; 12; 10 |] in
@@ -399,8 +399,8 @@ let () =
   done;
   with_file ".l" (fun file ->
       write file
-        "fn change[m:Nat,n:Nat,k:Nat](x:I64[m,n],indices:Array[(Nat,Nat),k],values:I64[k]) returns \
-         (r:I64[m,n]) do return scatter(x,indices,values) end fn main() returns (r:Unit) do return \
+        "fun change[m:Nat,n:Nat,k:Nat](x:Array[I64,m,n],indices:Array[(Nat,Nat),k],values:Array[I64,k]) => \
+         (r:Array[I64,m,n]) do return scatter(x,indices,values) end fun main() => (r:()) do return \
          () end";
       let status, output, errors =
         execute "../bin/main.exe"

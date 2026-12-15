@@ -1,10 +1,10 @@
 effect Service[A] do
-    read: Unit -> A resume tail_once
+    read: () -> A resume tail_once
     adjust: A -> A resume tail_once
-    stop: A -> Never resume never
+    stop: A -> ! resume never
 end
 
-fn transact[service:Service[Nat]]() returns(result:Nat)
+fun transact[service:Service[Nat]]() => (result:Nat)
     effects {service}
 do
     let initial=perform service.read()
@@ -12,7 +12,7 @@ do
     return perform service.stop(adjusted)
 end
 
-fn main() returns(result:Nat) do
+fun main() => (result:Nat) do
     return handle service:Service[Nat] in
         transact[service]()
     with

@@ -1,20 +1,20 @@
 open L_language
 
 let source =
-  "fn read(path:String) returns (r:Result[Bytes,String]) effects { files } do return perform \
-   files.tryRead(path) end fn write(path:String,bytes:Bytes) returns (r:Result[Unit,String]) \
-   effects { files } do return perform files.tryWrite(path,bytes) end fn \
-   repeated(directory:String,path:String) returns (r:Result[Bytes,String]) effects { files } do \
+  "fun read(path:String) => (r:Result[Bytes,String]) effects { files } do return perform \
+   files.tryRead(path) end fun write(path:String,bytes:Bytes) => (r:Result[(),String]) \
+   effects { files } do return perform files.tryWrite(path,bytes) end fun \
+   repeated(directory:String,path:String) => (r:Result[Bytes,String]) effects { files } do \
    var i:Nat=0 while i<64 do let failed=perform files.tryRead(directory) i:=i+1 end return perform \
-   files.tryRead(path) end fn nested[n:Nat](a:Nat[n]) returns (r:Result[Nat[n],String]) do return \
-   Ok(a) end fn nestedTwo() returns (r:Result[Nat[2],String]) do return nested([1,2]) end fn \
-   checkNested(path:String) returns (r:Result[Nat[2],String]) effects { files } do return perform \
-   files.tryRead(path) end fn fallback(path:String) returns (r:Nat) effects { files } do return \
-   match perform files.tryRead(path) with Ok(bytes)=>size(bytes) Err(reason)=>99 end end fn \
-   productCheck(path:String) returns (r:(Result[Nat[2],String],I64)) effects { files } do let \
-   attempt=perform files.tryRead(path) return (attempt,7) end fn \
-   validate[n:Nat](expected:Nat[n],actual:Result[Nat[n],String]) returns (r:Nat) do return \
-   size(expected) end fn viaCall(path:String) returns (r:Nat) effects { files } do return \
+   files.tryRead(path) end fun nested[n:Nat](a:Array[Nat,n]) => (r:Result[Array[Nat,n],String]) do return \
+   Ok(a) end fun nestedTwo() => (r:Result[Array[Nat,2],String]) do return nested([1,2]) end fun \
+   checkNested(path:String) => (r:Result[Array[Nat,2],String]) effects { files } do return perform \
+   files.tryRead(path) end fun fallback(path:String) => (r:Nat) effects { files } do return \
+   match perform files.tryRead(path) with Ok(bytes)=>size(bytes) Err(reason)=>99 end end fun \
+   productCheck(path:String) => (r:(Result[Array[Nat,2],String],I64)) effects { files } do let \
+   attempt=perform files.tryRead(path) return (attempt,7) end fun \
+   validate[n:Nat](expected:Array[Nat,n],actual:Result[Array[Nat,n],String]) => (r:Nat) do return \
+   size(expected) end fun viaCall(path:String) => (r:Nat) effects { files } do return \
    validate([1,2],perform files.tryRead(path)) end"
 
 type argument = Path of string | Bytes of int list

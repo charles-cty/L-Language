@@ -5,61 +5,61 @@ open L_language
    the selected branch from result copying in the native arena. *)
 let cases =
   [
-    ( "fn need(n:Nat) returns(r:Nat) requires size(iota(n))==n do return n end fn main() \
-       returns(r:Nat) do return need(3) end",
+    ( "fun need(n:Nat) => (r:Nat) requires size(iota(n))==n do return n end fun main() \
+       => (r:Nat) do return need(3) end",
       Ok "3",
       0 );
-    ("fn main() returns(r:Nat) requires false do return 7 end", Error "PreconditionFailed", 0);
-    ("fn main() returns (r:Bool) do return false and (1/0==0) end", Ok "false", 0);
-    ("fn main() returns (r:Bool) do return true and (1/0==0) end", Error "DivisionByZero", 0);
-    ("fn main() returns (r:Bool) do return true or (1/0==0) end", Ok "true", 0);
-    ("fn main() returns (r:Bool) do return false or (1/0==0) end", Error "DivisionByZero", 0);
-    ("fn main() returns (r:Bool) do return false implies (1/0==0) end", Ok "true", 0);
-    ("fn main() returns (r:Bool) do return true implies (1/0==0) end", Error "DivisionByZero", 0);
-    ("fn main() returns (r:Nat) do return if true then 7 else sum(iota(100)) end end", Ok "7", 0);
-    ( "fn main() returns (r:Nat) do return if false then 7 else sum(iota(100)) end end",
+    ("fun main() => (r:Nat) requires false do return 7 end", Error "PreconditionFailed", 0);
+    ("fun main() => (r:Bool) do return false and (1/0==0) end", Ok "false", 0);
+    ("fun main() => (r:Bool) do return true and (1/0==0) end", Error "DivisionByZero", 0);
+    ("fun main() => (r:Bool) do return true or (1/0==0) end", Ok "true", 0);
+    ("fun main() => (r:Bool) do return false or (1/0==0) end", Error "DivisionByZero", 0);
+    ("fun main() => (r:Bool) do return false implies (1/0==0) end", Ok "true", 0);
+    ("fun main() => (r:Bool) do return true implies (1/0==0) end", Error "DivisionByZero", 0);
+    ("fun main() => (r:Nat) do return if true then 7 else sum(iota(100)) end end", Ok "7", 0);
+    ( "fun main() => (r:Nat) do return if false then 7 else sum(iota(100)) end end",
       Error "ResourceExhausted",
       0 );
-    ( "fn main() returns (r:I64) do return max(1/0,9223372036854775807+1) end",
+    ( "fun main() => (r:I64) do return max(1/0,9223372036854775807+1) end",
       Error "DivisionByZero",
       0 );
-    ("fn main() returns (r:I64) do return max(9223372036854775807+1,1/0) end", Error "Overflow", 0);
-    ( "fn main() returns (r:I64) do return handle errors:Fail[I64] in max(if true then perform \
+    ("fun main() => (r:I64) do return max(9223372036854775807+1,1/0) end", Error "Overflow", 0);
+    ( "fun main() => (r:I64) do return handle errors:Fail[I64] in max(if true then perform \
        errors.fail(7) else 0 end,1/0) with return value=>value fail(code)=>-code end end",
       Ok "-7",
       0 );
-    ( "fn main() returns (r:I64) do return handle errors:Fail[I64] in max(1/0,if true then perform \
+    ( "fun main() => (r:I64) do return handle errors:Fail[I64] in max(1/0,if true then perform \
        errors.fail(7) else 0 end) with return value=>value fail(code)=>-code end end",
       Error "DivisionByZero",
       0 );
-    ( "fn main() returns (r:I64) do return handle config:Reader[I64] in perform \
+    ( "fun main() => (r:I64) do return handle config:Reader[I64] in perform \
        config.get()-2*perform config.get() with return value=>value+1 get() resume k=>resume \
        k(2+3) end end",
       Ok "-4",
       0 );
-    ( "fn main() returns (r:I64) do return handle outer:Reader[I64] in (handle inner:Reader[I64] \
+    ( "fun main() => (r:I64) do return handle outer:Reader[I64] in (handle inner:Reader[I64] \
        in perform outer.get()-perform inner.get() with return value=>value*3 get() resume \
        k=>resume k(2) end) with return value=>value+1 get() resume k=>resume k(7) end end",
       Ok "16",
       0 );
-    ( "fn main() returns (r:I64) do var x:I64=2 var i:Nat=0 while i<4 do x:=x*2-1 i:=i+1 end \
+    ( "fun main() => (r:I64) do var x:I64=2 var i:Nat=0 while i<4 do x:=x*2-1 i:=i+1 end \
        return x end",
       Ok "17",
       0 );
-    ( "fn main() returns (r:I64[2]) do return if true then [1,2] else compress([true,false],[3,4]) \
+    ( "fun main() => (r:Array[I64,2]) do return if true then [1,2] else compress([true,false],[3,4]) \
        end end",
       Ok "[1,2]",
       16 );
-    ( "fn main() returns (r:I64[2]) do return if false then [1,2] else \
+    ( "fun main() => (r:Array[I64,2]) do return if false then [1,2] else \
        compress([true,false],[3,4]) end end",
       Error "ShapeMismatch",
       16 );
-    ( "fn main() returns (r:I64) do return handle errors:Fail[I64] in if perform errors.fail(7) \
+    ( "fun main() => (r:I64) do return handle errors:Fail[I64] in if perform errors.fail(7) \
        then 2 else 3 end with return value=>value fail(code)=>-code end end",
       Ok "-7",
       0 );
-    ("fn main() returns (r:Bool) do return exists x in [0,1]. x==0 or (1/x==0) end", Ok "true", 2);
-    ("fn main() returns (r:Bool) do return forall x in [0,1]. x!=0 and (1/x==0) end", Ok "false", 2);
+    ("fun main() => (r:Bool) do return exists x in [0,1]. x==0 or (1/x==0) end", Ok "true", 2);
+    ("fun main() => (r:Bool) do return forall x in [0,1]. x!=0 and (1/x==0) end", Ok "false", 2);
   ]
 
 let read path =

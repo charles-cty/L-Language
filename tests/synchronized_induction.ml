@@ -50,38 +50,38 @@ let execute executable arguments =
 
 let good =
   [
-    "theorem nested[n:Nat,m:Nat](xs:Nat[n],ys:Nat[n],zs:Nat[m]):size(xs)+size(ys)+size(zs)==2*n+m \
+    "theorem nested[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,n],zs:Array[Nat,m]):size(xs)+size(ys)+size(zs)==2*n+m \
      proof induct (xs,ys) do case empty do induct zs do case empty do show \
      size(xs)+size(ys)+size(zs)==2*n+m by arithmetic end case append do show \
      size(xs)+size(ys)+size(zs)==2*n+m by arithmetic end end end case append do show \
      size(xs)+size(ys)+size(zs)==2*n+m by arithmetic end end end";
-    "theorem length[n:Nat](xs:Nat[n],ys:Nat[n]):size(xs)==size(ys) proof induct (xs,ys) do case \
+    "theorem length[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]):size(xs)==size(ys) proof induct (xs,ys) do case \
      empty do show size(xs)==size(ys) by arithmetic end case append do show size(xs)==size(ys) by \
      arithmetic end end end";
-    "theorem separate[n:Nat,m:Nat](xs:Nat[n],ys:Nat[m]):n==m implies size(xs)==size(ys) proof \
+    "theorem separate[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m]):n==m implies size(xs)==size(ys) proof \
      assume n==m induct (xs,ys) do case empty do show size(xs)==size(ys) by arithmetic end case \
      append do show size(xs)==size(ys) by arithmetic end end end";
     "theorem dynamic(xs:Bytes,ys:Bytes):size(xs)==size(ys) implies sum(xs)>=0 and sum(ys)>=0 proof \
      assume size(xs)==size(ys) induct (xs,ys) do case empty do show sum(xs)>=0 and sum(ys)>=0 by \
      arithmetic end case append do show sum(xs)>=0 and sum(ys)>=0 by induction end end end";
-    "theorem mixed[n:Nat](xs:Nat[n],ys:Bytes):n==size(ys) implies size(xs)==size(ys) proof assume \
+    "theorem mixed[n:Nat](xs:Array[Nat,n],ys:Bytes):n==size(ys) implies size(xs)==size(ys) proof assume \
      n==size(ys) induct (xs,ys) do case empty do show size(xs)==size(ys) by arithmetic end case \
      append do show size(xs)==size(ys) by arithmetic end end end";
-    "theorem different[n:Nat](xs:Nat[n],ys:Bool[n]):size(xs)==size(ys) proof induct (xs,ys) do \
+    "theorem different[n:Nat](xs:Array[Nat,n],ys:Array[Bool,n]):size(xs)==size(ys) proof induct (xs,ys) do \
      case empty do show size(xs)==size(ys) by arithmetic end case append do show \
      size(xs)==size(ys) by arithmetic end end end";
-    "theorem three[n:Nat](xs:Nat[n],ys:Bool[n],zs:String[n]):size(xs)+size(ys)==2*size(zs) proof \
+    "theorem three[n:Nat](xs:Array[Nat,n],ys:Array[Bool,n],zs:Array[String,n]):size(xs)+size(ys)==2*size(zs) proof \
      induct (xs,ys,zs) do case empty do show size(xs)+size(ys)==2*size(zs) by arithmetic end case \
      append do show size(xs)+size(ys)==2*size(zs) by arithmetic end end end";
-    "theorem reordered[n:Nat](xs:Nat[n],ys:Nat[n]):size(xs)==size(ys) proof induct (ys,xs) do case \
+    "theorem reordered[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]):size(xs)==size(ys) proof induct (ys,xs) do case \
      empty do show size(xs)==size(ys) by arithmetic end case append do show size(xs)==size(ys) by \
      arithmetic end end end";
-    "theorem upper[n:Nat](xs:Integer[n],ys:Integer[n]):(forall i in iota(n). xs[i]<=ys[i]) implies \
+    "theorem upper[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n]):(forall i in iota(n). xs[i]<=ys[i]) implies \
      sum(xs)<=sum(ys) proof assume forall i in iota(n). xs[i]<=ys[i] induct (xs,ys) do case empty \
      do show sum(xs)<=sum(ys) by arithmetic end case append do have \
      sum(take(n-1,xs))<=sum(take(n-1,ys)) by induction have xs[n-1]<=ys[n-1] by arithmetic show \
      sum(xs)<=sum(ys) by induction end end end";
-    "theorem distinct[n:Nat,m:Nat](xs:Integer[n],ys:Integer[m]):n==m implies (forall i in iota(n). \
+    "theorem distinct[n:Nat,m:Nat](xs:Array[Integer,n],ys:Array[Integer,m]):n==m implies (forall i in iota(n). \
      xs[i]<=ys[i]) implies sum(xs)<=sum(ys) proof assume n==m assume forall i in iota(n). \
      xs[i]<=ys[i] induct (xs,ys) do case empty do show sum(xs)<=sum(ys) by arithmetic end case \
      append do have sum(take(n-1,xs))<=sum(take(m-1,ys)) by induction have xs[n-1]<=ys[m-1] by \
@@ -92,13 +92,13 @@ let good =
      sum(xs)<=sum(ys) by arithmetic end case append do have \
      sum(take(size(xs)-1,xs))<=sum(take(size(ys)-1,ys)) by induction have \
      xs[size(xs)-1]<=ys[size(ys)-1] by arithmetic show sum(xs)<=sum(ys) by induction end end end";
-    "theorem empty[n:Nat](xs:Nat[n],ys:Nat[n]):n==0 implies sum(xs)==sum(ys) proof assume n==0 \
+    "theorem empty[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]):n==0 implies sum(xs)==sum(ys) proof assume n==0 \
      induct (xs,ys) do case empty do show sum(xs)==sum(ys) by arithmetic end case append do end \
      end end";
-    "fn generic[A,B,n:Nat](xs:Array[A,n],ys:Array[B,n]) do have size(xs)==size(ys) proof induct \
+    "fun generic[A,B,n:Nat](xs:Array[A,n],ys:Array[B,n]) do have size(xs)==size(ys) proof induct \
      (xs,ys) do case empty do show size(xs)==size(ys) by arithmetic end case append do show \
      size(xs)==size(ys) by arithmetic end end end end";
-    "fn resource[n:Nat](xs:Nat[n],ys:Nat[n],view:borrow MutSlice[Nat]) do have size(xs)==size(ys) \
+    "fun resource[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n],view:borrow MutSlice[Nat]) do have size(xs)==size(ys) \
      proof induct (xs,ys) do case empty do have viewLength(view)==viewLength(view) by reflexivity \
      show size(xs)==size(ys) by arithmetic end case append do show size(xs)==size(ys) by \
      arithmetic end end end end";
@@ -106,79 +106,79 @@ let good =
 
 let bad =
   [
-    "theorem noLength[n:Nat,m:Nat](x:Nat[n],y:Nat[m]): true proof induct (x,y) by auto end";
-    "theorem dependent[n:Nat](x:Nat[n],y:Nat[n]): true proof induct x by auto end";
-    "theorem third[n:Nat,m:Nat](xs:Nat[n],ys:Bool[n],zs:String[m]):true proof induct (xs,ys,zs)do \
+    "theorem noLength[n:Nat,m:Nat](x:Array[Nat,n],y:Array[Nat,m]): true proof induct (x,y) by auto end";
+    "theorem dependent[n:Nat](x:Array[Nat,n],y:Array[Nat,n]): true proof induct x by auto end";
+    "theorem third[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Bool,n],zs:Array[String,m]):true proof induct (xs,ys,zs)do \
      case empty do show true by reflexivity end case append do show true by reflexivity end end \
      end";
-    "theorem predecessor[n:Nat](xs:Integer[n],ys:Integer[n]):n>0 implies sum(xs)<=sum(ys) proof \
+    "theorem predecessor[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n]):n>0 implies sum(xs)<=sum(ys) proof \
      assume n>0 induct (xs,ys) do case empty do end case append do have \
      sum(take(n-1,xs))<=sum(take(n-1,ys)) by induction show sum(xs)<=sum(ys) by induction end end \
      end";
-    "theorem failed[n:Nat](xs:Nat[n],ys:Nat[n]):true proof induct (xs,ys)do case empty do show \
+    "theorem failed[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]):true proof induct (xs,ys)do case empty do show \
      true by reflexivity end case append do have false by arithmetic show true by reflexivity end \
      end end";
-    "theorem unrelated[n:Nat](xs:Integer[n],ys:Integer[n]):sum(xs)==sum(ys) proof induct (xs,ys) \
+    "theorem unrelated[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n]):sum(xs)==sum(ys) proof induct (xs,ys) \
      do case empty do show sum(xs)==sum(ys) by arithmetic end case append do have \
      sum(take(n-1,xs))==sum(take(n-1,ys)) by induction show sum(xs)==sum(ys) by induction end end \
      end";
-    "theorem swapped[n:Nat](xs:Integer[n],ys:Integer[n]):(forall i in iota(n). xs[i]<=ys[i]) \
+    "theorem swapped[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n]):(forall i in iota(n). xs[i]<=ys[i]) \
      implies sum(ys)<=sum(xs) proof assume forall i in iota(n). xs[i]<=ys[i] induct (xs,ys) do \
      case empty do show sum(ys)<=sum(xs) by arithmetic end case append do have \
      sum(take(n-1,ys))<=sum(take(n-1,xs)) by induction have xs[n-1]<=ys[n-1] by arithmetic show \
      sum(ys)<=sum(xs) by induction end end end";
-    "theorem distinct[n:Nat,m:Nat](xs:Nat[n],ys:Nat[m]):true proof induct (xs,ys) do case empty do \
+    "theorem distinct[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m]):true proof induct (xs,ys) do case empty do \
      show true by reflexivity end case append do show true by reflexivity end end end";
     "theorem dynamic(xs:Bytes,ys:Bytes):true proof induct (xs,ys) do case empty do show true by \
      reflexivity end case append do show true by reflexivity end end end";
-    "theorem guard[n:Nat,m:Nat](xs:Nat[n],ys:Nat[m],b:Bool):(b implies n==m) implies true proof \
+    "theorem guard[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m],b:Bool):(b implies n==m) implies true proof \
      assume b implies n==m induct (xs,ys) do case empty do show true by reflexivity end case \
      append do show true by reflexivity end end end";
-    "theorem omitted[n:Nat](xs:Nat[n],ys:Nat[n],zs:Nat[n]):true proof induct (xs,ys) do case empty \
+    "theorem omitted[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n],zs:Array[Nat,n]):true proof induct (xs,ys) do case empty \
      do show true by reflexivity end case append do show true by reflexivity end end end";
-    "theorem nested[n:Nat](xs:Array[Nat[n],n],ys:Nat[n]):true proof induct (xs,ys) do case empty \
+    "theorem nested[n:Nat](xs:Array[Array[Nat,n],n],ys:Array[Nat,n]):true proof induct (xs,ys) do case empty \
      do show true by reflexivity end case append do show true by reflexivity end end end";
-    "theorem fixed(xs:Nat[2],ys:Nat[2]):true proof induct (xs,ys) do case empty do show true by \
+    "theorem fixed(xs:Array[Nat,2],ys:Array[Nat,2]):true proof induct (xs,ys) do case empty do show true by \
      reflexivity end case append do show true by reflexivity end end end";
-    "theorem repeated[n:Nat](xs:Nat[n],ys:Nat[n]):true proof induct (xs,ys) do case empty do show \
+    "theorem repeated[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]):true proof induct (xs,ys) do case empty do show \
      true by reflexivity end case append do induct (xs,ys) do case empty do end case append do end \
      end end end end";
-    "theorem overflow[n:Nat](xs:I64[n],ys:I64[n]):sum(xs)==sum(xs) proof induct (xs,ys) do case \
+    "theorem overflow[n:Nat](xs:Array[I64,n],ys:Array[I64,n]):sum(xs)==sum(xs) proof induct (xs,ys) do case \
      empty do show sum(xs)==sum(xs) by reflexivity end case append do show sum(xs)==sum(xs) by \
      reflexivity end end end";
-    "theorem wrongDomain[n:Nat](xs:Nat[n],ys:Nat[n]):true proof induct (xs,ys) do case empty do \
+    "theorem wrongDomain[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]):true proof induct (xs,ys) do case empty do \
      show true by reflexivity end case append do have xs[n]==ys[n] by arithmetic show true by \
      reflexivity end end end";
-    "fn invalidLoop[n:Nat](xs:Nat[n],ys:Nat[n]) do var i:Nat=0 while i<1 invariant false do have \
+    "fun invalidLoop[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]) do var i:Nat=0 while i<1 invariant false do have \
      false proof induct (xs,ys) do case empty do show false by arithmetic end case append do show \
      false by arithmetic end end end i:=1 end end";
-    "fn local[n:Nat](xs:Nat[n],ys:Nat[n]) do let extra:Nat[n]=iota(n) have true proof induct \
+    "fun local[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]) do let extra:Array[Nat,n]=iota(n) have true proof induct \
      (xs,ys) do case empty do show true by reflexivity end case append do show true by reflexivity \
      end end end end";
-    "fn forgotten[n:Nat](xs:Nat[n],ys:Nat[n]) do have size(xs)==size(ys) proof induct (xs,ys) do \
+    "fun forgotten[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]) do have size(xs)==size(ys) proof induct (xs,ys) do \
      case empty do show size(xs)==size(ys) by arithmetic end case append do show \
      size(xs)==size(ys) by arithmetic end end end have n==0 by arithmetic end";
   ]
 
 let rejected =
   [
-    "theorem duplicate[n:Nat](xs:Nat[n]):true proof induct (xs,xs) by auto end";
+    "theorem duplicate[n:Nat](xs:Array[Nat,n]):true proof induct (xs,xs) by auto end";
     "theorem empty():true proof induct () by auto end";
-    "theorem mixed[n:Nat](xs:Nat[n],k:Nat):true proof induct (xs,k) by auto end";
+    "theorem mixed[n:Nat](xs:Array[Nat,n],k:Nat):true proof induct (xs,k) by auto end";
     "theorem bad(k:Integer):true proof induct k by auto end";
-    "fn shadow(n:Nat) do let n:Nat=0 have true proof induct n by auto end end";
-    "theorem duplicate[n:Nat](xs:Nat[n]):true proof induct (xs,xs) do case empty do end case \
+    "fun shadow(n:Nat) do let n:Nat=0 have true proof induct n by auto end end";
+    "theorem duplicate[n:Nat](xs:Array[Nat,n]):true proof induct (xs,xs) do case empty do end case \
      append do end end end";
-    "theorem absent[n:Nat](xs:Nat[n]):true proof induct (xs,ys) do case empty do end case append \
+    "theorem absent[n:Nat](xs:Array[Nat,n]):true proof induct (xs,ys) do case empty do end case append \
      do end end end";
-    "theorem scalar[n:Nat](xs:Nat[n],y:Nat):true proof induct (xs,y) do case empty do end case \
+    "theorem scalar[n:Nat](xs:Array[Nat,n],y:Nat):true proof induct (xs,y) do case empty do end case \
      append do end end end";
     "theorem empty():true proof induct () do case empty do end case append do end end end";
     "theorem natural(n:Nat,m:Nat):true proof induct (n,m) do case zero do end case successor do \
      end end end";
-    "fn shadow[n:Nat](xs:Nat[n],ys:Nat[n])do let ys:Nat=0 have true proof induct (xs,ys)do case \
+    "fun shadow[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n])do let ys:Nat=0 have true proof induct (xs,ys)do case \
      empty do end case append do end end end end";
-    "fn resource(xs:borrow MutSlice[Nat],ys:borrow MutSlice[Nat])do have true proof induct \
+    "fun resource(xs:borrow MutSlice[Nat],ys:borrow MutSlice[Nat])do have true proof induct \
      (xs,ys)do case empty do end case append do end end end end";
   ]
 
@@ -197,7 +197,7 @@ let good_program source =
 let () =
   let model =
     Syntax.parse ~file:"synchronized-gap-model.l"
-      "theorem gap[n:Nat](xs:Integer[n],ys:Integer[n]): (forall i in iota(n). \
+      "theorem gap[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n]): (forall i in iota(n). \
        ys[i]>=xs[i]+minimumGap) implies sum(ys)>=sum(xs)+perItemGap*toInteger(n) proof assume \
        forall i in iota(n). ys[i]>=xs[i]+minimumGap induct (xs,ys) do case empty do show \
        sum(ys)>=sum(xs)+perItemGap*toInteger(n) by arithmetic end case append do have \
@@ -278,7 +278,7 @@ let () =
     rejected;
   with_file ".l" (fun source ->
       write source
-        "fn wrong[n:Nat,m:Nat](xs:Nat[n],ys:Nat[m]) do have true proof induct (xs,ys) do case \
+        "fun wrong[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m]) do have true proof induct (xs,ys) do case \
          empty do show true by reflexivity end case append do show true by reflexivity end end end \
          end";
       with_file "" (fun output ->
@@ -369,13 +369,13 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Lemmas export theorem lengths[n:Nat](xs:Nat[n],ys:Bool[n]): size(xs)==size(ys) \
+            "module Lemmas export theorem lengths[n:Nat](xs:Array[Nat,n],ys:Array[Bool,n]): size(xs)==size(ys) \
              proof induct (xs,ys)do case empty do show size(xs)==size(ys)by arithmetic end case \
              append do show size(xs)==size(ys)by arithmetic end end end";
           write main
-            "import \"lemmas.l\" as L fn count[n:Nat](xs:Nat[n],ys:Bool[n])returns(r:Nat) ensures \
-             r==size(ys) do have size(xs)==size(ys)by L::lengths(xs,ys) return size(xs)end fn \
-             main()returns(r:Nat)do return count([3,7],[true,false])end";
+            "import \"lemmas.l\" as L fun count[n:Nat](xs:Array[Nat,n],ys:Array[Bool,n]) => (r:Nat) ensures \
+             r==size(ys) do have size(xs)==size(ys)by L::lengths(xs,ys) return size(xs)end fun \
+             main() => (r:Nat)do return count([3,7],[true,false])end";
           let imported = L_language.Modules.load ~file:main |> Elaborate.check in
           let report = Prove.run imported in
           ensure (Prove.success report) "imported synchronized induction";
@@ -390,7 +390,7 @@ let () =
                report.goals)
             "synchronized induction dependencies lost through theorem import";
           write library
-            "module Lemmas export theorem lengths[n:Nat](xs:Nat[n],ys:Bool[n]): \
+            "module Lemmas export theorem lengths[n:Nat](xs:Array[Nat,n],ys:Array[Bool,n]): \
              size(xs)==size(ys)proof induct (xs,ys)do case empty do show size(xs)==size(ys)by \
              arithmetic end case append do have false by arithmetic show size(xs)==size(ys)by \
              arithmetic end end end";

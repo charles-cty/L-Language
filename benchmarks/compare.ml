@@ -153,6 +153,7 @@ and type_json (ty : Syntax.typ) =
   | Array (s, ds) -> `List (type_json s :: List.map expression_json ds)
   | Product ts -> `List (`String "product" :: List.map type_json ts)
   | Result (a, b) -> `List [ `String "result"; type_json a; type_json b ]
+  | Never -> `List [ `String "never" ]
   | Function (ps, r) -> `List [ `String "function"; `List (List.map type_json ps); type_json r ]
   | Ranked (callback, ranks) ->
       `List [ `String "ranked"; type_json callback; `List (List.map expression_json ranks) ]

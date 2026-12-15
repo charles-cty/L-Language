@@ -8,77 +8,77 @@ let ensure condition message =
 
 let cases =
   [
-    ( "fn main() returns (r:I64[0]) do buffer b:I64 capacity 0 do return bufferValues(b) end end",
+    ( "fun main() => (r:Array[I64,0]) do buffer b:I64 capacity 0 do return bufferValues(b) end end",
       Ok "[]",
       0 );
-    ( "fn main() returns (r:Bool) do buffer b:I64 capacity 0 do return tryAppend(b,[]) end end",
+    ( "fun main() => (r:Bool) do buffer b:I64 capacity 0 do return tryAppend(b,[]) end end",
       Ok "true",
       0 );
-    ( "fn main() returns (r:(Nat,Nat)) do buffer b:I64 capacity 3 do return \
+    ( "fun main() => (r:(Nat,Nat)) do buffer b:I64 capacity 3 do return \
        (bufferLength(b),bufferCapacity(b)) end end",
       Ok "(0,3)",
       5 );
-    ( "fn main() returns (r:I64[2]) do buffer b:I64 capacity 2 do assert tryAppend(b,[3,7]) return \
+    ( "fun main() => (r:Array[I64,2]) do buffer b:I64 capacity 2 do assert tryAppend(b,[3,7]) return \
        bufferValues(b) end end",
       Ok "[3,7]",
       6 );
-    ( "fn main() returns (r:I64[0]) do buffer b:I64 capacity 1 do assert not tryAppend(b,[3,7]) \
+    ( "fun main() => (r:Array[I64,0]) do buffer b:I64 capacity 1 do assert not tryAppend(b,[3,7]) \
        return bufferValues(b) end end",
       Ok "[]",
       3 );
-    ( "fn main() returns (r:I64[1]) do buffer b:I64 capacity 2 do assert tryAppend(b,[3]) assert \
+    ( "fun main() => (r:Array[I64,1]) do buffer b:I64 capacity 2 do assert tryAppend(b,[3]) assert \
        not tryAppend(b,[7,9]) return bufferValues(b) end end",
       Ok "[3]",
       6 );
-    ( "fn main() returns (r:I64[3]) do buffer b:I64 capacity 3 do assert tryAppend(b,[3]) assert \
+    ( "fun main() => (r:Array[I64,3]) do buffer b:I64 capacity 3 do assert tryAppend(b,[3]) assert \
        tryAppend(b,[7,9]) return bufferValues(b) end end",
       Ok "[3,7,9]",
       9 );
-    ( "fn main() returns (r:(I64[2],I64[3])) do buffer b:I64 capacity 2 do assert \
+    ( "fun main() => (r:(Array[I64,2],Array[I64,3])) do buffer b:I64 capacity 2 do assert \
        tryAppend(b,[3,7]) let saved=bufferValues(b) bufferReserve(b,5) assert tryAppend(b,[9]) \
        return (saved,bufferValues(b)) end end",
       Ok "([3,7],[3,7,9])",
       20 );
-    ( "fn main() returns (r:I64[2]) do buffer b:I64 capacity 1 do assert tryAppend(b,[3]) region \
+    ( "fun main() => (r:Array[I64,2]) do buffer b:I64 capacity 1 do assert tryAppend(b,[3]) region \
        work do bufferReserve(b,5) assert tryAppend(b,[7]) end return bufferValues(b) end end",
       Ok "[3,7]",
       10 );
-    ( "fn main() returns (r:I64[2]) do var result=[0,0] buffer b:I64 capacity 2 do assert \
+    ( "fun main() => (r:Array[I64,2]) do var result=[0,0] buffer b:I64 capacity 2 do assert \
        tryAppend(b,[3,7]) result:=bufferValues(b) end return result end",
       Ok "[3,7]",
       8 );
-    ( "fn main() returns (r:I64[2]) do buffer outer:I64 capacity 2 do buffer inner:I64 capacity 2 \
+    ( "fun main() => (r:Array[I64,2]) do buffer outer:I64 capacity 2 do buffer inner:I64 capacity 2 \
        do assert tryAppend(inner,[3,7]) assert tryAppend(outer,bufferValues(inner)) end return \
        bufferValues(outer) end end",
       Ok "[3,7]",
       10 );
-    ( "fn main() returns (r:I64[2]) do region work do buffer b:I64 capacity 2 do assert \
+    ( "fun main() => (r:Array[I64,2]) do region work do buffer b:I64 capacity 2 do assert \
        tryAppend(b,[3,7]) return bufferValues(b) end end end",
       Ok "[3,7]",
       6 );
-    ( "fn main() returns (r:Bool[2]) do buffer b:Bool capacity 3 do assert \
+    ( "fun main() => (r:Array[Bool,2]) do buffer b:Bool capacity 3 do assert \
        tryAppend(b,[true,false]) return bufferValues(b) end end",
       Ok "[true,false]",
       7 );
-    ( "fn main() returns (r:Nat) do buffer b:I64 capacity 4 do bufferReserve(b,2) return \
+    ( "fun main() => (r:Nat) do buffer b:I64 capacity 4 do bufferReserve(b,2) return \
        bufferCapacity(b) end end",
       Ok "4",
       4 );
-    ( "fn main() returns (r:Nat) do buffer b:I64 capacity 2 do return bufferLength(b) end end",
+    ( "fun main() => (r:Nat) do buffer b:I64 capacity 2 do return bufferLength(b) end end",
       Error "ResourceExhausted",
       1 );
-    ( "fn main() returns (r:Nat) do buffer b:I64 capacity 2 do return bufferLength(b) end end",
+    ( "fun main() => (r:Nat) do buffer b:I64 capacity 2 do return bufferLength(b) end end",
       Ok "0",
       2 );
-    ( "fn main() returns (r:Nat) do buffer b:I64 capacity 1 do assert tryAppend(b,[3]) \
+    ( "fun main() => (r:Nat) do buffer b:I64 capacity 1 do assert tryAppend(b,[3]) \
        bufferReserve(b,10) return bufferLength(b) end end",
       Error "ResourceExhausted",
       11 );
-    ( "fn main() returns (r:Nat) do buffer b:I64 capacity 1 do assert tryAppend(b,[3]) \
+    ( "fun main() => (r:Nat) do buffer b:I64 capacity 1 do assert tryAppend(b,[3]) \
        bufferReserve(b,10) return bufferLength(b) end end",
       Ok "1",
       12 );
-    ( "fn main() returns (r:I64) do buffer b:I64 capacity 1 do assert tryAppend(b,[3]) return \
+    ( "fun main() => (r:I64) do buffer b:I64 capacity 1 do assert tryAppend(b,[3]) return \
        9223372036854775807+1 end end",
       Error "Overflow",
       2 );
@@ -157,19 +157,19 @@ let () =
         failwith "expected buffer permission rejection"
       with Diagnostic.Error _ -> incr checks)
     [
-      "fn main() returns (r:I64) do buffer b:I64 capacity 1 do return b end end";
-      "fn main() do buffer b:I64 capacity 1 do let alias=b end end";
-      "fn main() do buffer b:I64 capacity 1 do (b,b) end end";
-      "fn main() returns (r:I64) do buffer b:I64 capacity 1 do return b[0] end end";
-      "fn main() do buffer b:I64 capacity 1 do let f=fn(x:I64)=>bufferLength(b) end end";
-      "fn main() do buffer b:I64 capacity 1 do tryAppend(b,[true]) end end";
-      "fn main() do buffer b:String capacity 1 do () end end";
-      "fn main() returns (r:Nat) do buffer b:I64 capacity 1 do () end return bufferLength(b) end";
-      "fn main() do buffer b:I64 capacity 1 do tryAppend(if true then b else b end,[3]) end end";
+      "fun main() => (r:I64) do buffer b:I64 capacity 1 do return b end end";
+      "fun main() do buffer b:I64 capacity 1 do let alias=b end end";
+      "fun main() do buffer b:I64 capacity 1 do (b,b) end end";
+      "fun main() => (r:I64) do buffer b:I64 capacity 1 do return b[0] end end";
+      "fun main() do buffer b:I64 capacity 1 do let f=fun(x:I64)=>bufferLength(b) end end";
+      "fun main() do buffer b:I64 capacity 1 do tryAppend(b,[true]) end end";
+      "fun main() do buffer b:String capacity 1 do () end end";
+      "fun main() => (r:Nat) do buffer b:I64 capacity 1 do () end return bufferLength(b) end";
+      "fun main() do buffer b:I64 capacity 1 do tryAppend(if true then b else b end,[3]) end end";
     ];
   let collect =
     Elaborate.parse_and_check ~file:"buffer-model.l"
-      "fn collect[n:Nat](values:I64[n],initial:Nat,extra:Nat) returns exists k:Nat.(r:I64[k]) do \
+      "fun collect[n:Nat](values:Array[I64,n],initial:Nat,extra:Nat) => exists k:Nat.(r:Array[I64,k]) do \
        buffer b:I64 capacity initial do var i:Nat=0 while i<n do let ok=tryAppend(b,[values[i]]) \
        if not ok then bufferReserve(b,bufferCapacity(b)+extra) let \
        accepted=tryAppend(b,[values[i]]) end i:=i+1 end return bufferValues(b) end end"
@@ -201,7 +201,7 @@ let () =
   done;
   let reclamation =
     Elaborate.parse_and_check ~file:"buffer-reclamation.l"
-      "fn main() returns (r:Nat) do var i:Nat=0 var count:Nat=0 while i<128 do buffer \
+      "fun main() => (r:Nat) do var i:Nat=0 var count:Nat=0 while i<128 do buffer \
        iteration:I64 capacity 20000 do count:=count+bufferCapacity(iteration) end i:=i+1 end \
        return count end"
     |> Prove.admit

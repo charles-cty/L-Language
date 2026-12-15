@@ -210,6 +210,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | Result (ok, err) ->
         let payload = call "l_project" [ value; int 0 ] in
         [ If (call "l_is_ok" [ value ], shape_check ok payload, shape_check err payload) ]
+    | Bottom -> [ fail "value does not inhabit !" ]
     | _ -> []
   in
   let temporaries = ref [] in

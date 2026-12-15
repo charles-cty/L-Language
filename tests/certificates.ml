@@ -372,10 +372,10 @@ let () =
         Fun.protect
           ~finally:(fun () -> Sys.remove source)
           (fun () ->
-            Certificate.write source "fn bound(x:Integer)requires x>=3 ensures x>=2 do end";
+            Certificate.write source "fun bound(x:Integer)requires x>=3 ensures x>=2 do end";
             let status, _, errors = cli [ "prove"; source; "--certificates"; directory ] in
             ensure (status = Unix.WEXITED 0) ("CLI scalar export: " ^ errors);
-            Certificate.write source "fn bound(x:Integer)requires x>=4 ensures x>=2 do end";
+            Certificate.write source "fun bound(x:Integer)requires x>=4 ensures x>=2 do end";
             let status, _, _ = cli [ "replay"; source; "--certificates"; directory ] in
             ensure (status = Unix.WEXITED 1) "stronger but changed source must not replay"));
     Printf.printf "certificates: %d checks with real cvc5/Carcara\n" !checks

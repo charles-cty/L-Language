@@ -5,7 +5,7 @@ A sum declaration defines a nominal type and its constructors:
 ```text
 type Option[A] = None | Some(A)
 type Choice[A,B] = Neither | Left(A) | Right(B)
-type Status = Idle | Failed(String) | Ready(Option[I64[2]])
+type Status = Idle | Failed(String) | Ready(Option[Array[I64,2]])
 ```
 
 Type parameters stand for complete value types. Arguments can be scalars,
@@ -19,14 +19,14 @@ Generic constructors need an expected type from an annotation, argument,
 record field, product component, or return type:
 
 ```text
-fn unwrap(value:Option[I64]) returns (result:I64) do
+fun unwrap(value:Option[I64]) => (result:I64) do
     return match value with
         None => 0
         Some(number) => number
     end
 end
 
-fn main() returns (result:I64) do
+fun main() => (result:I64) do
     let value:Option[I64]=Some(7)
     return unwrap(value)
 end
@@ -42,7 +42,7 @@ A bare constructor has no payload: `Idle`. A constructor with parentheses has
 one payload: `Failed("reason")`. Multiple declared components form a product:
 `type Pair = Pair(Nat,I64)` permits `Pair(3,7)`. Matching binds that product as
 one value, so `Pair(values) => values.1` selects its second component. An empty
-component list in a declaration denotes a Unit payload. A payload constructor
+component list in a declaration denotes a unit payload. A payload constructor
 can share its type's name.
 
 Each match must contain each constructor exactly once. Arms can appear in any

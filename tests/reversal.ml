@@ -21,40 +21,40 @@ let prove source =
 
 let good =
   [
-    "fn twice[n:Nat](xs:I64[n])returns(r:I64[n])ensures r==xs do return reverse(reverse(xs))end";
+    "fun twice[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n])ensures r==xs do return reverse(reverse(xs))end";
     "theorem length[A,n:Nat](xs:Array[A,n]):size(reverse(xs))==n proof show size(reverse(xs))==n \
      by arithmetic end";
-    "fn index[n:Nat](xs:Nat[n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[n-1-i]do end";
-    "fn bools[n:Nat](xs:Bool[n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[n-1-i]do end";
-    "fn gather[n:Nat,k:Nat](xs:I64[n],indices:Nat[k])requires all(indices<n)ensures forall i in \
+    "fun index[n:Nat](xs:Array[Nat,n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[n-1-i]do end";
+    "fun bools[n:Nat](xs:Array[Bool,n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[n-1-i]do end";
+    "fun gather[n:Nat,k:Nat](xs:Array[I64,n],indices:Array[Nat,k])requires all(indices<n)ensures forall i in \
      iota(k).reverse(xs)[indices][i]==xs[n-1-indices[i]]do end";
-    "fn suffix[n:Nat](xs:Nat[n],k:Nat)requires k<=n ensures \
+    "fun suffix[n:Nat](xs:Array[Nat,n],k:Nat)requires k<=n ensures \
      drop(k,reverse(xs))==reverse(take(n-k,xs))do end";
-    "fn arithmetic[n:Nat](xs:Integer[n],ys:Integer[n])ensures \
+    "fun arithmetic[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n])ensures \
      reverse(xs+ys)==reverse(xs)+reverse(ys)do end";
-    "record Cell do value:Nat end fn fields[n:Nat](xs:Array[Cell,n],i:Nat)requires i<n ensures \
+    "record Cell do value:Nat end fun fields[n:Nat](xs:Array[Cell,n],i:Nat)requires i<n ensures \
      reverse(xs)[i].value==xs[n-1-i].value do end";
-    "fn nested[n:Nat](xs:Array[Nat[2],n],i:Nat)requires i<n ensures \
+    "fun nested[n:Nat](xs:Array[Array[Nat,2],n],i:Nat)requires i<n ensures \
      reverse(xs)[i][1]==xs[n-1-i][1]do end";
-    "fn empty(xs:Nat[0])ensures reverse(xs)==[]do end";
-    "fn first(xs:Nat[3])ensures reverse(xs)[0]==xs[2]ensures reverse(xs)[2]==xs[0]do end";
-    "fn callback[n:Nat](xs:Nat[n])ensures size(map(fn(x:Nat)=>x,reverse(xs)))==n do end";
-    "fn rows[m:Nat](xs:Nat[m,2])ensures forall i in iota(m). rank(reverse,1)(xs)[i,0]==xs[i,1]do \
+    "fun empty(xs:Array[Nat,0])ensures reverse(xs)==[]do end";
+    "fun first(xs:Array[Nat,3])ensures reverse(xs)[0]==xs[2]ensures reverse(xs)[2]==xs[0]do end";
+    "fun callback[n:Nat](xs:Array[Nat,n])ensures size(map(fun(x:Nat)=>x,reverse(xs)))==n do end";
+    "fun rows[m:Nat](xs:Array[Nat,m,2])ensures forall i in iota(m). rank(reverse,1)(xs)[i,0]==xs[i,1]do \
      end";
   ]
 
 let bad =
   [
-    "fn wrong[n:Nat](xs:Nat[n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[n-i]do end";
-    "fn wrong[n:Nat](xs:Nat[n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[i]do end";
-    "fn wrong[n:Nat](xs:Nat[n],k:Nat)requires k<=n ensures \
+    "fun wrong[n:Nat](xs:Array[Nat,n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[n-i]do end";
+    "fun wrong[n:Nat](xs:Array[Nat,n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[i]do end";
+    "fun wrong[n:Nat](xs:Array[Nat,n],k:Nat)requires k<=n ensures \
      take(k,reverse(xs))==reverse(take(k,xs))do end";
-    "fn wrong(xs:I64[2])ensures reverse(reverse(xs+1))==xs+1 do end";
-    "fn wrong(xs:Nat[0])ensures reverse(xs)[0]==0 do end";
-    "fn wrong(xs:Nat[2])ensures reverse([xs[2]])==reverse([xs[2]])do end";
-    "fn wrong[n:Nat](xs:Nat[n])ensures reverse(reverse(take(n+1,xs)))==take(n+1,xs)do end";
-    "fn wrong()ensures reverse(reverse([1/0]))==[0]do end";
-    "fn wrong()ensures reverse(reverse(tabulate([1],fn(i:Nat)=>1/0)))==[0]do end";
+    "fun wrong(xs:Array[I64,2])ensures reverse(reverse(xs+1))==xs+1 do end";
+    "fun wrong(xs:Array[Nat,0])ensures reverse(xs)[0]==0 do end";
+    "fun wrong(xs:Array[Nat,2])ensures reverse([xs[2]])==reverse([xs[2]])do end";
+    "fun wrong[n:Nat](xs:Array[Nat,n])ensures reverse(reverse(take(n+1,xs)))==take(n+1,xs)do end";
+    "fun wrong()ensures reverse(reverse([1/0]))==[0]do end";
+    "fun wrong()ensures reverse(reverse(tabulate([1],fun(i:Nat)=>1/0)))==[0]do end";
   ]
 
 let with_file suffix action =
@@ -132,8 +132,8 @@ let () =
   native admitted (Ok "([11,7,3],0)");
   let model =
     prove
-      "fn reverseCopy[A,n:Nat](xs:Array[A,n])returns(r:Array[A,n])do return reverse(xs)end fn \
-       window[n:Nat](xs:I64[n],k:Nat)returns exists m:Nat.(r:I64[m]) requires k<=n do return \
+      "fun reverseCopy[A,n:Nat](xs:Array[A,n]) => (r:Array[A,n])do return reverse(xs)end fun \
+       window[n:Nat](xs:Array[I64,n],k:Nat) => exists m:Nat.(r:Array[I64,m]) requires k<=n do return \
        take(k,reverse(xs))end"
   in
   let random = Random.State.make [| 0x524556; 2026; 12; 11 |] in
@@ -178,16 +178,16 @@ let () =
         "native boundary agrees with interpreted reversal";
       native admitted expected)
     [
-      ( "record Cell do xs:Nat[2]end fn main()returns(r:Array[Cell,2])do region local do return \
+      ( "record Cell do xs:Array[Nat,2]end fun main() => (r:Array[Cell,2])do region local do return \
          reverse([Cell{xs=[3,7]},Cell{xs=[11,19]}])end end",
         Ok "[Cell{xs=[11,19]},Cell{xs=[3,7]}]" );
-      ("fn main()returns(r:Nat[0])do return reverse([])end", Ok "[]");
-      ("fn main()returns(r:Nat[1])do return reverse([7])end", Ok "[7]");
-      ("fn main()returns(r:I64[1])do return reverse([9223372036854775807+1])end", Error "Overflow");
-      ("fn main()returns(r:I64)do return reverse([3,7])[2]end", Error "BoundsError");
+      ("fun main() => (r:Array[Nat,0])do return reverse([])end", Ok "[]");
+      ("fun main() => (r:Array[Nat,1])do return reverse([7])end", Ok "[7]");
+      ("fun main() => (r:Array[I64,1])do return reverse([9223372036854775807+1])end", Error "Overflow");
+      ("fun main() => (r:I64)do return reverse([3,7])[2]end", Error "BoundsError");
     ];
   let budget =
-    checked "fn main()returns(r:Nat[3])do return reverse(reverse([3,7,11]))end" |> Prove.admit
+    checked "fun main() => (r:Array[Nat,3])do return reverse(reverse([3,7,11]))end" |> Prove.admit
   in
   let limits = { Interpret.default_limits with elements = 8 } in
   ensure
