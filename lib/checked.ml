@@ -1758,6 +1758,59 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         { b with typ = Function (ps, r, Effect_row.open_inferred row) }
     | _ -> b
   in
+  let fresh_arguments name =
+    let instances =
+      List.map
+        (fun (_, typ) ->
+          match typ with
+          | TypeParameter (uid, n) ->
+              let instance = fresh () in
+              Hashtbl.add inference instance None;
+              (uid, TypeParameter (instance, n))
+          | _ -> assert false)
+        (Hashtbl.find type_environments name)
+    in
+    let row_variables =
+      List.map
+        (fun (_, row) ->
+          let v = Option.get row.Effect_row.tail in
+          (v.id, Effect_row.fresh v.name))
+        (Hashtbl.find row_environments name)
+    in
+    (instances, row_variables)
+  in
+  let value_parameters (source : Syntax.function_decl) parameters =
+    List.filteri (fun i _ -> i < List.length source.parameters) parameters
+  in
+  let unresolved typ =
+    let found = ref false in
+    ignore
+      (map_type_parameters
+         (fun id n ->
+           if Hashtbl.mem inference id then found := true;
+           TypeParameter (id, n))
+         (resolve_type typ));
+    !found
+  in
+  (* A callback can relate two unknowns of its enclosing call. For example
+     apply(identity, x) equates the input and output before checking x.
+     Only project type information here. The ordinary call inside the
+     closure checks the body interface, evidence and instance arguments. *)
+  let constrain_callback at name ps r =
+    let source, _, parameters, result, _ = find_function at name in
+    let instances, rows = fresh_arguments name in
+    let project t =
+      map_type_parameters
+        (fun id n -> Option.value ~default:(TypeParameter (id, n)) (List.assoc_opt id instances))
+        t
+      |> map_effect_rows (Effect_row.instantiate rows)
+      |> resolve_dimensions [] (ref [])
+    in
+    let parameters = value_parameters source parameters in
+    require at (List.length ps = List.length parameters) "function argument count mismatch";
+    List.iter2 (fun ty (b : binding) -> unify_type at ty (project b.typ)) ps parameters;
+    unify_type at r (project result.typ)
+  in
   let lifted at a b =
     match (a, b) with
     | Array (t, ds), x when x = t -> Array (t, ds)
@@ -2156,7 +2209,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         | _ -> ());
         make ty (Number n)
     | Syntax.Boolean b -> make bool (Boolean b)
-    | Syntax.Name name ->
+    | Syntax.Name name when List.mem_assoc name env || not (Hashtbl.mem symbols name) ->
         let b = lookup e.span env name in
         require e.span
           (not (Hashtbl.mem packages b.uid || Hashtbl.mem loan_functions b.uid))
@@ -2655,41 +2708,77 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         in
         compatible body.span bool body.typ;
         make bool (Quantify (q, binding, domain, body))
-    | Syntax.Lambda (params, body) ->
+    | Syntax.Lambda _ | Syntax.Name _ ->
         let hints = match expected with Some (Function (ps, _, _)) -> Some ps | _ -> parameters in
-        let params =
-          List.mapi
-            (fun i (name, ty) ->
-              match ty with
-              | None ->
-                  let typ =
-                    match hints with
-                    | Some ps when List.length ps = List.length params ->
-                        resolve_type (List.nth ps i)
-                    | _ ->
-                        error e.span "lambda parameter %s needs a type or a function context" name
-                  in
-                  require e.span
-                    (not (contains_permission typ))
-                    "borrowed parameters need explicit types";
-                  ignore
-                    (map_type_parameters
-                       (fun uid n ->
-                         require e.span
-                           (not (Hashtbl.mem inference uid))
-                           "lambda parameter type is ambiguous";
-                         TypeParameter (uid, n))
-                       typ);
-                  bind name typ
-              | Some (Syntax.Borrowed (family, scalar)) ->
-                  let b = bind name unit in
-                  {
-                    b with
-                    typ =
-                      borrowed_type e.span b.uid family (translate_local caller env e.span scalar);
-                  }
-              | Some ty -> bind name (translate_local caller env e.span ty))
-            params
+        let params, build_body =
+          match e.node with
+          | Syntax.Name name ->
+              let source, _, formals, _, _ = find_function e.span name in
+              let inputs =
+                match hints with
+                | Some ps -> ps
+                | None ->
+                    require e.span
+                      (source.type_parameters = [] && source.dimensions = []
+                     && source.row_parameters = [] && source.instances = [])
+                      "generic function value needs a function type context";
+                    List.map (fun (b : binding) -> b.typ) (value_parameters source formals)
+              in
+              require e.span
+                (List.length inputs = List.length source.parameters)
+                "function argument count mismatch";
+              (* Bind fresh arguments, never the declaration's bindings. The
+                 generated names cannot shadow a source name or an instance. *)
+              let ps =
+                List.mapi
+                  (fun i ty ->
+                    let b = bind ("$arg" ^ string_of_int i) (resolve_type ty) in
+                    match b.typ with
+                    | Storage (t, Interval _) -> { b with typ = Storage (t, Interval (b.uid, [])) }
+                    | _ -> b)
+                  inputs
+              in
+              let args = List.map (fun b -> Syntax.expr e.span (Syntax.Name b.name)) ps in
+              ( ps,
+                fun env expected ->
+                  named_application ~proof:false env context caller expected e name args )
+          | Syntax.Lambda (params, body) ->
+              ( List.mapi
+                  (fun i (name, ty) ->
+                    match ty with
+                    | None ->
+                        let typ =
+                          match hints with
+                          | Some ps when List.length ps = List.length params ->
+                              resolve_type (List.nth ps i)
+                          | _ ->
+                              error e.span "lambda parameter %s needs a type or a function context"
+                                name
+                        in
+                        require e.span
+                          (not (contains_permission typ))
+                          "borrowed parameters need explicit types";
+                        ignore
+                          (map_type_parameters
+                             (fun uid n ->
+                               require e.span
+                                 (not (Hashtbl.mem inference uid))
+                                 "lambda parameter type is ambiguous";
+                               TypeParameter (uid, n))
+                             typ);
+                        bind name typ
+                    | Some (Syntax.Borrowed (family, scalar)) ->
+                        let b = bind name unit in
+                        {
+                          b with
+                          typ =
+                            borrowed_type e.span b.uid family
+                              (translate_local caller env e.span scalar);
+                        }
+                    | Some ty -> bind name (translate_local caller env e.span ty))
+                  params,
+                fun env expected -> elaborate_expr env context caller ?expected body )
+          | _ -> assert false
         in
         let result_context =
           match expected with
@@ -2721,9 +2810,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               effect_sink := previous_sink;
               handled_effects := previous_handled)
             (fun () ->
-              elaborate_expr
+              build_body
                 (List.map (fun b -> (b.name, b)) (params @ List.map snd candidates) @ env)
-                context caller ?expected:result_context body)
+                result_context)
         in
         require e.span
           (not (contains_permission body.typ))
@@ -2835,8 +2924,12 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           | Ranked (rs, t) -> Ranked (rs, hide_local_dimensions t)
           | t -> t
         in
-        let result = result_at result_context body.typ in
-        let row = if Option.is_some loan then row else Effect_row.open_inferred row in
+        let result, row =
+          match (e.node, loan) with
+          | Syntax.Name _, _ -> (body.typ, row)
+          | _, None -> (result_at result_context body.typ, Effect_row.open_inferred row)
+          | _ -> (result_at result_context body.typ, row)
+        in
         make
           (Function (List.map (fun (b : binding) -> b.typ) params, hide_local_dimensions result, row))
           (Lambda (params, body))
@@ -3086,13 +3179,11 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         ((!specification && not !entry_condition) || List.mem caller syntax.models)
         "model functions are available only in proofs and postconditions";
     let slots = Option.value ~default:[] (Hashtbl.find_opt dictionary_slots name) in
-    let parameters =
-      List.filteri (fun i _ -> i < List.length parameters - List.length slots) parameters
-    in
+    let parameters = value_parameters source parameters in
     let selections = ref [] in
     let supplied_instances =
       match e.node with
-      | Syntax.TheoremApply _ | Syntax.Call ({ node = Syntax.Name _; _ }, _) -> []
+      | Syntax.Name _ | Syntax.TheoremApply _ | Syntax.Call ({ node = Syntax.Name _; _ }, _) -> []
       | Syntax.Call ({ node = Syntax.Index (_, arguments); _ }, _) ->
           let arguments = match arguments.node with Syntax.Tuple xs -> xs | _ -> [ arguments ] in
           List.filter_map
@@ -3197,24 +3288,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     require e.span
       ((not !specification) || supplied_instances = [])
       "effect instances cannot be passed in specifications";
-    let instances =
-      List.map
-        (fun (_, typ) ->
-          match typ with
-          | TypeParameter (uid, n) ->
-              let instance = fresh () in
-              Hashtbl.add inference instance None;
-              (uid, TypeParameter (instance, n))
-          | _ -> assert false)
-        (Hashtbl.find type_environments name)
-    in
-    let row_variables =
-      List.map
-        (fun (_, row) ->
-          let v = Option.get row.Effect_row.tail in
-          (v.id, Effect_row.fresh v.name))
-        (Hashtbl.find row_environments name)
-    in
+    let instances, row_variables = fresh_arguments name in
     let instance_labels =
       List.map2
         (fun (formal : binding) (actual : binding) -> (formal.uid, (actual.uid, actual.name)))
@@ -3257,20 +3331,35 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           List.iter2 (fun ty (x : term) -> compatible e.span ty x.typ) formal_types values;
           values
       | None ->
+          let check (formal : binding) expected a =
+            let argument =
+              match resolve_type expected with
+              | Function (ps, r, _) when formal.total_callback ->
+                  let argument = function_argument ~result:r env context caller e.span a ps in
+                  total_callbacks := (argument, ps, Some r) :: !total_callbacks;
+                  argument
+              | _ -> elaborate_expr env context caller ~expected a
+            in
+            (* A named value forwards a parameter, not an aborting computation.
+               Keep its arrow exact even when a parameter has type !. *)
+            (match e.node with
+            | Syntax.Name _ -> unify_type a.span expected argument.typ
+            | _ -> compatible a.span expected argument.typ);
+            argument
+          in
+          (* Defer only unresolved named adapters. This lets a later argument
+             supply the type for a dictionary without reordering evaluation. *)
           List.map2
-            (fun ((formal : binding), expected) a ->
-              let argument =
-                match expected with
-                | Function (ps, r, _) when formal.total_callback ->
-                    let argument = function_argument ~result:r env context caller e.span a ps in
-                    total_callbacks := (argument, ps, Some r) :: !total_callbacks;
-                    argument
-                | _ -> check_expr env context caller expected a
-              in
-              if formal.total_callback then compatible a.span expected argument.typ;
-              argument)
+            (fun (formal, expected) (a : Syntax.expr) ->
+              match (a.node, resolve_type expected) with
+              | Name n, Function (ps, r, _)
+                when (not (List.mem_assoc n env)) && Hashtbl.mem symbols n && unresolved expected ->
+                  constrain_callback a.span n ps r;
+                  lazy (check formal expected a)
+              | _ -> Lazy.from_val (check formal expected a))
             (List.combine parameters formal_types)
             args
+          |> List.map Lazy.force
     in
     let binding_for uid =
       match
@@ -4104,22 +4193,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   and function_argument ?result env context caller at e parameters =
     match e.Syntax.node with
     | Syntax.Name name
-      when (Operator.is_callback name
-           || List.exists (fun (f, _, _, _, _) -> f.Syntax.name = name) runtime_interfaces)
+      when Operator.is_callback name
+           && (not (Hashtbl.mem symbols name))
            && not (List.mem_assoc name env) ->
-        (match List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) runtime_interfaces with
-        | Some (source, _, _, _, _) ->
-            require at
-              (source.effects = [] && source.effect_tail = None)
-              "array callbacks cannot perform external effects";
-            require at
-              (not
-                 (List.exists
-                    (fun (_, typ) -> match typ with Syntax.Borrowed _ -> true | _ -> false)
-                    source.parameters))
-              "borrowed functions require direct calls; array callbacks have value parameters"
-        | None -> ());
-        let ps = List.mapi (fun i ty -> bind ("arg" ^ string_of_int i) ty) parameters in
+        let ps = List.mapi (fun i ty -> bind ("$arg" ^ string_of_int i) ty) parameters in
         let args = List.map (fun b -> Syntax.expr at (Syntax.Name b.name)) ps in
         let call = Syntax.expr at (Syntax.Call (Syntax.expr at (Syntax.Name name), args)) in
         let body =
@@ -4129,6 +4206,19 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         in
         term at (Function (parameters, body.typ, Effect_row.empty)) (Lambda (ps, body))
     | _ -> (
+        (match e.node with
+        | Syntax.Name n when Hashtbl.mem symbols n && not (List.mem_assoc n env) ->
+            let source, _, _, _, _ = find_function at n in
+            require at
+              (source.effects = [] && source.effect_tail = None)
+              "array callbacks cannot perform external effects";
+            require at
+              (not
+                 (List.exists
+                    (fun (_, ty) -> match ty with Syntax.Borrowed _ -> true | _ -> false)
+                    source.parameters))
+              "array callbacks require value parameters"
+        | _ -> ());
         let expected = Option.map (fun r -> Function (parameters, r, Effect_row.empty)) result in
         let f = elaborate_expr env context caller ~parameters ?expected e in
         match f.typ with

@@ -2,11 +2,82 @@ open L_language
 open Harness
 
 let checked = parse_and_check ~file:"generic-functions.l"
-
 let describe = function Ok value -> value | Error failure -> failure
+let identity = "total fun identity[A](x:A) => (r:A) do return x end "
+let apply = "fun apply[A,B](f:fn(A)->B,x:A) => (r:B) do return f(x) end "
 
 let cases =
   [
+    ( identity ^ apply
+      ^ {|fun main() => (r:(Nat,I64,Bool)) do
+          let f:fn(Nat)->Nat=identity
+          let a=apply(identity,42)
+          let b=apply(identity,true)
+          return (apply(identity,f(3)),a,b)
+        end|},
+      Ok "(3,42,true)" );
+    ( identity
+      ^ {|fun main() => (r:Array[Nat,2]) do
+          let xs:Array[Nat,2]=[7,9]
+          let f:fn(Nat)->Nat=identity
+          return map(f,map(identity,xs))
+        end|},
+      Ok "[7,9]" );
+    ( identity ^ apply
+      ^ {|record Box[A] do f:fn(A)->A end
+        fun get[A]() => (r:fn(A)->A) do return identity end
+        fun main() => (r:Nat) do
+          let box:Box[Nat]=Box{f=identity}
+          let a:fn(fn(Nat)->Nat,Nat)->Nat=apply
+          let f:fn(Nat)->Nat=get()
+          return a(box.f,f(7))
+        end|},
+      Ok "7" );
+    ( apply
+      ^ {|fun twice[A:Add](x:A) => (r:A) do return x+x end
+        fun get[A:Add](x:A) => (r:fn(A)->A) do return twice end
+        fun main() => (r:(Nat,I64)) do
+          let n:Nat=5
+          let doubled=apply(twice,21)
+          return (get(n)(n),doubled)
+        end|},
+      Ok "(10,42)" );
+    ( apply
+      ^ {|fun flip[A,n:Nat](xs:Array[A,n]) => (r:Array[A,n]) do return reverse(xs) end
+        fun main() => (r:Array[Nat,2]) do
+          let f:fn(Array[Nat,2])->Array[Nat,2]=flip
+          return apply(flip,f([7,9]))
+        end|},
+      Ok "[7,9]" );
+    ( {|fun empty[A]() => (r:Array[A,0]) do return [] end
+        fun main() => (r:Array[Nat,0]) do let f:fn()->Array[Nat,0]=empty return f() end|},
+      Ok "[]" );
+    ( {|fun arg0(x:Nat) => (r:Nat) do return x end
+        fun main() => (r:Nat) do
+          let original=arg0
+          let arg0=fun(n:Nat)=>n+1
+          let shadow:fn(Nat)->Nat=arg0
+          return shadow(original(5))
+        end|},
+      Ok "6" );
+    ( {|fun run[A,s:Effect](f:fn()->A effects {|s}) => (r:A) effects {|s} do return f() end
+        fun main() => (r:Nat) do
+          return handle e:Reader[Nat] in do
+            let g:fn(fn()->Nat effects {e})->Nat effects {e}=run
+            return g(fun()=>perform e.get())
+          end with return x=>x get()=>resume(5) end
+        end|},
+      Ok "5" );
+    ( {|fun len[A](b:borrow Buffer[A]) => (r:Nat) do return bufferLength(b) end
+        fun main() => (r:Nat) do
+          let f:fn(borrow Buffer[Nat])->Nat=len
+          buffer b:Nat capacity 2 do assert tryAppend(b,[7,8]) return f(b) end
+        end|},
+      Ok "2" );
+    ( identity
+      ^ {|fun call[A](f:total fn(A)->A,x:A) => (r:A) do return f(x) end
+        fun main() => (r:Nat) do return call(identity,3) end|},
+      Ok "3" );
     ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:Array[Nat,2]) do return \
        rank(identity,0)([3,7]) end",
       Ok "[3,7]" );
@@ -123,6 +194,25 @@ let cases =
 
 let rejected =
   [
+    identity ^ "fun main() => (r:Nat) do let f=identity return f(3) end";
+    identity ^ "fun main() => (r:Nat) do let f:fn(Bool)->Nat=identity return f(true) end";
+    identity ^ "fun main() => (r:Nat) do let f:fn(Nat,Nat)->Nat=identity return f(1,2) end";
+    identity ^ "fun main() => (r:Bool) do let f:fn(Nat)->Nat=identity return f(true) end";
+    identity ^ "fun bad[e:Reader[Nat]]() => (r:fn(Nat)->Nat effects {e}) do return identity end";
+    "fun f(x:Nat) => (r:Nat) do return x end fun bad() => (r:fn(!)->Nat) do return f end";
+    "fun f() => (r:!) do return f() end fun bad() => (r:fn()->Nat) do return f end";
+    {|fun bad[A](v:A) => (r:A) requires false do return v end
+      fun main() => (r:Nat) do let f:fn(Nat)->Nat=bad return f(4) end|};
+    {|fun partial[A](x:A) => (r:A) do return x end
+      fun main() => (r:Array[Nat,1]) do
+        let f:fn(Nat)->Nat=partial let xs:Array[Nat,1]=[3] return map(f,xs)
+      end|};
+    {|fun plus[A:Add](x:A) => (r:A) do return x+x end
+      fun bad() => (r:fn(Bool)->Bool) do return plus end|};
+    {|fun read[e:Reader[Nat]]() => (r:Nat) effects {e} do return perform e.get() end
+      fun bad() => (r:fn()->Nat) do return read end|};
+    {|fun flip[A,n:Nat](x:Array[A,n]) => (r:Array[A,n]) do return x end
+      fun bad() => (r:fn(Array[Nat,2])->Array[Nat,3]) do return flip end|};
     "fun wrong[A](x:A) => (r:A) do return 7 end fun main() => (r:()) do return () end";
     "fun wrong[A](x:A) => (r:A) do return x+1 end fun main() => (r:()) do return () end";
     "fun wrong[A](x:A) => (r:Bool) do return x==x end fun main() => (r:()) do return () \
@@ -299,8 +389,9 @@ let () =
              count[B,m:Nat](values:Array[B,m]) => (result:Nat) do return size(values) end";
           write application
             "import \"generic.l\" as G fun main() => (r:Nat) ensures r==3 do let \
+             f:fn(Bool)->Bool=G::identity let \
              xs:Array[Bool,3]=rank(G::identity,0)([true,false,true]) return \
-             G::count([true,false,true]) end";
+             G::count([f(true),false,true]) end";
           let load () = L_language.Modules.load ~file:application |> Elaborate.check in
           let program = load () in
           let results = Prove.run program in
