@@ -134,17 +134,9 @@ let plan ~runtime ~output ~source ~file ~bindings ~limits (syntax : Syntax.progr
 let compile ~runtime ~output ~limits plan admitted =
   let checked = Prove.Admission.checked admitted in
   let syntax = Core.syntax checked in
-  let observed = Prove.observations checked in
-  List.iter
-    (fun (fn : Core.function_decl) ->
-      if
-        List.mem fn.source.name syntax.module_exports
-        && Prove.observer_header fn
-        && not (List.mem fn.symbol observed)
-      then
-        Diagnostic.error fn.source.span "cannot establish the domain of public observer %s"
-          fn.source.name)
-    (Core.functions checked);
+  (* The compile command has checked all provider obligations, including total
+     call dependencies. Public observations use that evidence; straight-line
+     syntax is not an additional requirement on an implementation. *)
   Emit_c.build ~owner:plan.owner ~runtime ~output ~limits admitted ~entry:plan.entry;
   save (output ^ ".lmv")
     [

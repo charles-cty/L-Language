@@ -100,7 +100,14 @@ let () =
           Sys.remove (path "source.l");
           run (link [ "client.lmo"; "implementation.lmo" ]);
           execute "true")
-        [ "return x"; "assert true return x+1" ];
+        [
+          "return x";
+          "assert true return x+1";
+          "var i:Nat=0 while i<x invariant i<=x decreases x-i do i:=i+1 end return i";
+          "if x==0 then return 0 else return ident(x-1) end";
+        ];
+      reject (compile "invalid.lmo" (provider "return ident(x)"));
+      reject (compile "invalid.lmo" (provider "return x/0"));
       reject (link [ "client.lmo"; "implementation.lmo"; "implementation.lmo" ]);
       publish "Service" "signature S do total fun ident(x:Nat) => (r:Nat) ensures r==x end end";
       reject (compile "implementation.lmo" (provider "return x+1"));

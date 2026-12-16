@@ -9,6 +9,7 @@ let builtin = function
 
 type 'term t =
   | Theorem of string
+  | Function_contract of string
   | Rewrite of {
       theorem : string;
       dependencies : string list;
@@ -66,6 +67,7 @@ let rec name = function
   | Chain _ -> "conditional rewriting"
   | Congruence _ -> "function congruence"
   | Theorem name -> "theorem application: " ^ name
+  | Function_contract name -> "checked function contract: " ^ name
   | Assumption -> "local equality/assumption"
   | Grade_order -> "grade ordering"
   | Interval -> "linear simplification and integer bounds"
@@ -101,6 +103,7 @@ let rec name = function
   | Termination -> "finite primitives, loop measures, established callback termination"
 
 let rec dependencies = function
+  | Function_contract name -> [ "contract:" ^ name ]
   | Rewrite step ->
       (("theorem:" ^ step.theorem) :: step.dependencies)
       @ List.concat_map (fun (_, proof) -> dependencies proof) step.premises

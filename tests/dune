@@ -1,7 +1,9 @@
 (tests
  (names
   integration
+  core_boundary
   storage_protocols
+  observer_contracts
   derived_reductions
   property
   cli
