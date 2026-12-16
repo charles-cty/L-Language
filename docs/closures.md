@@ -8,9 +8,17 @@ mutable captures and captured resource permissions. They can accept
 [arrow effect rows](effect-rows.md); scoped instance captures cannot escape
 their handler lifetime.
 
-Write an anonymous function as `fun(x:T) => expression`. Each parameter has a
-type annotation. The expression determines the result type and can use
-immutable bindings from the surrounding scope.
+Anonymous functions use `fun(x:T) => expression`. A local function type can
+supply the parameter type, as in `let f:fn(Nat)->Nat=fun(x)=>x`. Array
+combinators can also supply it from their input types. Borrowed parameters
+still require annotations. Without a known parameter type, write it explicitly.
+Later uses of a binding never determine its type.
+
+Checking is bidirectional. An unannotated binding synthesizes its type from
+the initializer. An annotation or declared result checks the expression
+against that type. Named function signatures are fixed before checking bodies,
+including for mutual recursion. Generic arguments are solved at each call.
+Local bindings are monomorphic.
 
 [Pure callback contracts](callback-contracts.md) verify scalar and bounded
 behavior premises for these values, including returned public interfaces.

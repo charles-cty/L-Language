@@ -2,6 +2,7 @@
  (names
   integration
   core_boundary
+  bidirectional
   storage_protocols
   observer_contracts
   derived_reductions

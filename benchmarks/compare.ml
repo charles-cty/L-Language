@@ -106,7 +106,10 @@ let rec expression_json (e : Syntax.expr) =
       `List
         [
           `String "lambda";
-          `List (List.map (fun (n, t) -> `List [ `String n; type_json t ]) ps);
+          `List
+            (List.map
+               (fun (n, t) -> `List [ `String n; Option.fold ~none:`Null ~some:type_json t ])
+               ps);
           recurse body;
         ]
   | Quantify (q, n, d, p) -> `List [ `String (Operator.name q); `String n; recurse d; recurse p ]

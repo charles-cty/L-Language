@@ -21,8 +21,8 @@ fn() -> Nat effects {service}
 fn() -> Nat effects {service|r}
 ```
 
-A missing arrow row means pure. A missing **function declaration** row is
-inferred from the body; an explicit `effects {}` requires purity. Functions bind
+A missing row means pure on both arrows and function declarations. Calls use
+only the declared row, including for forward and recursive calls. Functions bind
 row parameters with `[r:Effect]`, independently of value-type parameters:
 
 ```text

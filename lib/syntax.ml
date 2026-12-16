@@ -20,7 +20,7 @@ and expr_node =
   | Unary of Operator.unary * expr
   | Binary of Operator.binary * expr * expr
   | If of expr * expr * expr
-  | Lambda of (string * typ) list * expr
+  | Lambda of (string * typ option) list * expr
   | Quantify of Operator.quantifier * string * expr * expr
   | Old of expr
   | Resume of expr
@@ -552,7 +552,11 @@ let rec expression ?(fields = true) p minimum =
         make (Block (yield_tail [ statement p ]))
     | "fun" ->
         expect p "(";
-        let params = separated p ")" parameter in
+        let params =
+          separated p ")" (fun p ->
+              let name = identifier p in
+              (name, annotation p))
+        in
         expect p "=>";
         make (Lambda (params, expression p 0))
     | "fn" -> error token.at "use fun for an anonymous function"

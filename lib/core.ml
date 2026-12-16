@@ -760,9 +760,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
   let row_environments = Hashtbl.create 16 in
   let function_rows = Hashtbl.create 16 in
   let active_rows = ref [] in
-  let effect_constraints = ref [] in
   let effect_escape_checks = ref [] in
-  let inferred_rows = ref [] in
   let effect_sink = ref None in
   let handled_effects = ref [] in
   let continuations = Hashtbl.create 16 in
@@ -879,24 +877,18 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
     try action () with Effect_row.Mismatch message -> error at "%s" message
   in
   let use_row at caller row =
-    let handled = !handled_effects in
-    let actual () =
-      List.fold_left (fun row uid -> Effect_row.remove uid row) (Effect_row.normalize row) handled
+    let actual =
+      List.fold_left
+        (fun row uid -> Effect_row.remove uid row)
+        (Effect_row.normalize row) !handled_effects
     in
-    if !specification then
-      effect_constraints := (at, actual, Effect_row.empty) :: !effect_constraints
-    else
-      match !effect_sink with
-      | Some sink ->
-          if handled = [] then sink := row :: !sink
-          else
-            let masked = Effect_row.fresh "handled" in
-            inferred_rows := masked :: !inferred_rows;
-            effect_constraints := (at, actual, masked) :: !effect_constraints;
-            sink := masked :: !sink
-      | None ->
-          effect_constraints :=
-            (at, actual, Hashtbl.find function_rows caller) :: !effect_constraints
+    match !effect_sink with
+    | Some sink when not !specification -> sink := actual :: !sink
+    | _ ->
+        let allowed =
+          if !specification then Effect_row.empty else Hashtbl.find function_rows caller
+        in
+        row_check at (fun () -> Effect_row.include_ actual allowed)
   in
   let borrowed_type at root family scalar =
     require at
@@ -1270,7 +1262,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
           if source.effects_explicit then
             translate_row env source.span
               { Syntax.labels = source.effects; tail = source.effect_tail }
-          else Effect_row.fresh (source.name ^ ".effects")
+          else Effect_row.empty
         in
         Hashtbl.add function_rows source.name row;
         let parameters =
@@ -1596,10 +1588,21 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
     require at (not (Hashtbl.mem frozen b.uid)) "borrowed capture is suspended";
     term at b.typ (Variable b)
   in
-  let rec infer env context caller ?loan ?expected (e : Syntax.expr) =
+  (* A hint (e.g. a scalar type for a lifted operand) need not be the
+     expression's type. Only check_expr enforces a typing judgment. *)
+  let rec synth env context caller e = elaborate_expr env context caller e
+  and check_expr env context caller expected e =
+    let x = elaborate_expr env context caller ~expected e in
+    compatible x.span expected x.typ;
+    x
+  and contextual env context caller expected e =
+    match expected with
+    | None -> synth env context caller e
+    | Some typ -> check_expr env context caller typ e
+  and elaborate_expr env context caller ?loan ?parameters ?expected (e : Syntax.expr) =
     let expected = Option.map resolve_type expected in
     let make = term e.span in
-    let recurse ?expected x = infer env context caller ?expected x in
+    let recurse ?expected x = elaborate_expr env context caller ?expected x in
     let numeric_expected =
       match expected with
       | Some ty when numeric_type ty -> Option.map (fun s -> Scalar s) (element ty)
@@ -1898,7 +1901,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                     "constructor pattern has the wrong payload arity";
                   let b = Option.map (fun n -> bind n (Option.get payload)) binder in
                   let env = List.map (fun (b : binding) -> (b.name, b)) (Option.to_list b) @ env in
-                  let body = infer env context caller ?expected:!result body in
+                  let body = elaborate_expr env context caller ?expected:!result body in
                   (match !result with
                   | None when body.typ <> Bottom -> result := Some body.typ
                   | Some t -> compatible body.span t body.typ
@@ -1934,7 +1937,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
         let entry_env =
           List.map (fun b -> (b.name, b)) (!specification_binders @ parameters @ dims)
         in
-        let x = infer entry_env [] caller ?expected x in
+        let x = elaborate_expr entry_env [] caller ?expected x in
         make x.typ (Old x)
     | Syntax.Resume value ->
         require e.span (not !specification) "resume cannot occur in a specification";
@@ -2064,10 +2067,13 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
         let body =
           Fun.protect
             ~finally:(fun () -> handled_effects := previous)
-            (fun () -> infer ((name, instance) :: env) context caller ?expected:body_expected body)
+            (fun () ->
+              elaborate_expr ((name, instance) :: env) context caller ?expected:body_expected body)
         in
         let result = bind result body.typ in
-        let returned = infer ((result.name, result) :: env) context caller ?expected returned in
+        let returned =
+          elaborate_expr ((result.name, result) :: env) context caller ?expected returned
+        in
         let result_type = ref returned.typ in
         let clauses =
           List.map
@@ -2114,12 +2120,12 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                         ~finally:(fun () ->
                           effect_sink := saved_sink;
                           handled_effects := saved_handled)
-                        (fun () -> infer clause_env context caller ?expected:clause_expected clause)
+                        (fun () ->
+                          elaborate_expr clause_env context caller ?expected:clause_expected clause)
                     in
                     List.iter
                       (fun row ->
-                        effect_constraints :=
-                          (clause.span, (fun () -> row), Effect_row.empty) :: !effect_constraints)
+                        row_check clause.span (fun () -> Effect_row.include_ row Effect_row.empty))
                       !effects;
                     let outer (b : binding) =
                       contains_permission b.typ && List.exists (fun (_, x) -> x.uid = b.uid) env
@@ -2136,7 +2142,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                       (match clause.node with Resume (_, arg) -> closed arg | _ -> false)
                       "a borrowed request must tail-resume without access to other permissions";
                     clause
-                | _ -> infer clause_env context caller ?expected:clause_expected clause
+                | _ -> elaborate_expr clause_env context caller ?expected:clause_expected clause
               in
               Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
               if !result_type = Bottom then result_type := clause.typ;
@@ -2173,23 +2179,44 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
         let body =
           Fun.protect
             ~finally:(fun () -> specification_binders := previous)
-            (fun () -> infer ((name, binding) :: env) context caller ~expected:bool body)
+            (fun () -> elaborate_expr ((name, binding) :: env) context caller ~expected:bool body)
         in
         compatible body.span bool body.typ;
         make bool (Quantify (q, binding, domain, body))
     | Syntax.Lambda (params, body) ->
+        let hints = match expected with Some (Function (ps, _, _)) -> Some ps | _ -> parameters in
         let params =
-          List.map
-            (fun (name, ty) ->
+          List.mapi
+            (fun i (name, ty) ->
               match ty with
-              | Syntax.Borrowed (family, scalar) ->
+              | None ->
+                  let typ =
+                    match hints with
+                    | Some ps when List.length ps = List.length params ->
+                        resolve_type (List.nth ps i)
+                    | _ ->
+                        error e.span "lambda parameter %s needs a type or a function context" name
+                  in
+                  require e.span
+                    (not (contains_permission typ))
+                    "borrowed parameters need explicit types";
+                  ignore
+                    (map_type_parameters
+                       (fun uid n ->
+                         require e.span
+                           (not (Hashtbl.mem inference uid))
+                           "lambda parameter type is ambiguous";
+                         TypeParameter (uid, n))
+                       typ);
+                  bind name typ
+              | Some (Syntax.Borrowed (family, scalar)) ->
                   let b = bind name unit in
                   {
                     b with
                     typ =
                       borrowed_type e.span b.uid family (translate_local caller env e.span scalar);
                   }
-              | _ -> bind name (translate_local caller env e.span ty))
+              | Some ty -> bind name (translate_local caller env e.span ty))
             params
         in
         let result_context =
@@ -2222,7 +2249,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
               effect_sink := previous_sink;
               handled_effects := previous_handled)
             (fun () ->
-              infer
+              elaborate_expr
                 (List.map (fun b -> (b.name, b)) (params @ List.map snd candidates) @ env)
                 context caller ?expected:result_context body)
         in
@@ -2367,9 +2394,12 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
         let hinted_parameters =
           match (known_callback, callback.node) with
           | Some { typ = Function (ps, _, _); _ }, _ -> Some ps
-          | None, Syntax.Lambda (parameters, _) ->
+          | None, Syntax.Lambda (parameters, _)
+            when List.for_all (fun (_, t) -> Option.is_some t) parameters ->
               Some
-                (List.map (fun (_, typ) -> translate_local caller env callback.span typ) parameters)
+                (List.map
+                   (fun (_, typ) -> translate_local caller env callback.span (Option.get typ))
+                   parameters)
           | None, Syntax.Name name ->
               Option.bind
                 (List.find_opt (fun (f, _, _, _, _) -> f.Syntax.name = name) runtime_interfaces)
@@ -2617,20 +2647,15 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                 let argument = function_argument ~result:r env context caller e.span a ps in
                 total_callbacks := (argument, ps, Some r) :: !total_callbacks;
                 argument
-            | _ -> infer env context caller ~expected a
+            | _ -> check_expr env context caller expected a
           in
-          compatible a.span expected argument.typ;
+          if formal.total_callback then compatible a.span expected argument.typ;
           argument)
         (List.combine parameters formal_types)
         args
     in
     List.iter (fun (_, row) -> Effect_row.close row) row_variables;
-    let called_row = Effect_row.fresh (name ^ ".call") in
-    inferred_rows := called_row :: !inferred_rows;
-    effect_constraints :=
-      (e.span, (fun () -> instantiate_row (Hashtbl.find function_rows name)), called_row)
-      :: !effect_constraints;
-    use_row e.span caller called_row;
+    use_row e.span caller (instantiate_row (Hashtbl.find function_rows name));
     check_resource_call ~observation:true env e.span formal_types args supplied_instances [];
     record_resumptions e.span caller
       (List.filter_map
@@ -2789,7 +2814,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
     if List.length args <> arity then error e.span "%s expects %d arguments" spelling arity;
     if extent && name <> `VisitsWithin then error e.span "unsupported implicit dimension";
     let make = term e.Syntax.span in
-    let infer_arg ?expected x = infer env context caller ?expected x in
+    let infer_arg ?expected x = elaborate_expr env context caller ?expected x in
     let vector x =
       match x.typ with Array (s, [ _ ]) -> s | _ -> error x.span "%s requires a vector" spelling
     in
@@ -3273,7 +3298,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
     | `Map ->
         let input_expected =
           match (List.hd args).Syntax.node with
-          | Syntax.Lambda ([ (_, t) ], _) ->
+          | Syntax.Lambda ([ (_, Some t) ], _) ->
               Some (Array (translate_local caller env e.span t, [ Dynamic (fresh ()) ]))
           | _ -> None
         in
@@ -3357,8 +3382,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
     let payload =
       Option.map
         (fun x ->
-          let t = infer env context caller ~expected:(Option.get wanted) x in
-          compatible t.span (Option.get wanted) t.typ;
+          let t = check_expr env context caller (Option.get wanted) x in
           require t.span
             (not (contains_permission t.typ))
             "resource permissions cannot be stored in a sum";
@@ -3394,12 +3418,14 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
         let args = List.map (fun b -> Syntax.expr at (Syntax.Name b.name)) ps in
         let call = Syntax.expr at (Syntax.Call (Syntax.expr at (Syntax.Name name), args)) in
         let body =
-          infer (List.map (fun b -> (b.name, b)) ps @ env) context caller ?expected:result call
+          elaborate_expr
+            (List.map (fun b -> (b.name, b)) ps @ env)
+            context caller ?expected:result call
         in
         term at (Function (parameters, body.typ, Effect_row.empty)) (Lambda (ps, body))
     | _ -> (
         let expected = Option.map (fun r -> Function (parameters, r, Effect_row.empty)) result in
-        let f = infer env context caller ?expected e in
+        let f = elaborate_expr env context caller ~parameters ?expected e in
         match f.typ with
         | Function (ps, _, _) when List.length ps = List.length parameters ->
             List.iter2 (compatible at) ps parameters;
@@ -3411,7 +3437,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
       | [] -> ([], env)
       | { Syntax.statement = Loan (name, { node = Tuple fields; _ }); span } :: rest ->
           require span ((not !specification) && fields <> []) "expected a nonempty storage package";
-          let args = List.map (infer env context caller) fields in
+          let args = List.map (synth env context caller) fields in
           let resources =
             List.map
               (fun x ->
@@ -3431,7 +3457,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             | Syntax.Loan (name, ({ node = Lambda _; _ } as x)) ->
                 require s.span (not !specification) "loan cannot occur in a specification";
                 let loan = ref [] in
-                let x = infer env context caller ~loan x in
+                let x = elaborate_expr env context caller ~loan x in
                 let b = bind name x.typ in
                 Hashtbl.add loan_functions b.uid !loan;
                 Hashtbl.replace immutable_values b.uid x;
@@ -3439,11 +3465,10 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             | Syntax.Loan _ -> error s.span "a loan requires a tuple of permissions or a lambda"
             | Syntax.Let (mutable_, name, annotation, x) ->
                 let expected = Option.map (translate_local caller env s.span) annotation in
-                let x = infer env context caller ?expected x in
+                let x = contextual env context caller expected x in
                 require s.span
                   (not (contains_permission x.typ))
                   "borrowed permissions cannot be copied into a value";
-                Option.iter (fun t -> compatible s.span t x.typ) expected;
                 let b = bind ~mutable_ name (Option.value expected ~default:x.typ) in
                 if not mutable_ then Hashtbl.replace immutable_values b.uid x;
                 let context =
@@ -3456,7 +3481,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             | Syntax.Unpack (witness, name, x) ->
                 require s.span (witness <> name)
                   "existential witness and value must have distinct names";
-                let x = infer env context caller x in
+                let x = synth env context caller x in
                 let scalar =
                   match x.typ with
                   | Array (s, [ _ ]) -> s
@@ -3470,21 +3495,18 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             | Syntax.Assign (name, x) ->
                 let b = lookup s.span env name in
                 require s.span b.mutable_ "assignment requires a mutable location";
-                let x = infer env context caller ~expected:b.typ x in
-                compatible s.span b.typ x.typ;
+                let x = check_expr env context caller b.typ x in
                 (Set (b, x), env, requires)
             | Syntax.Return x ->
                 let expected = return_type () in
-                let x = infer env context caller ?expected x in
+                let x = contextual env context caller expected x in
                 require s.span
                   (not (contains_permission x.typ))
                   "borrowed permissions cannot escape through a return value";
-                Option.iter (fun t -> compatible s.span t x.typ) expected;
                 register_result x.typ;
                 (Return x, env, context)
             | Syntax.Assert x ->
-                let x = infer env context caller ~expected:bool x in
-                compatible s.span bool x.typ;
+                let x = check_expr env context caller bool x in
                 (* Assertions remain checked at runtime; their success edge supplies the fact. *)
                 guard s.span "assertion";
                 (Assert x, env, if term_has_effects x then requires else x :: context)
@@ -3499,13 +3521,12 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                   "unknown proof rule or theorem";
                 let claim, application =
                   in_specification (fun () ->
-                      let claim = infer env context caller ~expected:bool claim in
-                      compatible claim.span bool claim.typ;
+                      let claim = check_expr env context caller bool claim in
                       let application =
                         match reference.arguments with
                         | Some arguments when user ->
                             Some
-                              (infer env context caller ~expected:bool
+                              (elaborate_expr env context caller ~expected:bool
                                  (Syntax.expr reference.at
                                     (Syntax.TheoremApply (reference.lemma, arguments))))
                         | Some _ -> error reference.at "builtin proof rules take no arguments"
@@ -3522,7 +3543,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             | Syntax.HaveBlock (claim, commands) ->
                 let formulas = ref [] and applications = ref [] in
                 let typed ?expected context expression =
-                  let value = infer env context caller ?expected expression in
+                  let value = elaborate_expr env context caller ?expected expression in
                   Option.iter (fun typ -> compatible expression.span typ value.typ) expected;
                   formulas := (expression, value) :: !formulas;
                   value
@@ -3536,7 +3557,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                   match r.arguments with
                   | Some arguments when user ->
                       let application =
-                        infer env context caller ~expected:bool
+                        elaborate_expr env context caller ~expected:bool
                           (Syntax.expr r.at (Syntax.TheoremApply (r.lemma, arguments)))
                       in
                       applications := (r, proof_application application.id) :: !applications
@@ -3656,11 +3677,10 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                 in
                 (HaveBlock (claim, proof), env, claim :: context)
             | Syntax.Eval x ->
-                let x = infer env context caller x in
+                let x = synth env context caller x in
                 (Eval x, env, if term_has_effects x then requires else context)
             | Syntax.While (c, invs, dec, body) ->
-                let c = infer env context caller ~expected:bool c in
-                compatible s.span bool c.typ;
+                let c = check_expr env context caller bool c in
                 require c.span
                   (not (term_has_effects c))
                   "loop guards with effects require explicit sequencing in this subset";
@@ -3668,8 +3688,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                   in_specification (fun () ->
                       List.map
                         (fun i ->
-                          let i = infer env context caller ~expected:bool i in
-                          compatible i.span bool i.typ;
+                          let i = check_expr env context caller bool i in
                           i)
                         invs)
                 in
@@ -3677,7 +3696,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                   in_specification (fun () ->
                       Option.map
                         (fun d ->
-                          let d = infer env context caller d in
+                          let d = elaborate_expr env context caller d in
                           require d.span (numeric_type d.typ) "decreases requires a number";
                           d)
                         dec)
@@ -3685,8 +3704,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                 let body, _ = check env (c :: requires) body in
                 (Loop (c, invs, dec, body), env, requires)
             | Syntax.Branch (c, yes, no) ->
-                let c = infer env context caller ~expected:bool c in
-                compatible c.span bool c.typ;
+                let c = check_expr env context caller bool c in
                 let context = if term_has_effects c then requires else context in
                 let yes, _ = check env (if term_has_effects c then context else c :: context) yes in
                 let not_c = term c.span bool (Unary (`Not, c)) in
@@ -3710,7 +3728,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                 require s.span
                   (left <> right && left <> name && right <> name)
                   "split names must be distinct from the parent";
-                let cut = infer env context caller ~expected:(Scalar Syntax.Nat) cut in
+                let cut = elaborate_expr env context caller ~expected:(Scalar Syntax.Nat) cut in
                 compatible cut.span (Scalar Syntax.Nat) cut.typ;
                 let length =
                   term s.span (Scalar Syntax.Nat)
@@ -3768,7 +3786,9 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                 require s.span
                   (numeric scalar || scalar = Syntax.Bool)
                   "buffers support numeric and Bool elements";
-                let capacity = infer env context caller ~expected:(Scalar Syntax.Nat) capacity in
+                let capacity =
+                  elaborate_expr env context caller ~expected:(Scalar Syntax.Nat) capacity
+                in
                 compatible capacity.span (Scalar Syntax.Nat) capacity.typ;
                 let buffer = bind name (Storage (Scalar scalar, Owner)) in
                 guard s.span "buffer capacity and private storage allocation";
@@ -3819,7 +3839,8 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
               (fun (source : Syntax.expr) ->
                 validate source;
                 let claim =
-                  in_specification (fun () -> infer env [] record.record_name ~expected:bool source)
+                  in_specification (fun () ->
+                      elaborate_expr env [] record.record_name ~expected:bool source)
                 in
                 compatible source.span bool claim.typ;
                 let rec scalar term =
@@ -3846,7 +3867,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
       let env = List.map (fun b -> (b.name, b)) (parameters @ dims) in
       let formula =
         in_specification ~public:t.public_ (fun () ->
-            infer env [] source.Syntax.name ~expected:bool t.proposition)
+            elaborate_expr env [] source.Syntax.name ~expected:bool t.proposition)
       in
       compatible t.span bool formula.typ;
       Hashtbl.add proof_templates t.theorem_name (parameters, dims, formula))
@@ -3876,7 +3897,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
               in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
                   List.map
                     (fun e ->
-                      let t = infer env [] source.Syntax.name ~expected:bool e in
+                      let t = elaborate_expr env [] source.Syntax.name ~expected:bool e in
                       compatible e.span bool t.typ;
                       t)
                     source.requires))
@@ -3886,7 +3907,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
           in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
               List.map
                 (fun e ->
-                  let t = infer post_env requires source.name ~expected:bool e in
+                  let t = elaborate_expr post_env requires source.name ~expected:bool e in
                   compatible e.span bool t.typ;
                   t)
                 source.ensures)
@@ -3913,7 +3934,8 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
               let failure = bind name payload in
               let condition =
                 in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
-                    infer ((name, failure) :: env) requires source.name ~expected:bool condition)
+                    elaborate_expr ((name, failure) :: env) requires source.name ~expected:bool
+                      condition)
               in
               compatible condition.span bool condition.typ;
               (failure, condition))
@@ -4055,25 +4077,6 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             (List.for_all (fun (b : binding) -> not (List.mem b.uid suspended)) captured)
             "resuming handler captures a parent permission suspended by a borrow")
     !resumptions;
-  let constraints = List.rev !effect_constraints in
-  let propagate () =
-    List.iter
-      (fun (at, actual, expected) ->
-        let actual = Effect_row.normalize (actual ()) in
-        let known =
-          match actual.tail with
-          | Some v when not v.rigid -> { actual with tail = None }
-          | _ -> actual
-        in
-        row_check at (fun () -> Effect_row.include_ known expected))
-      constraints
-  in
-  for _ = 0 to List.length constraints do
-    propagate ()
-  done;
-  Hashtbl.iter (fun _ row -> Effect_row.close row) function_rows;
-  List.iter Effect_row.close !inferred_rows;
-  propagate ();
   List.iter
     (fun (at, uid, typ) ->
       require at

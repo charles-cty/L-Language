@@ -29,7 +29,7 @@ let rec expression resolve bound (e : expr) =
     | Binary (op, a, b) -> Binary (op, recurse a, recurse b)
     | If (c, a, b) -> If (recurse c, recurse a, recurse b)
     | Lambda (ps, body) ->
-        let ps = List.map (fun (name, t) -> (name, typ resolve bound t)) ps in
+        let ps = List.map (fun (name, t) -> (name, Option.map (typ resolve bound) t)) ps in
         Lambda (ps, expression resolve (List.map (fun (n, _) -> (n, n)) ps @ bound) body)
     | Quantify (q, name, domain, body) ->
         Quantify (q, name, recurse domain, expression resolve ((name, name) :: bound) body)
@@ -293,7 +293,8 @@ let rec expression_key (e : expr) =
     | Field (x, name) -> Field (recurse x, name)
     | RecordLiteral (name, members) ->
         RecordLiteral (name, List.map (fun (n, x) -> (n, recurse x)) members)
-    | Lambda (ps, body) -> Lambda (List.map (fun (n, t) -> (n, type_key t)) ps, recurse body)
+    | Lambda (ps, body) ->
+        Lambda (List.map (fun (n, t) -> (n, Option.map type_key t)) ps, recurse body)
     | Quantify (q, n, d, p) -> Quantify (q, n, recurse d, recurse p)
     | Match (x, arms) -> Match (recurse x, List.map (fun (n, b, t) -> (n, b, recurse t)) arms)
     | Block body -> Block (block_key body)
@@ -386,10 +387,6 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
   let implementation =
     {
       definition with
-      effects_explicit = true;
-      effects = (if definition.effects_explicit then definition.effects else signature.effects);
-      effect_tail =
-        (if definition.effects_explicit then definition.effect_tail else signature.effect_tail);
       requires = inherited definition.requires signature.requires;
       ensures = inherited definition.ensures signature.ensures;
       failures = inherited definition.failures signature.failures;

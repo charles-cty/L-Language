@@ -34,10 +34,11 @@ let cases =
        return handle e:Ask in both(fun()=>7,fun()=>perform e.ask()) with return x=>x \
        ask()=>resume(5)+1 end end",
       "13" );
-    ( "inferred forward call",
-      "effect Ask do ask:() -> Nat end fun first[e:Ask]() => (r:Nat) do return second[e]() end fun \
-       second[service:Ask]() => (r:Nat) do return perform service.ask() end fun main() => (r:Nat) \
-       do return handle e:Ask in first[e]() with return x=>x ask()=>resume(7)+1 end end",
+    ( "declared forward call",
+      "effect Ask do ask:() -> Nat end fun first[e:Ask]() => (r:Nat) effects {e} do return \
+       second[e]() end fun second[service:Ask]() => (r:Nat) effects {service} do return perform \
+       service.ask() end fun main() => (r:Nat) do return handle e:Ask in first[e]() with return \
+       x=>x ask()=>resume(7)+1 end end",
       "8" );
     ( "explicit closed callback",
       "effect Ask do ask:() -> Nat end fun apply[e:Ask](f:fn() -> Nat effects {e}) => (r:Nat) \

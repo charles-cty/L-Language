@@ -123,9 +123,9 @@ let cases =
          end
        end|},
       "()" );
-    ( "inferred implicit relay",
+    ( "explicit implicit-host relay",
       {|fun fetch() => (r:Bytes) effects {files} do return perform files.read("ignored") end
-fun relay() => (r:Bytes) do return fetch() end
+fun relay() => (r:Bytes) effects {files} do return fetch() end
 fun main() => (r:Bytes) effects {} do
  return handle files:FileSystem in relay() with
  return x=>x
