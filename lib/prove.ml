@@ -2034,6 +2034,8 @@ let instantiate_universals ~check context goal =
   let candidates = witness_candidates context goal in
   let remaining = ref 256 in
   let rec visit guards = function
+    | Op (`Not, [ Op (`Exists, [ binder; domain; body ]) ]) ->
+        visit guards (Op (`Forall, [ binder; domain; Op (`Not, [ body ]) ]))
     | Op (`And, [ a; b ]) -> visit guards a @ visit guards b
     | Op (`Implies, [ condition; body ]) -> visit (condition :: guards) body
     | Op (`All, [ array ])
@@ -4705,12 +4707,227 @@ let apply_theorem ~observed ~establish ~established ~context ~value ~domains ~ap
           in
           attempts [] lemma.formula)
 
-let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~established ~subject ~span
-    ~typed ~witness ~application ~parameters ~dimensions ~bindings ~generalized ~reserved ~translate
-    ~entry_translate ~initial_context ~proposition commands =
+(* A waterfall pass uses only solved sequents. Splits and specialized
+   hypotheses return to the simplifier. The strong Nat scheme proves
+   P(n) assuming P(m) for arbitrary m<n, i.e. ordinary induction on
+   Q(k) = forall m in iota(k). P(m). Changing arguments are generalized
+   together with every hypothesis that mentions them. *)
+let waterfall ~establish ~unfold ~eligible ~parameters ~suggest context goal =
+  let ( let* ) = Option.bind in
+  let nat = Scalar Syntax.Nat in
+  let zero = N Z.zero in
+  let subgoals = ref 64 in
+  let solve facts goal =
+    if !subgoals = 0 then None
+    else (
+      decr subgoals;
+      establish facts goal)
+  in
+  let available =
+    List.fold_left
+      (fun ids (p : binding) -> if p.typ = nat && eligible p then IntSet.add p.uid ids else ids)
+      IntSet.empty parameters
+  in
+  let rec try_scheme available facts goal (scheme : Rewrite.scheme) =
+    (* A heuristic supplies only a call site and a suggested axis.
+       Reconstruct the equation from the checked definition here. *)
+    let* symbol, parameters =
+      match scheme.application with
+      | Op (`Call (symbol, -1, _ :: types), args)
+        when List.mem scheme.application (free_subterms goal)
+             && List.length types = List.length args
+             && List.for_all (( = ) nat) types ->
+          Option.map
+            (fun params -> (symbol, params))
+            (Rewrite.collect
+               (function
+                 | V (uid, t) when t = nat && IntSet.mem uid available -> Some uid | _ -> None)
+               args)
+      | _ -> None
+    in
+    let symbols = IntSet.of_list parameters in
+    let unfolding = unfold scheme.application in
+    if
+      IntSet.cardinal symbols <> List.length parameters
+      || (not (IntSet.mem scheme.measure symbols))
+      || unfolding = scheme.application
+      || (not (Rewrite.first_order unfolding))
+      || not (IntSet.subset (Rewrite.variables IntSet.empty unfolding) symbols)
+    then None
+    else
+      let measure = V (scheme.measure, nat) in
+      let remaining = IntSet.diff available symbols in
+      let changing t = not (IntSet.disjoint symbols (Rewrite.variables IntSet.empty t)) in
+      let guards = List.filter changing facts in
+      let predicate =
+        List.fold_right (fun fact result -> Op (`Implies, [ fact; result ])) guards goal
+      in
+      let rec scalar = function
+        | N n -> Z.sign n >= 0
+        | V (_, Scalar Syntax.Nat) -> true
+        | Op ((`Plus | `Minus | `Times), [ a; b ]) -> scalar a && scalar b
+        | _ -> false
+      in
+      let rec branch path body =
+        match body with
+        | Op (`If, [ condition; yes; no ]) when !subgoals > 0 ->
+            let* yes = branch (condition :: path) yes in
+            let* no = branch (Op (`Not, [ condition ]) :: path) no in
+            Some (Proof_rule.Split { goal; condition; yes; no })
+        | body ->
+            let facts = path @ facts in
+            let recursive =
+              List.filter_map
+                (function
+                  | Op (`Call (callee, -1, _), args) when callee = symbol -> Some args | _ -> None)
+                (free_subterms body)
+              |> List.sort_uniq compare
+            in
+            let instance args =
+              if List.length args <> List.length parameters || not (List.for_all scalar args) then
+                None
+              else
+                let env =
+                  List.fold_left2
+                    (fun env id arg -> IntMap.add id arg env)
+                    IntMap.empty parameters args
+                in
+                let specialize t = normalize (substitute env t) in
+                let smaller = specialize measure in
+                let conditions =
+                  Op (`Lt, [ smaller; measure ])
+                  :: List.map (fun arg -> Op (`Ge, [ arg; zero ])) args
+                  @ List.map specialize guards
+                in
+                let* premises =
+                  Rewrite.collect
+                    (fun claim -> Option.map (fun proof -> (claim, proof)) (solve facts claim))
+                    conditions
+                in
+                let conclusion = specialize goal in
+                Some (conclusion, Proof_rule.Instance { arguments = args; conclusion; premises })
+            in
+            let* instances = Rewrite.collect instance recursive in
+            let ih, proofs = List.split instances in
+            let reduced = normalize (rewrite_value scheme.application body goal) in
+            let* result = search remaining (ih @ facts) reduced in
+            Some (Proof_rule.Chain ((Proof_rule.Contextual (goal, reduced) :: proofs) @ [ result ]))
+      in
+      let* proof = branch [] unfolding in
+      Some
+        (Proof_rule.Scheme
+           {
+             definition = Some symbol.spelling;
+             measure;
+             predicate;
+             generalized =
+               List.filter_map
+                 (fun id -> if id = scheme.measure then None else Some (V (id, nat)))
+                 parameters;
+             proof;
+           })
+  and natural available facts goal name =
+    let parameter = List.find (fun (p : binding) -> p.name = name) parameters in
+    let id = parameter.uid in
+    let remaining = IntSet.remove id available in
+    let index = fresh_symbol facts goal nat in
+    let at argument = substitute (IntMap.singleton id argument) in
+    let predicate =
+      List.fold_right
+        (fun fact rest ->
+          if IntSet.mem id (Rewrite.variables IntSet.empty fact) then Op (`Implies, [ fact; rest ])
+          else rest)
+        facts goal
+    in
+    let branch argument extra =
+      let specialize = at argument in
+      let claim = specialize goal in
+      let* proof = search remaining (extra @ List.map specialize facts) claim in
+      Some (Proof_rule.Chain [ Contextual (goal, claim); proof ])
+    in
+    let* base = branch zero [] in
+    let* step = branch (Op (`Plus, [ index; N Z.one ])) [ at index predicate ] in
+    Some
+      (Proof_rule.Scheme
+         {
+           definition = None;
+           measure = V (id, nat);
+           predicate;
+           generalized = [];
+           proof = Subgoals (Natural_induction, [ base; step ]);
+         })
+  and search ?(force = false) available facts goal =
+    if !subgoals = 0 then None
+    else
+      match if force then None else solve facts goal with
+      | Some _ as answer -> answer
+      | None -> (
+          match goal with
+          | Op (`Implies, [ a; b ]) ->
+              Option.map
+                (fun p -> Proof_rule.Subgoals (Implication_introduction, [ p ]))
+                (search available (a :: facts) b)
+          | Op (`And, [ a; b ]) ->
+              let* left = search available facts a in
+              let* right = search available facts b in
+              Some (Proof_rule.Subgoals (Conjunction, [ left; right ]))
+          | _ when Rewrite.first_order goal && not (IntSet.is_empty available) -> (
+              let facts = Rewrite.relevant goal facts in
+              (* A case split can expose different recursive definitions in
+                 each arm. The inner simplifier alone cannot start induction. *)
+              let split () =
+                let* condition =
+                  List.find_map
+                    (function Op (`If, [ condition; _; _ ]) -> Some condition | _ -> None)
+                    (free_subterms goal)
+                in
+                let arm truth =
+                  let fact = if truth then condition else Op (`Not, [ condition ]) in
+                  let reduced = normalize (rewrite_value condition (B truth) goal) in
+                  let* proof = search available (fact :: facts) reduced in
+                  Some (Proof_rule.Chain [ Contextual (goal, reduced); proof ])
+                in
+                let* yes = arm true in
+                let* no = arm false in
+                Some (Proof_rule.Split { condition; goal; yes; no })
+              in
+              match split () with
+              | Some _ as answer -> answer
+              | None -> (
+                  let schemes = Rewrite.schemes ~available ~unfold ~terms:free_subterms [ goal ] in
+                  let variable = fresh_symbol facts goal nat in
+                  let generalize (term, strengthened) =
+                    let id = match variable with V (id, _) -> id | _ -> assert false in
+                    if not (same_formula (substitute (IntMap.singleton id term) strengthened) goal)
+                    then None
+                    else
+                      let* proof = search (IntSet.add id available) facts strengthened in
+                      Some (Proof_rule.Generalization { variable; term; strengthened; proof })
+                  in
+                  match List.find_map (try_scheme available facts goal) schemes with
+                  | Some _ as solved -> solved
+                  | None -> (
+                      match
+                        List.find_map generalize
+                          (Rewrite.generalizations ~terms:free_subterms ~unfold
+                             ~replace:rewrite_value ~variable goal)
+                      with
+                      | Some _ as answer -> answer
+                      | None ->
+                          let eligible (p : binding) = IntSet.mem p.uid available in
+                          Rewrite.induction_candidates ~normalize ~eligible parameters [ goal ]
+                          |> List.find_map (natural available facts goal))))
+          | _ -> None)
+  in
+  search ~force:suggest available context goal
+
+let structured_goals ~unfold ~observed ~establish ~(syntax : Syntax.program) ~established ~subject
+    ~span ~typed ~witness ~application ~parameters ~dimensions ~bindings ~generalized ~reserved
+    ~translate ~entry_translate ~initial_context ~proposition commands =
   let conclusions = ref []
   and context = ref initial_context
   and pending = ref (translate proposition) in
+  let general = ref [] and hypotheses = ref [] in
   let proof_env = ref IntMap.empty in
   let value term = substitute !proof_env (translate term) in
   let entry_value term = substitute !proof_env (entry_translate term) in
@@ -4746,6 +4963,69 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
     apply_theorem ~observed ~establish ~established ~context:!context ~value ~domains ~application r
       goal
   in
+  let eligible (p : binding) =
+    let dependent (other : binding) =
+      let found = ref false in
+      ignore
+        (Core.map_dimensions
+           (fun d ->
+             (match d with Symbol (id, _) when id = p.uid -> found := true | _ -> ());
+             d)
+           other.typ);
+      !found
+    in
+    generalized p && (not (IntMap.mem p.uid !proof_env)) && not (List.exists dependent bindings)
+  in
+  let automatic ?(suggest = false) goal =
+    waterfall ~establish ~unfold ~eligible ~parameters ~suggest
+      (List.map (observe observed) !context)
+      (observe observed goal)
+  in
+  let instance args goal =
+    match !hypotheses with
+    | (params, premise_count, hypothesis) :: _
+      when List.length params = List.length args && params <> [] ->
+        let arguments = List.map2 (fun (p : binding) source -> witness source p.typ) params args in
+        let checks =
+          List.map2
+            (fun (p : binding) (actual : term) ->
+              let compatible =
+                match (p.typ, actual.typ) with
+                | Array (Scalar Syntax.Nat, [ Dynamic _ ]), Array (Scalar Syntax.Nat, [ _ ]) -> true
+                | Scalar s, Scalar t -> s = t
+                | _ -> false
+              in
+              compatible && domain "induction argument domain" actual)
+            params arguments
+        in
+        if not (List.for_all Fun.id checks) then None
+        else
+          let subst =
+            List.fold_left2
+              (fun env (p : binding) actual -> IntMap.add p.uid (value actual) env)
+              IntMap.empty params arguments
+          in
+          let hypothesis =
+            freshen_proof_binders (List.map value arguments @ !context) goal hypothesis
+          in
+          let rec discharge count proofs formula =
+            match (count, formula) with
+            | 0, _ when same_formula formula goal ->
+                Some
+                  (Proof_rule.Instance
+                     {
+                       arguments = List.map value arguments;
+                       conclusion = goal;
+                       premises = List.rev proofs;
+                     })
+            | n, Op (`Implies, [ guard; rest ]) when n > 0 ->
+                Option.bind (automatic guard) (fun proof ->
+                    discharge (n - 1) ((guard, proof) :: proofs) rest)
+            | _ -> None
+          in
+          discharge premise_count [] (substitute subst hypothesis)
+    | _ -> None
+  in
   let prove (r : Syntax.proof_reference) label claim =
     let domains = domain (label ^ " expression domain") claim in
     let goal = value claim in
@@ -4761,6 +5041,8 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
       else
         ( !context,
           (match Proof_rule.builtin r.lemma with
+          | Some Hypothesis when Option.is_some r.arguments ->
+              instance (Option.get r.arguments) goal
           | Some Hypothesis -> (
               let hypotheses =
                 List.filter_map
@@ -4773,7 +5055,9 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
               | _ when List.exists (fun h -> same_formula h goal) hypotheses ->
                   Some Proof_rule.Induction_hypothesis
               | _ -> Smt.with_purpose label (fun () -> establish !context goal))
-          | Some Automatic -> Smt.with_purpose label (fun () -> establish !context goal)
+          | Some Automatic ->
+              Smt.with_purpose label (fun () ->
+                  if r.lemma = "auto" then automatic goal else establish !context goal)
           | None -> None),
           [] )
     in
@@ -4917,6 +5201,59 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
                 in
                 if defined && valid then pending := substitute (IntMap.singleton id witness) body
             | _ -> ignore (add "witness needs an existential goal" !context (B false) None []))
+        | Syntax.Generalize (names, (Syntax.Induct ([ name ], body, _) as command), at) ->
+            let chosen =
+              List.map
+                (fun n ->
+                  match List.find_opt (fun (b : binding) -> b.name = n) parameters with
+                  | Some b
+                    when eligible b
+                         &&
+                         match b.typ with
+                         | Scalar _ | Array (Scalar Syntax.Nat, [ Dynamic _ ]) -> true
+                         | _ -> false ->
+                      b
+                  | _ ->
+                      Diagnostic.error at
+                        "generalization needs an independent scalar or Bytes parameter")
+                names
+            in
+            if
+              List.mem name names
+              || List.length names <> List.length (List.sort_uniq compare names)
+              || (not
+                    (List.exists
+                       (fun (p : binding) -> p.name = name && p.typ = Scalar Syntax.Nat)
+                       parameters))
+              || match body with Syntax.Branches (Vector_family, _, _) -> true | _ -> false
+            then Diagnostic.error at "expected a distinct Nat induction parameter";
+            let old = !general in
+            general := chosen;
+            run [ command ];
+            general := old
+        | Syntax.Generalize (_, _, at) ->
+            Diagnostic.error at "generalization requires Nat induction"
+        | Syntax.SuggestInduction _ -> (
+            match automatic ~suggest:true !pending with
+            | Some ((Proof_rule.Scheme _ | Generalization _ | Subgoals _ | Split _) as proof) ->
+                ignore (add "automatic induction" !context !pending (Some proof) []);
+                pending := B true
+            | _ ->
+                let candidates =
+                  Rewrite.induction_candidates ~normalize ~eligible parameters (!pending :: !context)
+                in
+                let previous = !conclusions and goal = !pending in
+                let rec attempt = function
+                  | [] -> ignore (add "no applicable induction" !context goal None [])
+                  | name :: rest ->
+                      conclusions := previous;
+                      pending := goal;
+                      induct [ name ] Syntax.Automatic;
+                      (* The ordinary induction checker restores the context
+                     and substitution even when a branch stays open. *)
+                      if !pending <> B true && rest <> [] then attempt rest
+                in
+                attempt candidates)
         | Syntax.Induct (names, body, _) -> induct names body)
       commands
   and induct names body =
@@ -4926,25 +5263,7 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
     | Natural ->
         let name = List.hd names in
         let parameter = parameter name in
-        let dependent_type typ =
-          let found = ref false in
-          ignore
-            (Core.map_dimensions
-               (function
-                 | Symbol (id, _) as d ->
-                     if id = parameter.uid then found := true;
-                     d
-                 | d -> d)
-               typ);
-          !found
-        in
-        if
-          (not (generalized parameter))
-          || IntMap.mem parameter.uid !proof_env
-          || List.exists
-               (fun (b : binding) -> b.uid <> parameter.uid && dependent_type b.typ)
-               bindings
-        then
+        if not (eligible parameter) then
           ignore
             (add "induction needs a generalized Nat parameter and independent parameter types"
                !context (B false) None [])
@@ -5071,7 +5390,11 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
               ~step_facts:[ dimension_fact ] ~base_label:"empty" ~step_label:"append" body
   and induction ~name ~rule ~variables ~base ~predecessor ~step ~step_facts ~base_label ~step_label
       body =
+    let params = !general in
+    general := [];
+    let variables = variables @ List.map (fun (p : binding) -> p.uid) params in
     let rec contains_variables = function
+      | Closure (_, body) -> contains_variables body
       | V (id, _) -> List.mem id variables
       | Gather (a, i) -> List.exists contains_variables [ a; i ]
       | Op (_, args) -> List.exists contains_variables args
@@ -5103,7 +5426,7 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
       in
       match commands with
       | None ->
-          let solved = Smt.with_purpose label (fun () -> establish !context !pending) in
+          let solved = Smt.with_purpose label (fun () -> automatic !pending) in
           let proof = match solved with Some _ -> solved | None -> excluded () in
           add (label ^ " by auto") !context !pending proof []
       | Some commands ->
@@ -5117,21 +5440,33 @@ let structured_goals ~observed ~establish ~(syntax : Syntax.program) ~establishe
           ignore (add label !context (B closed) (if closed then Some rule else None) []);
           closed
     in
+    (* A nested base case has no predecessor of its own. Outer
+       specializations remain visible as ordinary guarded facts. *)
+    let previous = !hypotheses in
+    hypotheses := [];
     let base_closed = branch base [] base_commands ("induction " ^ base_label ^ " case") in
     context := before;
     pending := goal;
     proof_env := env;
     let hypothesis = substitute predecessor predicate in
+    hypotheses := (params, List.length premises, hypothesis) :: previous;
     let step_closed =
       branch step
         (hypothesis :: Op (`InductionHypothesis, [ hypothesis ]) :: step_facts)
         step_commands
         ("induction " ^ step_label ^ " case")
     in
+    hypotheses := previous;
+    general := params;
     context := before;
     proof_env := env;
+    let label =
+      if params = [] then name
+      else
+        name ^ " generalizing " ^ String.concat ", " (List.map (fun (p : binding) -> p.name) params)
+    in
     let valid =
-      add ("induction on " ^ name)
+      add ("induction on " ^ label)
         (List.filter (fun fact -> not (contains_variables fact)) before)
         predicate
         (if base_closed && step_closed then Some rule else None)
@@ -5239,9 +5574,16 @@ let theorem_goals p ~contracts ~observed ~establish ~established (theorem : Synt
   let goals =
     if assumed then []
     else
-      structured_goals ~observed ~establish ~syntax ~established ~subject:theorem.theorem_name
-        ~span:theorem.span ~typed ~witness ~application ~parameters:owner.parameters
-        ~dimensions:owner.dimensions ~bindings:owner.parameters
+      let unfold call =
+        match call with
+        | Op (`Call (symbol, -1, _), _)
+          when List.mem symbol observed && (Core.function_by_id p symbol).requires = [] ->
+            inline_calls ~only:[ symbol ] p ~caller:theorem.theorem_name call |> observe observed
+        | _ -> call
+      in
+      structured_goals ~unfold ~observed ~establish ~syntax ~established
+        ~subject:theorem.theorem_name ~span:theorem.span ~typed ~witness ~application
+        ~parameters:owner.parameters ~dimensions:owner.dimensions ~bindings:owner.parameters
         ~generalized:(fun _ -> true)
         ~reserved:[] ~translate ~entry_translate:translate ~initial_context:dimension_facts
         ~proposition theorem.proof
@@ -5312,7 +5654,11 @@ let theorem_checker ?(contracts = []) ?(defer = false) ~base ~observed p =
         | Syntax.Subproof (_, body) -> references body
         | Syntax.Cases (_, yes, no) | Syntax.Induct (_, Branches (_, yes, no), _) ->
             references yes @ references no
-        | Syntax.Induct (_, Automatic, _) | Syntax.Assume _ | Syntax.Witness _ -> [])
+        | Syntax.Generalize (_, command, _) -> references [ command ]
+        | Syntax.SuggestInduction _
+        | Syntax.Induct (_, Automatic, _)
+        | Syntax.Assume _ | Syntax.Witness _ ->
+            [])
       commands
   in
   let rec verify (theorem : Syntax.theorem) =
@@ -6645,7 +6991,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             (fun (t : Syntax.theorem) -> t.theorem_name = reference.lemma)
             (Core.syntax p).theorems
         in
-        let solved, assumptions =
+        let solved, instances, dependencies =
           if user then
             match
               apply_theorem ~observed ~establish ~established:theorems ~context ~value ~domains
@@ -6653,14 +6999,14 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             with
             | Some (formula, premises, dependencies) ->
                 ( Some (Proof_rule.Theorem reference.lemma),
-                  (formula :: premises)
-                  @ List.map
-                      (fun name -> Op (`Dependency name, []))
-                      (("theorem:" ^ reference.lemma) :: dependencies)
-                  @ context )
-            | None -> (None, context)
-          else (establish context goal, context)
+                  formula :: premises,
+                  List.map
+                    (fun name -> Op (`Dependency name, []))
+                    (("theorem:" ^ reference.lemma) :: dependencies) )
+            | None -> (None, [], [])
+          else (establish context goal, [], [])
         in
+        let assumptions = instances @ dependencies @ context in
         let vc =
           Vcgen.sequent
             ~origin:(obligation (Proof_step "have") claim)
@@ -6670,21 +7016,41 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         goals := evidence :: !goals;
         let valid = Option.is_some solved && domains_valid in
         proof_results := (claim, induction_dependencies context, valid) :: !proof_results;
-        let context = if valid then normalize goal :: assumptions else context in
+        (* The proof record retains instances used locally. Keep existential
+           witnesses and their instantiated premises out of the continuation. *)
+        let context = if valid then normalize goal :: (dependencies @ context) else context in
         post env context
     | HaveBlock (claim, proof) ->
         let translate term = logical_raw env (expression term) in
         let entry_translate term = logical_raw initial_env (expression term) in
         let typed source = List.assoc source proof.formulas in
-        let witness source typ =
-          snd
-            (List.find
-               (fun (expression, term) -> expression = source && term.typ = typ)
-               proof.formulas)
+        let witness (source : Syntax.expr) typ =
+          match
+            List.find_opt
+              (fun (expression, term) ->
+                expression = source
+                && (term.typ = typ
+                   ||
+                   match (typ, term.typ) with
+                   | Array (Scalar Syntax.Nat, [ Dynamic _ ]), Array (Scalar Syntax.Nat, [ _ ]) ->
+                       true
+                   | _ -> false))
+              proof.formulas
+          with
+          | Some (_, term) -> term
+          | None -> Diagnostic.error source.span "proof argument has incompatible type"
         in
         let generalized (parameter : binding) = not (IntMap.mem parameter.uid env) in
         let evidence =
-          structured_goals ~observed ~establish ~syntax:(Core.syntax p) ~established:theorems
+          structured_goals
+            ~unfold:(fun call ->
+              match call with
+              | Op (`Call (symbol, -1, _), _)
+                when List.mem symbol observed && (Core.function_by_id p symbol).requires = [] ->
+                  inline_calls ~only:[ symbol ] ~normalized p ~caller:fn.source.name call
+                  |> observe observed
+              | _ -> call)
+            ~observed ~establish ~syntax:(Core.syntax p) ~established:theorems
             ~subject:fn.source.name ~span:s.span ~typed ~witness
             ~application:(fun r -> List.assoc_opt r proof.applications)
             ~parameters:fn.parameters ~dimensions:fn.dimensions ~bindings:proof.bindings
@@ -7172,7 +7538,7 @@ end = struct
     let candidates =
       List.filter
         (fun fn ->
-          ((Core.syntax p).theorems <> [] || Core.observes_storage fn)
+          ((Core.syntax p).theorems <> [] || Core.proofs p <> [] || Core.observes_storage fn)
           && observer_header ~unconditional:false fn
           && not (List.mem fn.symbol structural))
         functions
@@ -7623,6 +7989,27 @@ let rec derivation_json proof =
   in
   let details =
     match proof with
+    | Proof_rule.Generalization step ->
+        [
+          ("variable", expression_json step.variable);
+          ("term", expression_json step.term);
+          ("strengthened", expression_json step.strengthened);
+          ("proof", derivation_json step.proof);
+        ]
+    | Proof_rule.Instance step ->
+        [
+          ("arguments", `List (List.map expression_json step.arguments));
+          ("conclusion", expression_json step.conclusion);
+          ("premises", `List (List.map premise step.premises));
+        ]
+    | Scheme step ->
+        [
+          ("definition", Option.fold ~none:`Null ~some:(fun s -> `String s) step.definition);
+          ("predicate", expression_json step.predicate);
+          ("measure", expression_json step.measure);
+          ("generalized", `List (List.map expression_json step.generalized));
+          ("proof", derivation_json step.proof);
+        ]
     | Proof_rule.Local_fact step ->
         [
           ("source", expression_json step.source);
@@ -7654,7 +8041,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-77"
+let rules_version = "l-rules-82"
 
 let sort_json (id, sort) =
   let dimension = function

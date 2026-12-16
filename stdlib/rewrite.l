@@ -93,6 +93,7 @@ proof
             have p[ancestorAt(p,i,k-1)]==ancestorAt(p,i,k-1) or
                  d[p[ancestorAt(p,i,k-1)]]<d[ancestorAt(p,i,k-1)] by auto
             case k==1 do
+                have k-1==0 by auto
                 have ancestorAt(p,i,k-1)==i by auto
                 have d[p[i]]<d[i] by auto
                 show (d[ancestorAt(p,i,k)]<d[i] iff true) by auto
@@ -153,3 +154,46 @@ end
 rewrite theorem extendIota(n:Nat):
     concat(iota(n),[n])==iota(n+1)
 proof show concat(iota(n),[n])==iota(n+1) by auto end
+
+// The table can change at each predecessor. Delete the first image and
+// renumber larger images to obtain an injection into one fewer positions.
+theorem noInjection(xs:Bytes,n:Nat):
+    size(xs)==n+1 implies
+    (forall a in iota(n+1). xs[a]<n) implies
+    (forall a in iota(n+1). forall b in iota(n+1). a<b implies xs[a]!=xs[b]) implies false
+proof
+    assume size(xs)==n+1
+    assume forall a in iota(n+1). xs[a]<n
+    assume forall a in iota(n+1). forall b in iota(n+1). a<b implies xs[a]!=xs[b]
+    induct n generalizing xs do
+        case zero do
+            have xs[0]<n by auto
+            show false by auto
+        end
+        case successor do
+            have xs[0]<n by auto
+            have forall j in iota(n). xs[j+1]!=xs[0] by auto
+            have forall j in iota(n). (if xs[j+1]<xs[0] then xs[j+1] else xs[j+1]-1 end)<n-1 by auto
+            have forall a in iota(n). forall b in iota(n). a<b implies
+                (if xs[a+1]<xs[0] then xs[a+1] else xs[a+1]-1 end)!=
+                (if xs[b+1]<xs[0] then xs[b+1] else xs[b+1]-1 end) by auto
+            show false by induction(tabulate([n],fun(j:Nat)=>
+                if xs[j+1]<xs[0] then xs[j+1] else xs[j+1]-1 end))
+        end
+    end
+end
+
+theorem pigeonhole(xs:Bytes,n:Nat):
+    size(xs)==n+1 implies (forall j in iota(n+1). xs[j]<n) implies
+    exists a in iota(n+1). exists b in iota(n+1). a<b and xs[a]==xs[b]
+proof
+    assume size(xs)==n+1
+    assume forall j in iota(n+1). xs[j]<n
+    case exists a in iota(n+1). exists b in iota(n+1). a<b and xs[a]==xs[b] do
+        show exists a in iota(n+1). exists b in iota(n+1). a<b and xs[a]==xs[b] by auto
+    else
+        have forall a in iota(n+1). forall b in iota(n+1). a<b implies xs[a]!=xs[b] by auto
+        have false by noInjection(xs,n)
+        show exists a in iota(n+1). exists b in iota(n+1). a<b and xs[a]==xs[b] by auto
+    end
+end

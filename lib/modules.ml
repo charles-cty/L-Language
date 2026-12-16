@@ -125,7 +125,8 @@ and proof_block resolve bound commands =
       | Show (claim, r) -> Show (expr claim, reference r)
       | Witness value -> Witness (expr value)
       | Cases (c, yes, no) -> Cases (expr c, proof yes, proof no)
-      | Induct (_, Automatic, _) as command -> command
+      | Generalize (names, command, at) -> Generalize (names, List.hd (proof [ command ]), at)
+      | (SuggestInduction _ | Induct (_, Automatic, _)) as command -> command
       | Induct (names, Branches (kind, base, step), at) ->
           Induct (names, Branches (kind, proof base, proof step), at)
       | Calc (first, steps) ->

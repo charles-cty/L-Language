@@ -9,6 +9,15 @@ let builtin = function
 
 type 'term t =
   | Theorem of string
+  | Instance of { arguments : 'term list; conclusion : 'term; premises : ('term * 'term t) list }
+  | Generalization of { variable : 'term; term : 'term; strengthened : 'term; proof : 'term t }
+  | Scheme of {
+      definition : string option;
+      predicate : 'term;
+      measure : 'term;
+      generalized : 'term list;
+      proof : 'term t;
+    }
   | Function_contract of string
   | Rewrite of {
       theorem : string;
@@ -59,6 +68,10 @@ type 'term t =
   | Termination
 
 let rec name = function
+  | Instance _ -> "generalized induction hypothesis"
+  | Generalization _ -> "generalization"
+  | Scheme { definition = Some name; _ } -> "induction from " ^ name
+  | Scheme _ -> "automatic natural induction"
   | Rewrite step -> "rewrite: " ^ step.theorem
   | Local_fact _ -> "local implication"
   | Split _ -> "automatic case split"
@@ -103,6 +116,12 @@ let rec name = function
   | Termination -> "finite primitives, loop measures, established callback termination"
 
 let rec dependencies = function
+  | Instance step ->
+      "proof rules" :: List.concat_map (fun (_, proof) -> dependencies proof) step.premises
+  | Generalization step -> "proof rules" :: dependencies step.proof
+  | Scheme scheme ->
+      List.map (fun name -> "contract:" ^ name) (Option.to_list scheme.definition)
+      @ ("natural induction" :: dependencies scheme.proof)
   | Function_contract name -> [ "contract:" ^ name ]
   | Rewrite step ->
       (("theorem:" ^ step.theorem) :: step.dependencies)

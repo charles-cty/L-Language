@@ -83,6 +83,8 @@ and proof_command =
   | Show of expr * proof_reference
   | Cases of expr * proof_command list * proof_command list
   | Witness of expr
+  | SuggestInduction of span
+  | Generalize of string list * proof_command * span
   | Induct of string list * induction_body * span
 
 and induction_body =
@@ -814,33 +816,46 @@ and proof_commands p stops acc =
       proof_commands p stops (Cases (condition, yes, no) :: acc)
   | "induct" ->
       let at = (take p).at in
-      let names = if accept p "(" then separated p ")" identifier else [ identifier p ] in
-      let body =
-        if accept p "by" then (
-          expect p "auto";
-          Automatic)
-        else (
-          expect p "do";
-          expect p "case";
-          let kind =
-            if accept p "empty" then Vector_family
-            else (
-              expect p "zero";
-              if List.length names <> 1 then error at "Nat induction needs one value parameter";
-              Natural)
-          in
-          expect p "do";
-          let base = proof_commands p [ "end" ] [] in
-          expect p "end";
-          expect p "case";
-          expect p (if kind = Vector_family then "append" else "successor");
-          expect p "do";
-          let step = proof_commands p [ "end" ] [] in
-          expect p "end";
-          expect p "end";
-          Branches (kind, base, step))
-      in
-      proof_commands p stops (Induct (names, body, at) :: acc)
+      if accept p "by" then (
+        expect p "auto";
+        proof_commands p stops (SuggestInduction at :: acc))
+      else
+        let names = if accept p "(" then separated p ")" identifier else [ identifier p ] in
+        let general =
+          if accept p "generalizing" then (
+            let chosen = if accept p "(" then separated p ")" identifier else [ identifier p ] in
+            if chosen = [] then error at "expected a generalization parameter";
+            chosen)
+          else []
+        in
+        let body =
+          if accept p "by" then (
+            expect p "auto";
+            Automatic)
+          else (
+            expect p "do";
+            expect p "case";
+            let kind =
+              if accept p "empty" then Vector_family
+              else (
+                expect p "zero";
+                if List.length names <> 1 then error at "Nat induction needs one value parameter";
+                Natural)
+            in
+            expect p "do";
+            let base = proof_commands p [ "end" ] [] in
+            expect p "end";
+            expect p "case";
+            expect p (if kind = Vector_family then "append" else "successor");
+            expect p "do";
+            let step = proof_commands p [ "end" ] [] in
+            expect p "end";
+            expect p "end";
+            Branches (kind, base, step))
+        in
+        let command = Induct (names, body, at) in
+        proof_commands p stops
+          ((if general = [] then command else Generalize (general, command, at)) :: acc)
   | ("have" | "show") as kind ->
       ignore (take p);
       let claim = expression p 0 in

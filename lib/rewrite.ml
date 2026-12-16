@@ -51,6 +51,7 @@ let order a b =
 let orient a b = if order a b < 0 then (b, a) else (a, b)
 
 let rec variables set = function
+  | Closure (_, body) -> variables set body
   | V (id, _) -> IntSet.add id set
   | Op (_, args) -> List.fold_left variables set args
   | Gather (a, b) -> variables (variables set a) b
@@ -444,3 +445,182 @@ let fertilize ~normalize facts =
             else Some (next, Proof_rule.Contextual (fact, next))
         | _ -> None)
       facts
+
+(* Boyer-Moore induction suggestions. A useful parameter exposes a
+   predecessor call when the successor is simplified, or removes a call
+   at zero. Score occurrences across the whole clause. A suggestion is
+   never itself evidence. *)
+let induction_candidates ~normalize ~eligible parameters clause =
+  let rec occurs needle value =
+    value = needle
+    ||
+    match value with
+    | Op (_, args) -> List.exists (occurs needle) args
+    | Gather (a, i) -> occurs needle a || occurs needle i
+    | _ -> false
+  in
+  let score (p : Core.binding) =
+    let variable = V (p.uid, p.typ) in
+    let specialize arg term = normalize (substitute (IntMap.singleton p.uid arg) term) in
+    let rec visit = function
+      | Op (head, args) as term when value_head head ->
+          let score = List.fold_left (fun n x -> n + visit x) 0 args in
+          if not (occurs variable term) then score
+          else
+            let step = specialize (Op (`Plus, [ variable; N Z.one ])) term in
+            let base = specialize (N Z.zero) term in
+            score
+            + (if step <> term && occurs term step then 8 else 0)
+            + (if weight base < weight term then 2 else 0)
+            + if List.mem variable args then 1 else 0
+      | Op ((`Forall | `Exists), [ _; domain; body ]) -> visit domain + visit body
+      | Gather (a, i) -> visit a + visit i
+      | _ -> 0
+    in
+    List.fold_left (fun n t -> n + visit t) 0 clause
+  in
+  parameters
+  |> List.filter_map (fun (p : Core.binding) ->
+         if p.typ <> Core.Scalar Syntax.Nat || not (eligible p) then None
+         else
+           let rank = score p in
+           if rank = 0 then None else Some (rank, p.name))
+  |> List.stable_sort (fun (a, _) (b, _) -> compare b a)
+  |> List.filteri (fun i _ -> i < 4)
+  |> List.map snd
+
+(* A recursive definition suggests an induction scheme. No part of a
+   suggestion is an assumption: the caller proves each decrease, each
+   specialized premise and every branch of the defining conditional. *)
+type scheme = { application : expression; measure : int }
+
+let schemes ~available ~unfold ~terms clause =
+  let parameter = function
+    | V (uid, Core.Scalar Syntax.Nat) when IntSet.mem uid available -> Some uid
+    | _ -> None
+  in
+  let candidates = function
+    | Op (`Call (symbol, -1, _ :: types), args) as application
+      when args <> [] && List.for_all (( = ) (Core.Scalar Syntax.Nat)) types -> (
+        let unfolding = unfold application in
+        let calls =
+          List.filter_map
+            (function Op (`Call (s, -1, _), args) when s = symbol -> Some args | _ -> None)
+            (terms unfolding)
+        in
+        match collect parameter args with
+        | Some parameters
+          when calls <> [] && unfolding <> application && first_order unfolding
+               && List.length (List.sort_uniq compare parameters) = List.length parameters ->
+            List.mapi
+              (fun i measure ->
+                let decreasing =
+                  List.for_all
+                    (fun call ->
+                      match List.nth_opt call i with
+                      | Some (Op (`Minus, [ x; N k ])) -> x = List.nth args i && Z.sign k > 0
+                      | _ -> false)
+                    calls
+                in
+                if decreasing then Some { application; measure } else None)
+              parameters
+            |> List.filter_map Fun.id
+        | _ -> [])
+    | _ -> []
+  in
+  List.concat_map terms clause |> List.concat_map candidates |> List.sort_uniq compare
+  |> List.filteri (fun i _ -> i < 4)
+
+(* Strengthen a clause by abstracting a shared compound argument. Keep
+   this transformation within the total Nat fragment. In particular no
+   index, subtraction, checked machine integer or binder is abstracted. *)
+let generalizations ~terms ~unfold ~replace ~variable goal =
+  let rec polynomial = function
+    | N n -> Z.sign n >= 0
+    | V (_, Core.Scalar Syntax.Nat) -> true
+    | Op ((`Plus | `Times), [ a; b ]) -> polynomial a && polynomial b
+    | _ -> false
+  in
+  let all = terms goal in
+  let argument = function
+    | Op (`Call (s, -1, _), args) as call ->
+        let body = unfold call in
+        if
+          body = call
+          || not
+               (List.exists
+                  (function Op (`Call (t, -1, _), _) -> s = t | _ -> false)
+                  (terms body))
+        then []
+        else
+          List.filter
+            (function
+              | Op _ as v -> polynomial v && List.length (List.filter (( = ) v) all) > 1
+              | _ -> false)
+            args
+    | _ -> []
+  in
+  let rec total = function
+    | Op ((`Equal | `NotEqual | #Operator.comparison | `Plus | `Times), args) ->
+        List.for_all total args
+    | Op (`Call (_, -1, Core.Scalar Syntax.Nat :: types), args) as call ->
+        List.for_all (( = ) (Core.Scalar Syntax.Nat)) types
+        && unfold call <> call
+        && List.for_all total args
+    | term -> polynomial term
+  in
+  (* A neutral accumulator can hide the invariant. Try lifting the
+     identity out of an equality. This only suggests a conjecture. *)
+  let lift build lhs rhs =
+    match lhs with
+    | Op ((`Call (s, -1, _) as head), args) ->
+        let body = unfold lhs in
+        if lhs = body then []
+        else
+          List.mapi
+            (fun i arg ->
+              let changed =
+                List.exists
+                  (function
+                    | Op (`Call (t, -1, _), actual) when t = s -> List.nth_opt actual i <> Some arg
+                    | _ -> false)
+                  (terms body)
+              in
+              if not changed then None
+              else
+                let call = Op (head, List.mapi (fun j t -> if i = j then variable else t) args) in
+                match arg with
+                | N k when Z.equal k Z.zero -> Some (arg, build call (Op (`Plus, [ variable; rhs ])))
+                | _ -> None)
+            args
+          |> List.filter_map Fun.id
+    | _ -> []
+  in
+  if not (total goal) then []
+  else
+    let shared =
+      List.concat_map argument all |> List.sort_uniq compare
+      |> List.map (fun t -> (t, replace t variable goal))
+    in
+    let lifted =
+      match goal with
+      | Op (`Equal, [ lhs; rhs ]) ->
+          lift (fun a b -> Op (`Equal, [ a; b ])) lhs rhs
+          @ lift (fun a b -> Op (`Equal, [ b; a ])) rhs lhs
+      | _ -> []
+    in
+    List.filteri (fun i _ -> i < 4) (shared @ lifted)
+
+(* Eliminate irrelevant hypotheses only by weakening the sequent. Close
+   the set of variables transitively, keeping ground contradictions. *)
+let relevant goal facts =
+  let rec extend ids =
+    let keep fact =
+      let vars = variables IntSet.empty fact in
+      IntSet.is_empty vars || not (IntSet.disjoint vars ids)
+    in
+    let selected = List.filter keep facts in
+    let more = List.fold_left variables ids selected in
+    if IntSet.equal more ids then selected else extend more
+  in
+  extend (variables IntSet.empty goal)

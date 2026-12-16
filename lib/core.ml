@@ -3536,6 +3536,8 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                           (Syntax.expr r.at (Syntax.TheoremApply (r.lemma, arguments)))
                       in
                       applications := (r, proof_application application.id) :: !applications
+                  | Some args when r.lemma = "induction" ->
+                      List.iter (fun arg -> ignore (typed context arg)) args
                   | Some _ -> error r.at "builtin proof rules take no arguments"
                   | None -> ()
                 in
@@ -3577,6 +3579,8 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
                           in
                           ignore (typed ~expected:binder.typ context value);
                           (context, body)
+                      | Syntax.Generalize (_, command, _) -> check context pending [ command ]
+                      | Syntax.SuggestInduction _ -> (context, pending)
                       | Syntax.Induct (names, body, at) ->
                           let _, _, params, _, _ = find_function at caller in
                           let is_nat name = (lookup at env name).typ = Scalar Syntax.Nat in

@@ -124,7 +124,14 @@ let check (syntax : Syntax.program) =
       let reference (r : Syntax.proof_reference) =
         if not (Option.is_some (Proof_rule.builtin r.lemma) || Hashtbl.mem names r.lemma) then
           Diagnostic.error r.at "unknown proof rule or theorem %s" r.lemma;
-        if Option.is_some (Proof_rule.builtin r.lemma) && not (Hashtbl.mem names r.lemma) then (
+        if r.lemma = "induction" && not (Hashtbl.mem names r.lemma) then
+          Option.iter
+            (List.iter (fun argument ->
+                 ignore
+                   (theorem_environment ~context:syntax ~records:syntax.records ~sums:syntax.sums
+                      ~theorems:syntax.theorems ~discard:true syntax.functions theorem argument)))
+            r.arguments
+        else if Option.is_some (Proof_rule.builtin r.lemma) && not (Hashtbl.mem names r.lemma) then (
           if r.arguments <> None then
             Diagnostic.error r.at "builtin proof rule %s takes no arguments" r.lemma)
         else
@@ -151,6 +158,14 @@ let check (syntax : Syntax.program) =
                 formula condition;
                 proof yes;
                 proof no
+            | Syntax.Generalize (names, command, at) ->
+                List.iter
+                  (fun name ->
+                    if not (List.mem_assoc name theorem.parameters) then
+                      Diagnostic.error at "generalization requires a value parameter")
+                  names;
+                proof [ command ]
+            | Syntax.SuggestInduction _ -> ()
             | Syntax.Induct (names, body, at) ->
                 let is_nat name =
                   List.assoc_opt name theorem.parameters = Some (Syntax.Scalar Syntax.Nat)

@@ -52,6 +52,7 @@
   borrowed_contracts
   pointwise
   rewriting
+  waterfall
   arithmetic
   structured_proofs
   inductive_proofs
