@@ -132,3 +132,49 @@ Mutual recursion, alternative recursive measures, unknown callback termination,
 arbitrary handler protocols and automatic invariant discovery remain open.
 The VC generator, primitive rules and translation to arithmetic are trusted.
 [SMT certificates](smt-certificates.md) check the captured arithmetic queries.
+
+## Proof rules
+
+The report format identifies the rule set by `rules_version` in
+[Prove](../lib/prove.ml). The current version is `l-rules-84`. Replay checks
+the program fingerprint and rule version, then reruns the trusted verifier.
+Regenerate reports and SMT bundles when the rule version changes.
+
+### Admission and dependencies
+
+Both backends require an admission token for the checked program.
+`Prove.Admission.check` collects evidence for calls and erased claims by Core
+node ID. Every visited path must pass. A call without a symbolic path needs
+a proof from the lexical premises or a trivial domain. Call requirements,
+static split boundaries and the evidence required for [total callbacks](closures.md)
+remain mandatory in development mode. The host entry checks its own requirements.
+A generated L adapter for CLI arguments must prove the target's preconditions.
+
+A callee exports its contract only after its obligations pass. The verifier
+checks transitive dependencies before using a [library function](library-observers.md)
+in a rewrite theorem. Failed loop induction invalidates dependent claims.
+Each source operation keeps its definedness obligations through rewriting,
+including intermediate I64 overflow and shape checks.
+
+### Derivations and replay
+
+The proof input keeps source types and dimension identities in `source_sorts`.
+[Point reads and gather](array-operations.md#point-reads-and-gather) retain
+distinct access kinds. [Array comparisons](pointwise-proofs.md#comparison-masks)
+remain distinct from scalar tests. Each proved obligation carries a
+[derivation](../lib/proof_rule.ml) with instantiated arguments and premise
+proofs. For example, `Split` records the condition and both branch proofs.
+[Induction](inductive-proofs.md) checks the branches and specialized hypotheses
+of the selected scheme, including any proposed generalization.
+
+[Conditional rewriting](rewriting.md) uses established equalities and
+equivalences. Local arithmetic collects affine terms and propagates integer
+bounds. The QF_LIA encoder filters premises by symbol dependency. The solver
+cache uses exact query text within one verification and excludes unknown
+results. Offline [SMT replay](smt-certificates.md) supplies only queries
+validated by the certificate checker.
+
+The full L report retains `certificate_checked: false`. The frontend, frame
+analysis, VC translation, L rules and ordinary SMT backend remain trusted.
+Execution additionally depends on primitive implementations, the selected
+backend, allocation and cleanup, and the platform.

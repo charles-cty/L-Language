@@ -31,8 +31,63 @@ The prefix inequality and the last pair then imply the result.
 The report gives the specialized goal, assumptions and derivation for
 each branch. An open branch prevents admission. To direct the search,
 write the explicit branches and supply intermediate claims or cases.
-The user selects the induction subjects. Automatic branch search never
-starts a further induction.
+Use explicit subjects to choose a particular scheme. For automatic Nat
+selection, omit the name as shown below.
+
+## Induction from definitions
+
+```text
+total fun count(n:Nat,a:Nat) => (r:Nat) do
+    if n==0 then return a else return count(n-1,a+1) end
+end
+
+theorem neutral(n:Nat): count(n,0)==n
+proof induct by auto end
+```
+
+The search tries the stronger statement `count(n,a)==a+n`. Substituting
+zero for the fresh accumulator must recover the original statement after
+normalization. The induction scheme comes from the checked definition.
+At zero the body returns `a`. On the other path the argument pair is
+`(n-1,a+1)`. The checker establishes nonnegativity, strict descent of
+the first argument and every specialized premise before adding
+`count(n-1,a+1)==(a+1)+(n-1)` to that branch.
+
+The rule is strong Nat induction. It follows by ordinary induction on
+the statement that the predicate holds for every smaller natural,
+universally quantifying the other arguments. The checker reconstructs
+the one-step equation at a visible, pure, unconditional total function.
+The heuristic currently recognizes direct recursion on distinct Nat
+variables with a positive constant decrement, including different
+decrements at multiple call sites. It also tries shared Nat sums and
+products as candidates for generalization. A conditional contract can
+still be used through its proved premises. Imported private bodies and
+general mutual or lexicographic recursion do not supply these schemes.
+
+When no definition applies, the selector ranks eligible Nat arguments
+by how successor normalization exposes a predecessor, how much the zero
+case simplifies and where the argument occurs. Both branches must close.
+The same search is available to `show ... by auto` in structured proofs.
+The [waterfall](rewriting.md#proof-search-and-replay) is bounded.
+
+## Changing the induction hypothesis
+
+`induct n generalizing xs do ... end` keeps `xs` arbitrary in the
+predecessor hypothesis. The step can invoke it with `by induction(table)`.
+For several arguments use `generalizing (a,b)` and `by induction(x,y)`.
+The arguments are independent scalar or `Bytes` parameters. Their types,
+domains and the corresponding guards are checked on every application.
+The base case has no such hypothesis. Repeated subjects, already
+specialized parameters and dependent binding types are rejected.
+
+In [rewrite.l](../stdlib/rewrite.l), `noInjection` changes both the bound
+and the table. At zero the first entry would be a natural below zero.
+For a positive bound, remove the first entry, keep smaller images and
+decrement larger images. Injectivity excludes equality with the removed
+image. The L proof establishes the new range and pairwise inequality,
+then supplies this exact tabulation to the predecessor hypothesis.
+`pigeonhole` uses the contradiction to prove an existential collision.
+Neither lemma is installed as an axiom.
 
 ## Natural induction
 
@@ -65,13 +120,13 @@ retain precedence over builtin rule names.
 Both branches must close their pending goals. A fresh predecessor cannot
 escape its branch, and a branch's facts do not reach its sibling. Repeated
 induction on an already specialized parameter remains unproved.
-[Guarded induction](guarded-induction.md) now generalizes local premises that
+[Guarded induction](guarded-induction.md) generalizes local premises that
 mention the inducted value and checks their predecessor instances before
 using its hypothesis. Other parameter types must remain independent of that
 value. General induction over dependent type families needs further rules.
 
-The trusted arithmetic model includes the Nat prefix-sum equation
-`sum(iota(k+1))==sum(iota(k))+k` and its zero case. A residual prefix sum is a
+The checked library theorem `sumStep` supplies the Nat prefix-sum equation
+`sum(iota(k+1))==sum(iota(k))+k` and primitive evaluation handles the zero case. A residual prefix sum is a
 nonnegative symbolic scalar. The solver receives this finite local equation
 through rewriting, rather than recursive axioms. Checked `I64` folds retain
 their separate intermediate overflow obligations. No runtime fold direction
@@ -128,10 +183,9 @@ theorems must be established before use; circular references remain
 unproved. Imported `export theorem` declarations can contain these commands.
 Reports include base/successor obligations, branch completion, witness
 membership, instantiated claims, and trusted dependencies. Reports use
-[the current rules](implementation-status.md#proof-rules). Replay rejects earlier reports and reruns the trusted verifier.
+[the current rules](vcgen.md#proof-rules). Replay rejects earlier reports and reruns the trusted verifier.
 Reports retain `certificate_checked: false`. The proof rules, substitution,
 domain translation, solver, frontend, and execution backends remain trusted.
-Lean/Rocq semantics remain deferred.
 
 [inductive_proofs.l](../examples/inductive_proofs.l) combines these commands.
 The stronger prefix-sum bound in that example needs the induction rule under
@@ -153,7 +207,7 @@ proof erasure with ASan/UBSan. Independent host loops check prefix sums and
 the mathematical bound. Executed quantifiers check witnesses at zero, the
 last valid position, and outside the domain.
 
-[Vector-family induction](array-induction.md) now provides explicit
+[Vector-family induction](array-induction.md) provides explicit
 empty/append branches for one-dimensional array families. Synchronized
 subject lists generalize multiple vectors of proved-equal lengths together.
 General datatype pattern cases, arbitrary recursive definitions, nested

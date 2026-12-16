@@ -26,10 +26,17 @@ available for explicit use with `by`.
 
 - A rule concludes with `lhs == rhs` or `lhs iff rhs`. Each leading
   `implies` adds a condition. Parenthesize the conclusion if it uses `iff`.
-- The left side must be a first-order application. All value parameters
-  must occur on the left. Use primitive value operations and scalar or
-  vector parameters. Rules cannot bind callbacks, cross quantifiers,
-  unfold named calls or rewrite state observations. A premise may itself
+- The left side must be a first-order application. A parameter absent from
+  it can occur in a quantified premise if it is absent from the replacement
+  and carries no callback contract. The matcher tries up to 256 matches
+  against normalized facts, rejects escaped binders and rechecks every guard.
+  Primitive value operations and established pure,
+  total observation functions can be heads, including functions with checked
+  preconditions, loops, and decreasing recursion. Call domains and instantiated
+  shapes must be proved. Function identity and instantiated types are retained;
+  unverified total annotations and unknown callbacks cannot become such heads.
+  Rules cannot cross quantifiers. Read-only observers can expose the
+  state of an explicit resource argument in their result. A premise may itself
   be a bounded quantifier. Its local variables are freshened before
   substitution and the whole premise must be proved.
 - L checks the original theorem and its source domains before registering
@@ -70,9 +77,33 @@ proof of hypotheses. Each obligation enters the same procedure.
    [automatic induction branches](inductive-proofs.md#automatic-branches).
    Only a complete theorem can add a global rule.
 
+Structured `by auto` proofs use a bounded Boyer–Moore waterfall around
+this simplifier. It can eliminate a read using an established pointwise
+equation after proving its index guard. Cross-fertilization rewrites
+other first-order facts with an oriented equality. Implications open
+a local premise and conjunctions split into separately checked goals.
+The search drops unrelated hypotheses by transitive variable dependency,
+retaining ground facts. A conditional can split into separate goals that
+use different inductive schemes. It then tries a recursive definition, a stronger
+generalization or a ranked natural induction. Branches and strengthened
+statements return to the simplifier. Only a complete derivation succeeds.
+The search shares 64 calls to the underlying solver per waterfall and
+tries up to four candidates of each kind per clause. Failure publishes no
+lemma. These are search limits, with no claim of ACL2 compatibility or
+logical completeness.
+
+An [induction scheme](inductive-proofs.md#induction-from-definitions)
+records the predicate, measure, generalized parameters, definition when
+applicable and branch proofs. A specialized hypothesis records its actual
+arguments, conclusion and premise proofs. Generalization records the fresh
+variable, original term and strengthened statement. Replay regenerates all
+these fields. The trusted code includes the general induction and
+substitution checks, the translation of definitions and the existing
+primitive and arithmetic reasoning.
+
 A permutation must decrease the term order. This order uses node count,
 then structural order. The verifier detects repeated goals and inverse
-steps. Each obligation shares a budget of 96 simplification attempts,
+steps. Each simplifier invocation shares a budget of 96 attempts,
 64 replacements and 8 automatic splits across its search tree.
 The size limit is 256 plus four times the original goal size. A failed
 attempt leaves the remaining proof obligation open. The procedure can miss
@@ -172,7 +203,8 @@ filters can yield equal sums and different lengths.
 
 The same library proves reversal, repeated prefixes, filtered length bounds,
 translations of integer extrema and [parent vector laws](parent-vectors.md).
-The step theorems use the proved range lemma `stepRange`. For vectors of
+The step theorems use the proved range lemma `stepRange`. The finite
+bound follows from ordinary L proofs of `noInjection` and `pigeonhole`. For vectors of
 natural numbers, `extendIota` establishes the append equation by array
 extensionality. The rule `sumStep` proves the symbolic recurrence
 `sum(iota(n+1))==sum(iota(n))+n` using the ordinary theorem `equalSums` and
@@ -191,8 +223,33 @@ Dune installs the file at
 `share/l_language/rewrite.l` under the installation prefix. Set `L_STDLIB`
 to a directory containing `rewrite.l` to select a different checked theory.
 
+To check the library without any implicit theorems, select an empty theory
+for that command only. The ordinary import remains available for clients.
+
 ```sh
-dune exec lc -- prove stdlib/rewrite.l
+theory=$(mktemp -d)
+touch "$theory/rewrite.l"
+L_STDLIB="$theory" dune exec lc -- prove stdlib/rewrite.l
+rm "$theory/rewrite.l"
+rmdir "$theory"
 dune exec lc -- prove examples/positive_sum.l --json _build/positive-sum.json
 dune exec lc -- replay examples/positive_sum.l -o _build/positive-sum.json
 ```
+
+A checked source function can supply a rewrite interface:
+
+```text
+total fun zero(x:Integer) => (r:Integer) do return x-x end
+rewrite theorem zero_def(x:Integer):zero(x)==0
+proof show zero(x)==0 by auto end
+fun use(x:Integer,y:Integer) ensures zero(x)*y==0 do end
+```
+
+The original domains are checked. The simplifier tries established rules before
+unfolding local calls, so a library symbol can remain the head of its own laws.
+Checked contracts can also describe loops and recursive functions. Simple local
+recursive definitions may unfold one step during induction; the original
+induction hypotheses remain available. Function contracts are established before
+the theorems that consume them, so a circular function/theorem dependency cannot
+certify itself. See [library observations](library-observers.md) for examples and
+the remaining higher-order and resource boundaries.

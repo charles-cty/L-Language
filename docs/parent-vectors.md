@@ -1,6 +1,6 @@
 # Parent vectors and forest proofs
 
-The compiler supports two pure model operations on a `Array[Nat,n]` parent vector:
+The [prelude](../stdlib/prelude.l) defines two transparent functions on an `Array[Nat,n]` parent vector.
 
 ```text
 ancestorAt(parent,i,k)  // Follow k parent edges from i; return a Nat index.
@@ -33,7 +33,14 @@ An invalid index reports `BoundsError`; an exhausted budget reports
 
 ## Powers and uniform jump tables
 
-The primitive model supplies the zero and successor equations and reachability.
+The two functions expand to `orbitAt(parent,i,k)` and
+`visitsWithin(parent,i,j,n)`. The implicit length is taken from the evaluated
+table. User-defined functions with the same names keep their own identity.
+The trusted iteration model supplies zero and successor equations.
+A bounded visit is an existential over step counts from zero through the
+limit, inclusive. It can stop at the first matching node after validating the
+whole table. The equivalence to unrestricted reachability follows from
+the library theorem `boundedPower`.
 The [rewrite library](../stdlib/rewrite.l) proves the index bound `stepRange`
 by induction on the number of steps. The proof uses the whole-vector domain
 to bound the next parent. The rule `composeSteps` invokes that theorem and
@@ -52,13 +59,13 @@ forall i in iota(n). jumps[i] == ancestorAt(parent,i,span)
 ```
 
 This equality permits composition of jump-table reads. `jumps[jumps]` describes
-twice the previous distance. The rule requires matching vector lengths and a
-step count independent of the quantified index. A table whose ith entry takes
+twice the previous distance. The verifier specializes the pointwise equation at each in-range read
+and uses `composeSteps` when the step counts agree. A table whose ith entry takes
 i edges cannot use the uniform composition rule.
 
 ## Finite forests and depth
 
-[forest.l](../examples/forest.l) now has a complete source contract. Its second
+[forest.l](../examples/forest.l) has a complete source contract. Its second
 argument is a Nat depth certificate:
 
 ```text
@@ -70,8 +77,8 @@ requires forall i in iota(n).
 A strict decrease excludes every non-root cycle. A chain contains at most n
 distinct nodes before it reaches its root. It reaches that root after at most
 n-1 edges. Consequently, any two powers with at least n-1 edges agree at the
-same starting node. The finite rule checks both thresholds, the common parent
-vector, its valid indices, and the strict certificate over the full index set.
+same starting node. The L theorem `stablePowers` requires the threshold, the valid parent
+vector and a strict certificate over the full index set.
 A nonstrict depth comparison supplies no such evidence.
 
 For a non-root start and a positive edge count, the rules also establish:
@@ -90,7 +97,14 @@ original parent vector. Returning `iota(n)` fails this contract on a general
 forest. Empty forests and singleton roots need no loop iterations.
 
 The library also proves `strictlyBelow` by induction on the step count.
-The finite saturation bound and jump-table interpretation remain trusted.
+The source proof `repetition` applies `pigeonhole` to a tabulation of the
+first n+1 powers. Its dependency `noInjection` uses [generalized
+induction](inductive-proofs.md#changing-the-induction-hypothesis) on a
+shorter, renumbered table. A repeated power gives a fixed point under
+strict descent by `collisionFixed`. Without any depth certificate,
+`advanceWitness` and `boundedPower` still provide an index below n.
+Thus `visitsPower` applies even on cycles. No trusted finite saturation
+or collision rule is needed.
 
 ## Renumbering
 
@@ -115,12 +129,16 @@ deletion of intermediate nodes need additional premises and rules.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules). Successful model proofs declare
-`trusted parent vector model and finite forest rules` as a dependency, including
-uses nested inside quantified goals. Replay rejects earlier records and reruns
-the trusted verifier. Reports retain `certificate_checked: false`. The model,
-finite rules, VC encoder, solver, frontend, execution backends, and runtime
-remain trusted. Lean/Rocq mechanization remains deferred.
+Reports use [the current rules](vcgen.md#proof-rules).
+They record `finite iteration equations`, the checked source digest and
+the transitive theorem dependencies. Removing the rewrite library leaves
+the forest proof open. With the standard theory, the dependency list includes
+`theorem:noInjection`, `theorem:pigeonhole`, `theorem:stablePowers` and
+`theorem:visitsPower`. See [checking the library in isolation](rewriting.md#standard-theory).
+Replay rechecks the source proofs with the L
+verifier. Generic induction, the finite iteration equations, array and
+arithmetic reasoning, frontend, VC encoding, backends and runtime remain
+in the trusted computing base as applicable.
 
 ```sh
 dune exec lc -- prove examples/forest.l --json _build/forest.json
