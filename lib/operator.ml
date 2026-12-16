@@ -13,8 +13,8 @@ type quantifier = [ `Exists | `Forall ]
 type builtin =
   [ pointwise_builtin
   | `All
-  | `Ancestor
-  | `AncestorAt
+  | `VisitsWithin
+  | `OrbitAt
   | `Any
   | `BoolNot
   | `BufferCapacity
@@ -76,8 +76,8 @@ type descriptor = {
 let describe : builtin -> descriptor = function
   | `Add -> { spelling = "add"; arity = 2; callback = true; total = false }
   | `All -> { spelling = "all"; arity = 1; callback = true; total = false }
-  | `Ancestor -> { spelling = "ancestor"; arity = 3; callback = false; total = false }
-  | `AncestorAt -> { spelling = "ancestorAt"; arity = 3; callback = false; total = false }
+  | `VisitsWithin -> { spelling = "visitsWithin"; arity = 4; callback = false; total = false }
+  | `OrbitAt -> { spelling = "orbitAt"; arity = 3; callback = false; total = false }
   | `Any -> { spelling = "any"; arity = 1; callback = true; total = false }
   | `BoolAnd -> { spelling = "boolAnd"; arity = 2; callback = true; total = true }
   | `BoolNot -> { spelling = "boolNot"; arity = 1; callback = true; total = true }
@@ -175,8 +175,8 @@ let builtins : builtin list =
   [
     `Add;
     `All;
-    `Ancestor;
-    `AncestorAt;
+    `VisitsWithin;
+    `OrbitAt;
     `Any;
     `BoolAnd;
     `BoolNot;

@@ -1333,25 +1333,22 @@ and primitive state env at typ name args k =
            (Array.map
               (fun (i, x) -> if name = `Grade then Num (Syntax.Nat, Z.of_int i) else x)
               pairs))
-  | (`AncestorAt | `Ancestor), [ Vector parent; Num (_, start); Num (_, last) ] ->
-      let length = Z.of_int (Array.length parent) in
-      let valid index = Z.sign index >= 0 && Z.lt index length in
-      let rec validate i =
-        more at (fun () ->
-            if i = Array.length parent then
-              traverse start (if name = `Ancestor then length else last)
-            else if valid (number at parent.(i)) then validate (i + 1)
-            else fail at "BoundsError")
-      and traverse current remaining =
-        more at (fun () ->
-            if name = `Ancestor && Z.equal current last then k (Bool true)
-            else if Z.equal remaining Z.zero then
-              k (if name = `Ancestor then Bool false else Num (Syntax.Nat, current))
-            else traverse (number at parent.(Z.to_int current)) (Z.pred remaining))
+  | (`OrbitAt | `VisitsWithin), Vector table :: Num (_, start) :: Num (_, arg) :: bounds ->
+      let length = Array.length table in
+      let target, limit =
+        match (name, bounds) with
+        | `OrbitAt, [] -> (None, arg)
+        | `VisitsWithin, [] -> (Some arg, Z.of_int length)
+        | `VisitsWithin, [ Num (_, limit) ] -> (Some arg, limit)
+        | _ -> assert false
       in
-      if (not (valid start)) || Z.sign last < 0 || (name = `Ancestor && not (valid last)) then
-        fail at "BoundsError";
-      validate 0
+      Finite_iteration.walk ~tick:(more at)
+        ~invalid:(fun () -> fail at "BoundsError")
+        ~length
+        ~read:(fun i -> number at table.(i))
+        ~start ~limit ~target
+        ~finish:(fun i found ->
+          k (if Option.is_some target then Bool found else Num (Syntax.Nat, i)))
   | `Sorted, [ Vector xs ] ->
       let good = ref true in
       for i = 1 to Array.length xs - 1 do

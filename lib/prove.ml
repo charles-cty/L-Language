@@ -110,7 +110,7 @@ let rec expression_type = function
       match expression_type array with
       | Some (Array (_, dims)) -> Some (Array (Scalar Syntax.Bool, dims))
       | _ -> None)
-  | Op ((`AncestorAt | `SelectionIndex), _) -> Some (Scalar Syntax.Nat)
+  | Op ((`OrbitAt | `SelectionIndex), _) -> Some (Scalar Syntax.Nat)
   | Op (((`Foldl | `Foldr) as operation), [ callback; seed; _ ]) -> (
       let accumulator =
         match (operation, callback) with
@@ -233,7 +233,7 @@ let rec scalar_element = function
       else List.find_map scalar_element values
   | Op (`Iota, _) -> Some Syntax.Nat
   | Op (`Grade, _) -> Some Syntax.Nat
-  | Op (`AncestorAt, _) -> Some Syntax.Nat
+  | Op (`OrbitAt, _) -> Some Syntax.Nat
   | Op ((`Sort | `Reverse), [ array ]) -> scalar_element array
   | Op (`PermuteAxes, [ _; array ]) -> scalar_element array
   | Op ((`Eq | `Pointwise _ | `BoolAnd | `BoolOr | `BoolNot), _) -> Some Syntax.Bool
@@ -311,7 +311,7 @@ let freshen_proof_binders context goal formula =
 let range_condition index length =
   Op (`And, [ Op (`Ge, [ index; N Z.zero ]); Op (`Lt, [ index; length ]) ])
 
-let valid_parents parent =
+let total_map parent =
   let index = fresh_symbol [] parent (Scalar Syntax.Nat) in
   Op
     ( `Forall,
@@ -954,11 +954,11 @@ let rec normalize = function
           List.nth xs (Z.to_int i)
       | `Index, [ Gather (array, indices); index ] ->
           normalize (Op (`Index, [ array; Op (`Index, [ indices; index ]) ]))
-      | `AncestorAt, [ _; index; N steps ] when Z.equal steps Z.zero -> index
-      | `AncestorAt, [ parent; index; N steps ] when Z.equal steps Z.one ->
+      | `OrbitAt, [ _; index; N steps ] when Z.equal steps Z.zero -> index
+      | `OrbitAt, [ parent; index; N steps ] when Z.equal steps Z.one ->
           normalize (Op (`Index, [ parent; index ]))
-      | `AncestorAt, [ parent; index; Op (`Plus, [ k; N one ]) ] when Z.equal one Z.one ->
-          normalize (Op (`Index, [ parent; Op (`AncestorAt, [ parent; index; k ]) ]))
+      | `OrbitAt, [ parent; index; Op (`Plus, [ k; N one ]) ] when Z.equal one Z.one ->
+          normalize (Op (`Index, [ parent; Op (`OrbitAt, [ parent; index; k ]) ]))
       | `Index, [ Op (`Iota, [ _ ]); index ] -> index
       | `Index, [ Op (`Reverse, [ array ]); index ] when array_shape index = None ->
           normalize
@@ -1748,7 +1748,7 @@ let scalar_problem ~full context goal =
         | _ -> raise Unsupported)
     | Op (`Sum, [ Op (`Iota, [ _ ]) ]) as value -> atom value Syntax.Nat
     | Op (`Size, [ Op (`Compress, _) ]) as value -> atom value Syntax.Nat
-    | Op ((`AncestorAt | `SelectionIndex), _) as value -> atom value Syntax.Nat
+    | Op ((`OrbitAt | `SelectionIndex), _) as value -> atom value Syntax.Nat
     | Op (`Sum, [ Op (`Take, [ _; array ]) ]) as value
       when scalar_element array = Some Syntax.Integer ->
         atom value Syntax.Integer
@@ -2170,142 +2170,6 @@ let ordering_extension context goal =
     context
     (List.sort_uniq compare (List.concat_map collect (goal :: context)))
 
-(* A parent vector denotes a total function on its finite index set. A graph
-   premise records a power of that function, rather than only idempotence. *)
-let parent_vector_rule ~check context goal =
-  let facts = List.concat_map conjunction_facts context in
-  let scalar goal =
-    let goal = normalize goal in
-    let context = instantiate_universals ~check context goal in
-    Option.is_some (rule context goal) || Option.is_some (check "parent vector bound" context goal)
-  in
-  let size array = normalize (Op (`Size, [ array ])) in
-  let equal a b = scalar (Op (`Equal, [ a; b ])) in
-  let nonnegative value = scalar (Op (`Ge, [ value; N Z.zero ])) in
-  let vector value =
-    (scalar_element value = Some Syntax.Nat
-    ||
-    match value with
-    | Op (`Vector, values) -> List.for_all (function N n -> Z.sign n >= 0 | _ -> false) values
-    | _ -> false)
-    && match array_shape value with Some [ _ ] -> true | _ -> false
-  in
-  let parents =
-    let rec collect = function
-      | Op (`AncestorAt, parent :: args) | Op (`Ancestor, parent :: args) ->
-          parent :: List.concat_map collect args
-      | Gather (a, i) -> List.concat_map collect [ a; i ]
-      | Op (_, args) -> List.concat_map collect args
-      | _ -> []
-    in
-    List.sort_uniq compare (List.concat_map collect (goal :: facts))
-  in
-  let valid parent =
-    let index = fresh_symbol context goal (Scalar Syntax.Nat) in
-    let context = range_condition index (size parent) :: context in
-    let goal = range_condition (Op (`Index, [ parent; index ])) (size parent) in
-    let rec prove = function
-      | Op (`And, [ a; b ]) -> prove a && prove b
-      | goal ->
-          let goal = normalize goal in
-          let context = instantiate_universals ~check context goal in
-          Option.is_some (rule context goal)
-          || Option.is_some (check "parent vector bound" context goal)
-    in
-    vector parent && prove goal
-  in
-  let solve parent =
-    let summaries =
-      List.filter_map
-        (function
-          | Op
-              ( `Forall,
-                [
-                  V (id, _);
-                  Op (`Iota, [ length ]);
-                  Op
-                    ( `Equal,
-                      [
-                        Op (`Index, [ array; V (index, _) ]);
-                        Op (`AncestorAt, [ source; V (start, _); steps ]);
-                      ] );
-                ] )
-            when id = index && id = start && source = parent && vector array
-                 && equal length (size array)
-                 && equal length (size parent)
-                 && nonnegative steps
-                 && (not (contains_expression (V (id, Scalar Syntax.Nat)) steps))
-                 && (not (contains_expression (V (id, Scalar Syntax.Nat)) parent))
-                 && not (contains_expression (V (id, Scalar Syntax.Nat)) array) ->
-              Some (array, steps)
-          | _ -> None)
-        facts
-    in
-    let rec path = function
-      | Op (`AncestorAt, [ source; index; steps ]) when source = parent && nonnegative steps ->
-          (index, steps, true)
-      | (Gather (array, index) | Op (`Index, [ array; index ]))
-        when array = parent || List.mem_assoc array summaries ->
-          let steps = if array = parent then N Z.one else List.assoc array summaries in
-          let start, previous, _ = path index in
-          (start, normalize (Op (`Plus, [ previous; steps ])), true)
-      | index -> (index, N Z.zero, false)
-    in
-    let in_range index = nonnegative index && scalar (Op (`Lt, [ index; size parent ])) in
-    let forest_depths () =
-      List.filter_map
-        (function
-          | Op
-              ( `Forall,
-                [
-                  (V (_, _) as index);
-                  Op (`Iota, [ length ]);
-                  Op
-                    ( `Or,
-                      [
-                        Op (`Equal, [ Op (`Index, [ source; same ]); other ]);
-                        Op
-                          ( `Lt,
-                            [
-                              Op (`Index, [ depth; Op (`Index, [ source2; same2 ]) ]);
-                              Op (`Index, [ depth2; same3 ]);
-                            ] );
-                      ] );
-                ] ) ->
-              if
-                source = parent && source2 = parent && same = index && other = index
-                && same2 = index && same3 = index && depth = depth2 && vector depth
-                && (not (contains_expression index depth))
-                && (not (contains_expression index parent))
-                && equal length (size parent)
-                && equal (size depth) (size parent)
-              then Some depth
-              else None
-          | _ -> None)
-        facts
-    in
-    let solved =
-      match goal with
-      | Op (`Equal, [ left; right ]) ->
-          let start, steps, advanced = path left in
-          let other, count, advanced2 = path right in
-          (advanced || advanced2) && equal start other && in_range start
-          && (equal steps count
-             || forest_depths () <> []
-                && scalar (Op (`Ge, [ steps; Op (`Minus, [ size parent; N Z.one ]) ]))
-                && scalar (Op (`Ge, [ count; Op (`Minus, [ size parent; N Z.one ]) ])))
-      | Op (`Ge, [ endpoint; N zero ]) when Z.equal zero Z.zero ->
-          let start, _, advanced = path endpoint in
-          advanced && in_range start
-      | Op (`Ancestor, [ source; index; endpoint ]) when source = parent ->
-          let start, _, _ = path endpoint in
-          equal start index && in_range index
-      | _ -> false
-    in
-    solved && valid parent
-  in
-  if List.exists solve parents then Some Proof_rule.Forest_bound else None
-
 (* Suggest a cut for arithmetic involving filtered lengths. Only a proof
    in the current theory can add the bound. Never collect under binders. *)
 let selection_extension ~derive context goal =
@@ -2716,8 +2580,6 @@ let solve_residual ~check ~derive establish context goal =
     in
     match immediate with
     | Some rule -> Some rule
-    | None when Option.is_some (parent_vector_rule ~check context (normalize goal)) ->
-        Some Proof_rule.Forest_bound
     | None -> (
         match List.find_map first_match (List.map normalize (goal :: context)) with
         | Some selected ->
@@ -2748,6 +2610,16 @@ let solve_residual ~check ~derive establish context goal =
                 else
                   let context, goal = callback_extension ~check establish context goal in
                   if admitted context goal then Some Proof_rule.Callback_domain else None
+            | Op (`VisitsWithin, [ table; start; target; limit ]) ->
+                let i = fresh_symbol context goal (Scalar Syntax.Nat) in
+                establish context
+                  (Op
+                     ( `Exists,
+                       [
+                         i;
+                         Op (`Iota, [ Op (`Plus, [ limit; N Z.one ]) ]);
+                         Op (`Equal, [ Op (`OrbitAt, [ table; start; i ]); target ]);
+                       ] ))
             | Op (`Sorted, [ array ])
               when match (array_shape array, scalar_element array) with
                    | Some [ _ ], Some (Syntax.Nat | I64 | Integer) -> true
@@ -3371,8 +3243,8 @@ let make_evidence ?(timed_out = false) ?(concrete = false)
       else []
     else []
   in
-  let ancestry =
-    exists_expression (function Op ((`AncestorAt | `Ancestor), _) -> true | _ -> false)
+  let iteration =
+    exists_expression (function Op ((`OrbitAt | `VisitsWithin), _) -> true | _ -> false)
   in
   let selection = exists_expression (function Op (`Compress, _) -> true | _ -> false) in
   let ordering_dependencies =
@@ -3419,8 +3291,8 @@ let make_evidence ?(timed_out = false) ?(concrete = false)
       @ (if Option.is_some solved && List.exists selection (proposition :: assumptions) then
            [ "trusted stable selection rules" ]
          else [])
-      @ (if Option.is_some solved && List.exists ancestry (proposition :: assumptions) then
-           [ "trusted parent vector model and finite forest rules" ]
+      @ (if Option.is_some solved && List.exists iteration (proposition :: assumptions) then
+           [ "finite iteration equations" ]
          else [])
       @ List.filter_map
           (function
@@ -3836,14 +3708,14 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                       bound (Op (`Index, [ index; coordinate ])));
                 ]
             | None -> assert false)
-        | Primitive (((`AncestorAt | `Ancestor) as op), [ parent; index; last ]) ->
+        | Primitive (((`OrbitAt | `VisitsWithin) as op), parent :: index :: last :: _) ->
             let parent_value = substitute env (expression parent) in
             [
-              valid_parents parent_value;
+              total_map parent_value;
               range_condition (substitute env (expression index)) (Op (`Size, [ parent_value ]));
             ]
             @
-            if op = `Ancestor then
+            if op = `VisitsWithin then
               [ range_condition (substitute env (expression last)) (Op (`Size, [ parent_value ])) ]
             else []
         | Reduce (definition, x) -> (
@@ -8041,7 +7913,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-82"
+let rules_version = "l-rules-83"
 
 let sort_json (id, sort) =
   let dimension = function

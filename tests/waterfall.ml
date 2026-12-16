@@ -106,7 +106,7 @@ let () =
           let p = L_language.Modules.load ~file:client |> Elaborate.check in
           ensure (not (Prove.success (Prove.run p))) "private recursive body escaped module"));
   let theory = read "../stdlib/rewrite.l" in
-  let i = find theory "theorem noInjection" and j = String.length theory in
+  let i = find theory "theorem noInjection" and j = find theory "theorem repetition" in
   let source = String.sub theory i (j - i) in
   let program, record = check source in
   ensure (not (Prove.replay program (remove "arguments" record))) "missing table";

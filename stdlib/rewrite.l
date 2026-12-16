@@ -197,3 +197,138 @@ proof
         show exists a in iota(n+1). exists b in iota(n+1). a<b and xs[a]==xs[b] by auto
     end
 end
+
+theorem repetition[n:Nat](p:Array[Nat,n],i:Nat):
+    all(p<n) implies i<n implies
+    exists a in iota(n+1). exists b in iota(n+1).
+        a<b and orbitAt(p,i,a)==orbitAt(p,i,b)
+proof
+    assume all(p<n)
+    assume i<n
+    have (orbitAt(p,i,0)<n iff true) by stepRange(p,i,0)
+    have forall j in iota(n+1). orbitAt(p,i,j)<n by auto
+    show exists a in iota(n+1). exists b in iota(n+1).
+        a<b and orbitAt(p,i,a)==orbitAt(p,i,b)
+        by pigeonhole(tabulate([n+1],fun(j:Nat)=>orbitAt(p,i,j)),n)
+end
+
+theorem constantOrbit[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):
+    all(p<n) implies i<n implies p[i]==i implies orbitAt(p,i,k)==i
+proof
+    assume all(p<n)
+    assume i<n
+    assume p[i]==i
+    induct by auto
+end
+
+theorem fromFixed[n:Nat](p:Array[Nat,n],i:Nat,a:Nat,k:Nat):
+    all(p<n) implies i<n implies a<=k implies
+    p[orbitAt(p,i,a)]==orbitAt(p,i,a) implies orbitAt(p,i,k)==orbitAt(p,i,a)
+proof
+    assume all(p<n)
+    assume i<n
+    assume a<=k
+    assume p[orbitAt(p,i,a)]==orbitAt(p,i,a)
+    have orbitAt(p,i,a)<n by stepRange(p,i,a)
+    have orbitAt(p,orbitAt(p,i,a),k-a)==orbitAt(p,i,a+(k-a)) by composeSteps(p,i,a,k-a)
+    have orbitAt(p,orbitAt(p,i,a),k-a)==orbitAt(p,i,a) by constantOrbit(p,orbitAt(p,i,a),k-a)
+    have a+(k-a)==k by auto
+    show orbitAt(p,i,k)==orbitAt(p,i,a) by auto
+end
+
+theorem collisionFixed[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat,a:Nat,b:Nat):
+    all(p<n) implies (forall j in iota(n). p[j]==j or d[p[j]]<d[j]) implies
+    i<n implies k+1>=n implies a<b implies b<n+1 implies
+    orbitAt(p,i,a)==orbitAt(p,i,b) implies p[orbitAt(p,i,k)]==orbitAt(p,i,k)
+proof
+    assume all(p<n)
+    assume forall j in iota(n). p[j]==j or d[p[j]]<d[j]
+    assume i<n
+    assume k+1>=n
+    assume a<b
+    assume b<n+1
+    assume orbitAt(p,i,a)==orbitAt(p,i,b)
+    have orbitAt(p,i,a)<n by stepRange(p,i,a)
+    case p[orbitAt(p,i,a)]==orbitAt(p,i,a) do
+        have orbitAt(p,i,k)==orbitAt(p,i,a) by fromFixed(p,i,a,k)
+        show p[orbitAt(p,i,k)]==orbitAt(p,i,k) by auto
+    else
+        have orbitAt(p,orbitAt(p,i,a),b-a)==orbitAt(p,i,a+(b-a)) by composeSteps(p,i,a,b-a)
+        have a+(b-a)==b by auto
+        have orbitAt(p,orbitAt(p,i,a),b-a)==orbitAt(p,i,a) by auto
+        have d[orbitAt(p,orbitAt(p,i,a),b-a)]<d[orbitAt(p,i,a)] by strictlyBelow(p,d,orbitAt(p,i,a),b-a)
+        have false by auto
+        show p[orbitAt(p,i,k)]==orbitAt(p,i,k) by auto
+    end
+end
+
+rewrite theorem stablePowers[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):
+    all(p<n) implies (forall j in iota(n). p[j]==j or d[p[j]]<d[j]) implies
+    i<n implies k+1>=n implies p[orbitAt(p,i,k)]==orbitAt(p,i,k)
+proof
+    assume all(p<n)
+    assume forall j in iota(n). p[j]==j or d[p[j]]<d[j]
+    assume i<n
+    assume k+1>=n
+    have exists a in iota(n+1). exists b in iota(n+1).
+        a<b and orbitAt(p,i,a)==orbitAt(p,i,b) by repetition(p,i)
+    show p[orbitAt(p,i,k)]==orbitAt(p,i,k) by collisionFixed
+end
+
+theorem advanceWitness[n:Nat](p:Array[Nat,n],i:Nat,k:Nat,j:Nat,a:Nat,b:Nat):
+    all(p<n) implies i<n implies j<n implies a<b implies b<n+1 implies
+    orbitAt(p,i,a)==orbitAt(p,i,b) implies orbitAt(p,i,j)==orbitAt(p,i,k) implies
+    exists t in iota(n). orbitAt(p,i,t)==orbitAt(p,i,k+1)
+proof
+    assume all(p<n)
+    assume i<n
+    assume j<n
+    assume a<b
+    assume b<n+1
+    assume orbitAt(p,i,a)==orbitAt(p,i,b)
+    assume orbitAt(p,i,j)==orbitAt(p,i,k)
+    have orbitAt(p,i,j+1)==orbitAt(p,i,k+1) by auto
+    case j+1<n do
+        witness j+1
+        show orbitAt(p,i,j+1)==orbitAt(p,i,k+1) by auto
+    else
+        have b<=j+1 by auto
+        have orbitAt(p,orbitAt(p,i,a),j+1-b)==orbitAt(p,i,a+(j+1-b)) by composeSteps(p,i,a,j+1-b)
+        have orbitAt(p,orbitAt(p,i,b),j+1-b)==orbitAt(p,i,b+(j+1-b)) by composeSteps(p,i,b,j+1-b)
+        have orbitAt(p,orbitAt(p,i,a),j+1-b)==orbitAt(p,orbitAt(p,i,b),j+1-b) by auto
+        have b+(j+1-b)==j+1 by auto
+        have orbitAt(p,i,b+(j+1-b))==orbitAt(p,i,j+1) by auto
+        witness a+(j+1-b)
+        show orbitAt(p,i,a+(j+1-b))==orbitAt(p,i,k+1) by auto
+    end
+end
+
+theorem boundedPower[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):
+    all(p<n) implies i<n implies exists j in iota(n). orbitAt(p,i,j)==orbitAt(p,i,k)
+proof
+    assume all(p<n)
+    assume i<n
+    have exists a in iota(n+1). exists b in iota(n+1).
+        a<b and orbitAt(p,i,a)==orbitAt(p,i,b) by repetition(p,i)
+    induct k do
+        case zero do
+            witness 0
+            show orbitAt(p,i,0)==orbitAt(p,i,k) by auto
+        end
+        case successor do
+            have exists j in iota(n). orbitAt(p,i,j)==orbitAt(p,i,k-1) by induction
+            show exists j in iota(n). orbitAt(p,i,j)==orbitAt(p,i,k) by advanceWitness
+        end
+    end
+end
+
+rewrite theorem visitsPower[n:Nat](p:Array[Nat,n],i:Nat,k:Nat,limit:Nat):
+    all(p<n) implies i<n implies n<=limit+1 implies
+    (visitsWithin(p,i,orbitAt(p,i,k),limit) iff true)
+proof
+    assume all(p<n)
+    assume i<n
+    assume n<=limit+1
+    have exists j in iota(n). orbitAt(p,i,j)==orbitAt(p,i,k) by boundedPower(p,i,k)
+    show visitsWithin(p,i,orbitAt(p,i,k),limit) iff true by auto
+end

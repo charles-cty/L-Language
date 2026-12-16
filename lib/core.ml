@@ -2777,15 +2777,17 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
     guard e.span "rank frame agreement, cell shapes, callback domain, and result allocation";
     make result (Rank (ranks, callback, arguments))
   and primitive env context caller e spelling args expected =
-    let builtin =
-      match Operator.builtin_of_name spelling with
-      | Some op -> op
-      | None -> error e.Syntax.span "unsupported primitive %s" spelling
+    let builtin, extent =
+      match (Operator.builtin_of_name spelling, List.assoc_opt spelling Syntax.forwarders) with
+      | Some op, _ -> (op, false)
+      | None, Some definition -> definition
+      | _ -> error e.Syntax.span "unsupported primitive %s" spelling
     in
     let name = (builtin :> Operator.primitive) in
     let descriptor = Operator.describe builtin in
-    if List.length args <> descriptor.arity then
-      error e.span "%s expects %d arguments" spelling descriptor.arity;
+    let arity = descriptor.arity - Bool.to_int extent in
+    if List.length args <> arity then error e.span "%s expects %d arguments" spelling arity;
+    if extent && name <> `VisitsWithin then error e.span "unsupported implicit dimension";
     let make = term e.Syntax.span in
     let infer_arg ?expected x = infer env context caller ?expected x in
     let vector x =
@@ -3177,21 +3179,23 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             make
               (if name = `Grade then Array (Scalar Syntax.Nat, dimensions_of x.typ) else x.typ)
               (Primitive (name, [ x ])))
-    | `AncestorAt | `Ancestor ->
-        let parent =
+    | `OrbitAt | `VisitsWithin ->
+        let table =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
         in
-        require parent.span
-          (vector parent = Scalar Syntax.Nat)
-          "ancestry requires a Nat parent vector";
-        let index = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 1) in
-        let last = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 2) in
-        compatible index.span (Scalar Syntax.Nat) index.typ;
-        compatible last.span (Scalar Syntax.Nat) last.typ;
-        guard e.span "parent vector and ancestry index bounds before traversal";
+        require table.span (vector table = Scalar Syntax.Nat) "finite iteration needs a Nat vector";
+        let indices =
+          List.map
+            (fun arg ->
+              let index = infer_arg ~expected:(Scalar Syntax.Nat) arg in
+              compatible index.span (Scalar Syntax.Nat) index.typ;
+              index)
+            (List.tl args)
+        in
+        guard e.span "finite self-map and index bounds before iteration";
         make
-          (if name = `AncestorAt then Scalar Syntax.Nat else bool)
-          (Primitive (name, [ parent; index; last ]))
+          (if name = `OrbitAt then Scalar Syntax.Nat else bool)
+          (Primitive (name, table :: indices))
     | `Sorted ->
         unary (fun x ->
             let s = vector x in
@@ -4294,6 +4298,10 @@ let check_program ~interface_only syntax =
   if implicit = [] then inferred else elaborate ~implicit ~interface_only syntax
 
 let check syntax = check_program ~interface_only:false syntax
+
+(* Check the definitions in their own scope, without exporting runtime
+   symbols or occupying slots in user modules. *)
+let () = ignore (check { Syntax.prelude with sums = []; effect_declarations = [] })
 let check_interface syntax = ignore (check_program ~interface_only:true syntax)
 
 let rec print_term ~ids ~value fmt t =

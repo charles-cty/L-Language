@@ -1299,13 +1299,17 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                ((ctx :: !arena :: xs) @ [ id (if name = `Grade then "true" else "false") ]))
         in
         (before @ after, out)
-    | (`AncestorAt | `Ancestor), _ ->
+    | (`OrbitAt | `VisitsWithin), _ ->
         let before, xs = operands args in
-        let after, out =
-          value
-            (call "l_ancestor"
-               ((ctx :: xs) @ [ id (if name = `Ancestor then "true" else "false") ]))
+        let number x = Field (x, "number") in
+        let table, start, limit, target =
+          match (name, xs) with
+          | `OrbitAt, [ t; i; k ] -> (t, i, number k, int (-1))
+          | `VisitsWithin, [ t; i; j ] -> (t, i, length t, number j)
+          | `VisitsWithin, [ t; i; j; k ] -> (t, i, number k, number j)
+          | _ -> assert false
         in
+        let after, out = value (call "l_walk" [ ctx; table; number start; limit; target ]) in
         (before @ after, out)
     | `Sorted, [ x ] ->
         let before, x = operand x in

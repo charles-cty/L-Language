@@ -370,6 +370,9 @@ and reify temps (c : Cbpv.computation) =
           (* Retain the named observation for library rewrite matching. Its
              ordered scalar definition is shared with execution in Reduction. *)
           Op ((definition.source :> Proof_symbol.t), [ v array ])
+      | Primitive (`VisitsWithin, [ table; start; target ]) ->
+          let table = v table in
+          Op (`VisitsWithin, [ table; v start; v target; Op (`Size, [ table ]) ])
       | Primitive (op, args) -> Op ((op :> Proof_symbol.t), List.map v args)
       | Rank (ranks, f, args) ->
           Op

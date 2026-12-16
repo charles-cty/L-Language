@@ -5,33 +5,34 @@ let checked = parse_and_check ~file:"parent-vectors.l"
 
 let good =
   [
-    "theorem descent[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in iota(n). \
-     p[j]==j or d[p[j]]<d[j]) implies i<n implies k>0 implies p[i]!=i implies \
+    "theorem descent[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j \
+     in iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k>0 implies p[i]!=i implies \
      d[ancestorAt(p,i,k)]<d[i] proof assume all(p<n) assume forall j in iota(n). p[j]==j or \
      d[p[j]]<d[j] assume i<n assume k>0 assume p[i]!=i show d[ancestorAt(p,i,k)]<d[i] by \
      arithmetic end";
-    "theorem rename[n:Nat](p:Array[Nat,n],q:Array[Nat,n],f:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies all(q<n) \
-     implies all(f<n) implies (forall j in iota(n). q[f[j]]==f[p[j]]) implies i<n implies \
-     f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) proof assume all(p<n) assume all(q<n) assume \
-     all(f<n) assume forall j in iota(n). q[f[j]]==f[p[j]] assume i<n show \
+    "theorem rename[n:Nat](p:Array[Nat,n],q:Array[Nat,n],f:Array[Nat,n],i:Nat,k:Nat):all(p<n) \
+     implies all(q<n) implies all(f<n) implies (forall j in iota(n). q[f[j]]==f[p[j]]) implies i<n \
+     implies f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) proof assume all(p<n) assume all(q<n) \
+     assume all(f<n) assume forall j in iota(n). q[f[j]]==f[p[j]] assume i<n show \
      f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) by arithmetic end";
     "theorem compose[n:Nat](p:Array[Nat,n],i:Nat,a:Nat,b:Nat):all(p<n) implies i<n implies \
      ancestorAt(p,ancestorAt(p,i,a),b)==ancestorAt(p,i,a+b) proof assume all(p<n) assume i<n show \
      ancestorAt(p,ancestorAt(p,i,a),b)==ancestorAt(p,i,a+b) by arithmetic end";
-    "theorem range[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies i<n implies ancestorAt(p,i,k)<n \
-     proof assume all(p<n) assume i<n show ancestorAt(p,i,k)<n by arithmetic end";
-    "theorem self[n:Nat](p:Array[Nat,n],i:Nat):all(p<n) implies i<n implies ancestor(p,i,i) proof assume \
-     all(p<n) assume i<n show ancestor(p,i,i) by arithmetic end";
+    "theorem range[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies i<n implies \
+     ancestorAt(p,i,k)<n proof assume all(p<n) assume i<n show ancestorAt(p,i,k)<n by arithmetic \
+     end";
+    "theorem self[n:Nat](p:Array[Nat,n],i:Nat):all(p<n) implies i<n implies ancestor(p,i,i) proof \
+     assume all(p<n) assume i<n show ancestor(p,i,i) by arithmetic end";
     "theorem reached[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies i<n implies \
      ancestor(p,i,ancestorAt(p,i,k)) proof assume all(p<n) assume i<n show \
      ancestor(p,i,ancestorAt(p,i,k)) by arithmetic end";
-    "theorem saturated[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in \
-     iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k>=n implies \
+    "theorem saturated[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall \
+     j in iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k>=n implies \
      p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) proof assume all(p<n) assume forall j in iota(n). \
      p[j]==j or d[p[j]]<d[j] assume i<n assume k>=n show p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) \
      by arithmetic end";
-    "theorem lastEdge[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in iota(n). \
-     p[j]==j or d[p[j]]<d[j]) implies i<n implies k+1>=n implies \
+    "theorem lastEdge[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j \
+     in iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k+1>=n implies \
      ancestorAt(p,i,k+1)==ancestorAt(p,i,k) proof assume all(p<n) assume forall j in iota(n). \
      p[j]==j or d[p[j]]<d[j] assume i<n assume k+1>=n show ancestorAt(p,i,k+1)==ancestorAt(p,i,k) \
      by arithmetic end";
@@ -39,43 +40,43 @@ let good =
 
 let bad =
   [
-    "theorem rootDescent[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in \
-     iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k>0 implies d[ancestorAt(p,i,k)]<d[i] \
-     proof assume all(p<n) assume forall j in iota(n). p[j]==j or d[p[j]]<d[j] assume i<n assume \
-     k>0 show d[ancestorAt(p,i,k)]<d[i] by arithmetic end";
-    "theorem wrongGraph[n:Nat](p:Array[Nat,n],q:Array[Nat,n],f:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies all(q<n) \
-     implies all(f<n) implies (forall j in iota(n). q[f[j]]==p[f[j]]) implies i<n implies \
+    "theorem rootDescent[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies \
+     (forall j in iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k>0 implies \
+     d[ancestorAt(p,i,k)]<d[i] proof assume all(p<n) assume forall j in iota(n). p[j]==j or \
+     d[p[j]]<d[j] assume i<n assume k>0 show d[ancestorAt(p,i,k)]<d[i] by arithmetic end";
+    "theorem wrongGraph[n:Nat](p:Array[Nat,n],q:Array[Nat,n],f:Array[Nat,n],i:Nat,k:Nat):all(p<n) \
+     implies all(q<n) implies all(f<n) implies (forall j in iota(n). q[f[j]]==p[f[j]]) implies i<n \
+     implies f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) proof assume all(p<n) assume all(q<n) \
+     assume all(f<n) assume forall j in iota(n). q[f[j]]==p[f[j]] assume i<n show \
+     f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) by arithmetic end";
+    "theorem noGraph[n:Nat](p:Array[Nat,n],q:Array[Nat,n],f:Array[Nat,n],i:Nat,k:Nat):all(p<n) \
+     implies all(q<n) implies all(f<n) implies i<n implies \
      f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) proof assume all(p<n) assume all(q<n) assume \
-     all(f<n) assume forall j in iota(n). q[f[j]]==p[f[j]] assume i<n show \
-     f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) by arithmetic end";
-    "theorem noGraph[n:Nat](p:Array[Nat,n],q:Array[Nat,n],f:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies all(q<n) \
-     implies all(f<n) implies i<n implies f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) proof assume \
-     all(p<n) assume all(q<n) assume all(f<n) assume i<n show \
-     f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) by arithmetic end";
-    "theorem noBound[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):i<n implies ancestorAt(p,i,k)<n proof assume i<n \
-     show ancestorAt(p,i,k)<n by arithmetic end";
+     all(f<n) assume i<n show f[ancestorAt(p,i,k)]==ancestorAt(q,f[i],k) by arithmetic end";
+    "theorem noBound[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):i<n implies ancestorAt(p,i,k)<n proof \
+     assume i<n show ancestorAt(p,i,k)<n by arithmetic end";
     "theorem cycle[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies i<n implies k>=n implies \
      p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) proof assume all(p<n) assume i<n assume k>=n show \
      p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) by arithmetic end";
-    "theorem short[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in iota(n). \
-     p[j]==j or d[p[j]]<d[j]) implies i<n implies k+2>=n implies \
+    "theorem short[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in \
+     iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k+2>=n implies \
      p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) proof assume all(p<n) assume forall j in iota(n). \
      p[j]==j or d[p[j]]<d[j] assume i<n assume k+2>=n show p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) \
      by arithmetic end";
-    "theorem nonstrict[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in \
-     iota(n). p[j]==j or d[p[j]]<=d[j]) implies i<n implies k>=n implies \
+    "theorem nonstrict[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall \
+     j in iota(n). p[j]==j or d[p[j]]<=d[j]) implies i<n implies k>=n implies \
      p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) proof assume all(p<n) assume forall j in iota(n). \
      p[j]==j or d[p[j]]<=d[j] assume i<n assume k>=n show p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) \
      by arithmetic end";
-    "theorem wrongDepth[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in \
-     iota(n). p[j]==j or d[j]<d[j]+1) implies i<n implies k>=n implies \
+    "theorem wrongDepth[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall \
+     j in iota(n). p[j]==j or d[j]<d[j]+1) implies i<n implies k>=n implies \
      p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) proof assume all(p<n) assume forall j in iota(n). \
      p[j]==j or d[j]<d[j]+1 assume i<n assume k>=n show p[ancestorAt(p,i,k)]==ancestorAt(p,i,k) by \
      arithmetic end";
-    "theorem unrelated[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall j in \
-     iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k>=n implies ancestorAt(p,i,k)==i proof \
-     assume all(p<n) assume forall j in iota(n). p[j]==j or d[p[j]]<d[j] assume i<n assume k>=n \
-     show ancestorAt(p,i,k)==i by arithmetic end";
+    "theorem unrelated[n:Nat](p:Array[Nat,n],d:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies (forall \
+     j in iota(n). p[j]==j or d[p[j]]<d[j]) implies i<n implies k>=n implies ancestorAt(p,i,k)==i \
+     proof assume all(p<n) assume forall j in iota(n). p[j]==j or d[p[j]]<d[j] assume i<n assume \
+     k>=n show ancestorAt(p,i,k)==i by arithmetic end";
     "theorem invalid():ancestorAt([0,2],0,0)==0 proof show ancestorAt([0,2],0,0)==0 by reflexivity \
      end";
     "theorem empty():ancestorAt(iota(0),0,0)==0 proof show ancestorAt(iota(0),0,0)==0 by \
@@ -83,12 +84,13 @@ let bad =
     "theorem wrongStep[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies i<n implies \
      ancestorAt(p,i,k+1)==ancestorAt(p,i,k) proof assume all(p<n) assume i<n show \
      ancestorAt(p,i,k+1)==ancestorAt(p,i,k) by arithmetic end";
-    "fun wrong[n:Nat](p:Array[Nat,n],d:Array[Nat,n]) => (r:Array[Nat,n]) requires all(p<n) requires forall j in \
-     iota(n). p[j]==j or d[p[j]]<d[j] ensures p[r]==r do return iota(n) end";
-    "theorem nonuniform[n:Nat](p:Array[Nat,n],q:Array[Nat,n],i:Nat):all(p<n) implies all(q<n) implies (forall \
-     j in iota(n). q[j]==ancestorAt(p,j,j)) implies i<n implies q[q[i]]==ancestorAt(p,i,i+i) proof \
-     assume all(p<n) assume all(q<n) assume forall j in iota(n). q[j]==ancestorAt(p,j,j) assume \
-     i<n show q[q[i]]==ancestorAt(p,i,i+i) by arithmetic end";
+    "fun wrong[n:Nat](p:Array[Nat,n],d:Array[Nat,n]) => (r:Array[Nat,n]) requires all(p<n) \
+     requires forall j in iota(n). p[j]==j or d[p[j]]<d[j] ensures p[r]==r do return iota(n) end";
+    "theorem nonuniform[n:Nat](p:Array[Nat,n],q:Array[Nat,n],i:Nat):all(p<n) implies all(q<n) \
+     implies (forall j in iota(n). q[j]==ancestorAt(p,j,j)) implies i<n implies \
+     q[q[i]]==ancestorAt(p,i,i+i) proof assume all(p<n) assume all(q<n) assume forall j in \
+     iota(n). q[j]==ancestorAt(p,j,j) assume i<n show q[q[i]]==ancestorAt(p,i,i+i) by arithmetic \
+     end";
   ]
 
 let () =
@@ -127,12 +129,37 @@ let () =
   ensure (Prove.success report) "forest example proof";
   let record = Prove.json forest report in
   ensure (Prove.replay forest record) "forest replay";
-  ensure
-    (List.exists
-       (fun (e : Prove.evidence) ->
-         List.mem "trusted parent vector model and finite forest rules" e.dependencies)
-       report.goals)
-    "forest dependency absent";
+  List.iter
+    (fun name ->
+      ensure
+        (List.exists
+           (fun (e : Prove.evidence) -> List.mem ("theorem:" ^ name) e.dependencies)
+           report.goals)
+        ("missing forest dependency " ^ name))
+    [ "stablePowers"; "visitsPower"; "boundedPower"; "pigeonhole"; "noInjection" ];
+  with_file ".dir" (fun dir ->
+      Sys.remove dir;
+      Unix.mkdir dir 0o700;
+      let path = Filename.concat dir "rewrite.l" in
+      Fun.protect
+        ~finally:(fun () ->
+          Sys.remove path;
+          Unix.rmdir dir)
+        (fun () ->
+          write path "";
+          let env =
+            Array.to_list (Unix.environment ())
+            |> List.filter (fun s -> not (String.starts_with ~prefix:"L_STDLIB=" s))
+          in
+          let status, _, errors =
+            execute
+              ~env:(Array.of_list (("L_STDLIB=" ^ dir) :: env))
+              "../bin/main.exe"
+              [ "prove"; "../examples/forest.l" ]
+          in
+          ensure
+            (status = Unix.WEXITED 1 && String.length errors > 0)
+            "missing theory proved forest"));
   let old =
     match record with
     | `Assoc fields ->
@@ -292,6 +319,13 @@ let () =
       ensure (interpreted program = expected) "ancestry boundary interpreter";
       ensure (native program = expected) "ancestry boundary sanitized native")
     [
+      ("fun main() => (r:Bool) do return visitsWithin([0,0,1],2,0,1) end", Ok "false");
+      ("fun main() => (r:Bool) do return visitsWithin([0,0,1],2,0,2) end", Ok "true");
+      ("fun main() => (r:Bool) do return visitsWithin([0,0,1],2,2,0) end", Ok "true");
+      ("fun main() => (r:Nat) do return orbitAt([0,0,1],2,0) end", Ok "2");
+      ( "fun main() => (r:Nat) do var calls:Nat=0 let yes=ancestor(do calls:=calls+1 return [0,0] \
+         end,1,0) return if yes then calls else 0 end end",
+        Ok "1" );
       ("fun main() => (r:Nat) do return ancestorAt([0,0,1],2,2) end", Ok "0");
       ("fun main() => (r:Nat) do return ancestorAt([1,0],0,5) end", Ok "1");
       ("fun main() => (r:Bool) do return ancestor([0,0,1,3],2,0) end", Ok "true");
@@ -305,8 +339,8 @@ let () =
       ( "fun main() => (r:Nat) do let p:Array[Nat,0]=[] return ancestorAt(p,0,0) end",
         Error "BoundsError" );
       ("fun main() => (r:Bool) do return ancestor([0],0,1) end", Error "BoundsError");
-      ( "fun ancestorAt(p:Array[Nat,1],i:Nat,k:Nat) => (r:Nat) do return 19 end fun main() \
-         => (r:Nat) ensures r==19 do return ancestorAt([0],0,7) end",
+      ( "fun ancestorAt(p:Array[Nat,1],i:Nat,k:Nat) => (r:Nat) do return 19 end fun main() => \
+         (r:Nat) ensures r==19 do return ancestorAt([0],0,7) end",
         Ok "19" );
     ];
   let limited =
@@ -325,9 +359,7 @@ let () =
         (fun invalid ->
           write path invalid;
           let program = L_language.Modules.load ~file:path |> Elaborate.check in
-          ensure
-            (rejects (fun () -> Prove.admit program))
-            "invalid forest certificate admitted";
+          ensure (rejects (fun () -> Prove.admit program)) "invalid forest certificate admitted";
           with_file ".native" (fun output ->
               List.iter
                 (fun arguments ->
@@ -340,12 +372,15 @@ let () =
                   [ "build"; path; "--development"; "-o"; output ];
                 ]))
         [
-          "fun validate[n:Nat](p:Array[Nat,n],d:Array[Nat,n]) requires all(p<n) requires forall j in iota(n). \
-           p[j]==j or d[p[j]]<d[j] do return () end fun main() do validate([1,0],[0,0]) end";
-          "fun validate[n:Nat](p:Array[Nat,n],d:Array[Nat,n]) requires all(p<n) requires forall j in iota(n). \
-           p[j]==j or d[p[j]]<d[j] do return () end fun main() do validate([0,2],[0,1]) end";
-          "fun validate[n:Nat](p:Array[Nat,n],d:Array[Nat,n]) requires all(p<n) requires forall j in iota(n). \
-           p[j]==j or d[p[j]]<d[j] do return () end fun main() do validate([0,0],[1,0]) end";
+          "fun validate[n:Nat](p:Array[Nat,n],d:Array[Nat,n]) requires all(p<n) requires forall j \
+           in iota(n). p[j]==j or d[p[j]]<d[j] do return () end fun main() do \
+           validate([1,0],[0,0]) end";
+          "fun validate[n:Nat](p:Array[Nat,n],d:Array[Nat,n]) requires all(p<n) requires forall j \
+           in iota(n). p[j]==j or d[p[j]]<d[j] do return () end fun main() do \
+           validate([0,2],[0,1]) end";
+          "fun validate[n:Nat](p:Array[Nat,n],d:Array[Nat,n]) requires all(p<n) requires forall j \
+           in iota(n). p[j]==j or d[p[j]]<d[j] do return () end fun main() do \
+           validate([0,0],[1,0]) end";
         ]);
   with_file ".directory" (fun directory ->
       Sys.remove directory;
@@ -358,8 +393,8 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module P export theorem reached[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies i<n \
-             implies ancestor(p,i,ancestorAt(p,i,k)) proof assume all(p<n) assume i<n show \
+            "module P export theorem reached[n:Nat](p:Array[Nat,n],i:Nat,k:Nat):all(p<n) implies \
+             i<n implies ancestor(p,i,ancestorAt(p,i,k)) proof assume all(p<n) assume i<n show \
              ancestor(p,i,ancestorAt(p,i,k)) by arithmetic end";
           write application
             "import \"parent.l\" as P fun main() => (r:Nat) do have \

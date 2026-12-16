@@ -37,7 +37,6 @@ type 'term t =
   | Grade_order
   | Linear_arithmetic of string
   | Interval
-  | Forest_bound
   | Empty_forall
   | Bounded_forall
   | Bounded_exists
@@ -85,7 +84,6 @@ let rec name = function
   | Grade_order -> "grade ordering"
   | Interval -> "linear simplification and integer bounds"
   | Linear_arithmetic _ -> "trusted cvc5/QF_LIA"
-  | Forest_bound -> "parent vector powers and finite forest bound"
   | Empty_forall -> "empty bounded forall"
   | Bounded_forall -> "bounded forall"
   | Bounded_exists -> "bounded exists"
@@ -136,9 +134,9 @@ let rec dependencies = function
   | Linear_arithmetic _ -> [ "VC encoder"; "cvc5" ]
   | Update_frame | Scatter_frame | Borrowed_frame | Empty_prefix_frame | Disjunction | Equivalence
   | Array_extensionality | Bounded_forall | Bounded_exists | Natural_induction | Array_induction
-  | Induction_hypothesis | Exhaustive_match | Inconsistent_premises | Forest_bound
-  | Coordinate_congruence | Vacuous_implication | Callback_domain | Value_extensionality | Theorem _
-  | Assumption | Grade_order | Empty_forall | Conjunction | Shape_equality
-  | Implication_introduction | Scoped_completion | Goal_identity | Chain_endpoints
-  | Case_elimination | Structured_completion | Termination ->
+  | Induction_hypothesis | Exhaustive_match | Inconsistent_premises | Coordinate_congruence
+  | Vacuous_implication | Callback_domain | Value_extensionality | Theorem _ | Assumption
+  | Grade_order | Empty_forall | Conjunction | Shape_equality | Implication_introduction
+  | Scoped_completion | Goal_identity | Chain_endpoints | Case_elimination | Structured_completion
+  | Termination ->
       [ "proof rules"; "primitive contracts" ]

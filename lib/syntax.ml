@@ -1508,16 +1508,48 @@ let prelude =
   if
     unit.module_name <> None || unit.imports <> [] || unit.signatures <> []
     || unit.module_signatures <> [] || unit.children <> [] || unit.aliases <> []
-    || unit.equations <> [] || unit.includes <> [] || source.records <> [] || source.functions <> []
-    || source.theorems <> []
+    || unit.equations <> [] || unit.includes <> [] || source.records <> [] || source.theorems <> []
   then
-    error { nowhere with file = "<prelude.l>" } "the protocol prelude accepts only sums and effects";
+    error
+      { nowhere with file = "<prelude.l>" }
+      "the protocol prelude accepts only sums, effects and transparent functions";
   {
     source with
     sums = List.map (fun (d : sum_decl) -> { d with public_ = true }) source.sums;
     effect_declarations =
       List.map (fun (d : effect_decl) -> { d with public_ = true }) source.effect_declarations;
   }
+
+(* Only transparent forwarding definitions can be erased at no cost.
+   Arguments must occur once in evaluation order. A final dimension can
+   be obtained from the already evaluated first vector, never by re-running it. *)
+let forwarders =
+  List.map
+    (fun (f : function_decl) ->
+      let reject () = error f.span "invalid transparent prelude definition" in
+      if
+        f.requires <> [] || f.ensures <> [] || f.instances <> [] || f.failures <> []
+        || f.effects <> [] || f.type_parameters <> [] || f.row_parameters <> [] || f.witness <> None
+        || f.total
+      then reject ();
+      match f.body with
+      | [ { statement = Return { node = Call ({ node = Name op; _ }, args); _ }; _ } ] ->
+          let builtin = match Operator.builtin_of_name op with Some b -> b | None -> reject () in
+          let names =
+            List.map (fun (x : expr) -> match x.node with Name n -> n | _ -> reject ()) args
+          in
+          let params = List.map fst f.parameters in
+          let extent =
+            match (f.parameters, f.dimensions) with
+            | (_, Array (_, [ { node = Name n; _ } ])) :: _, [ d ]
+              when d = n && names = params @ [ d ] ->
+                true
+            | _ when names = params -> false
+            | _ -> reject ()
+          in
+          (f.name, (builtin, extent))
+      | _ -> reject ())
+    prelude.functions
 
 let standard_sums () = prelude.sums
 let standard_effects () = prelude.effect_declarations

@@ -168,21 +168,20 @@ static LValue l_number(LTag tag, int64_t n) {
   return (LValue){ .tag = tag, .number = n };
 }
 static LValue l_bool(bool b) { return (LValue){ .tag = L_BOOL, .number = b }; }
-static LValue l_ancestor(LContext *ctx, LValue parent, LValue start, LValue last, bool reachable) {
-  if (start.number<0 || (uint64_t)start.number>=parent.length || last.number<0 ||
-      (reachable && (uint64_t)last.number>=parent.length)) l_fail("BoundsError");
-  for (size_t i=0;i<parent.length;i++) {
+static LValue l_walk(LContext *ctx, LValue table, int64_t start, uint64_t remaining, int64_t target) {
+  if (start<0 || (uint64_t)start>=table.length ||
+      (target>=0 && (uint64_t)target>=table.length)) l_fail("BoundsError");
+  for (size_t i=0;i<table.length;i++) {
     l_tick(ctx);
-    if (parent.items[i].number<0 || (uint64_t)parent.items[i].number>=parent.length)
+    if (table.items[i].number<0 || (uint64_t)table.items[i].number>=table.length)
       l_fail("BoundsError");
   }
-  size_t current=(size_t)start.number;
-  uint64_t remaining=reachable ? parent.length : (uint64_t)last.number;
+  int64_t current=start;
   for (;;) {
     l_tick(ctx);
-    if (reachable && current==(uint64_t)last.number) return l_bool(true);
-    if (!remaining) return reachable ? l_bool(false) : l_number(L_NAT,(int64_t)current);
-    current=(size_t)parent.items[current].number;
+    if (current==target) return l_bool(true);
+    if (!remaining) return target>=0 ? l_bool(false) : l_number(L_NAT,current);
+    current=table.items[current].number;
     remaining--;
   }
 }
