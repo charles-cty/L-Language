@@ -11,53 +11,54 @@ let good =
      i:=i+1 end return bufferLength(b) end end";
     "type Option[A]=None | Some(A) theorem nonnegative(x:Option[Nat]):match x with None=>true \
      Some(n)=>n>=0 end proof show match x with Some(value)=>value>=0 None=>true end by arithmetic \
-     end fun use(x:Option[Nat]) => (r:Nat) do have match x with Some(value)=>value>=0 \
-     None=>true end by nonnegative(x) have match x with Some(value)=>value>=0 None=>true end by \
-     nonnegative return 0 end";
-    "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end fun main() => (r:Nat) do \
-     let x:Result[Nat,Nat]=Ok(7) return match x with Ok(n)=>n Err(n)=>positive(0) end end";
-    "type Either[A,B]=Left(A) | Right(B) fun identity[A,B](x:Either[A,B]) => (r:Either[A,B]) \
-     do return match x with Right(v)=>Right(v) Left(v)=>Left(v) end end";
+     end fun use(x:Option[Nat]) => (r:Nat) do have match x with Some(value)=>value>=0 None=>true \
+     end by nonnegative(x) have match x with Some(value)=>value>=0 None=>true end by nonnegative \
+     return 0 end";
+    "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end fun main() => (r:Nat) do let \
+     x:Result[Nat,Nat]=Ok(7) return match x with Ok(n)=>n Err(n)=>positive(0) end end";
+    "type Either[A,B]=Left(A) | Right(B) fun identity[A,B](x:Either[A,B]) => (r:Either[A,B]) do \
+     return match x with Right(v)=>Right(v) Left(v)=>Left(v) end end";
     "type Input=Good(Nat) | Bad(String) fun observe(x:Input) => (r:Nat) requires match x with \
      Good(n)=>n>0 Bad(message)=>true end ensures r>0 do return match x with Good(n)=>n \
      Bad(message)=>3 end end";
     "theorem resultCases(x:Result[I64,String]):(match x with Ok(n)=>n Err(s)=>7 end)==(match x \
      with Err(other)=>7 Ok(value)=>value end) proof show (match x with Err(other)=>7 \
      Ok(value)=>value end)==(match x with Ok(n)=>n Err(s)=>7 end) by reflexivity end";
-    "type Kind=Zero | Row(Array[Nat,2]) theorem shape(x:Kind):(match x with Zero=>true Row(xs)=>xs[0]>=0 \
-     end) proof show (match x with Zero=>true Row(data)=>data[0]>=0 end) by arithmetic end";
-    "type Kind=Zero | Row(Array[Nat,2]) fun quantifier(xs:Array[Kind,2]) => (r:Nat) ensures forall i \
-     in iota(2). match xs[i] with Row(row)=>row[1]>=0 Zero=>true end do return 0 end";
-    "fun constant(x:Result[Nat,Nat]) => (r:Nat) ensures (match x with Err(v)=>0 Ok(v)=>0 \
-     end)==0 do return 0 end";
-    "type Option[A]=None | Some(A) fun value(x:Option[Nat]) => (r:Nat) ensures r==(match x \
-     with None=>7 Some(value)=>value end) do return match x with Some(value)=>value None=>7 end \
-     end";
+    "type Kind=Zero | Row(Array[Nat,2]) theorem shape(x:Kind):(match x with Zero=>true \
+     Row(xs)=>xs[0]>=0 end) proof show (match x with Zero=>true Row(data)=>data[0]>=0 end) by \
+     arithmetic end";
+    "type Kind=Zero | Row(Array[Nat,2]) fun quantifier(xs:Array[Kind,2]) => (r:Nat) ensures forall \
+     i in iota(2). match xs[i] with Row(row)=>row[1]>=0 Zero=>true end do return 0 end";
+    "fun constant(x:Result[Nat,Nat]) => (r:Nat) ensures (match x with Err(v)=>0 Ok(v)=>0 end)==0 \
+     do return 0 end";
+    "type Option[A]=None | Some(A) fun value(x:Option[Nat]) => (r:Nat) ensures r==(match x with \
+     None=>7 Some(value)=>value end) do return match x with Some(value)=>value None=>7 end end";
     "fun value(x:Result[Nat,String]) => (r:Nat) ensures r==(match x with Ok(value)=>value \
      Err(reason)=>7 end) do return match x with Err(reason)=>7 Ok(value)=>value end end";
     "type Option[A]=None | Some(A) fun keep(x:Option[Nat]) => (r:Option[Nat]) ensures r==x do \
      return match x with Some(value)=>Some(value) None=>None end end";
-    "fun keep(x:Result[Nat,String]) => (r:Result[Nat,String]) ensures r==x do return match x \
-     with Ok(value)=>Ok(value) Err(reason)=>Err(reason) end end";
+    "fun keep(x:Result[Nat,String]) => (r:Result[Nat,String]) ensures r==x do return match x with \
+     Ok(value)=>Ok(value) Err(reason)=>Err(reason) end end";
     "type Option[A]=None | Some(A) theorem cases(x:Option[I64]): (match x with None=>7 \
      Some(value)=>value end)==(match x with Some(n)=>n None=>7 end) proof show (match x with \
      Some(other)=>other None=>7 end)==(match x with None=>7 Some(v)=>v end) by reflexivity end";
     "fun index(x:Result[Array[Nat,2],String]) => (r:Nat) ensures r==(match x with \
      Ok(values)=>values[1] Err(reason)=>9 end) do return match x with Err(reason)=>9 \
      Ok(values)=>values[1] end end";
-    "type Option[A]=None | Some(A) fun shape[n:Nat](shapeSource:Array[Nat,n],x:Option[Array[Nat,n]]) => \
-     (r:Nat) ensures r==(match x with None=>0 Some(row)=>n end) do return match x with \
-     Some(values)=>size(values) None=>0 end end";
-    "type Option[A]=None | Some(A) fun oldValue(x:Option[Nat]) => (r:Nat) ensures r==(match \
-     old(x) with None=>11 Some(value)=>value end) do return match x with None=>11 \
-     Some(value)=>value end end";
+    "type Option[A]=None | Some(A) fun \
+     shape[n:Nat](shapeSource:Array[Nat,n],x:Option[Array[Nat,n]]) => (r:Nat) ensures r==(match x \
+     with None=>0 Some(row)=>n end) do return match x with Some(values)=>size(values) None=>0 end \
+     end";
+    "type Option[A]=None | Some(A) fun oldValue(x:Option[Nat]) => (r:Nat) ensures r==(match old(x) \
+     with None=>11 Some(value)=>value end) do return match x with None=>11 Some(value)=>value end \
+     end";
     "type Option[A]=None | Some(A) fun nested(x:Option[Result[Nat,String]]) => (r:Nat) ensures \
      r==(match x with None=>19 Some(result)=>match result with Ok(n)=>n Err(reason)=>7 end end) do \
      return match x with Some(result)=>match result with Err(message)=>7 Ok(value)=>value end \
      None=>19 end end";
-    "fun positive(n:Nat) => (r:Nat) requires n>0 ensures r==n do return n end type Input=Zero \
-     | Value(Nat) fun choose(x:Input) => (r:Nat) requires match x with Zero=>true \
-     Value(n)=>n>0 end ensures r==(match x with Zero=>0 Value(n)=>n end) do return match x with \
+    "fun positive(n:Nat) => (r:Nat) requires n>0 ensures r==n do return n end type Input=Zero | \
+     Value(Nat) fun choose(x:Input) => (r:Nat) requires match x with Zero=>true Value(n)=>n>0 end \
+     ensures r==(match x with Zero=>0 Value(n)=>n end) do return match x with \
      Value(n)=>positive(n) Zero=>0 end end";
     "type Request=Keep | Put(Nat) fun update(b:borrow Buffer[Nat],request:Request) => (r:Bool) \
      requires bufferLength(b)<bufferCapacity(b) ensures match request with Keep=>not r and \
@@ -70,15 +71,15 @@ let good =
      ensures match request with Keep=>values(view)==old(values(view)) \
      Put(n)=>values(view)==update(old(values(view)),0,n) end do match request with Keep=>() \
      Put(n)=>write(view,0,n) end end";
-    "type Request=Good(Nat) | Bad(Nat) fun fail[e:Fail[Nat]](request:Request) => (r:Nat) \
-     effects {e} ensures match request with Good(n)=>r==n Bad(n)=>false end fails error:Nat \
-     ensures match request with Bad(n)=>error==n Good(n)=>false end do return match request with \
-     Good(n)=>n Bad(n)=>perform e.fail(n) end end";
-    "type Option[A]=None | Some(A) fun theoremUse(x:Option[Nat]) => (r:Nat) ensures r==0 do \
-     have (match x with Some(n)=>n None=>0 end)==(match x with None=>0 Some(value)=>value end) by \
+    "type Request=Good(Nat) | Bad(Nat) fun fail[e:Fail[Nat]](request:Request) => (r:Nat) effects \
+     {e} ensures match request with Good(n)=>r==n Bad(n)=>false end fails error:Nat ensures match \
+     request with Bad(n)=>error==n Good(n)=>false end do return match request with Good(n)=>n \
+     Bad(n)=>perform e.fail(n) end end";
+    "type Option[A]=None | Some(A) fun theoremUse(x:Option[Nat]) => (r:Nat) ensures r==0 do have \
+     (match x with Some(n)=>n None=>0 end)==(match x with None=>0 Some(value)=>value end) by \
      reflexivity return 0 end";
-    "fun first(x:Result[Array[Nat,0],Nat]) => (r:Nat) ensures r==(match x with Ok(row)=>0 Err(n)=>n \
-     end) do return match x with Ok(row)=>0 Err(n)=>n end end";
+    "fun first(x:Result[Array[Nat,0],Nat]) => (r:Nat) ensures r==(match x with Ok(row)=>0 \
+     Err(n)=>n end) do return match x with Ok(row)=>0 Err(n)=>n end end";
   ]
 
 let bad =
@@ -89,39 +90,38 @@ let bad =
      end";
     "type Option[A]=None | Some(A) fun wrong(x:Option[Nat]) => (r:Nat) ensures r==7 do return \
      match x with None=>7 Some(value)=>value end end";
-    "fun wrong(x:Result[Nat,String]) => (r:Nat) ensures r==7 do return match x with \
-     Err(reason)=>7 Ok(value)=>value end end";
+    "fun wrong(x:Result[Nat,String]) => (r:Nat) ensures r==7 do return match x with Err(reason)=>7 \
+     Ok(value)=>value end end";
     "type Option[A]=None | Some(A) theorem wrong(x:Option[I64]): (match x with None=>7 Some(n)=>n \
      end)==7 proof show (match x with None=>7 Some(n)=>n end)==7 by reflexivity end";
-    "type Choice=Left(Nat) | Right(Nat) fun wrong(x:Choice) => (r:Choice) ensures r==x do \
-     return match x with Left(n)=>Right(n) Right(n)=>Left(n) end end";
-    "fun wrong(x:Result[Nat,String]) => (r:Result[Nat,String]) ensures r==x do return match x \
-     with Ok(n)=>Ok(n+1) Err(message)=>Err(message) end end";
+    "type Choice=Left(Nat) | Right(Nat) fun wrong(x:Choice) => (r:Choice) ensures r==x do return \
+     match x with Left(n)=>Right(n) Right(n)=>Left(n) end end";
+    "fun wrong(x:Result[Nat,String]) => (r:Result[Nat,String]) ensures r==x do return match x with \
+     Ok(n)=>Ok(n+1) Err(message)=>Err(message) end end";
     "fun domain(x:Result[Array[Nat,0],String]) => (r:Nat) ensures (match x with \
      Ok(values)=>values[0] Err(message)=>0 end)==0 do return 0 end";
-    "type Option[A]=None | Some(A) fun domain(x:Option[Bytes]) => (r:Nat) ensures (match x \
-     with Some(row)=>row[0]-row[0] None=>0 end)==0 do return 0 end";
-    "fun payload(x:Result[Nat,Nat]) => (r:Nat) ensures (match x with Ok(value)=>1/0 \
-     Err(value)=>0 end)==0 do return 0 end";
+    "type Option[A]=None | Some(A) fun domain(x:Option[Bytes]) => (r:Nat) ensures (match x with \
+     Some(row)=>row[0]-row[0] None=>0 end)==0 do return 0 end";
+    "fun payload(x:Result[Nat,Nat]) => (r:Nat) ensures (match x with Ok(value)=>1/0 Err(value)=>0 \
+     end)==0 do return 0 end";
     "fun stale(b:borrow Buffer[Nat],x:Result[Nat,Nat]) ensures \
      bufferValues(b)==old(bufferValues(b)) do match x with Ok(n)=>tryAppend(b,[n]) Err(n)=>false \
      end end";
     "type Request=Keep | Put(Nat) fun stale(b:borrow Buffer[Nat],request:Request) ensures \
      bufferValues(b)==old(bufferValues(b)) do match request with Keep=>false \
      Put(n)=>tryAppend(b,[n]) end end";
-    "type Request=Good(Nat) | Bad(Nat) fun fail[e:Fail[Nat]](request:Request) => (r:Nat) \
-     effects {e} fails error:Nat ensures false do return match request with Good(n)=>n \
-     Bad(n)=>perform e.fail(n) end end";
+    "type Request=Good(Nat) | Bad(Nat) fun fail[e:Fail[Nat]](request:Request) => (r:Nat) effects \
+     {e} fails error:Nat ensures false do return match request with Good(n)=>n Bad(n)=>perform \
+     e.fail(n) end end";
   ]
 
 let unsafe =
   [
-    "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end fun use(x:Result[Nat,Nat]) \
-     => (r:Nat) requires match x with Ok(n)=>n>0 Err(n)=>true end do return match x with \
+    "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end fun use(x:Result[Nat,Nat]) => \
+     (r:Nat) requires match x with Ok(n)=>n>0 Err(n)=>true end do return match x with \
      Ok(n)=>positive(n) Err(n)=>positive(n) end end";
-    "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end type Input=Zero | Value(Nat) \
-     fun choose(x:Input) => (r:Nat) do return match x with Value(n)=>positive(n) Zero=>0 end \
-     end";
+    "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end type Input=Zero | Value(Nat) fun \
+     choose(x:Input) => (r:Nat) do return match x with Value(n)=>positive(n) Zero=>0 end end";
     "fun put(view:borrow MutSlice[Nat],i:Nat,n:Nat) requires i<viewLength(view) do \
      viewWrite(view,i,n) end fun use(view:borrow MutSlice[Nat],x:Result[Nat,Nat]) do match x with \
      Ok(n)=>put(view,0,n) Err(n)=>() end end";
@@ -131,11 +131,11 @@ let unsafe =
 
 let executions =
   [
-    ( "fun main() => (r:Nat) ensures r==7 do let x:Result[Nat,String]=Ok(7) return match x \
-       with Err(reason)=>1/0 Ok(value)=>value end end",
+    ( "fun main() => (r:Nat) ensures r==7 do let x:Result[Nat,String]=Ok(7) return match x with \
+       Err(reason)=>1/0 Ok(value)=>value end end",
       Ok "7" );
-    ( "type Option[A]=None | Some(A) fun main() => (r:Nat) ensures r==7 do let \
-       x:Option[Nat]=None return match x with Some(n)=>1/0 None=>7 end end",
+    ( "type Option[A]=None | Some(A) fun main() => (r:Nat) ensures r==7 do let x:Option[Nat]=None \
+       return match x with Some(n)=>1/0 None=>7 end end",
       Ok "7" );
     ( "type Input=Missing | Value(Nat) fun main() => (r:Nat) ensures r==9 do return handle \
        errors:Fail[Nat] in match Value(7) with Missing=>1 Value(n)=>perform errors.fail(n+2) end \
@@ -144,13 +144,13 @@ let executions =
     ( "fun main() => (r:Nat) do let x:Result[Nat,Nat]=Ok(3/0) return match x with Ok(n)=>7 \
        Err(n)=>7 end end",
       Error "DivisionByZero" );
-    ( "fun abort[e:Fail[Nat]]() => (r:Result[Nat,Nat]) effects {e} ensures false fails \
-       error:Nat ensures error==7 do return perform e.fail(7) end fun main() => (r:Nat) \
-       ensures r==7 do return handle errors:Fail[Nat] in match abort[errors]() with Ok(n)=>1/0 \
-       Err(n)=>1/0 end with return value=>0 fail(error)=>error end end",
+    ( "fun abort[e:Fail[Nat]]() => (r:Result[Nat,Nat]) effects {e} ensures false fails error:Nat \
+       ensures error==7 do return perform e.fail(7) end fun main() => (r:Nat) ensures r==7 do \
+       return handle errors:Fail[Nat] in match abort[errors]() with Ok(n)=>1/0 Err(n)=>1/0 end \
+       with return value=>0 fail(error)=>error end end",
       Ok "7" );
-    ( "fun make(n:Nat) => (r:Result[Array[Nat,2],Nat]) do region scratch do return Ok([n,3]) end end \
-       fun main() => (r:Nat) do region caller do return match make(17) with \
+    ( "fun make(n:Nat) => (r:Result[Array[Nat,2],Nat]) do region scratch do return Ok([n,3]) end \
+       end fun main() => (r:Nat) do region caller do return match make(17) with \
        Ok(row)=>row[0]-row[1] Err(n)=>n end end end",
       Ok "14" );
     ( "type Request=Keep | Put(Nat) fun main() => (r:Bytes) ensures r==[3,7] do buffer b:Nat \
@@ -160,7 +160,8 @@ let executions =
       Ok "[3,7]" );
     ( "fun main() => (r:Nat) ensures r==3 do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[1,2,3]) return handle config:Reader[Result[Nat,String]] in match perform \
-       config.get() with Ok(n)=>n Err(reason)=>0 end with return value=>value get() =>resume(Ok(bufferLength(b))) end end end",
+       config.get() with Ok(n)=>n Err(reason)=>0 end with return value=>value get() \
+       =>resume(Ok(bufferLength(b))) end end end",
       Ok "3" );
   ]
 
@@ -247,11 +248,14 @@ let () =
           ( Interpret.VariantValue ("Input", "Difference", Some (Interpret.Tuple [ nat a; nat b ])),
             (a * 3) + b )
       | 2 ->
-          ( Interpret.VariantValue ("Input", "Nested", Some (Interpret.ResultValue (true, nat a))),
+          ( Interpret.VariantValue
+              ("Input", "Nested", Some (Interpret.VariantValue ("Result", "Ok", Some (nat a)))),
             (a * 2) + 1 )
       | _ ->
           ( Interpret.VariantValue
-              ("Input", "Nested", Some (Interpret.ResultValue (false, Interpret.Text "error"))),
+              ( "Input",
+                "Nested",
+                Some (Interpret.VariantValue ("Result", "Err", Some (Interpret.Text "error"))) ),
             23 )
     in
     match Interpret.run model ~entry:"decode" [ payload ] with
@@ -262,10 +266,9 @@ let () =
   ensure (matches (Ok "[17,26,39,23]") (native model)) "nested model native";
   with_file ".l" (fun path ->
       write path
-        "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end type Input=Zero | \
-         Value(Nat) fun choose(x:Input) => (r:Nat) do return match x with \
-         Value(n)=>positive(n) Zero=>0 end end fun main() => (r:Nat) do return \
-         choose(Value(0)) end";
+        "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end type Input=Zero | Value(Nat) \
+         fun choose(x:Input) => (r:Nat) do return match x with Value(n)=>positive(n) Zero=>0 end \
+         end fun main() => (r:Nat) do return choose(Value(0)) end";
       List.iter
         (fun (command, options) ->
           let status, _, _ = execute "../bin/main.exe" (command :: path :: options) in
@@ -284,8 +287,8 @@ let () =
           write library
             "module M export type Input=Absent | Number(Nat) signature fun decode(x:Input) => \
              (r:Nat) ensures r==(match x with Absent=>7 Number(n)=>n end) end fun \
-             decode(value:Input) => (result:Nat) do return match value with Number(n)=>n \
-             Absent=>7 end end";
+             decode(value:Input) => (result:Nat) do return match value with Number(n)=>n Absent=>7 \
+             end end";
           write application
             "import \"option.l\" as M fun main() => (r:Nat) ensures r==19 do return \
              M::decode(M::Number(19)) end";

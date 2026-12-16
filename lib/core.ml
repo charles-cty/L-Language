@@ -13,7 +13,6 @@ type typ =
   | Ranked of int list * typ
   | Slice of Syntax.scalar * int * (int * bool) list
   | Capability of capability
-  | Result of typ * typ
   | Bottom
   | Buffer of Syntax.scalar
 
@@ -103,9 +102,7 @@ and node =
   | ResumeScope of binding * term
   | Perform of binding * operation_ref * term list
   | Handle of binding * term * binding * term * (string * binding option * term) list
-  | Constructor of bool * term
   | Projection of term * int
-  | MatchResult of term * binding * term * binding * term
   | Variant of string * term option
   | MatchSum of term * (string * binding option * term) list
   | Block of statement list
@@ -282,7 +279,6 @@ let rec map_dimensions f = function
         ( name,
           List.map (map_dimensions f) args,
           List.map (fun (n, t) -> (n, Option.map (map_dimensions f) t)) variants )
-  | Result (a, b) -> Result (map_dimensions f a, map_dimensions f b)
   | Capability c -> Capability (map_capability (map_dimensions f) c)
   | Function (ps, r, row) -> Function (List.map (map_dimensions f) ps, map_dimensions f r, row)
   | Ranked (rs, t) -> Ranked (rs, map_dimensions f t)
@@ -310,10 +306,10 @@ let source_type at typ =
           ( name,
             List.map (fun t -> Syntax.TypeArgument (reify t)) args
             @ List.map (fun d -> Syntax.DimensionArgument (dimension d)) ds )
+    | Sum ("Result", [ a; b ], _) -> Syntax.Result (reify a, reify b)
     | Sum (name, args, _) ->
         Syntax.Named (name, List.map (fun t -> Syntax.TypeArgument (reify t)) args)
     | Product ts -> Syntax.Product (List.map reify ts)
-    | Result (a, b) -> Syntax.Result (reify a, reify b)
     | Function (ps, r, row) ->
         Syntax.Function
           ( List.map reify ps,
@@ -374,7 +370,6 @@ let rec type_name = function
   | Capability (Fail t) -> "Fail[" ^ type_name t ^ "]"
   | Capability FileSystem -> "FileSystem"
   | Capability RegionScope -> "Region"
-  | Result (ok, err) -> "Result[" ^ type_name ok ^ "," ^ type_name err ^ "]"
   | Bottom -> "!"
   | Buffer s -> "Buffer[" ^ scalar_name s ^ "]"
 
@@ -431,7 +426,6 @@ let rec map_type_parameters f = function
   | Function (ps, r, row) ->
       Function (List.map (map_type_parameters f) ps, map_type_parameters f r, row)
   | Ranked (rs, t) -> Ranked (rs, map_type_parameters f t)
-  | Result (a, b) -> Result (map_type_parameters f a, map_type_parameters f b)
   | Capability c -> Capability (map_capability (map_type_parameters f) c)
   | t -> t
 
@@ -439,7 +433,6 @@ let rec map_effect_rows f = function
   | Function (ps, r, row) -> Function (List.map (map_effect_rows f) ps, map_effect_rows f r, f row)
   | Array (t, ds) -> Array (map_effect_rows f t, ds)
   | Product ts -> Product (List.map (map_effect_rows f) ts)
-  | Result (a, b) -> Result (map_effect_rows f a, map_effect_rows f b)
   | Ranked (rs, t) -> Ranked (rs, map_effect_rows f t)
   | Record (n, args, ds, fields) ->
       Record
@@ -510,9 +503,7 @@ let rec map_term_types transform (t : term) =
             binding r,
             term ret,
             List.map (fun (op, b, x) -> (op, Option.map binding b, term x)) clauses )
-    | Constructor (ok, x) -> Constructor (ok, term x)
     | Projection (x, i) -> Projection (term x, i)
-    | MatchResult (x, a, yes, b, no) -> MatchResult (term x, binding a, term yes, binding b, term no)
     | Variant (name, payload) -> Variant (name, Option.map term payload)
     | MatchSum (x, arms) ->
         MatchSum
@@ -589,13 +580,7 @@ let rec statement_terms statements =
 let children t =
   match t.node with
   | Number _ | Boolean _ | StringLiteral _ | Variable _ -> []
-  | Resume (_, x)
-  | ResumeScope (_, x)
-  | Unary (_, x)
-  | Old x
-  | Lambda (_, x)
-  | Constructor (_, x)
-  | Projection (x, _) ->
+  | Resume (_, x) | ResumeScope (_, x) | Unary (_, x) | Old x | Lambda (_, x) | Projection (x, _) ->
       [ x ]
   | Binary (_, a, b) | Index (a, b) | Quantify (_, _, a, b) -> [ a; b ]
   | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) | ProofApply (_, xs) | Perform (_, _, xs)
@@ -605,7 +590,7 @@ let children t =
   | RecordLiteral (_, fields) -> List.map snd fields
   | Variant (_, payload) -> Option.to_list payload
   | Handle (_, c, _, a, clauses) -> c :: a :: List.map (fun (_, _, b) -> b) clauses
-  | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
+  | Conditional (c, a, b) -> [ c; a; b ]
   | MatchSum (x, arms) -> x :: List.map (fun (_, _, body) -> body) arms
   | Block body -> statement_terms body
 
@@ -670,8 +655,7 @@ let check_affine continuation body =
     let sequence xs = List.fold_left (fun n t -> add t.span n (count t)) 0 xs in
     match t.node with
     | Resume (k, x) -> add t.span (count x) (if k.uid = continuation.uid then 1 else 0)
-    | Conditional (c, a, b) | MatchResult (c, _, a, _, b) ->
-        add t.span (count c) (max (count a) (count b))
+    | Conditional (c, a, b) -> add t.span (count c) (max (count a) (count b))
     | MatchSum (x, arms) ->
         add t.span (count x) (List.fold_left (fun n (_, _, b) -> max n (count b)) 0 arms)
     | (Lambda (_, b) | Quantify (_, _, _, b)) when count b <> 0 ->
@@ -797,7 +781,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         || List.exists (fun (_, t) -> List.exists contains_permission (Option.to_list t)) variants
     | Array (t, _) -> contains_permission t
     | Ranked (_, t) -> contains_permission t
-    | Result (a, b) -> contains_permission a || contains_permission b
     | _ -> false
   in
   let unique at names =
@@ -960,7 +943,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
     | Syntax.Scalar s -> Scalar s
     | Syntax.Never -> Bottom
     | Syntax.Product ts -> Product (List.map recurse ts)
-    | Syntax.Result (a, b) -> Result (recurse a, recurse b)
+    | Syntax.Result (a, b) ->
+        let a = recurse a and b = recurse b in
+        Sum ("Result", [ a; b ], [ ("Ok", Some a); ("Err", Some b) ])
     | Syntax.Bytes -> Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
     | Syntax.Function (ps, r, row) ->
         Function (List.map recurse ps, recurse r, translate_row env at row)
@@ -1379,9 +1364,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
             | _ -> ())
           ds es;
         if not (List.for_all2 dims_match ds es) then guard at "shape equality"
-    | Result (a, b), Result (x, y) ->
-        compatible at a x;
-        compatible at b y
     | Product ts, Product us when List.length ts = List.length us ->
         List.iter2 (compatible at) ts us
     | Record (name, args, ds, fields), Record (other, others, es, values)
@@ -1460,7 +1442,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
     | Record (_, _, _, ts), Record (_, _, _, us) ->
         List.for_all2 (fun (_, t) (_, u) -> shapes_established t u) ts us
     | Product ts, Product us -> List.for_all2 shapes_established ts us
-    | Result (a, b), Result (x, y) -> shapes_established a x && shapes_established b y
     | Sum (_, _, ts), Sum (_, _, us) ->
         List.for_all2
           (fun (_, t) (_, u) ->
@@ -1691,7 +1672,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
                   && List.for_all
                        (fun (_, t) -> List.for_all comparable (Option.to_list t))
                        variants
-              | Result (a, b) -> comparable a && comparable b
               | _ -> false
             in
             require e.span
@@ -1799,32 +1779,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
                 arms
             in
             make (Option.value !result ~default:Bottom) (MatchSum (x, arms))
-        | _ ->
-            require e.span
-              (List.sort compare (List.map (fun (n, _, _) -> n) arms) = [ "Err"; "Ok" ])
-              "Result match must cover Ok and Err exactly once";
-            let arm name =
-              let _, b, t = List.find (fun (n, _, _) -> n = name) arms in
-              match b with
-              | Some b -> (b, t)
-              | None -> error e.span "Result pattern needs a payload binding"
-            in
-            let ok, yes = arm "Ok" and err, no = arm "Err" in
-            let a, b =
-              match x.typ with
-              | Result (a, b) -> (a, b)
-              | _ -> error e.span "match needs a Result value"
-            in
-            let ok = bind ok a and err = bind err b in
-            let yes = infer ((ok.name, ok) :: env) context caller ?expected yes in
-            let no =
-              infer ((err.name, err) :: env) context caller
-                ?expected:(if yes.typ = Bottom then expected else Some yes.typ)
-                no
-            in
-            let result = if yes.typ = Bottom then no.typ else yes.typ in
-            compatible e.span result no.typ;
-            make result (MatchResult (x, ok, yes, err, no)))
+        | _ -> error e.span "match needs a sum value")
     | Syntax.Index (x, i) -> (
         let x = recurse x in
         let i = recurse ~expected:(Scalar Syntax.Nat) i in
@@ -1903,7 +1858,11 @@ let check_program ~interface_only (syntax : Syntax.program) =
             else unit
           in
           let result_type =
-            if Operator.recoverable operation then Result (value_type, Scalar Syntax.String)
+            if Operator.recoverable operation then
+              Sum
+                ( "Result",
+                  [ value_type; Scalar Syntax.String ],
+                  [ ("Ok", Some value_type); ("Err", Some (Scalar Syntax.String)) ] )
             else value_type
           in
           make result_type (Perform (capability, File operation, args)))
@@ -2140,7 +2099,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
                 ( n,
                   List.map hide_local_dimensions args,
                   List.map (fun (n, t) -> (n, Option.map hide_local_dimensions t)) variants )
-          | Result (a, b) -> Result (hide_local_dimensions a, hide_local_dimensions b)
           | Function (ps, r, row) ->
               Function (List.map hide_local_dimensions ps, hide_local_dimensions r, row)
           | Ranked (rs, t) -> Ranked (rs, hide_local_dimensions t)
@@ -2159,13 +2117,15 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let ok = constructor = "Ok" in
         let a, b =
           match expected with
-          | Some (Result (a, b)) -> (a, b)
+          | Some (Sum ("Result", [ a; b ], _)) -> (a, b)
           | _ -> error e.span "Result constructor needs an expected Result type"
         in
         let payload = recurse ~expected:(if ok then a else b) payload in
         compatible e.span (if ok then a else b) payload.typ;
         guard e.span "Result construction allocation";
-        make (resolve_type (Result (a, b))) (Constructor (ok, payload))
+        make
+          (resolve_type (Sum ("Result", [ a; b ], [ ("Ok", Some a); ("Err", Some b) ])))
+          (Variant (constructor, Some payload))
     | Syntax.Call
         ( { node = Syntax.Call ({ node = Syntax.Name "rank"; _ }, [ callback; ranks ]); _ },
           arguments )
@@ -2251,9 +2211,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
           | Some (Array (element, dimensions)) when List.length dimensions >= List.length frame ->
               let cell = List.filteri (fun axis _ -> axis >= List.length frame) dimensions in
               if cell = [] then
-                match element with
-                | Record _ | Product _ | Result _ | Sum _ -> Some element
-                | _ -> None
+                match element with Record _ | Product _ | Sum _ -> Some element | _ -> None
               else Some (Array (element, cell))
           | _ -> None
         in
@@ -2491,7 +2449,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
                       | _ -> Option.value (List.assoc_opt uid !substitutions) ~default:d)
                   | d -> d)
                 ds )
-      | Result (a, b) -> Result (instantiate a, instantiate b)
       | Product ts -> Product (List.map instantiate ts)
       | Record (n, args, ds, fields) ->
           let ds =
@@ -3057,7 +3014,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
               && List.for_all (fun (_, t) -> equality_visible t) fields
           | Array (t, _) -> equality_visible t
           | Product ts -> List.for_all equality_visible ts
-          | Result (a, b) -> equality_visible a && equality_visible b
           | Sum (name, _, vs) ->
               representation_access caller name
               && List.for_all (fun (_, t) -> Option.fold ~none:true ~some:equality_visible t) vs
@@ -3124,12 +3080,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
           | Block body -> total_block t.typ body
           | Lambda _ -> true
           | Projection (x, _) -> total x
-          | Constructor (ok, x) -> (
-              total x
-              &&
-              match t.typ with
-              | Result (a, b) -> shapes_established (if ok then a else b) x.typ
-              | _ -> false)
           | Variant (name, payload) -> (
               List.for_all total (Option.to_list payload)
               &&
@@ -3138,7 +3088,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
                   shapes_established (Option.get (List.assoc name variants)) x.typ
               | _ -> true)
           | MatchSum (x, arms) -> total x && List.for_all (fun (_, _, t) -> total t) arms
-          | MatchResult (x, _, a, _, b) -> total x && total a && total b
           | Tuple xs -> List.for_all total xs
           | Vector xs ->
               List.for_all
@@ -4029,7 +3978,6 @@ let rec print_term ~ids ~value fmt t =
   | Handle (b, body, _, _, _) ->
       let instance = if ids then Printf.sprintf "%s#%d" b.name b.uid else b.name in
       fprintf fmt "handle %s in %a" instance format_term body
-  | Constructor (ok, x) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_term x
   | Projection (({ typ = Record (_, _, _, fields); _ } as x), index) when not ids ->
       fprintf fmt "%a.%s" format_term x (fst (List.nth fields index))
   | Projection (x, index) -> fprintf fmt "%a.%d" format_term x index
@@ -4039,7 +3987,6 @@ let rec print_term ~ids ~value fmt t =
            ~pp_sep:(fun f () -> fprintf f ", ")
            (fun f (n, x) -> fprintf f "%s=%a" n format_term x))
         members
-  | MatchResult (x, _, _, _, _) -> fprintf fmt "match %a" format_term x
   | Variant (name, None) -> pp_print_string fmt name
   | Variant (name, Some payload) -> fprintf fmt "%s(%a)" name format_term payload
   | MatchSum (x, _) -> fprintf fmt "match %a" format_term x

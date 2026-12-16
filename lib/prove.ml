@@ -66,7 +66,6 @@ type match_arm = { tag : Proof_symbol.t; binder : (int * typ) option; arm_body :
 let match_expression = function
   | Op (`MatchSum, Op (`Nominal nominal, []) :: subject :: arms) ->
       Some (Some nominal, subject, arms)
-  | Op (`MatchResult, subject :: arms) -> Some (None, subject, arms)
   | _ -> None
 
 let match_arms arms =
@@ -86,14 +85,12 @@ let constructor_expression nominal tag payload =
 let constructor_payload nominal = function
   | Op (`Variant, Op (`Nominal name, []) :: Op (tag, []) :: payload) when nominal = Some name ->
       Some (tag, payload)
-  | Op (((`Ok | `Err) as tag), [ payload ]) when nominal = None -> Some (tag, [ payload ])
   | _ -> None
 
 let rec shape_independent_type = function
   | Array _ -> false
   | Product fields -> List.for_all shape_independent_type fields
   | Record (_, _, _, fields) -> List.for_all (fun (_, typ) -> shape_independent_type typ) fields
-  | Result (yes, no) -> shape_independent_type yes && shape_independent_type no
   | Sum (_, _, variants) ->
       List.for_all
         (fun (_, payload) -> Option.fold ~none:true ~some:shape_independent_type payload)
@@ -360,7 +357,6 @@ let rec needs_shape_check expected actual =
   | Record (_, _, _, ts), Record (_, _, _, us) ->
       List.exists2 (fun (_, t) (_, u) -> needs_shape_check t u) ts us
   | Product ts, Product us -> List.exists2 needs_shape_check ts us
-  | Result (a, b), Result (x, y) -> needs_shape_check a x || needs_shape_check b y
   | Sum (_, _, vs), Sum (_, _, us) ->
       List.exists2
         (fun (_, t) (_, u) ->
@@ -485,7 +481,6 @@ let rec stores_callable = function
       List.exists
         (fun (_, payload) -> Option.fold ~none:false ~some:stores_callable payload)
         variants
-  | Result (yes, no) -> stores_callable yes || stores_callable no
   | _ -> false
 
 let rec callable_value = function
@@ -542,12 +537,11 @@ let rec rank_value_type = function
   | Record (_, _, _, fields) -> List.for_all (fun (_, typ) -> rank_value_type typ) fields
   | Sum (_, _, variants) ->
       List.for_all (fun (_, typ) -> Option.fold ~none:true ~some:rank_value_type typ) variants
-  | Result (yes, no) -> rank_value_type yes && rank_value_type no
   | _ -> false
 
 let rec rank_value = function
   | value when Option.fold ~none:false ~some:rank_value_type (expression_type value) -> true
-  | Op ((`Tuple | `Variant | `Ok | `Err | `Record _), _) -> true
+  | Op ((`Tuple | `Variant | `Record _), _) -> true
   | Op (`If, [ _; yes; no ]) -> rank_value yes && rank_value no
   | value -> Option.is_some (scalar_element value) || Option.is_some (array_shape value)
 
@@ -868,8 +862,8 @@ let rec normalize = function
                   then normalize (Op (`Index, [ original; coordinate ]))
                   else Op (name, args))
           | _ -> Op (name, args))
-      | ((`MatchSum | `MatchResult) as kind), arguments
-        when Option.is_some (match_expression (Op (kind, arguments))) -> (
+      | (`MatchSum as kind), arguments when Option.is_some (match_expression (Op (kind, arguments)))
+        -> (
           let nominal, subject, arms = Option.get (match_expression (Op (kind, arguments))) in
           match constructor_payload nominal subject with
           | None -> Op (kind, arguments)
@@ -885,8 +879,6 @@ let rec normalize = function
                   | [ v ] -> normalize (substitute (IntMap.singleton uid v) body)
                   | _ -> Op (name, args))
               | _ -> Op (name, args)))
-      | `Equal, [ Op (((`Ok | `Err) as left), [ a ]); Op (((`Ok | `Err) as right), [ b ]) ] ->
-          if left = right then normalize (Op (`Equal, [ a; b ])) else B false
       | `Equal, [ Op (`Variant, a); Op (`Variant, b) ] -> (
           match (a, b) with
           | [ na; ca ], [ nb; cb ] -> B (na = nb && ca = cb)
@@ -1405,8 +1397,6 @@ let alpha_normalize value =
           ( `MatchSum,
             rewrite bound nominal :: rewrite bound subject
             :: List.sort compare (List.map (rewrite bound) arms) )
-    | Op (`MatchResult, subject :: arms) ->
-        Op (`MatchResult, rewrite bound subject :: List.sort compare (List.map (rewrite bound) arms))
     | Gather (a, i) -> Gather (rewrite bound a, rewrite bound i)
     | Op (name, args) -> Op (name, List.map (rewrite bound) args)
     | value -> value
@@ -3040,7 +3030,7 @@ let observations ?normalized p =
       match c.operation with
       | Return v -> immediate v
       | Bind (_, producer, rest) -> term producer && term rest
-      | Case (`If, _, a, b) | MatchResult (_, _, a, _, b) -> arm a && arm b
+      | Case (`If, _, a, b) -> arm a && arm b
       | MatchSum (_, arms) -> List.for_all (fun (_, _, t) -> arm t) arms
       | Block statements -> body c.typ statements
       | Execute ins -> (
@@ -3052,8 +3042,6 @@ let observations ?normalized p =
                 (fun (label, (field : Cbpv.value)) ->
                   not (needs_shape_check (List.assoc label types) field.typ))
                 fields
-          | Constructor (ok, payload), Result (yes, no) ->
-              not (needs_shape_check (if ok then yes else no) payload.typ)
           | Variant (label, Some payload), Sum (_, _, variants) ->
               Option.fold ~none:false
                 ~some:(fun expected -> not (needs_shape_check expected payload.typ))
@@ -3200,11 +3188,7 @@ let make_evidence ?(timed_out = false) ?(concrete = false)
       Vcgen.sequent) solved =
   let structural =
     exists_expression (function
-      | V
-          ( _,
-            (Record _ | Product _ | Array ((Record _ | Product _ | Array _ | Sum _ | Result _), _))
-          ) ->
-          true
+      | V (_, (Record _ | Product _ | Array ((Record _ | Product _ | Array _ | Sum _), _))) -> true
       | Op ((`Tuple | `ValueStructureRules | `Record _), _) -> true
       | _ -> false)
   in
@@ -3423,11 +3407,6 @@ let rec value_shape_goals env expected actual value =
              (fun index (_, typ) ->
                value_shape_goals env typ (snd (List.nth fields index)) (project index))
              wanted)
-    | Result (yes, no), Result (actual_yes, actual_no) -> (
-        match normalize value with
-        | Op (`Ok, [ payload ]) -> value_shape_goals env yes actual_yes payload
-        | Op (`Err, [ payload ]) -> value_shape_goals env no actual_no payload
-        | _ -> pending ())
     | Sum (_, _, wanted), Sum (_, _, variants) -> (
         match normalize value with
         | Op (`Variant, [ _; Op (`Constructor tag, []); payload ]) ->
@@ -3578,7 +3557,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                       Op (`Implies, [ prefix; goal ]);
                     ] ))
               (predicate_domains env context))
-    | MatchSum _ | MatchResult _ -> (
+    | MatchSum _ -> (
         let x, nominal, arms =
           match c.operation with
           | MatchSum (x, arms) ->
@@ -3586,7 +3565,6 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
               ( x,
                 Some name,
                 List.map (fun (tag, b, t) -> ((`Constructor tag : Proof_symbol.t), b, t)) arms )
-          | MatchResult (x, a, yes, b, no) -> (x, None, [ (`Ok, Some a, yes); (`Err, Some b, no) ])
           | _ -> assert false
         in
         let subject = normalize (substitute env (expression x)) in
@@ -3617,7 +3595,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                     match nominal with
                     | Some name ->
                         Op (`MatchSum, Op (`Nominal name, []) :: subject :: arm_expressions)
-                    | None -> Op (`MatchResult, subject :: arm_expressions))
+                    | None -> assert false)
                   (sub env context body))
               arms)
     | Execute instruction -> (
@@ -3665,11 +3643,6 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                 value_shape_goals env (List.assoc name declared) x.typ
                   (substitute env (expression x)))
               fields
-        | Constructor (ok, x) ->
-            let expected =
-              match t.typ with Result (a, b) -> if ok then a else b | _ -> assert false
-            in
-            value_shape_goals env expected x.typ (substitute env (expression x))
         | Projection (_, _) -> []
         | Unary (`Minus, _) -> arithmetic ()
         | Unary (_, _) -> []
@@ -4144,8 +4117,6 @@ let rec canonical_match_order = function
   | Closure (source, body) -> Closure (source, canonical_match_order body)
   | Op (`MatchSum, nominal :: subject :: arms) ->
       Op (`MatchSum, nominal :: canonical_match_order subject :: ordered_arms arms)
-  | Op (`MatchResult, subject :: arms) ->
-      Op (`MatchResult, canonical_match_order subject :: ordered_arms arms)
   | Gather (a, i) -> Gather (canonical_match_order a, canonical_match_order i)
   | Op (name, args) -> Op (name, List.map canonical_match_order args)
   | value -> value
@@ -4285,7 +4256,6 @@ let apply_theorem ~observed ~establish ~established ~context ~value ~domains ~ap
                 List.for_all2 matching_type args other
             | Function (ps, r, _), Function (qs, s, _) when List.length ps = List.length qs ->
                 List.for_all2 matching_type ps qs && matching_type r s
-            | Result (a, b), Result (x, y) -> matching_type a x && matching_type b y
             | Ranked (rs, t), Ranked (ss, u) when rs = ss -> matching_type t u
             | a, b -> a = b
           in
@@ -4365,8 +4335,7 @@ let apply_theorem ~observed ~establish ~established ~context ~value ~domains ~ap
                       | expected, _, Some actual when actual = expected -> true
                       | expected, _, Some actual
                         when match actual with
-                             | Array _ | Product _ | Record _ | Sum _ | Result _ | Function _
-                             | Ranked _ ->
+                             | Array _ | Product _ | Record _ | Sum _ | Function _ | Ranked _ ->
                                  true
                              | _ -> false ->
                           let expected =
@@ -6072,7 +6041,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                   (fun env context value -> !boundary env context value)
                   (IntMap.add result.uid value env) context)
               env context
-        | MatchSum _ | MatchResult _ -> (
+        | MatchSum _ -> (
             let subject, nominal, arms =
               match c.operation with
               | MatchSum (x, arms) ->
@@ -6081,8 +6050,6 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                     Some name,
                     List.map (fun (tag, b, t) -> ((`Constructor tag : Proof_symbol.t), b, t)) arms
                   )
-              | MatchResult (x, a, yes, b, no) ->
-                  (x, None, [ (`Ok, Some a, yes); (`Err, Some b, no) ])
               | _ -> assert false
             in
             let value = operand subject in
@@ -7160,7 +7127,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-72"
+let rules_version = "l-rules-73"
 
 let sort_json (id, sort) =
   let dimension = function

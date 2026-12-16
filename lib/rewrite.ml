@@ -32,7 +32,7 @@ let value_head : Proof_symbol.t -> bool = function
       false
   | #Operator.t
   | `Pointwise _ | `Index | `Tuple | `Vector | `Projection | `Record _ | `Variant | `Constructor _
-  | `Nominal _ | `Text _ | `Ok | `Err | `If ->
+  | `Nominal _ | `Text _ | `If ->
       true
   | _ -> false
 

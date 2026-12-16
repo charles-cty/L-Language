@@ -11,7 +11,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 
-typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_RESULT, L_STRING, L_MATRIX, L_BUFFER, L_CLOSURE, L_RECORD, L_SUM, L_EFFECT } LTag;
+typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_STRING, L_MATRIX, L_BUFFER, L_CLOSURE, L_RECORD, L_SUM, L_EFFECT } LTag;
 typedef struct LHandler LHandler;
 typedef struct LArena LArena;
 typedef struct LValue LValue;
@@ -211,7 +211,7 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
   if(depth>32) l_fail("ResourceExhausted: value nesting");
   if(value.tag==L_EFFECT && scoped) return value;
   if (value.tag==L_BUFFER || value.tag==L_EFFECT) l_fail("resource permission cannot be copied");
-  if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag != L_RESULT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE && value.tag!=L_RECORD && value.tag!=L_SUM) return value;
+  if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE && value.tag!=L_RECORD && value.tag!=L_SUM) return value;
   LValue result = l_array(ctx, dst, value.length, false);
   result.tag=value.tag; result.number=value.number;result.rank=value.rank;
   result.record_name=value.record_name;
@@ -310,9 +310,6 @@ static LValue l_record(LContext *ctx, LArena *arena, const char *name, const cha
   result.field_names=opaque ? NULL : fields;
   return result;
 }
-static LValue l_result(LContext *ctx, LArena *arena, bool ok, LValue payload) {
-  LValue result=l_array(ctx,arena,1,true);result.tag=L_RESULT;result.number=ok;result.items[0]=payload;return result;
-}
 static LValue l_variant(LContext *ctx, LArena *arena, const char *type_name,
                        const char *constructor, int64_t tag, LValue payload, size_t count) {
   LValue result=l_array(ctx,arena,count,true);
@@ -328,20 +325,16 @@ static int64_t l_variant_tag(LValue value, const char *type_name) {
   return value.number;
 }
 static LValue l_project(LValue value, size_t index) {
-  if ((value.tag!=L_PRODUCT && value.tag!=L_RESULT && value.tag!=L_RECORD && value.tag!=L_SUM) || index>=value.length) l_fail("invalid aggregate projection");
+  if ((value.tag!=L_PRODUCT && value.tag!=L_RECORD && value.tag!=L_SUM) || index>=value.length) l_fail("invalid aggregate projection");
   return value.items[index];
 }
 /* Compact paths keep dependent result guards independent of activation frames.
-   pN. projects, a visits every element, o/e selects Result, sN. selects a sum. */
+   pN. projects, a visits every element, sN. selects a sum. */
 static void l_check_path(LContext *ctx,LValue value,const char *path,int axis,
                          int64_t expected,const char *nominal) {
   if(*path=='a') {
     for(size_t i=0;i<value.length;i++) {l_tick(ctx);l_check_path(ctx,value.items[i],path+1,axis,expected,nominal);}
     return;
-  }
-  if(*path=='o' || *path=='e') {
-    if((value.number!=0)!=(*path=='o'))return;
-    l_check_path(ctx,value,path+1,axis,expected,nominal);return;
   }
   if(*path=='p' || *path=='s') {
     char kind=*path++;size_t index=0;
@@ -359,10 +352,6 @@ static void l_check_path(LContext *ctx,LValue value,const char *path,int axis,
   else l_check_axis(value,(size_t)axis,expected);
 }
 
-static bool l_is_ok(LValue value) {
-  if (value.tag!=L_RESULT) l_fail("match requires a Result");
-  return value.number!=0;
-}
 static LValue l_string(LContext *ctx, LArena *arena, const char *bytes, size_t count) {
   LValue value=l_array(ctx,arena,count,true);
   value.tag=L_STRING;
@@ -432,7 +421,7 @@ static LValue l_io_outcome(LContext *ctx, LArena *arena, LIOResult outcome, bool
     return outcome.value;
   }
   LValue payload=outcome.ok ? outcome.value : l_string(ctx,arena,"IoError",7);
-  return l_result(ctx,arena,outcome.ok,payload);
+  return l_variant(ctx,arena,"Result",outcome.ok ? "Ok" : "Err",outcome.ok ? 0 : 1,payload,1);
 }
 static LValue l_read_file(LContext *ctx, LArena *arena, LValue path) {
   return l_io_outcome(ctx,arena,l_read_file_operation(ctx,arena,path),false);
@@ -541,11 +530,10 @@ static LValue l_view_write(LValue view, LValue index, LValue value) {
 }
 static bool l_equal(LValue a, LValue b) {
   if (a.tag != b.tag) return false;
-  if (a.tag != L_VECTOR && a.tag!=L_PRODUCT && a.tag!=L_RESULT && a.tag!=L_STRING && a.tag!=L_MATRIX && a.tag!=L_RECORD && a.tag!=L_SUM) return a.number == b.number;
+  if (a.tag != L_VECTOR && a.tag!=L_PRODUCT && a.tag!=L_STRING && a.tag!=L_MATRIX && a.tag!=L_RECORD && a.tag!=L_SUM) return a.number == b.number;
   if ((a.tag==L_RECORD || a.tag==L_SUM) && strcmp(a.record_name,b.record_name)!=0) return false;
   if (a.tag==L_SUM && a.number!=b.number) return false;
   if (a.tag==L_MATRIX && !l_same_shape(a,b)) return false;
-  if (a.tag==L_RESULT && a.number!=b.number) return false;
   if (a.length != b.length) return false;
   for (size_t i = 0; i < a.length; i++) {
     if (!l_equal(a.items[i],b.items[i])) return false;
@@ -950,8 +938,6 @@ static void l_print(LValue v) {
       putchar(')');
     }
     break;
-  case L_RESULT:
-    fputs(v.number ? "Ok(" : "Err(",stdout);l_print(v.items[0]);putchar(')');break;
   case L_MATRIX:
     fputs("reshape([",stdout);
     for(size_t axis=0;axis<v.rank;axis++) {if(axis)putchar(',');printf("%lld",(long long)v.shape[axis].number);}

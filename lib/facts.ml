@@ -86,13 +86,8 @@ let project program =
   let children term =
     match term.node with
     | Number _ | StringLiteral _ | Boolean _ | Variable _ -> []
-    | Resume (_, x)
-    | ResumeScope (_, x)
-    | Unary (_, x)
-    | Old x
-    | Lambda (_, x)
-    | Constructor (_, x)
-    | Projection (x, _) ->
+    | Resume (_, x) | ResumeScope (_, x) | Unary (_, x) | Old x | Lambda (_, x) | Projection (x, _)
+      ->
         [ x ]
     | Binary (_, a, b) | Index (a, b) -> [ a; b ]
     | ProofApply _ -> invalid_arg "theorem in executable code"
@@ -101,7 +96,7 @@ let project program =
     | RecordLiteral (_, fields) -> List.map snd fields
     | Variant (_, payload) -> Option.to_list payload
     | MatchSum (x, arms) -> x :: List.map (fun (_, _, t) -> t) arms
-    | Conditional (c, a, b) | MatchResult (c, _, a, _, b) -> [ c; a; b ]
+    | Conditional (c, a, b) -> [ c; a; b ]
     | Quantify (_, _, d, p) -> [ d; p ]
     | Handle (_, a, _, b, clauses) -> a :: b :: List.map (fun (_, _, c) -> c) clauses
     | Block _ -> []
@@ -126,7 +121,6 @@ let project program =
           (fun ids t -> IntSet.union ids (type_variables bound t))
           IntSet.empty
           (args @ List.filter_map snd variants)
-    | Result (a, b) -> IntSet.union (type_variables bound a) (type_variables bound b)
     | Function (ps, r, _) ->
         List.fold_left
           (fun ids t -> IntSet.union ids (type_variables bound t))
@@ -156,13 +150,6 @@ let project program =
           free_variables (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound parameters) body
       | Quantify (_, b, domain, body) ->
           IntSet.union (free domain) (free_variables (IntSet.add b.uid bound) body)
-      | MatchResult (x, a, yes, b, no) ->
-          union
-            [
-              free x;
-              free_variables (IntSet.add a.uid bound) yes;
-              free_variables (IntSet.add b.uid bound) no;
-            ]
       | Handle (instance, body, result, returned, clauses) ->
           union
             ([
@@ -268,9 +255,7 @@ let project program =
     | Old _ -> 14
     | Perform _ -> 15
     | Handle _ -> 16
-    | Constructor _ -> 17
     | Projection _ -> 18
-    | MatchResult _ -> 19
     | RecordLiteral _ -> 21
     | Variant _ -> 22
     | MatchSum _ -> 23
@@ -439,18 +424,6 @@ let project program =
           visit scope { state with values = IntMap.add b.uid b.uid state.values } body
         in
         (join scope term.span state [ state; after ], term.id)
-    | MatchResult (x, a, yes, b, no) ->
-        let state, input = visit_child x in
-        let branch bound term =
-          binding bound;
-          add "Def" [ bound.uid; input ];
-          add "ValueFlow" [ bound.uid; input ];
-          visit scope { state with values = IntMap.add bound.uid bound.uid state.values } term
-        in
-        let after_yes, a = branch a yes and after_no, b = branch b no in
-        add "ValueFlow" [ term.id; a ];
-        add "ValueFlow" [ term.id; b ];
-        (join scope term.span state [ after_yes; after_no ], term.id)
     | Conditional (c, a, b) ->
         let state, _ = visit_child c in
         let after_a, a = visit scope state a and after_b, b = visit scope state b in
@@ -510,7 +483,7 @@ let project program =
         | Perform (_, File (`Write | `TryWrite), _), _ -> write scope (-1)
         | Perform (instance, Scoped_operation _, _), _ ->
             add "EffectRequest" [ scope.owner; instance.uid ]
-        | Constructor _, [ x ] | Projection _, [ x ] -> add "ValueFlow" [ term.id; x ]
+        | Projection _, [ x ] -> add "ValueFlow" [ term.id; x ]
         | Variant _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | Tuple _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | RecordLiteral _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs

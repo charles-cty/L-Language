@@ -48,7 +48,6 @@ and operation =
   | Bind of int * computation * computation
   | Execute of instruction
   | Case of [ `And | `Or | `Implies | `If ] * value * computation * computation
-  | MatchResult of value * Core.binding * computation * Core.binding * computation
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
   | Block of computation Block.statement list
@@ -67,7 +66,6 @@ and instruction =
   | Vector of value list
   | Tuple of value list
   | Record of string * (string * value) list
-  | Constructor of bool * value
   | Variant of string * value option
   | Projection of value * int
   | Unary of Operator.unary * value
@@ -92,7 +90,7 @@ let operands = function
   | Read _ | Text _ -> []
   | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, _, _, vs) | Perform (_, _, vs) -> vs
   | Record (_, fields) -> List.map snd fields
-  | Resume (_, v) | Constructor (_, v) | Projection (v, _) | Unary (_, v) -> [ v ]
+  | Resume (_, v) | Projection (v, _) | Unary (_, v) -> [ v ]
   | Variant (_, v) -> Option.to_list v
   | Binary (_, a, b) | Index (a, b) -> [ a; b ]
   | Rank (_, f, args) -> f :: args
@@ -112,7 +110,7 @@ let rec block_roots body =
 
 let children c =
   match c.operation with
-  | Bind (_, a, b) | Case (_, _, a, b) | MatchResult (_, _, a, _, b) -> [ a; b ]
+  | Bind (_, a, b) | Case (_, _, a, b) -> [ a; b ]
   | MatchSum (_, arms) -> List.map (fun (_, _, b) -> b) arms
   | Handle (_, body, _, ret, clauses) -> body :: ret :: List.map (fun (_, _, b) -> b) clauses
   | ResumeScope (_, b) | Snapshot b | Quantify (_, _, _, b) -> [ b ]
@@ -189,7 +187,6 @@ let rec compatible a b =
       && List.for_all2
            (fun d e -> match (d, e) with Core.Known x, Core.Known y -> Z.equal x y | _ -> true)
            ds es
-  | Core.Result (a, b), Core.Result (x, y) -> compatible a x && compatible b y
   | Core.Product ts, Core.Product us ->
       List.length ts = List.length us && List.for_all2 compatible ts us
   | Core.Record (n, args, ds, fields), Core.Record (m, others, es, values) ->
@@ -274,14 +271,6 @@ let validate root =
         computation scope yes;
         computation scope no;
         require (compatible c.typ yes.typ && compatible c.typ no.typ)
-    | MatchResult (v, ok, yes, err, no) ->
-        value scope v;
-        (match v.typ with
-        | Core.Result (a, b) -> require (compatible a ok.typ && compatible b err.typ)
-        | _ -> require false);
-        computation scope yes;
-        computation scope no;
-        require (compatible c.typ yes.typ && compatible c.typ no.typ)
     | Quantify (_, b, domain, body) ->
         value scope domain;
         (match domain.typ with
@@ -351,11 +340,6 @@ let validate root =
                 List.iter
                   (fun (n, (v : value)) -> require (compatible (List.assoc n types) v.typ))
                   fields
-            | _ -> require false)
-        | Constructor (ok, v) -> (
-            value scope v;
-            match c.typ with
-            | Core.Result (a, b) -> require (compatible (if ok then a else b) v.typ)
             | _ -> require false)
         | Projection (v, i) -> (
             value scope v;
@@ -461,7 +445,6 @@ let normalizer ~terms ~call =
               operands (List.map snd fields) (fun vs ->
                   execute (Record (name, List.map2 (fun (n, _) v -> (n, v)) fields vs)))
           | Core.Lambda (parameters, body) -> return (Thunk (parameters, term body))
-          | Core.Constructor (ok, x) -> unary x (fun v -> execute (Constructor (ok, v)))
           | Core.Projection (x, i) -> unary x (fun v -> execute (Projection (v, i)))
           | Core.Unary (op, x) -> unary x (fun v -> execute (Unary (op, v)))
           | Core.Binary (((`And | `Or | `Implies) as op), a, b) ->
@@ -496,8 +479,6 @@ let normalizer ~terms ~call =
               in
               operands args (fun vs -> execute (Perform (instance, dispatch, vs)))
           | Core.Conditional (c, a, b) -> unary c (fun v -> make (Case (`If, v, term a, term b)))
-          | Core.MatchResult (x, ok, yes, err, no) ->
-              unary x (fun v -> make (MatchResult (v, ok, term yes, err, term no)))
           | Core.Variant (name, payload) ->
               operands (Option.to_list payload) (fun vs ->
                   execute
@@ -598,9 +579,6 @@ let captures ?(types = []) parameters body =
     | Core.Sum (_, args, variants) ->
         List.iter (typ bound) args;
         List.iter (fun (_, t) -> List.iter (typ bound) (Option.to_list t)) variants
-    | Core.Result (a, b) ->
-        typ bound a;
-        typ bound b
     | Core.Function (ps, r, _) ->
         List.iter (typ bound) ps;
         typ bound r
@@ -635,10 +613,6 @@ let captures ?(types = []) parameters body =
         value bound v;
         computation bound a;
         computation bound b
-    | MatchResult (v, a, yes, b, no) ->
-        value bound v;
-        computation (bind bound a) yes;
-        computation (bind bound b) no
     | MatchSum (v, arms) ->
         value bound v;
         List.iter
@@ -675,7 +649,7 @@ let captures ?(types = []) parameters body =
         | Perform (b, _, vs) ->
             binding bound b;
             List.iter (value bound) vs
-        | Constructor (_, v) | Projection (v, _) | Unary (_, v) -> value bound v
+        | Projection (v, _) | Unary (_, v) -> value bound v
         | Binary (_, a, b) | Index (a, b) ->
             value bound a;
             value bound b)
@@ -752,9 +726,6 @@ and format fmt (c : computation) =
   | Bind (id, a, b) -> fprintf fmt "@[<v 0>bind t%d <- (%a);@,%a@]" (-id) format a format b
   | Case (_, v, a, b) ->
       fprintf fmt "case %a { true => (%a); false => (%a) }" format_value v format a format b
-  | MatchResult (v, ok, a, err, b) ->
-      fprintf fmt "match %a { Ok %s => (%a); Err %s => (%a) }" format_value v ok.name format a
-        err.name format b
   | MatchSum (v, arms) ->
       fprintf fmt "match-sum %a { %a }" format_value v
         (pp_print_list
@@ -795,7 +766,6 @@ and format fmt (c : computation) =
                ~pp_sep:(fun f () -> fprintf f ",")
                (fun f (label, value) -> fprintf f "%s=%a" label format_value value))
             fields
-      | Constructor (ok, v) -> fprintf fmt "%s(%a)" (if ok then "Ok" else "Err") format_value v
       | Projection (v, i) -> fprintf fmt "project %a.%d" format_value v i
       | Unary (op, v) -> fprintf fmt "%s(%a)" (Operator.name op) format_value v
       | Binary (op, a, b) ->
@@ -857,7 +827,7 @@ let tail_resumptions roots =
     | Bind (_, a, b) ->
         computation false a;
         computation tail b
-    | Case (_, _, a, b) | MatchResult (_, _, a, _, b) ->
+    | Case (_, _, a, b) ->
         computation tail a;
         computation tail b
     | MatchSum (_, arms) -> List.iter (fun (_, _, b) -> computation tail b) arms

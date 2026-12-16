@@ -28,7 +28,6 @@ type t =
   | `Lambda
   | `LoopFrame
   | `LoopInduction
-  | `MatchResult
   | `MatchSum
   | `Old
   | `OrderingEvidence
@@ -58,8 +57,6 @@ type t =
   | `ViewState
   | `ViewValue
   | `WriteRange
-  | `Ok
-  | `Err
   | `Pointwise of Operator.comparison * lifting
   | `Text of string
   | `Record of string
@@ -93,7 +90,6 @@ let name : t -> string = function
   | `Lambda -> "lambda"
   | `LoopFrame -> "loop-frame"
   | `LoopInduction -> "loop-induction"
-  | `MatchResult -> "match-result"
   | `MatchSum -> "match-sum"
   | `Old -> "old"
   | `OrderingEvidence -> "ordering-evidence"
@@ -123,8 +119,6 @@ let name : t -> string = function
   | `ViewState -> "view-state"
   | `ViewValue -> "view-value"
   | `WriteRange -> "writeRange"
-  | `Ok -> "Ok"
-  | `Err -> "Err"
   | `Pointwise (op, lifting) ->
       Printf.sprintf "pointwise:%s:%s" (lifting_name lifting) (Operator.name op)
   | `Text s -> "string:" ^ s

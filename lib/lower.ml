@@ -172,9 +172,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     let rec check depth ty =
       if depth > 32 then Diagnostic.error at "native aggregate nesting exceeds 32 levels";
       match ty with
-      | Result (a, b) ->
-          check (depth + 1) a;
-          check (depth + 1) b
       | Product ts -> List.iter (check (depth + 1)) ts
       | Record (_, args, ds, fields) ->
           List.iter (check (depth + 1)) args;
@@ -248,7 +245,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                     | None -> []
                     | Some typ -> checks (path ^ "s" ^ string_of_int i ^ ".p0.") typ)
                   variants)
-      | Result (ok, err) -> checks (path ^ "op0.") ok @ checks (path ^ "ep0.") err
       | Bottom -> [ guard (-3) (int 0) (Id "NULL") ]
       | _ -> []
     in
@@ -314,9 +310,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                               [] );
                         ])
                   variants)
-      | Result (ok, err) ->
-          let payload = call "l_project" [ value; int 0 ] in
-          [ If (call "l_is_ok" [ value ], shape_check ok payload, shape_check err payload) ]
       | Bottom -> [ fail "value does not inhabit !" ]
       | _ -> []
   in
@@ -744,22 +737,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                       ] );
               ],
             out )
-      | MatchResult (x, ok, yes, err, no) ->
-          let before, x = operand x in
-          let declaration, out = value unit in
-          let yes_code, yes_value = compute yes and no_code, no_value = compute no in
-          ( before @ declaration
-            @ [
-                If
-                  ( call "l_is_ok" [ x ],
-                    Declare ("LValue", binding_name ok, Some (call "l_project" [ x; int 0 ]))
-                    :: yes_code
-                    @ [ Assign (out, yes_value) ],
-                    Declare ("LValue", binding_name err, Some (call "l_project" [ x; int 0 ]))
-                    :: no_code
-                    @ [ Assign (out, no_value) ] );
-              ],
-            out )
       | MatchSum (x, arms) ->
           let before, input = operand x in
           let declaration, out = value unit in
@@ -944,12 +921,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                         call "l_number" [ id "L_NAT"; call "l_axis" [ witness; int axis ] ] ))
                   paths),
           out )
-    | Constructor (ok, payload) ->
-        let before, payload = operand payload in
-        let after, out =
-          value (call "l_result" [ ctx; !arena; id (if ok then "true" else "false"); payload ])
-        in
-        (before @ after, out)
     | Projection (x, index) ->
         let before, x = operand x in
         let after, out = value (call "l_project" [ x; int index ]) in

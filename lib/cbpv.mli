@@ -49,7 +49,6 @@ and operation = private
   | Bind of int * computation * computation
   | Execute of instruction
   | Case of [ `And | `Or | `Implies | `If ] * value * computation * computation
-  | MatchResult of value * Core.binding * computation * Core.binding * computation
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
   | Block of computation Block.statement list
@@ -68,7 +67,6 @@ and instruction = private
   | Vector of value list
   | Tuple of value list
   | Record of string * (string * value) list
-  | Constructor of bool * value
   | Variant of string * value option
   | Projection of value * int
   | Unary of Operator.unary * value

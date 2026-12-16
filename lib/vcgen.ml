@@ -167,11 +167,6 @@ let join ~normalize ~fresh ~sort ~result_type ~opaque guard facts before (a, fa,
           v
       | Some (Core.Product types) -> fields types `Tuple l r
       | Some (Core.Record (name, _, _, types)) -> fields (List.map snd types) (`Record name) l r
-      | Some (Core.Result (ok, err)) -> (
-          match (l, r) with
-          | Op (`Ok, [ x ]), Op (`Ok, [ y ]) -> Op (`Ok, [ phi (Some ok) x y ])
-          | Op (`Err, [ x ]), Op (`Err, [ y ]) -> Op (`Err, [ phi (Some err) x y ])
-          | _ -> raise Separate)
       | Some (Core.Sum (name, _, variants)) -> (
           match (l, r) with
           | ( Op (`Variant, [ nm; Op (`Constructor tag, []); x ]),
@@ -316,8 +311,6 @@ and reify temps (c : Cbpv.computation) =
       | `Or -> Op (`Or, [ v test; term no ])
       | `Implies -> Op (`Implies, [ v test; term yes ])
       | _ -> Op (`If, [ v test; term yes; term no ]))
-  | MatchResult (x, a, yes, b, no) ->
-      Op (`MatchResult, [ v x; arm `Ok (Some a) yes; arm `Err (Some b) no ])
   | MatchSum (x, arms) ->
       Op
         ( `MatchSum,
@@ -348,7 +341,6 @@ and reify temps (c : Cbpv.computation) =
             match c.typ with Core.Record (_, _, _, fields) -> fields | _ -> assert false
           in
           Op (`Record n, List.map (fun (name, _) -> v (List.assoc name xs)) fields)
-      | Constructor (ok, x) -> Op ((if ok then `Ok else `Err), [ v x ])
       | Variant (n, x) ->
           Op (`Variant, nominal c.typ :: Op (`Constructor n, []) :: List.map v (Option.to_list x))
       | Projection (x, i) -> Op (`Projection, [ v x; N (Z.of_int i) ])
@@ -427,12 +419,7 @@ let local_thunks body =
     | Execute (Primitive (`Apply, { form = Variable _; _ } :: args)) when direct ->
         List.iter escape args
     | Execute ins -> List.iter escape (Cbpv.operands ins)
-    | Return v
-    | Case (_, v, _, _)
-    | MatchResult (v, _, _, _, _)
-    | MatchSum (v, _)
-    | Quantify (_, _, v, _) ->
-        escape v
+    | Return v | Case (_, v, _, _) | MatchSum (v, _) | Quantify (_, _, v, _) -> escape v
     | ResumeScope _ | Bind _ | Block _ | Handle _ | Snapshot _ -> ());
     List.iter (inspect direct) (Cbpv.children c)
   in

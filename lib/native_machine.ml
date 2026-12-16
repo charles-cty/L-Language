@@ -282,14 +282,6 @@ let write ~expression ~statement ~runtime fmt program =
             | Action (Assign (Id n, Call ("l_concat", [ _; _; Id child; suffix ])), next)
               when List.mem child aliases ->
                 follow visited [ n ] ((concat suffix true, List.rev checks) :: constructor) [] next
-            | Action (Assign (Id n, Call ("l_result", [ _; _; ok; Id child ])), next)
-              when List.mem child aliases ->
-                follow visited [ n ]
-                  (( Aggregate
-                       ("L_RESULT", ok, Id "NULL", Id "NULL", Int Z.zero, 0, [ Call ("l_unit", []) ]),
-                     List.rev checks )
-                  :: constructor)
-                  [] next
             | Action
                 ( Assign (Id n, Call ("l_variant", [ _; _; name; label; tag; Id child; Int count ])),
                   next )

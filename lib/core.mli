@@ -12,7 +12,6 @@ type typ =
   | Ranked of int list * typ
   | Slice of Syntax.scalar * int * (int * bool) list
   | Capability of capability
-  | Result of typ * typ
   | Bottom
   | Buffer of Syntax.scalar
 
@@ -58,9 +57,7 @@ and node = private
   | ResumeScope of binding * term
   | Perform of binding * operation_ref * term list
   | Handle of binding * term * binding * term * (string * binding option * term) list
-  | Constructor of bool * term
   | Projection of term * int
-  | MatchResult of term * binding * term * binding * term
   | Variant of string * term option
   | MatchSum of term * (string * binding option * term) list
   | Block of statement list

@@ -12,7 +12,6 @@ type value =
   | VariantValue of string * string * value option
   | OpaqueVariantValue of string * string * value option
   | Matrix of int list * value array
-  | ResultValue of bool * value
   | Text of string
   | Closure of binding list * Cbpv.computation * environment
   | Slice of slice
@@ -161,7 +160,6 @@ let rec equal a b =
       n = m
       && List.map fst xs = List.map fst ys
       && List.for_all2 (fun (_, x) (_, y) -> equal x y) xs ys
-  | ResultValue (a, x), ResultValue (b, y) -> a = b && equal x y
   | Text a, Text b -> a = b
   | _ -> false
 
@@ -184,7 +182,6 @@ let rec display = function
   | Record (name, fields) ->
       name ^ "{" ^ String.concat "," (List.map (fun (n, v) -> n ^ "=" ^ display v) fields) ^ "}"
   | Text value -> Yojson.Basic.to_string (`String value)
-  | ResultValue (ok, value) -> (if ok then "Ok(" else "Err(") ^ display value ^ ")"
   | Closure _ -> "<function>"
   | Slice _ -> "<borrowed slice>"
   | Buffer _ -> "<scoped buffer>"
@@ -293,7 +290,6 @@ let rec validate at dims typ value =
       List.iter2 (fun (_, t) (_, v) -> validate at dims t v) fields vs
   | Function _, Closure _ -> ()
   | Ranked _, Closure _ -> ()
-  | Result (a, b), ResultValue (ok, value) -> validate at dims (if ok then a else b) value
   | Scalar Syntax.String, Text _ -> ()
   | _ -> fail at ("value does not inhabit " ^ Core.type_name typ)
 
@@ -317,7 +313,6 @@ let validate_local env at typ value =
                   | None -> fail at "missing shape witness")
               | _ -> None)
             ds
-    | Result (a, b) -> dimensions a @ dimensions b
     | Product ts -> List.concat_map dimensions ts
     | Core.Record (_, args, ds, fields) ->
         dimensions (Product (Array (unit, ds) :: args))
@@ -385,7 +380,6 @@ let rec result_guard = function
   | Core.Record (_, _, _, fields) -> List.exists (fun (_, t) -> result_guard t) fields
   | Sum (_, _, variants) ->
       List.exists (fun (_, t) -> Option.fold ~none:false ~some:result_guard t) variants
-  | Result (a, b) -> result_guard a || result_guard b
   | _ -> false
 
 type tail_build =
@@ -514,8 +508,6 @@ let tail_constructor state env at id typ instruction =
           in
           let fields = List.map (fun (name, _) -> (name, List.assoc name fields)) declared in
           if opaque then OpaqueRecord (name, fields) else Record (name, fields))
-  | Constructor (ok, payload) ->
-      shape [ payload ] (function [ value ] -> ResultValue (ok, value) | _ -> assert false)
   | Variant (name, Some payload) ->
       let family = match typ with Sum (name, _, _) -> name | _ -> assert false in
       let opaque =
@@ -568,11 +560,6 @@ and compute state env old (c : Cbpv.computation) continuation =
               compute state (IntMap.add id (ref v) env) old body k)
       | Case (_, condition, yes, no) ->
           compute state env old (if boolean at (value condition) then yes else no) k
-      | MatchResult (x, ok, yes, err, no) -> (
-          match value x with
-          | ResultValue (true, v) -> compute state (bind env ok v) old yes k
-          | ResultValue (false, v) -> compute state (bind env err v) old no k
-          | _ -> fail at "match requires a Result")
       | ResumeScope (_, body) -> compute state env old body k
       | Snapshot body -> compute state old old body k
       | Block body ->
@@ -665,10 +652,6 @@ and execute state env (c : Cbpv.computation) instruction k =
       validate_local env at c.typ record;
       allocate state at (List.length fields);
       k record
-  | Constructor (ok, v) ->
-      let v = value v in
-      allocate state at 1;
-      k (ResultValue (ok, v))
   | Projection (v, index) -> (
       match value v with
       | Tuple xs when index < List.length xs -> k (List.nth xs index)
@@ -691,12 +674,12 @@ and execute state env (c : Cbpv.computation) instruction k =
       | Error (), false -> fail at "IoError"
       | Ok v, true ->
           allocate state at 1;
-          k (ResultValue (true, v))
+          k (VariantValue ("Result", "Ok", Some v))
       | Error (), true ->
           allocate state at 7;
           let error = Text "IoError" in
           allocate state at 1;
-          k (ResultValue (false, error)))
+          k (VariantValue ("Result", "Err", Some error)))
   | Perform (instance, Scoped { ordinal; request; protocol }, args) -> (
       let args = values args in
       let identity =
@@ -937,11 +920,6 @@ and compute_tail ?tail state env old (c : Cbpv.computation) k =
           compute_tail ~tail state env old
             (if boolean c.span (eval_value env c.span condition) then yes else no)
             finish
-      | MatchResult (x, yes_b, yes, no_b, no) -> (
-          match eval_value env c.span x with
-          | ResultValue (true, v) -> compute_tail ~tail state (bind env yes_b v) old yes finish
-          | ResultValue (false, v) -> compute_tail ~tail state (bind env no_b v) old no finish
-          | _ -> fail c.span "match requires a Result")
       | MatchSum (x, arms) -> (
           match eval_value env c.span x with
           | VariantValue (_, name, payload) | OpaqueVariantValue (_, name, payload) ->
@@ -1596,7 +1574,6 @@ and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Core
         | Product ts, Tuple vs -> List.iter2 discover ts vs
         | Core.Record (_, _, _, fields), (Record (_, values) | OpaqueRecord (_, values)) ->
             List.iter2 (fun (_, t) (_, v) -> discover t v) fields values
-        | Result (a, b), ResultValue (ok, v) -> discover (if ok then a else b) v
         | ( Sum (_, _, variants),
             (VariantValue (_, name, payload) | OpaqueVariantValue (_, name, payload)) ) -> (
             match (List.assoc name variants, payload) with

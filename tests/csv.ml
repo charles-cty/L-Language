@@ -83,10 +83,12 @@ let layout rows =
     ]
 
 let expected = function
-  | Ok rows -> Interpret.ResultValue (true, layout rows)
+  | Ok rows -> Interpret.VariantValue ("Result", "Ok", Some (layout rows))
   | Error (kind, at) ->
-      Interpret.ResultValue
-        (false, Interpret.VariantValue ("Csv::Error", "Csv::" ^ kind, Some (nat at)))
+      Interpret.VariantValue
+        ( "Result",
+          "Err",
+          Some (Interpret.VariantValue ("Csv::Error", "Csv::" ^ kind, Some (nat at))) )
 
 let chunks rows =
   List.concat_map
@@ -108,10 +110,10 @@ let encoded rows = String.concat "" (chunks rows)
 
 let encode_model rows limit =
   let rec append used = function
-    | [] -> Interpret.ResultValue (true, numbers (bytes (encoded rows)))
+    | [] -> Interpret.VariantValue ("Result", "Ok", Some (numbers (bytes (encoded rows))))
     | chunk :: rest ->
         let required = used + String.length chunk in
-        if required > limit then Interpret.ResultValue (false, nat required)
+        if required > limit then Interpret.VariantValue ("Result", "Err", Some (nat required))
         else append required rest
   in
   append 0 (chunks rows)
@@ -289,7 +291,7 @@ let () =
                                   match
                                     run admitted "Csv::parse" [ numbers (Array.to_list input) ]
                                   with
-                                  | Interpret.ResultValue (true, table) -> table
+                                  | Interpret.VariantValue ("Result", "Ok", Some table) -> table
                                   | _ -> failwith "CSV parse inconsistent with inspect"
                                 in
                                 ensure
