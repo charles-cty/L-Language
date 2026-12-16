@@ -41,7 +41,7 @@ representation invariants and private lemmas.
 signature CELL do
     type T
     model fun value(cell:T) => (result:Nat) end
-    total fun make(x:Nat) => (cell:T) ensures value(cell)==x end
+    fun make(x:Nat) => (cell:T) effects {} ensures value(cell)==x end
 end
 
 signature STORE do

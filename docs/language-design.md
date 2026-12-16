@@ -53,7 +53,7 @@ L 保留 APL 的数组值、整体运算、秩提升、索引代数、高阶组�
 | 函数与计算 | `fun f(x: A) => (r: B) ... do ... end`；`f(x)`；`fun(x: A) => e` 为匿名函数；`return e` 返回值 |
 | 算术与关系 | `+ - * /`；`< <= > >=` 可按 §5 提升；`==` 是结构值相等（标量 Bool），`eq(a,b)` 是可提升的逐元素相等 |
 | 逻辑 | `true`、`false`、`not`、`and`、`or`、`implies`、`iff`、`forall`、`exists`；数组布尔组合使用 `boolNot`、`boolAnd`、`boolOr` 和 `all`、`any` |
-| 契约 | `requires P`、`ensures Q`、`fails e: E ensures R`、`total fun`、`old(e)`、`assert P`、`invariant P`、`decreases e` |
+| 契约 | `requires P`、`ensures Q`、`on instance.operation(payload) ensures R`、`effects {...}`、`where r: !div`、`old(e)`、`assert P`、`invariant P`、`decreases e` |
 | 规格关系 | `independent(a,b)` |
 | 效应 | `effects { ... }`、`effect`、`perform`、`handle`、`resume` |
 | 证明 | `theorem`、`proof`、`calc`、`by`、`assume`、`have`、`show`、`induct`、`case`、`witness`、`end` |
@@ -271,7 +271,7 @@ entry snapshots such as `old(e)` remain logical values after a state change.
 
 效应接口由操作签名组成。效应行记录有作用域的实例，处理器只消除自己处理的实例的一层标签。
 
-函数值按参数类型、结果类型和潜在效应行统一。闭合行必须精确匹配，不允许把已固定为 `effects {}` 的函数值隐式转换到 `effects {e}`。高阶接口通过 `[r:Effect]` 和开放行共享效应。未标注的不可变局部 lambda 及其直接别名可以泛化最外层新引入的行尾，每次使用独立实例化。捕获的实例身份和外层刚性行变量保持不变。具名函数声明及箭头类型省略行标注时仍表示空行。详见[回调行统一](effect-rows.md#unifying-callback-rows)。
+函数值按参数类型、结果类型和潜在效应行统一。闭合行必须精确匹配，不允许把已固定为 `effects {}` 的函数值隐式转换到 `effects {e}`。高阶接口通过 `[r:Effect]` 和开放行共享效应。未标注的不可变局部 lambda 及其直接别名可以泛化最外层新引入的行尾，每次使用独立实例化。捕获的实例身份和外层刚性行变量保持不变。省略行标注时允许 `div` 和 `trap`，外部请求行为空。详见[回调行统一](effect-rows.md#unifying-callback-rows)。
 
 检查计算时，函数体可以只使用声明许可的一部分效应。检查器单独核对处理后剩余的请求，不在此步骤特化行变量。资源权限和闭包捕获另行检查。这些规则分别参考 Koka 的开放行统一和 Prism 对效应与使用约束的区分。[R1,R8]
 
@@ -286,7 +286,7 @@ end
 
 操作和处理器是统一的扩展机制。文件系统使用显式能力；操作协议规定可观察结果、错误、状态。
 
-采用深处理器：恢复时重新安装对应处理器，未处理的操作向外传播。操作的行为规范和允许的恢复方式属于接口；处理顺序具有可观察意义，不假设任意两个处理器交换。
+采用深处理器：恢复时重新安装对应处理器，未处理的操作向外传播。操作接口可声明请求前提、恢复保证和资源修改范围；处理顺序具有可观察意义，不假设任意两个处理器交换。
 
 ### 7.2 恢复纪律与栈安全
 
@@ -381,7 +381,7 @@ M # P             M 不改变 P 的观察
 
 失败、外部效应与发散应在行为模型中显式区分。一般计算规格使用正常后置条件 `Qok(v,σ')`、失败后置条件 `Qerr(e,σ')` 和初始状态 `σ`。总性和正常返回保证可单独声明。状态包含必要的抽象资源。
 
-L 的接口在 `do` 之前使用 `requires P`、`ensures Q` 和 `fails e: E ensures R`；e 仅在 R 内绑定，R 在相应失败出口解释。正常 `ensures` 不能排除失败；省略失败条款不提供额外无失败保证。要排除指定失败需证明 `fails e: E ensures false`，并覆盖全部可能失败类别。`total fun` 在入口条件成立时，要求函数及其传递调用的函数终止，并证明执行路径上的源语言运行时检查，例如下标、形状和 `I64` 溢出检查。显式失败可以作为终止出口。要保证正常返回并满足后置条件，还需排除显式失败并证明 `ensures`。这些证明以资源充足为前提，后端表示上限仍由运行时检查。资源耗尽政策见 §8。中间断言、循环不变量和终止度量使用 `assert`、`invariant`、`decreases`。
+L 的函数接口在 `do` 前使用 `requires P`、正常 `ensures Q` 和 `on instance.operation(payload) ensures R`。操作条款按实例和操作匹配，覆盖所有逃逸的对应请求，并可描述中止时的载荷与资源状态。行中排除 `div` 要求证明终止，排除 `trap` 要求证明执行路径的源级检查安全。显式中止属于终止出口。正常返回的保证还要求排除逃逸中止。这些证明以资源充足为前提。资源耗尽政策见 §8。中间断言、循环不变量和终止度量使用 `assert`、`invariant`、`decreases`。
 
 标准顺序规则：
 

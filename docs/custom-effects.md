@@ -9,11 +9,11 @@ for the injectable file protocol.
 A source declaration introduces a nominal effect family with zero or more
 type parameters and one or more operations.
 
-An operation declares only its request and result types: `ask: A -> A` or
+An operation declares its request and result types, such as `ask: A -> A` or
 `stop: E -> !`. Resumption annotations on operation declarations are rejected.
 The result type `!` means the operation cannot return normally; any other
-result type specifies the value supplied when resuming. Continuation usage is
-a separate, uniformly affine discipline (at most once).
+result type specifies the value supplied when resuming. Continuation usage is uniformly affine (at most once). Operation predicates
+can constrain request payloads and resumption values. [Operation contracts](failure-contracts.md)
 
 ```text
 effect Ask[A] do
@@ -230,7 +230,7 @@ The [prelude](../stdlib/prelude.l) declares `read`, `write`, `tryRead` and
 `tryWrite`. This example returns `[7]` without opening a file.
 
 ```text
-fun fetch() => (r:Bytes) effects {files} do
+fun fetch() => (r:Bytes) effects {files,div,trap} do
     return perform files.read("ignored")
 end
 
@@ -304,15 +304,12 @@ The relational projection emits the ordinary `InstanceParameter`,
 handled-request propagation use instance identities for custom families as for
 Reader and Fail. No runtime request enumeration is used for analysis.
 
-The verifier inspects direct handlers and retains fresh arbitrary response
-symbols for open resumable requests. It generalizes normal and failure call
-summaries to the declared protocol. Existing `fails error:E ensures P` clauses
-also describe custom abortive exits, including borrowed exit states and entry
-snapshots. Clauses match escaping failure payload types across all abortive
-operations, including mixed families. Operations with the same payload type
-share those failure clauses. Call summaries consider every operation in a
-declared instance row. General operation trace protocols and higher-order
-handler contracts remain open.
+The verifier checks request preconditions and handler response guarantees.
+An abstract request uses a fresh response constrained by its protocol and a
+state constrained by its footprint. Function summaries use
+`on instance.operation(payload) ensures P` for outgoing requests. This covers
+abortive payloads and exit states as well as resumable requests. Protocols over
+multiple requests require additional rules. [Operation contracts](failure-contracts.md)
 
 Reports use [the current rules](vcgen.md#proof-rules) and list `effect_interfaces` with family names,
 ordered `type_parameters`, operations, and resumption protocols. Replay checks

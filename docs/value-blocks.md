@@ -8,7 +8,7 @@ enclosing mutable bindings are visible after the block.
 ```text
 type Request = Keep | Add(Nat)
 
-total fun update(current:Nat,request:Request) => (result:Nat) do
+fun update(current:Nat,request:Request) => (result:Nat) effects {} do
     match request with
         Keep => current
         Add(amount) => do

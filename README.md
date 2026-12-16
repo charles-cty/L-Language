@@ -84,14 +84,12 @@ result. A function with a non-unit result can also supply it with a final expres
 Write array types as `Array[T,n]` or `Array[T,m,n]`, with the element type
 first. `Array[T]` has rank zero. Dimensions can refer to Nat shape parameters.
 
-An ordinary `fun` can satisfy `ensures` on normal returns and still encounter
-a runtime error. For a [`total fun`](docs/failure-contracts.md#total-functions),
-the verifier also requires proofs of termination and source-level runtime
-safety throughout the call graph. For example, returning `x+1` for an `I64`
-input needs a bound such as
-`requires x<9223372036854775807`. Explicit `Fail` exits have separate contracts.
-These proofs assume sufficient resources and exclude backend representation
-limits.
+An explicit `effects {}` promises termination, source-level runtime safety,
+and no escaping requests. `div` allows divergence, and `trap` allows a checked
+source fault. An open row can require `where r: !div` to accept effectful
+callbacks that are proved to terminate. For example, excluding `trap` when
+returning `x+1` for an `I64` input requires a bound such as
+`requires x<9223372036854775807`. [Effect rows](docs/effect-rows.md)
 
 `prove` groups repeated checks at each source location and counts all
 obligations. `--verbose` expands checks, rules and dependencies. `--debug`
@@ -145,7 +143,7 @@ the runtime header and Souffle rules.
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
 | SCI and regions | Explicit lexical regions, promotion of values assigned outward, ordered cleanup, scoped buffers with append/reserve/snapshot, initialized-prefix views, nested split borrows and checked split/index bounds, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
 | Effects subset | Reader/Fail and declared multi-operation families, explicit instances and polymorphic arrow effect rows, typed requests/responses, fresh runtime identities, affine non-tail/abortive clauses, cross-call forwarding and cleanup, nested instances, return clauses, and abortive result transformation |
-| External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
+| External operations | Explicit `effects {files,div,trap}`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
 | Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, generic sums, Result, immutable closures and dynamic calls, explicit control machine, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
 
 Standard sum and effect declarations live in [prelude.l](stdlib/prelude.l),
@@ -385,7 +383,7 @@ products, closures, and nested arrays. Element shapes remain checked, including
 at higher-order calls. [value_arrays.l](examples/value_arrays.l) shows structured
 tabulation and mapping across a region exit.
 
-Calls using `effects { files }` receive the lexical `FileSystem` instance,
+Calls using `effects {files,div,trap}` receive the lexical `FileSystem` instance,
 falling back to the host. A [file handler](docs/custom-effects.md#default-host-instance)
 can supply it across module boundaries. `perform files.read(path)` returns
 `Bytes`, an immutable Nat vector whose values are in 0..255. Reads accept a
@@ -443,10 +441,10 @@ under local premises, including exact Integer bounds for fixed-array prefixes.
 preserve branch-local resource state, and check active payload domains and
 call preconditions. The same paths support normal and Fail contracts.
 
-[Failure contracts](docs/failure-contracts.md) use `fails e:E ensures P` for
-escaping `Fail[E]` requests. The verifier separates normal and abortive exits,
-tracks borrowed state at failure, and applies established call contracts in
-the existing fixed handlers. See [failure_contracts.l](examples/failure_contracts.l).
+[Operation contracts](docs/failure-contracts.md) specify request preconditions and
+response guarantees. The function clause `on instance.operation(payload) ensures P`
+describes outgoing requests, including payload and borrowed state on abortive exits.
+[Example](examples/failure_contracts.l)
 
 The executable examples cover positive sums, sorted selection, prefix balances,
 local-state loops, parent-vector jumps, split mutation, fixed effect handlers,

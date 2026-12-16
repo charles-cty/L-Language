@@ -1,145 +1,106 @@
-# Abortive failure contracts
+# Operation contracts and abortive exits
 
-Functions can specify an escaping abortive request with payload `E`, including
-`Fail[E]` and user-declared operations returning `!`, with
-`fails error:E ensures condition`. The clause is part of the function header:
+Effect declarations can specify predicates on requests and responses. Functions
+can refine those predicates at their own boundaries, including for `Fail[E]`
+and every user-defined operation whose response type is `!`.
 
 ```text
-total fun first[errors:Fail[String],n:Nat](input:Array[I64,n]) => (result:I64)
-    effects { errors }
-    ensures n>0
-    ensures n>0 implies result==input[0]
-    fails message:String ensures n==0 and message=="empty"
+effect Input do
+    read: Nat -> Bytes
+        requires (count) count > 0
+        resumes (count, bytes) size(bytes) == count
+        modifies {}
+    stop: Nat -> !
+        modifies {}
+end
+
+fun first[e:Input](limit:Nat) => (result:Nat) effects {e}
+    on e.read(count) ensures count == 1 and limit > 0
+    on e.stop(code) ensures code == 7 and limit == 0
 do
-    if n==0 then
-        return perform errors.fail("empty")
-    else
-        return input[0]
-    end
+    if limit == 0 then return perform e.stop(7) end
+    let bytes = perform e.read(1)
+    return bytes[0]
 end
 ```
 
-The binder exists only in its failure condition. Normal result and existential
-result binders are unavailable there. Header parameters and entry observations
-remain available. Clause expressions use specification checking and must have
-type `Bool`. They cannot mutate resources or perform effects.
+## Requests and responses
 
-## Exit rules
+`perform` evaluates the operands and proves the operation's `requires`
+predicate. A matching handler may assume that predicate when it receives the
+request. Each executed `resume` must establish the `resumes` predicate for the
+request, response, and state at resumption. The suspended computation may then
+assume it. An absent predicate permits any well-typed value and applicable
+state. The supported predicates use the bound values, scalar expressions,
+array observations and observations of a borrowed request. In a response
+predicate, `old` reads the request and its state at dispatch.
 
-A formal effect instance must expose an abortive operation with the matching
-payload type `E`. A payload type has at most one
-failure clause. If several formal instances have that type, the clause covers
-every escaping request on those instances. Different payload types can have
-separate clauses. Runtime instance identities still select the actual handler.
+An operation returning `!` has no continuation. An affine resumption may also
+be abandoned. In either case the selected clause supplies the handler's answer.
+A non-tail `resume` returns that answer after running the continuation. Its
+response predicate describes the value sent to the continuation. The handler's
+answer is checked at the handler boundary.
 
-Normal `ensures` clauses apply to successful returns. A failure condition applies
-when an explicit request escapes through the corresponding formal instance.
-The verifier checks the condition and its expression domains at each such exit.
-A local Fail handler consumes its own requests. Its clause can return a value
-or request an outer instance; the latter creates an outer failure exit.
+`modifies {}` protects the handler's enclosing resources from mutation by the
+clause. `modifies {request}` permits changes to a borrowed request, subject to
+the existing exclusive-use and tail-resumption rules. Private local resources
+can still be used. A declared footprint is checked conservatively against the
+clause body, including forwarded permissions and calls. The verifier preserves
+the corresponding frame across an abstract response. [Borrowed requests](custom-effects.md#borrowed-requests)
 
-The payload expression completes before dispatch. A bounds, arithmetic,
-allocation, or other terminal runtime failure during that computation keeps
-its existing terminal path. The source `fails E` clause currently covers
-explicit abortive requests on formal instances, including declared effects.
-Terminal runtime error categories and external
-protocol failures need separate source interfaces and proof rules.
-The verifier can retain conservative paths after a terminally failing payload
-expression. Such paths can leave a valid failure condition unproved; they
-supply no evidence for removing the runtime failure check.
+## Function boundaries
 
-Omitting a failure clause supplies no fact about that exit. `fails e:E ensures
-false` rules out an explicit escaping `Fail[E]` request when its generated
-obligations pass. Other failures remain subject to their own rules. A function
-can have a false normal postcondition when it always exits through Fail.
+`on instance.operation(payload) ensures condition` describes a request that
+escapes the function. The instance and operation identify the contract, and the
+operation declaration supplies the payload type. Two instances or two operations
+can have independent clauses even when their payload types coincide. A local
+handler consumes its requests. A request made by its clause can escape through
+an outer instance.
 
-## Total functions
+The payload binder exists only in its condition. Function parameters and
+dimensions remain in scope, and `old` reads the function's entry snapshot.
+Normal result and existential result binders belong to normal postconditions.
+A clause can specify the post-unwind state of caller-visible resources. This
+lets a caller prove facts about a borrowed buffer after an abort. An established
+`ensures false` rules out the corresponding abstract request. The declared row
+still supplies the static instance permissions.
 
-Under the function's preconditions, a `total fun` must prove termination
-and the safety of evaluated operations. The verifier checks ordinary helpers
-reachable from a total function under each helper's own preconditions.
-Checks cover unused bindings, assignments, guards, arguments, return values
-and failure payloads. A skipped short-circuit operand generates no check.
-For example, `perform errors.fail(x+1)` must establish that an `I64` addition
-fits before the failure contract can describe the payload.
+When a call is summarized, the verifier instantiates the published contract
+with actual argument values and actual instance identities. A scoped handler
+then sees the established payload and state facts for that request. The
+verifier checks each possible operation and conservatively summarizes unknown
+requests and responses. Current summaries describe each request in isolation.
+Order and counts across multiple requests require stronger protocols.
+[Separate verification](separate-modules.md#artifacts-and-reuse)
 
-An explicit abortive exit counts as termination. [Direct recursion](vcgen.md)
-uses lexicographic descent on the scalar Nat parameters in declaration order.
-Unknown Reader protocols, mutual recursion and unresolved dynamic applications
-can leave termination obligations open. A proved call
-graph alone says nothing about bounds or overflow. The guarantee assumes
-sufficient resources and valid external contracts. Allocation, stack, step
-budgets and backend representation limits remain runtime concerns. In
-particular, source `Nat` arithmetic checks nonnegativity while the native
-backend also enforces a machine upper bound. Development mode can defer these
-proofs and keeps the runtime checks.
+## Termination and source-level safety
 
-## Calls, handlers, and state
+An explicit effect row without `div` requires termination evidence for the
+calculation, including its callees and installed handlers. An abortive exit
+counts as completion. An explicit row without `trap` requires evidence that
+evaluated operations stay within their source domains, including array bounds,
+shapes, checked integer arithmetic and assertions. These obligations also
+apply to evaluated prefixes of calculations with `div`.
 
-The symbolic evaluator tracks abortive requests and the shared declared
-effect handler protocol. It evaluates operands in source order and skips
-the remainder of an abandoned computation. A Fail clause runs in the surrounding
-handler scope, so a request from that clause can reach an outer instance.
+A terminal source fault stops evaluation before the request is dispatched.
+The guards, memory-safety rules, and host allocation and execution budgets
+remain active. The proofs assume sufficient resources and valid contracts for
+abstract providers. [Effect rows](effect-rows.md) · [Execution admission](vcgen.md#admission-and-dependencies)
 
-A named call has separate normal and failure continuations. Only established
-callee contracts provide facts on either continuation. Each declared formal
-Fail effect contributes a possible escaping request. If its clause is absent
-or unproved, its payload and passed resource state remain unknown. A Reader
-effect also causes the verifier to inspect the applicable clause for possible
-abortive effects; the response to a summarized Reader call remains unknown.
+## Validation
 
-Buffer and slice conditions describe the state at the failure exit.
-`old(bufferValues(b))` and `old(values(xs))` retain the callee's entry snapshots.
-For example, append followed by Fail can specify the appended contents. A
-caller instantiates that condition after all call operands complete and can use
-the established state in its failure clause. Slice lengths and unpassed,
-disjoint intervals retain their frame facts for Fail-only calls. Reader and
-external effects keep their conservative state invalidation rules.
-
-The execution backends already implement payload promotion, discarded arena
-cleanup, borrow restoration, and failure forwarding. Failure contracts add
-proof metadata and preserve those runtime paths. Native expression statements
-explicitly discard their result, including a handler result.
-
-[Result and sum matches](match-proofs.md) carry each branch's failure state
-through the inspected symbolic paths. Effectful quantifiers retain an unproved
-protocol obligation when failure contracts or active handlers depend on them.
-General user-defined handlers, protocol summaries,
-higher-order exceptional contracts, terminal error contracts, and independent
-certificates require further implementation.
-
-## Interfaces, admission, and evidence
-
-Module signatures include failure payload types and conditions. Type,
-dimension, instance, value, and failure binders can use different names in the
-signature and implementation. An implementation can omit repeated clauses and
-inherit them from its signature. A provided clause must match the interface
-after binder renaming. Private types remain subject to public interface checks.
-
-Failure conditions follow the existing functional proof policy: normal native
-builds require them, while development builds can defer them. Neither mode
-uses an unproved failure clause to establish a caller contract or erased
-`have`. Execution admission, call preconditions, SCI, and runtime guards retain
-their mandatory checks. No failure clause is inserted as a runtime assertion.
-
-Reports list declared failure interfaces and identify exit goals with
-`fails binder:`. A declared interface can have no exit goals when no matching
-request escapes. [The current rules](vcgen.md#proof-rules)
-invalidate earlier replay records. Replay reruns the trusted verifier and
-retains `certificate_checked: false`. The frontend, symbolic state, contract
-substitution, proof rules, solver, backends, and cleanup remain trusted.
+Protocol request and response proofs are mandatory in execution admission.
+Established boundary clauses are exported through module interfaces. Provider
+compilation checks these claims, and linking checks the interface digests.
+Proof reports include operation contracts and associate obligations with their
+proof sites. Replay checks the current rules and source fingerprints.
 
 ```sh
 dune exec lc -- prove examples/failure_contracts.l --json _build/failure-contracts.json
 dune exec lc -- replay examples/failure_contracts.l -o _build/failure-contracts.json
 dune exec lc -- run examples/failure_contracts.l
-dune exec lc -- build examples/failure_contracts.l --sanitize -o _build/failure-contracts
-_build/failure-contracts
 ```
 
-[failure_contracts.ml](../tests/failure_contracts.ml) checks exit scope,
-payload/domain boundaries, false and omitted contracts, direct and summarized
-Reader requests, handler routing, borrowed state and frames, entry snapshots,
-generic payloads, renamed module interfaces, replay, CLI policies, and sanitized
-native execution. An independent two-instance routing model checks the values
-on both sides of the inner/outer failure boundary.
+The regression suites cover payload identity, borrowed state and frames,
+both backends, and separately compiled requesting and handling modules.
+[Abortive exits](../tests/failure_contracts.ml) · [Operation protocols](../tests/custom_effects.ml) · [Separate modules](../tests/separate_modules.ml)

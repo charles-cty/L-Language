@@ -84,7 +84,7 @@ Source closures retain their immutable capture and SCI restrictions. Both
 execution backends retain their arithmetic, access, shape, allocation, and
 cleanup checks. This change adds proof rules and no execution optimization.
 
-Plain arrows supply no general termination evidence. A `total fun` that invokes
+Plain arrows supply no general termination evidence. A function that excludes `div` and invokes
 an unknown callback remains unproved. Effectful callback interfaces, resource
 captures, general higher-order termination and exceptional protocols still
 need their own rules. Named calls inside specifications also retain their

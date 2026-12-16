@@ -22,9 +22,9 @@ dune exec benchmarks/compare.exe -- --trials 9 --output _build/stable-selection-
 [array.l](stable-selection/array.l) uses `compress`. Both specify:
 
 ```text
-total fun select[n:Nat](mask:Array[Bool,n],input:Array[I64,n])
+fun select[n:Nat](mask:Array[Bool,n],input:Array[I64,n])
     => exists k:Nat. (result:Array[I64,k])
-    ensures k<=n
+    effects {} ensures k<=n
     ensures result==compress(mask,input)
 ```
 

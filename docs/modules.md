@@ -12,17 +12,17 @@ Define an interface once and check several implementations against it.
 ```text
 signature READABLE do
     type Counter
-    total fun read(counter:Counter) => (result:Nat)
-    end
+    fun read(counter:Counter) => (result:Nat)
+    effects {} end
 end
 
 signature COUNTER do
     include READABLE
-    total fun make(value:Nat) => (result:Counter)
-        ensures read(result)==value
+    fun make(value:Nat) => (result:Counter)
+        effects {} ensures read(result)==value
     end
-    total fun increment(counter:Counter) => (result:Counter)
-        ensures read(result)==read(counter)+1
+    fun increment(counter:Counter) => (result:Counter)
+        effects {} ensures read(result)==read(counter)+1
     end
     theorem roundtrip(value:Nat):read(make(value))==value
     end

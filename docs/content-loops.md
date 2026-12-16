@@ -80,7 +80,7 @@ bound, or false initial contents leaves the proof unresolved.
 At loop entry, preservation, and exit, the existing loop rules check the
 invariants. The constructor's content equality supplies the output length.
 Scalar arithmetic establishes the final index; array extensionality establishes
-the final value. `total fun` also checks nonnegative and strictly decreasing
+the final value. Excluding `div` also checks nonnegative and strictly decreasing
 measures and the existing finite-call rules.
 
 ## Calls and execution

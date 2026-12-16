@@ -46,10 +46,11 @@ Each call must establish its requirements. After a call, fresh result and
 modified resource values are constrained by established contracts and frame
 facts. `old` observes the corresponding entry state.
 
-The implementation uses WP for `total fun` and its reachable callees. It adds
-evaluation safety and termination checks. Ordinary functions use the liberal
-rule (WLP) for normal returns. Assertions, call requirements, proof claims and
-specification domains still have to be checked. Host resource limits remain
+The implementation uses WP for effect signatures that exclude `div` and
+verifies their reachable callees. Calculations that allow `div` use WLP for
+normal returns. Excluding `trap` requires evaluation safety independently.
+Assertions, call requirements, proof claims and specification domains are
+checked in both modes. Host resource limits remain
 runtime concerns.
 
 For an immediate lambda application, the transformer binds each actual value
@@ -114,7 +115,7 @@ lexicographic measure. For example, both calls below decrease the pair
 `(n,m)`, even when the second coordinate resets.
 
 ```text
-total fun lex(n:Nat,m:Nat) => (r:Nat) ensures r==0
+fun lex(n:Nat,m:Nat) => (r:Nat) effects {} ensures r==0
 do
     if m>0 then return lex(n,m-1)
     else if n>0 then return lex(n-1,3) else return 0 end end
@@ -136,7 +137,7 @@ The VC generator, primitive rules and translation to arithmetic are trusted.
 ## Proof rules
 
 The report format identifies the rule set by `rules_version` in
-[Prove](../lib/prove.ml). The current version is `l-rules-84`. Replay checks
+[Prove](../lib/prove.ml). The current version is `l-rules-86`. Replay checks
 the program fingerprint and rule version, then reruns the trusted verifier.
 Regenerate reports and SMT bundles when the rule version changes.
 

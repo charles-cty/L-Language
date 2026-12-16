@@ -4,9 +4,9 @@
 and an array implementation with the same total function interface:
 
 ```text
-total fun select[n:Nat](mask:Array[Bool,n],input:Array[I64,n])
+fun select[n:Nat](mask:Array[Bool,n],input:Array[I64,n])
     => exists k:Nat. (result:Array[I64,k])
-    ensures k<=n
+    effects {} ensures k<=n
     ensures result==compress(mask,input)
 ```
 

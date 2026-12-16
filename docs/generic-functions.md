@@ -61,7 +61,7 @@ A function name can appear wherever an arrow type is expected, including a
 local annotation, callback argument, record field or return expression.
 
 ```text
-total fun identity[A](x:A) => (r:A) do return x end
+fun identity[A](x:A) => (r:A) effects {} do return x end
 
 fun apply[A,B](f:fn(A)->B,x:A) => (r:B) do return f(x) end
 

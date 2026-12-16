@@ -27,7 +27,7 @@ client assumption. An implementation that requires `value<100` cannot implement
 this signature, because the public input 100 fails that requirement.
 
 An omitted clause group inherits the corresponding group from the signature.
-The groups are `requires`, `ensures`, and `fails`. Write `requires true` to state
+The groups are `requires`, `ensures`, and outgoing `on` clauses. Write `requires true` to state
 an unrestricted implementation precondition explicitly. A total signature
 requires termination of the implementation. A total implementation can satisfy
 a partial signature. Its finite instance-effect row must be a subset of the

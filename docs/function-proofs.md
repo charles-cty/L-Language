@@ -157,7 +157,7 @@ Each goal has a `kind` of `precondition`, `postcondition`,
 The runtime-check count includes executable assertions and generated
 execution-domain obligations. It overlaps the domain count. A proved
 postcondition applies to normal returns. A failed runtime check in a
-`total fun` or one of its helpers leaves the overall proof incomplete even
+a function that excludes `div` or `trap`, or one of its helpers leaves the overall proof incomplete even
 when all normal postconditions and loop measures pass.
 
 The code families identify preconditions (`E2001`), postconditions

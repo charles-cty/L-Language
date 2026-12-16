@@ -4,8 +4,8 @@ This comparison uses two L implementations with the same parsed interface,
 depth certificate, result specification, and totality requirement:
 
 ```text
-total fun forestRoots[n:Nat](parent:Array[Nat,n],depth:Array[Nat,n]) => (roots:Array[Nat,n])
-    requires all(parent<n)
+fun forestRoots[n:Nat](parent:Array[Nat,n],depth:Array[Nat,n]) => (roots:Array[Nat,n])
+    effects {} requires all(parent<n)
     requires forall i in iota(n).
         parent[i]==i or depth[parent[i]]<depth[i]
     ensures all(roots<n)

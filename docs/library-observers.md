@@ -3,8 +3,8 @@
 纯函数调用可以保留稳定的逻辑身份（stable observation identity），作为普通定理和重写规则的对象。这个身份与调用的定义域、函数的总性（totality）证据分别检查。写上 `total` 不会自动产生证据。
 
 ```text
-total fun pred(x:Nat) => (r:Nat)
-    requires x>0
+fun pred(x:Nat) => (r:Nat)
+    effects {} requires x>0
     ensures r+1==x
 do return x-1 end
 
@@ -22,7 +22,7 @@ end
 通过验证的后置条件可以描述循环函数，不需要把循环本体展开为一个表达式：
 
 ```text
-total fun count(n:Nat) => (r:Nat) ensures r==n do
+fun count(n:Nat) => (r:Nat) effects {} ensures r==n do
     var i:Nat=0
     while i<n invariant i<=n decreases n-i do i:=i+1 end
     return i
@@ -35,7 +35,7 @@ proof show count(n)==n by auto end
 同样的接口支持已经验证递减性的递归函数。简单的局部函数定义可以按需展开一步，保留原始归纳假设；例如下面的定理没有借用额外的函数后置条件：
 
 ```text
-total fun down(n:Nat) => (r:Nat) do
+fun down(n:Nat) => (r:Nat) effects {} do
     if n==0 then return 0 else return down(n-1) end
 end
 rewrite theorem downLaw(n:Nat):down(n)==0
@@ -55,19 +55,19 @@ proof induct n by auto end
 ## 总回调和只读资源
 
 ```text
-total fun use(f:total fn(Nat)->Nat,x:Nat) => (r:Nat)
-    ensures r==f(x)
+fun use(f:fn(Nat)->Nat effects {},x:Nat) => (r:Nat)
+    effects {} ensures r==f(x)
 do return f(x) end
 
-rewrite theorem applyLaw(f:total fn(Nat)->Nat,x:Nat):use(f,x)==f(x)
+rewrite theorem applyLaw(f:fn(Nat)->Nat effects {},x:Nat):use(f,x)==f(x)
 proof show use(f,x)==f(x) by auto end
 
-total fun len(b:borrow Buffer[Nat]) => (r:Nat)
-    ensures r==bufferLength(b)
+fun len(b:borrow Buffer[Nat]) => (r:Nat)
+    effects {} ensures r==bufferLength(b)
 do return bufferLength(b) end
 ```
 
-`total fn` 是直接形参的契约。重写头必须把回调放在经检查的 total 形参位置。调用点需提供可验证的纯总函数，未知普通箭头不能借此获得总性。返回函数值和任意 effect 行仍不在该接口内。
+`fn(T)->U effects {}` 把终止和安全保证放在箭头类型中。重写头要求可用于逻辑观察的纯回调。带 effect 的回调也可以用行约束单独要求终止。
 
 只读借用观察的逻辑身份含当前存储状态。写入、截断或更改区间后，不能用旧结果替换新调用。修改借用实参的函数继续走状态契约和帧规则（frame rule）。函数的 effect 行为空并不能单独证明它只读。
 

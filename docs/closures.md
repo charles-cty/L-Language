@@ -97,11 +97,11 @@ interface, then checks each actual result. Its callback scratch is still release
 per frame cell. Fold accumulators retain their declared shape checks, including
 the last step. Map tracks totality evidence through immutable aliases and
 product/record projections. A mutable binding loses that evidence. Named
-callbacks must be pure `total fun` definitions without preconditions or
-instance parameters. Direct lambdas undergo a structural totality check.
-Admission verifies those functions and their dependencies; a `total` annotation
-alone is not evidence. A direct `total fn` parameter carries that contract.
-An arbitrary arrow type still does not supply that proof.
+callbacks must have an empty effect row and definitions without preconditions
+or instance parameters. Direct lambdas undergo a structural check.
+Admission verifies the declared effects and their dependencies. An arrow
+with `effects {}` carries termination and safety guarantees through parameters
+and returned values.
 
 A lambda in a buffer or slice scope may use immutable snapshots or unrelated
 values. Capturing an outer resource,

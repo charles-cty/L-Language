@@ -239,7 +239,7 @@ dune exec lc -- replay examples/positive_sum.l -o _build/positive-sum.json
 A checked source function can supply a rewrite interface:
 
 ```text
-total fun zero(x:Integer) => (r:Integer) do return x-x end
+fun zero(x:Integer) => (r:Integer) effects {} do return x-x end
 rewrite theorem zero_def(x:Integer):zero(x)==0
 proof show zero(x)==0 by auto end
 fun use(x:Integer,y:Integer) ensures zero(x)*y==0 do end

@@ -7,12 +7,12 @@ CSV files. The application code uses the existing language constructs and
 runtime primitives.
 
 ```text
-signature total fun parse(input:Bytes) => (result:Result[Table,Error]) end
-signature total fun layout(table:Table) => (result:(Bytes,Bytes,Bytes)) end
-signature total fun inspect(input:Bytes)
-    => (result:Result[(Bytes,Bytes,Bytes),Error]) end
-signature total fun encode(table:Table,limit:Nat)
-    => (result:Result[Bytes,Nat]) end
+signature fun parse(input:Bytes) => (result:Result[Table,Error]) effects {} end
+signature fun layout(table:Table) => (result:(Bytes,Bytes,Bytes)) effects {} end
+signature fun inspect(input:Bytes)
+    => (result:Result[(Bytes,Bytes,Bytes),Error]) effects {} end
+signature fun encode(table:Table,limit:Nat)
+    => (result:Result[Bytes,Nat]) effects {} end
 ```
 
 ## Accepted grammar
@@ -84,7 +84,7 @@ The file interface is:
 
 ```text
 fun normalize(source:String,destination:String,limit:Nat)
-    => (result:Result[Nat,Error]) effects {files}
+    => (result:Result[Nat,Error]) effects {files,div,trap}
 ```
 
 It reads and closes the input, parses it, completes canonical encoding, then

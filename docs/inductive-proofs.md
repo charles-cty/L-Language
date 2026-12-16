@@ -37,7 +37,7 @@ selection, omit the name as shown below.
 ## Induction from definitions
 
 ```text
-total fun count(n:Nat,a:Nat) => (r:Nat) do
+fun count(n:Nat,a:Nat) => (r:Nat) effects {} do
     if n==0 then return a else return count(n-1,a+1) end
 end
 

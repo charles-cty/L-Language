@@ -114,7 +114,7 @@ unsupported safety obligation blocks execution in every build mode.
 
 表达式按固定优先级解析。调用、索引、字段投影优先；再按 D §3.2 的一元、乘除、加减、比较、布尔和逻辑层次处理。算术左结合，`implies` 右结合；比较连写拒绝。`f(a,b)` 传两个实参，`f()` 不传实参，`f(())` 传一个单位值；`(a,b)` 与 `[a,b]` 分别为产品与向量。函数位置、参数、普通操作数、产品和向量元素从左到右求值；`and/or/implies` 的可执行标量短路语义降为 `Case`，不能先求两侧。`==` 结构比较不生成提升；`eq`、其他受支持的标量原语则按类型/形状 elaboration 提升。
 
-类型、量词、接口和证明使用各自的解析入口。函数头 `fun f[n: Nat](x: Array[A,n]) => ...` 绑定参数；`requires`、`ensures`、`fails e: E ensures R` 全在 `do` 前记录，`end` 结束函数。`total fun` 为函数及其传递调用的函数增加终止和源语言运行时检查的证明义务。中止操作的失败出口单独检查 [`fails`](failure-contracts.md)。`signature fun ... end` 是无函数体的接口声明，仅允许在相应模块/原语规范位置。`old(e)`、`equivalent`、`independent`、`refines` 在规格 AST 中处理，不当作先执行参数的普通调用。体内 `let`、`var`、`:=` 和 `return` 分别展开为绑定、局部位置、写操作和返回计算。
+类型、量词、接口和证明使用各自的解析入口。函数头 `fun f[n: Nat](x: Array[A,n]) => ...` 绑定参数；`requires`、`ensures`、`on instance.operation(payload) ensures R` 全在 `do` 前记录，`end` 结束函数。排除 `div` 和 `trap` 分别增加终止和源级安全义务。请求与响应按操作协议验证，逃逸中止使用对应的 [操作出口契约](failure-contracts.md)。`signature fun ... end` 是无函数体的接口声明，仅允许在相应模块/原语规范位置。`old(e)`、`equivalent`、`independent`、`refines` 在规格 AST 中处理，不当作先执行参数的普通调用。体内 `let`、`var`、`:=` 和 `return` 分别展开为绑定、局部位置、写操作和返回计算。
 
 类型与形状约束进入类型环境，前置条件进入入口证明上下文，后置条件作为待证目标；正常结果名与存在见证不能用于入口或失败条款。调用处先实例化参数并建立前置条件，正常返回后才引入结果及后置条件。`let unpack (k,r) = f(x)` 打开存在包并引入局部新鲜 k；检查逃逸与重新打包。D §3 的 `first` 为边界例：长度 1 可建立 `n > 0`，长度 0 不可，长度未知则保留义务。
 

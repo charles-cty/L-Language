@@ -21,9 +21,23 @@ fn() -> Nat effects {service}
 fn() -> Nat effects {service|r}
 ```
 
-A missing row means pure on both arrows and function declarations. Calls use
-only the declared row, including for forward and recursive calls. Functions bind
-row parameters with `[r:Effect]`, independently of value-type parameters:
+Rows list scoped instances and the built-in labels `div` and `trap`. `div`
+allows divergence. `trap` allows a source fault such as division by zero,
+overflow or a bounds failure. These static labels are carried on function
+values and checked across calls. A closed row excluding one creates the
+corresponding proof obligation. A missing source annotation conservatively
+allows both labels, with no escaping requests. Obvious local lambda effects
+are inferred from their bodies.
+
+A row variable may be constrained with `where r: !div` or `where r: !trap`.
+These constraints apply to every instantiation. In an unconstrained open row,
+a computation can forward the corresponding possibility already in its row
+parameter. Its own loops and other operations must justify any omitted label.
+A handler discharges its own instance requests. Its computation contributes
+its own effects, and a handler never removes either built-in label.
+
+Functions bind row parameters with `[r:Effect]` independently of value-type
+parameters. The example passes the same row from its callback to its caller:
 
 ```text
 fun apply[r:Effect](f:fn() -> Nat effects {|r})
@@ -52,9 +66,8 @@ through a forward or recursive call.
 ## Unifying callback rows
 
 Function values must agree on argument types, result types and latent effect
-rows. This also applies to arrows inside another type. Two closed rows must
-match exactly, including instance identities and label multiplicities.
-An open row can unify with another row by solving its flexible tail.
+rows. This also applies to arrows inside another type. Scoped instance identities and label multiplicities match exactly. When checking a function value against a closed interface, its static labels may be widened to include additional possibilities.
+An open row can unify with another row by solving its flexible tail. A static lack constraint is checked when the tail is instantiated.
 
 ```text
 fun both[r:Effect](f:fn()->Nat effects {|r}, g:fn()->Nat effects {|r})
@@ -98,7 +111,7 @@ but the unconstrained literal fixes the result type to `I64`. A callback
 expecting `Nat` can use `let n:Nat=7` followed by `let f=fun()=>n`. This
 supplies a numeric type while leaving the inferred effect row open.
 
-If `f` above is declared as `let f:fn()->Nat=fun()=>n`, both `f` and its
+If `f` above is declared as `let f:fn()->Nat effects {}=fun()=>n`, both `f` and its
 alias have the closed row `{}`. The second call then fails. Prefer an open
 callback interface when the effect should vary. To adapt a fixed callback
 at a particular call site, write `both(fun()=>alias(),fun()=>perform e.get())`.

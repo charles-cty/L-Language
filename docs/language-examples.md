@@ -13,7 +13,7 @@ Functions use the interface, contract, and body syntax from the language design.
 still requires storage and representation checks.
 
 Normal postconditions describe successful returns. Allocation failure follows
-the resource policy in the language design. A `total fun` must terminate under its
+the resource policy in the language design. A function that excludes `div` must terminate under its
 precondition, including through a declared failure exit. A proof of normal return
 also needs to exclude all applicable failures.
 
@@ -425,11 +425,11 @@ effect Fail[E] do
     fail: E -> !
 end
 
-total fun firstOrFail[errors: Fail[InputError], n: Nat](x: Array[I64,n])
+fun firstOrFail[errors: Fail[InputError], n: Nat](x: Array[I64,n])
     => (r: I64)
     effects { errors }
     ensures n > 0 and r == x[0]
-    fails e: InputError ensures n == 0 and e == EmptyInput
+    on errors.fail(e) ensures n == 0 and e == EmptyInput
 do
     if n == 0 then
         perform errors.fail(EmptyInput)
@@ -473,7 +473,7 @@ returns an ordinary sum value after it closes its private file handle.
 
 ```text
 fun readOrEmpty(path:String) => (r:Bytes)
-    effects { files }
+    effects {files,div,trap}
 do
     return match perform files.tryRead(path) with
         Ok(bytes) => bytes
