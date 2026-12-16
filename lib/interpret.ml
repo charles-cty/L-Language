@@ -20,15 +20,9 @@ type value =
   | Continuation of { mutable consumed : bool; invoke : value -> bool -> (value -> step) -> step }
 
 and step = Done of value | More of Diagnostic.span * (unit -> step)
-and environment = value ref IntMap.t
-and slice = { storage : value array; lo : int; hi : int; resource : int; mutable active : bool }
-
-and buffer = {
-  mutable data : value array;
-  mutable used : int;
-  mutable active : bool;
-  mutable borrowed : bool;
-}
+and environment = value Storage.slot IntMap.t
+and slice = value Storage.interval
+and buffer = value Storage.allocation
 
 type limits = { steps : int; elements : int }
 
@@ -239,15 +233,37 @@ let lift state at op a b =
       Vector (Array.map (scalar_binary at op a) ys)
   | _ -> scalar_binary at op a b
 
+let check_borrowed_arguments at parameters args =
+  let borrowed =
+    List.filter_map
+      (fun ((parameter : binding), value) ->
+        match parameter.typ with Storage _ -> Some value | _ -> None)
+      (List.combine parameters args)
+  in
+  let overlap a b =
+    match (a, b) with
+    | Buffer x, Buffer y -> x == y
+    | Slice x, Slice y -> x == y || (x.storage == y.storage && x.lo < y.hi && y.lo < x.hi)
+    | Buffer x, Slice y | Slice y, Buffer x -> x.data == y.storage
+    | _ -> false
+  in
+  let rec separate = function
+    | [] -> ()
+    | x :: rest ->
+        if List.exists (overlap x) rest then fail at "BorrowConflict: overlapping call arguments";
+        separate rest
+  in
+  separate borrowed
+
 let rec validate at dims typ value =
   match (typ, value) with
-  | Core.Slice (s, _, _), Slice view when view.active ->
+  | Core.Storage (s, Interval _), Slice view when view.active ->
       for index = view.lo to view.hi - 1 do
-        validate at dims (Scalar s) view.storage.(index)
+        validate at dims s view.storage.(index)
       done
-  | Core.Buffer s, Buffer owned when owned.active && not owned.borrowed ->
+  | Core.Storage (s, Owner), Buffer owned when owned.active && not owned.borrowed ->
       for index = 0 to owned.used - 1 do
-        validate at dims (Scalar s) owned.data.(index)
+        validate at dims s owned.data.(index)
       done
   | TypeParameter _, _ -> ()
   | Capability _, Instance _ -> ()
@@ -297,11 +313,13 @@ let lookup env at b =
   if b.uid < 0 then Unit
   else
     match IntMap.find_opt b.uid env with
-    | Some cell -> !cell
+    | Some cell -> Storage.read cell
     | None -> fail at ("uninitialized " ^ b.name)
 
-let bind env b value = IntMap.add b.uid (ref value) env
-let snapshot env = IntMap.map (fun cell -> ref !cell) env
+let bind env b value =
+  IntMap.add b.uid (if b.mutable_ then Storage.location value else Storage.Value value) env
+
+let snapshot env = IntMap.map (fun cell -> Storage.Value (Storage.read cell)) env
 
 let validate_local env at typ value =
   let rec dimensions = function
@@ -311,7 +329,7 @@ let validate_local env at typ value =
             (function
               | Symbol (id, _) -> (
                   match IntMap.find_opt id env with
-                  | Some cell -> Some (id, number at !cell)
+                  | Some cell -> Some (id, number at (Storage.read cell))
                   | None -> fail at "missing shape witness")
               | _ -> None)
             ds
@@ -373,8 +391,16 @@ let eval_value env at (v : Cbpv.value) =
   | Boolean b -> Bool b
   | Unit -> Unit
   | Variable b -> lookup env at b
-  | Temporary id -> !(IntMap.find id env)
-  | Thunk (params, body) -> Closure (params, body, snapshot env)
+  | Temporary id -> Storage.read (IntMap.find id env)
+  | Thunk (params, body) ->
+      let captures =
+        List.fold_left
+          (fun captures (uid, _) ->
+            let slot = IntMap.find uid env in
+            IntMap.add uid (Storage.Value (Storage.read slot)) captures)
+          IntMap.empty (Cbpv.captures params body)
+      in
+      Closure (params, body, captures)
 
 let rec result_guard = function
   | Array _ | Bottom -> true
@@ -405,7 +431,9 @@ let add_tail_check context env at typ =
       map_dimensions
         (function
           | Symbol (uid, _) as d -> (
-              match IntMap.find_opt uid env with Some v -> Known (number at !v) | None -> d)
+              match IntMap.find_opt uid env with
+              | Some v -> Known (number at (Storage.read v))
+              | None -> d)
           | d -> d)
         typ
     in
@@ -559,7 +587,7 @@ and compute state env old (c : Cbpv.computation) continuation =
       | Return v -> k (value v)
       | Bind (id, producer, body) ->
           compute state env old producer (fun v ->
-              compute state (IntMap.add id (ref v) env) old body k)
+              compute state (IntMap.add id (Storage.Value v) env) old body k)
       | Case (_, condition, yes, no) ->
           compute state env old (if boolean at (value condition) then yes else no) k
       | ResumeScope (_, body) -> compute state env old body k
@@ -853,6 +881,68 @@ and execute state env (c : Cbpv.computation) instruction k =
           validate_local env at result v;
           k v)
   | Primitive ((`RankValue | `RankCallback), [ callback ]) -> k (value callback)
+  | Access (definition, args) ->
+      let target, args = match values args with x :: xs -> (x, xs) | [] -> assert false in
+      let owner () = buffer at target in
+      let interval () =
+        match target with
+        | Slice v when v.active -> v
+        | Buffer _ -> Storage.prefix 0 (owner ())
+        | _ -> fail at "expired borrowed permission"
+      in
+      let arg () = List.hd args in
+      let amount () = number at (arg ()) in
+      let index v =
+        let n = amount () in
+        if Z.sign n < 0 || Z.geq n (Z.of_int (Storage.extent v)) then fail at "BoundsError";
+        v.lo + Z.to_int n
+      in
+      let test = function
+        | Storage.Fits ->
+            let a = owner () in
+            Array.length (vector at (arg ())) <= Array.length a.data - a.used
+        | Larger -> count at (amount ()) > Array.length (owner ()).data
+        | Initialized -> Z.sign (amount ()) >= 0 && Z.leq (amount ()) (Z.of_int (owner ()).used)
+      in
+      let change () = function
+        | Storage.Initialize -> Storage.initialize (owner ()) (vector at (arg ()))
+        | Reallocate ->
+            Storage.reallocate (owner ())
+              ~allocate:(fun n ->
+                allocate state at n;
+                Array.make n Unit)
+              (count at (amount ()))
+        | Forget -> Storage.forget (owner ()) (Z.to_int (amount ()))
+        | Broadcast -> Storage.broadcast (interval ()) (arg ())
+        | Store ->
+            let v = interval () in
+            v.storage.(index v) <- List.nth args 1
+      in
+      let nat n = Num (Syntax.Nat, Z.of_int n) in
+      let finish () = function
+        | Storage.Unit -> k Unit
+        | Flag b -> k (Bool b)
+        | Extent -> k (nat (Storage.extent (interval ())))
+        | Capacity -> k (nat (Array.length (owner ()).data))
+        | Load ->
+            let v = interval () in
+            k v.storage.(index v)
+        | Snapshot ->
+            let v = interval () in
+            allocate state at (Storage.extent v);
+            k (Vector (Storage.snapshot v))
+        | Separate -> (
+            match (interval (), arg ()) with
+            | a, Slice b ->
+                k (Bool (b.active && a.resource = b.resource && (a.hi <= b.lo || b.hi <= a.lo)))
+            | _ -> assert false)
+      in
+      Storage.run
+        ~branch:(fun () guard yes no -> if test guard then yes () else no ())
+        ~check:(fun () guard next ->
+          if not (test guard) then fail at "BoundsError";
+          next ())
+        ~change ~finish () definition.program
   | Reduce (definition, array) ->
       let xs = vector at (value array) in
       let literal = function
@@ -945,7 +1035,8 @@ and compute_tail ?tail state env old (c : Cbpv.computation) k =
               compute_tail ~tail state env old producer finish
           | _ ->
               compute state env old producer (fun value ->
-                  compute_tail ~tail state (IntMap.add id (ref value) env) old body finish))
+                  compute_tail ~tail state (IntMap.add id (Storage.Value value) env) old body finish)
+          )
       | Case (_, condition, yes, no) ->
           compute_tail ~tail state env old
             (if boolean c.span (eval_value env c.span condition) then yes else no)
@@ -984,6 +1075,7 @@ and compute_tail ?tail state env old (c : Cbpv.computation) k =
 and apply ?tail state at fn args k =
   match fn with
   | Closure (params, body, env) when List.length params = List.length args ->
+      check_borrowed_arguments at params args;
       List.iter2 (fun (b : binding) v -> validate_local env at b.typ v) params args;
       let env = List.fold_left2 bind env params args in
       compute_tail ?tail state env (snapshot env) body k
@@ -1002,7 +1094,7 @@ and rank_apply state env at ranks parameters result_type callback arguments k =
     List.map
       (function
         | Known n -> count at n
-        | Symbol (uid, _) -> count at (number at !(IntMap.find uid env))
+        | Symbol (uid, _) -> count at (number at (Storage.read (IntMap.find uid env)))
         | Dynamic _ -> fail at "rank callback result shape is not uniform")
       ds
   in
@@ -1182,35 +1274,6 @@ and primitive state env at typ name args k =
             Tuple xs
       in
       collect callback size coordinate (fun output -> array_value shape output)
-  | `TryAppend, [ owned; Vector values ] ->
-      let b = buffer at owned in
-      if Array.length values > Array.length b.data - b.used then k (Bool false)
-      else (
-        Array.blit values 0 b.data b.used (Array.length values);
-        b.used <- b.used + Array.length values;
-        k (Bool true))
-  | `BufferReserve, [ owned; amount ] ->
-      let b = buffer at owned in
-      let capacity = count at (number at amount) in
-      if capacity > Array.length b.data then (
-        allocate state at capacity;
-        let data = Array.make capacity Unit in
-        Array.blit b.data 0 data 0 b.used;
-        b.data <- data);
-      k Unit
-  | `BufferTruncate, [ owned; amount ] ->
-      let b = buffer at owned in
-      let length = number at amount in
-      if Z.sign length < 0 || Z.gt length (Z.of_int b.used) then fail at "BoundsError";
-      let length = Z.to_int length in
-      b.used <- length;
-      k Unit
-  | `BufferLength, [ owned ] -> k (Num (Syntax.Nat, Z.of_int (buffer at owned).used))
-  | `BufferCapacity, [ owned ] ->
-      k (Num (Syntax.Nat, Z.of_int (Array.length (buffer at owned).data)))
-  | `BufferValues, [ owned ] ->
-      let b = buffer at owned in
-      array_result (Array.sub b.data 0 b.used)
   | `Transpose, [ value ] ->
       let shape, _ = array_parts at value in
       let order = List.rev (List.init (List.length shape) Fun.id) in
@@ -1230,29 +1293,6 @@ and primitive state env at typ name args k =
   | `Shape, [ value ] ->
       let shape, _ = array_parts at value in
       array_result (Array.of_list (List.map (fun n -> Num (Syntax.Nat, Z.of_int n)) shape))
-  | `Fill, [ Slice view; value ] ->
-      if not view.active then fail at "expired borrowed permission";
-      for i = view.lo to view.hi - 1 do
-        view.storage.(i) <- value
-      done;
-      k Unit
-  | (`ViewAt | `ViewWrite), Slice view :: index :: rest ->
-      if not view.active then fail at "expired borrowed permission";
-      let n = number at index in
-      if Z.sign n < 0 || Z.geq n (Z.of_int (view.hi - view.lo)) then fail at "BoundsError";
-      let index = view.lo + Z.to_int n in
-      if name = `ViewAt then k view.storage.(index)
-      else (
-        view.storage.(index) <- List.hd rest;
-        k Unit)
-  | `Values, [ Slice view ] ->
-      if not view.active then fail at "expired borrowed permission";
-      array_result (Array.sub view.storage view.lo (view.hi - view.lo))
-  | `ViewLength, [ Slice view ] ->
-      if not view.active then fail at "expired borrowed permission";
-      k (Num (Syntax.Nat, Z.of_int (view.hi - view.lo)))
-  | `Independent, [ Slice a; Slice b ] ->
-      k (Bool (a.active && b.active && a.resource = b.resource && (a.hi <= b.lo || b.hi <= a.lo)))
   | `Apply, f :: args -> apply state at f args k
   | (#Operator.pointwise_builtin as name), [ a; b ] ->
       k (lift state at (name :> Operator.lifted) a b)
@@ -1390,6 +1430,17 @@ and block ?tail state env old at stmts k finish =
       | [] -> finish ()
       | statement :: rest -> (
           let next env = block ?tail state env old statement.span rest k finish in
+          let scoped inner body action =
+            let outer = state.cleanups in
+            state.cleanups <- { action; live = true } :: outer;
+            let tail = Option.value tail ~default:(tail_context k) in
+            if tail.tail_cleanup = None then tail.tail_cleanup <- Some outer;
+            block ~tail state inner old statement.span body
+              (fun value -> finish_tail state tail value)
+              (fun () ->
+                unwind state outer;
+                next env)
+          in
           match statement.operation with
           | Bind (b, x) ->
               compute state env old x (fun v ->
@@ -1403,11 +1454,11 @@ and block ?tail state env old at stmts k finish =
               compute state env old x (fun v ->
                   let cell = IntMap.find b.uid env in
                   validate_local env statement.span b.typ v;
-                  (match (!cell, v) with
+                  (match (Storage.read cell, v) with
                   | Vector before, Vector after when Array.length before <> Array.length after ->
                       fail statement.span "ShapeMismatch"
                   | _ -> ());
-                  cell := v;
+                  Storage.write cell v;
                   next env)
           | Return x -> compute_tail ?tail state env old x k
           | Assert x ->
@@ -1431,104 +1482,64 @@ and block ?tail state env old at stmts k finish =
                         else next env))
               in
               loop ()
-          | Region (_, body) -> block ?tail state env old statement.span body k (fun () -> next env)
-          | BufferScope (b, capacity, body) ->
+          | Region (_, None, body) ->
+              block ?tail state env old statement.span body k (fun () -> next env)
+          | Region (b, Some capacity, body) ->
               compute state env old capacity (fun capacity ->
                   let capacity = count statement.span (number statement.span capacity) in
                   allocate state statement.span capacity;
-                  let owned =
-                    { data = Array.make capacity Unit; used = 0; active = true; borrowed = false }
-                  in
-                  let release () = owned.active <- false in
-                  let outer = state.cleanups in
-                  state.cleanups <- { action = release; live = true } :: outer;
-                  let tail = Option.value tail ~default:(tail_context k) in
-                  if tail.tail_cleanup = None then tail.tail_cleanup <- Some outer;
-                  block ~tail state (bind env b (Buffer owned)) old statement.span body
-                    (fun value -> finish_tail state tail value)
-                    (fun () ->
-                      unwind state outer;
-                      next env))
-          | BufferView (parent, view, body) ->
-              let owned = buffer statement.span (lookup env statement.span parent) in
-              let borrowed =
-                {
-                  storage = owned.data;
-                  lo = 0;
-                  hi = owned.used;
-                  resource = parent.uid;
-                  active = true;
-                }
+                  let owned = Storage.allocate capacity Unit in
+                  scoped (bind env b (Buffer owned)) body (fun () -> owned.active <- false))
+          | Lend (parent, partition, body) -> (
+              let lend boundary =
+                let check length =
+                  if Z.sign boundary < 0 || Z.gt boundary (Z.of_int length) then
+                    fail statement.span "BoundsError"
+                in
+                let range, publish, suspend =
+                  match lookup env statement.span parent with
+                  | Slice view when view.active ->
+                      ( { view with active = true },
+                        (fun () -> view.active <- true),
+                        fun () -> view.active <- false )
+                  | Buffer owned when owned.active && not owned.borrowed ->
+                      ( Storage.prefix parent.uid owned,
+                        (fun () -> owned.borrowed <- false),
+                        fun () -> owned.borrowed <- true )
+                  | Vector xs ->
+                      check (Array.length xs);
+                      allocate state statement.span (Array.length xs);
+                      let storage = Array.copy xs in
+                      ( {
+                          Storage.storage;
+                          lo = 0;
+                          hi = Array.length xs;
+                          resource = parent.uid;
+                          active = true;
+                        },
+                        (fun () -> Storage.write (IntMap.find parent.uid env) (Vector storage)),
+                        fun () -> () )
+                  | _ -> fail statement.span "expired borrowed permission"
+                in
+                check (Storage.extent range);
+                let parts =
+                  Storage.partition range
+                    (match partition with
+                    | Whole b -> Whole b
+                    | Split (_, a, b) -> Split (Z.to_int boundary, a, b))
+                in
+                let child_env = List.fold_left (fun env (b, v) -> bind env b (Slice v)) env parts in
+                let restore () =
+                  List.iter (fun (_, (v : slice)) -> v.active <- false) parts;
+                  publish ()
+                in
+                suspend ();
+                scoped child_env body restore
               in
-              let restore () =
-                borrowed.active <- false;
-                owned.borrowed <- false
-              in
-              let outer = state.cleanups in
-              state.cleanups <- { action = restore; live = true } :: outer;
-              owned.borrowed <- true;
-              let tail = Option.value tail ~default:(tail_context k) in
-              if tail.tail_cleanup = None then tail.tail_cleanup <- Some outer;
-              block ~tail state (bind env view (Slice borrowed)) old statement.span body
-                (fun value -> finish_tail state tail value)
-                (fun () ->
-                  unwind state outer;
-                  next env)
-          | Borrow (parent, cut, left, right, body) ->
-              compute state env old cut (fun cut ->
-                  let boundary = number statement.span cut in
-                  let check length =
-                    if Z.sign boundary < 0 || Z.gt boundary (Z.of_int length) then
-                      fail statement.span "BoundsError"
-                  in
-                  let storage, lo, hi, resource, publish, suspend =
-                    match lookup env statement.span parent with
-                    | Slice view when view.active ->
-                        ( view.storage,
-                          view.lo,
-                          view.hi,
-                          view.resource,
-                          (fun () -> view.active <- true),
-                          fun () -> view.active <- false )
-                    | Buffer owned when owned.active && not owned.borrowed ->
-                        ( owned.data,
-                          0,
-                          owned.used,
-                          parent.uid,
-                          (fun () -> owned.borrowed <- false),
-                          fun () -> owned.borrowed <- true )
-                    | Vector xs ->
-                        check (Array.length xs);
-                        allocate state statement.span (Array.length xs);
-                        let storage = Array.copy xs in
-                        ( storage,
-                          0,
-                          Array.length xs,
-                          parent.uid,
-                          (fun () -> IntMap.find parent.uid env := Vector storage),
-                          fun () -> () )
-                    | _ -> fail statement.span "expired borrowed permission"
-                  in
-                  check (hi - lo);
-                  let n = Z.to_int boundary in
-                  let a = { storage; lo; hi = lo + n; resource; active = true } in
-                  let b = { storage; lo = lo + n; hi; resource; active = true } in
-                  let child_env = bind (bind env left (Slice a)) right (Slice b) in
-                  let restore () =
-                    a.active <- false;
-                    b.active <- false;
-                    publish ()
-                  in
-                  let outer = state.cleanups in
-                  state.cleanups <- { action = restore; live = true } :: outer;
-                  suspend ();
-                  let tail = Option.value tail ~default:(tail_context k) in
-                  if tail.tail_cleanup = None then tail.tail_cleanup <- Some outer;
-                  block ~tail state child_env old statement.span body
-                    (fun value -> finish_tail state tail value)
-                    (fun () ->
-                      unwind state outer;
-                      next env))))
+              match partition with
+              | Whole _ -> lend Z.zero
+              | Split (cut, _, _) ->
+                  compute state env old cut (fun cut -> lend (number statement.span cut)))))
 
 and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Core.function_decl) args
     k =
@@ -1540,27 +1551,7 @@ and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Core
       in
       if List.length instances <> List.length fn.instances then
         fail at "entry requires effect instances";
-      let borrowed =
-        List.filter_map
-          (fun ((parameter : binding), value) ->
-            match parameter.typ with Slice _ | Buffer _ -> Some value | _ -> None)
-          (List.combine fn.parameters args)
-      in
-      let overlap a b =
-        match (a, b) with
-        | Buffer x, Buffer y -> x == y
-        | Slice x, Slice y -> x == y || (x.storage == y.storage && x.lo < y.hi && y.lo < x.hi)
-        | Buffer x, Slice y | Slice y, Buffer x -> x.data == y.storage
-        | _ -> false
-      in
-      let rec separate = function
-        | [] -> ()
-        | x :: rest ->
-            if List.exists (overlap x) rest then
-              fail at "BorrowConflict: overlapping call arguments";
-            separate rest
-      in
-      separate borrowed;
+      check_borrowed_arguments at fn.parameters args;
       let dims = ref [] in
       let rec discover typ v =
         match (typ, v) with

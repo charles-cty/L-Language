@@ -112,7 +112,7 @@ static void lm_cleanup_to(LMFrame *f, LMCleanup *limit) {
     f->cleanups=c->previous;
     if(c->arena) { if(c->arena->active) l_arena_clear(c->arena); }
     else if(c->delimiter) lm_drop_delimiter(c->delimiter);
-    else l_buffer_restore(c->buffer);
+    else l_storage_restore(c->buffer);
     lm_release(c);
   }
 }
@@ -181,7 +181,7 @@ static LValue lm_relocate_slice(LMFrame *next,LMFrame *old,LValue value) {
 }
 static LValue lm_relocate_value(LContext *ctx,LMFrame *next,LMFrame *old,LValue value) {
   if(value.tag==L_EFFECT) return value;
-  if(value.tag!=L_BUFFER) return l_copy(ctx,&next->inputs,value);
+  if(value.tag!=L_STORAGE) return l_copy(ctx,&next->inputs,value);
   for(LMCleanup *c=old->cleanups;c;c=c->previous) {
     if(c->arena && c->arena==value.owner) {
       while(c->arena->top) {
@@ -360,7 +360,11 @@ static LMFrame *lm_request(LContext *ctx, LMFrame *f, LArena *arena, LValue *res
   LMContinuation *k=lm_allocate(sizeof(*k));
   *k=(LMContinuation){.captured=f,.owner_pc=d->owner->pc,.response=response,
     .response_arena=arena,.delimiter=d,.previous_boundary=d->boundary};
-  request=l_copy(ctx,d->destination,request);
+  /* A borrowed request is an exclusive loan of the suspended frame.
+     The checked handler must return it before resuming that frame. */
+  if(h->borrowed) {
+    if(abortive) l_fail("borrowed request lost its continuation");
+  } else request=l_copy(ctx,d->destination,request);
   if(abortive) {
     k->consumed=true;
     lm_discard(f,d->owner);

@@ -45,30 +45,33 @@ let describe = function Ok v -> v | Error message -> message
    replication from argument swapping and from accidental pointwise pairing. *)
 let cases =
   [
-    ( "fun main() => (r:(I64,Array[I64,3],Array[I64,2,2],I64)) do let f=rank(fun(x:I64)=>20-x,0) return \
-       (f(3),f([1,4,9]),f(reshape([2,2],[2,5,11,17])),f(reshape([],[7]))) end",
+    ( "fun main() => (r:I64) do var xs=[1,2] borrow splitMut(xs,1) as (left,right) do let \
+       f=rank(fun(x:I64)=>x,0) return f(7) end end",
+      Ok "7" );
+    ( "fun main() => (r:(I64,Array[I64,3],Array[I64,2,2],I64)) do let f=rank(fun(x:I64)=>20-x,0) \
+       return (f(3),f([1,4,9]),f(reshape([2,2],[2,5,11,17])),f(reshape([],[7]))) end",
       Ok "(17,[19,16,11],reshape([2,2],[18,15,9,3]),13)" );
     ("fun main() => (r:Array[I64,0]) do let f=rank(fun(x:I64)=>1/0,0) return f([]) end", Ok "[]");
     ( "fun main() => (r:Array[Nat,2]) do let f:Ranked[fn(Bytes) -> Nat,1]=rank(size,1) return \
        f(reshape([2,3],[1,2,3,4,5,6])) end",
       Ok "[3,3]" );
-    ( "fun main() => (r:Array[I64,2,3]) do let f:Ranked[fn(Array[I64,3]) -> Array[I64,3],1]=rank(reverse,1) return \
-       f(reshape([2,3],[1,3,9,2,5,10])) end",
+    ( "fun main() => (r:Array[I64,2,3]) do let f:Ranked[fn(Array[I64,3]) -> \
+       Array[I64,3],1]=rank(reverse,1) return f(reshape([2,3],[1,3,9,2,5,10])) end",
       Ok "reshape([2,3],[9,3,1,10,5,2])" );
-    ( "fun main() => (r:(Array[I64,2],Array[I64,2])) do let f:Ranked[fn(I64,I64) -> I64,0,0]=rank(sub,(0,0)) \
-       return (f([9,7],2),f(20,[9,7])) end",
+    ( "fun main() => (r:(Array[I64,2],Array[I64,2])) do let f:Ranked[fn(I64,I64) -> \
+       I64,0,0]=rank(sub,(0,0)) return (f([9,7],2),f(20,[9,7])) end",
       Ok "([7,5],[11,13])" );
-    ( "fun main() => (r:Array[I64,2]) do let f=rank(fun(row:Array[I64,3],v:I64)=>sum(row)-v,(1,0)) return \
-       f(reshape([2,3],[1,3,9,2,5,10]),[2,3]) end",
+    ( "fun main() => (r:Array[I64,2]) do let f=rank(fun(row:Array[I64,3],v:I64)=>sum(row)-v,(1,0)) \
+       return f(reshape([2,3],[1,3,9,2,5,10]),[2,3]) end",
       Ok "[11,14]" );
     ( "fun main() => (r:Array[I64,2,0,3]) do let f=rank(fun(x:I64)=>[1,2,3],0) return \
        f(reshape([2,0],[])) end",
       Ok "reshape([2,0,3],[])" );
-    ( "fun main() => (r:Array[I64,0]) do let f:Ranked[fn(Array[I64,0]) -> I64,1]=rank(minimum,1) return \
-       f(reshape([0,0],[])) end",
+    ( "fun main() => (r:Array[I64,0]) do let f:Ranked[fn(Array[I64,0]) -> I64,1]=rank(minimum,1) \
+       return f(reshape([0,0],[])) end",
       Ok "[]" );
-    ( "fun main() => (r:Array[I64,1]) do let f:Ranked[fn(Array[I64,0]) -> I64,1]=rank(minimum,1) return \
-       f(reshape([1,0],[])) end",
+    ( "fun main() => (r:Array[I64,1]) do let f:Ranked[fn(Array[I64,0]) -> I64,1]=rank(minimum,1) \
+       return f(reshape([1,0],[])) end",
       Error "DomainError: empty extremum" );
     ( "fun main() => (r:Array[I64,0]) do let f=rank(fun(row:Array[I64,2])=>1/0,1) let n:Nat=3 let \
        x:Array[I64,0,n]=reshape([0,3],[]) return f(x) end",
@@ -78,8 +81,8 @@ let cases =
       Error "ShapeMismatch" );
     ( "fun main() => (r:Array[I64,2]) do let f=rank(fun(x:I64)=>10/x,0) return f([2,0]) end",
       Error "DivisionByZero" );
-    ( "fun main() => (r:Array[I64,1]) do let f:Ranked[fn(Array[I64,2]) -> I64,1]=rank(sum,1) return \
-       f(reshape([1,2],[9223372036854775807,1])) end",
+    ( "fun main() => (r:Array[I64,1]) do let f:Ranked[fn(Array[I64,2]) -> I64,1]=rank(sum,1) \
+       return f(reshape([1,2],[9223372036854775807,1])) end",
       Error "Overflow" );
     ( "fun make(n:I64) => (r:Ranked[fn(I64) -> I64,0]) do region work do let captured=[n,3] return \
        rank(fun(x:I64)=>captured[0]-x,0) end end fun main() => (r:Array[I64,3]) do let f=make(17) \
@@ -103,26 +106,26 @@ let cases =
     ( "fun main() => (r:Array[I64,2]) do let fs:Array[Ranked[fn(I64) -> \
        I64,0],2]=[rank(fun(x:I64)=>9-x,0),rank(fun(x:I64)=>x-3,0)] return fs[1]([2,5]) end",
       Ok "[-1,2]" );
-    ( "fun main() => (r:Array[I64,2]) do let f=rank(fun(x:I64)=>9-x,0) let g=fun(xs:Array[I64,2])=>f(xs) \
-       return g([2,5]) end",
+    ( "fun main() => (r:Array[I64,2]) do let f=rank(fun(x:I64)=>9-x,0) let \
+       g=fun(xs:Array[I64,2])=>f(xs) return g([2,5]) end",
       Ok "[7,4]" );
     ( "fun main() => (r:Array[I64,2]) do let f=rank(fun(x:Array[I64,2])=>x[1]-x[0],0) let \
        xs:Array[Array[I64,2],2]=[[2,9],[5,11]] return f(xs) end",
       Ok "[7,6]" );
-    ( "fun first(row:Array[I64,3]) => (r:I64) do return row[0] end fun main() => (r:Array[I64,2]) do \
-       let f=rank(first,1) return f(reshape([2,3],[1,3,9,2,5,10])) end",
+    ( "fun first(row:Array[I64,3]) => (r:I64) do return row[0] end fun main() => (r:Array[I64,2]) \
+       do let f=rank(first,1) return f(reshape([2,3],[1,3,9,2,5,10])) end",
       Ok "[1,2]" );
-    ( "fun rank(x:I64,y:I64) => (r:fn(I64) -> I64) do return fun(z:I64)=>z-x*y end fun main() \
-       => (r:I64) do let f=rank(2,3) return f(11) end",
+    ( "fun rank(x:I64,y:I64) => (r:fn(I64) -> I64) do return fun(z:I64)=>z-x*y end fun main() => \
+       (r:I64) do let f=rank(2,3) return f(11) end",
       Ok "5" );
-    ( "fun sum(row:Array[I64,3]) => (r:I64) do return row[0] end fun main() => (r:Array[I64,2]) do let \
-       f=rank(sum,1) return f(reshape([2,3],[1,3,9,2,5,10])) end",
+    ( "fun sum(row:Array[I64,3]) => (r:I64) do return row[0] end fun main() => (r:Array[I64,2]) do \
+       let f=rank(sum,1) return f(reshape([2,3],[1,3,9,2,5,10])) end",
       Ok "[1,2]" );
     ( "fun main() => (r:Array[Nat,2,2]) do let n:Nat=2 let f=rank(fun(x:Nat)=>iota(n),0) return \
        f([1,2]) end",
       Ok "reshape([2,2],[0,1,0,1])" );
-    ( "fun main() => (r:Array[I64,2]) do let f=rank(if 1/0==0 then fun(x:I64)=>x else fun(x:I64)=>x \
-       end,0) return f([1,2]) end",
+    ( "fun main() => (r:Array[I64,2]) do let f=rank(if 1/0==0 then fun(x:I64)=>x else \
+       fun(x:I64)=>x end,0) return f([1,2]) end",
       Error "DivisionByZero" );
     ( "fun main() => (r:Array[I64,2]) do let f=rank(fun(x:I64)=>[1][2],0) return f([1,2]/0) end",
       Error "DivisionByZero" );
@@ -138,13 +141,12 @@ let rejected =
     "fun main() => (r:I64) do let f:Ranked[fn(I64) -> I64,1]=rank(fun(x:I64)=>x,1) return 1 end";
     "fun main() => (r:I64) do let f=rank(sum,1) return 1 end";
     "fun main() => (r:I64) do var n:I64=3 let f=rank(fun(x:I64)=>x-n,0) return 1 end";
-    "fun main() => (r:I64) do var xs=[1,2] borrow splitMut(xs,1) as (left,right) do let \
-     f=rank(fun(x:I64)=>x,0) end return 1 end";
     "fun read(x:I64) => (r:I64) effects { files } do let bytes=perform files.read(\"unused\") \
      return x end fun main() => (r:I64) do let f=rank(read,0) return 1 end";
     "fun main() => (r:Array[Nat,2,3]) do let f=rank(fun(n:Nat)=>iota(n),0) return f([2,3]) end";
     "fun main() => (r:Array[I64,2]) do let f=rank(fun(x:I64)=>x,0) return f([1,2],[3,4]) end";
-    "fun main() => (r:Array[I64,2]) do let f=rank(fun(row:Array[I64,2])=>row[0],1) return f([1,2]) end";
+    "fun main() => (r:Array[I64,2]) do let f=rank(fun(row:Array[I64,2])=>row[0],1) return f([1,2]) \
+     end";
   ]
 
 let () =
@@ -172,8 +174,8 @@ let () =
     rejected;
   let budget =
     checked
-      "fun main() => (r:Array[I64,2]) do let f:Ranked[fn(Array[I64,0]) -> I64,1]=rank(sum,1) return \
-       f(reshape([2,0],[])) end"
+      "fun main() => (r:Array[I64,2]) do let f:Ranked[fn(Array[I64,0]) -> I64,1]=rank(sum,1) \
+       return f(reshape([2,0],[])) end"
     |> Prove.admit
   in
   List.iter
@@ -187,8 +189,9 @@ let () =
   let models =
     checked
       "fun difference[m:Nat,n:Nat](x:Array[I64,m,n],y:Array[I64,n]) => (r:Array[I64,m,n]) do let \
-       f:Ranked[fn(I64,I64) -> I64,0,0]=rank(sub,(0,0)) let rows=rank(fun(row:Array[I64,n])=>f(row,y),1) \
-       return rows(x) end fun reverseRows[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,m,n]) do let \
+       f:Ranked[fn(I64,I64) -> I64,0,0]=rank(sub,(0,0)) let \
+       rows=rank(fun(row:Array[I64,n])=>f(row,y),1) return rows(x) end fun \
+       reverseRows[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,m,n]) do let \
        f:Ranked[fn(Array[I64,n]) -> Array[I64,n],1]=rank(reverse,1) return f(x) end"
     |> Prove.admit
   in
@@ -255,22 +258,24 @@ let () =
     (fun (premise, expected) ->
       let source =
         "fun identity[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,m,n]) " ^ premise
-        ^ " ensures r==x do let f=rank(fun(row:Array[I64,2])=>row,1) have f(x)==x by reflexivity return \
-           f(x) end"
+        ^ " ensures r==x do let f=rank(fun(row:Array[I64,2])=>row,1) have f(x)==x by reflexivity \
+           return f(x) end"
       in
       let program = checked source in
       ensure (Prove.success (Prove.run program) = expected) "stored rank identity cell-domain guard")
     [ ("", false); ("requires n==2", true) ];
   let partial =
     checked
-      "fun main() => (r:Array[I64,2]) ensures r==rank(if 1/0==0 then fun(x:I64)=>x else fun(x:I64)=>x \
-       end,0)([1,2]) do return [1,2] end"
+      "fun main() => (r:Array[I64,2]) ensures r==rank(if 1/0==0 then fun(x:I64)=>x else \
+       fun(x:I64)=>x end,0)([1,2]) do return [1,2] end"
   in
   ensure
     (not (Prove.success (Prove.run partial)))
     "stored identity hid callback construction failure";
   let unknown =
-    checked "total fun apply(f:Ranked[fn(I64) -> I64,0],x:Array[I64,2]) => (r:Array[I64,2]) do return f(x) end"
+    checked
+      "total fun apply(f:Ranked[fn(I64) -> I64,0],x:Array[I64,2]) => (r:Array[I64,2]) do return \
+       f(x) end"
   in
   ensure (not (Prove.success (Prove.run unknown))) "unknown ranked callback certified total";
   with_file ".directory" (fun directory ->
@@ -333,9 +338,9 @@ let () =
     "stored rank dynamic callbacks retain cell scratch";
   let program =
     checked
-      "fun apply(f:Ranked[fn(I64) -> I64,0],xs:Array[I64,2]) => (r:Array[I64,2]) do return f(xs) end fun main() \
-       => (r:Array[I64,2]) do let offset:I64=7 let f=rank(fun(x:I64)=>offset-x,0) return \
-       apply(f,[2,5]) end"
+      "fun apply(f:Ranked[fn(I64) -> I64,0],xs:Array[I64,2]) => (r:Array[I64,2]) do return f(xs) \
+       end fun main() => (r:Array[I64,2]) do let offset:I64=7 let f=rank(fun(x:I64)=>offset-x,0) \
+       return apply(f,[2,5]) end"
   in
   ignore (Prove.admit program);
   with_file ".analysis" (fun directory ->

@@ -14,10 +14,8 @@ module Block : sig
     | Loop of 'a * Core.term list * Core.term option * 'a statement list
     | Branch of 'a * 'a statement list * 'a statement list
     | Eval of 'a
-    | Borrow of Core.binding * 'a * Core.binding * Core.binding * 'a statement list
-    | BufferView of Core.binding * Core.binding * 'a statement list
-    | Region of Core.binding * 'a statement list
-    | BufferScope of Core.binding * 'a * 'a statement list
+    | Lend of Core.binding * ('a, Core.binding) Storage.partition * 'a statement list
+    | Region of Core.binding * 'a option * 'a statement list
     | Unpack of Core.binding * Core.binding * 'a
 end
 
@@ -73,6 +71,7 @@ and instruction = private
   | Binary of Operator.eager * value * value
   | Index of value * value
   | Primitive of Operator.primitive * value list
+  | Access of Container.definition * value list
   | Reduce of Reduction.definition * value
   | Rank of int list * value * value list
   | Call of Core.function_id * Core.binding list * Core.typ list * value list

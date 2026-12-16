@@ -147,8 +147,8 @@ and block_json body =
 
 and type_json (ty : Syntax.typ) =
   match ty with
-  | Borrowed (family, scalar) ->
-      `List [ `String "borrowed"; `String family; type_json (Scalar scalar) ]
+  | TotalArrow t -> `List [ `String "total"; type_json t ]
+  | Borrowed (family, scalar) -> `List [ `String "borrowed"; `String family; type_json scalar ]
   | Named (name, ds) ->
       `List
         (`String ("named:" ^ name)

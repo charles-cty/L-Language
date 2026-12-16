@@ -1,6 +1,7 @@
 (tests
  (names
   integration
+  storage_protocols
   derived_reductions
   property
   cli
@@ -45,6 +46,7 @@
   buffer_views
   buffer_contracts
   borrowed_parameters
+  borrowed_arrows
   borrowed_contracts
   pointwise
   rewriting

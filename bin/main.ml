@@ -368,16 +368,16 @@ let () =
                   Printf.printf "%sif %s\n" prefix (term_string c);
                   block (depth + 2) a;
                   block (depth + 2) b
-              | Borrow (b, cut, _, _, body) ->
+              | Lend (b, Storage.Split (cut, _, _), body) ->
                   Printf.printf "%sborrow splitMut(%s,%s)\n" prefix b.name (term_string cut);
                   block (depth + 2) body
-              | BufferView (parent, view, body) ->
+              | Lend (parent, Storage.Whole view, body) ->
                   Printf.printf "%sborrow bufferView(%s) as %s\n" prefix parent.name view.name;
                   block (depth + 2) body
-              | Region (region, body) ->
+              | Region (region, None, body) ->
                   Printf.printf "%sregion %s#%d\n" prefix region.name region.uid;
                   block (depth + 2) body
-              | BufferScope (buffer, capacity, body) ->
+              | Region (buffer, Some capacity, body) ->
                   Printf.printf "%sbuffer %s#%d capacity %s\n" prefix buffer.name buffer.uid
                     (term_string capacity);
                   block (depth + 2) body

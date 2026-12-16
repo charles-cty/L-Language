@@ -55,20 +55,32 @@ let project program =
     add "ResourceBase" [ id; base ];
     add "ResourceRegion" [ id; region ]
   in
+  let parameter scope state (ordinal, (b : binding)) =
+    binding b;
+    add "Parameter" [ scope.owner; ordinal; b.uid ];
+    (match b.typ with Function _ | Ranked _ -> add "OpenFunctionValue" [ b.uid ] | _ -> ());
+    add "Def" [ b.uid; scope.owner ];
+    match b.typ with
+    | Storage _ ->
+        add "BorrowedParameter" [ scope.owner; ordinal; b.uid ];
+        resource 0 b.uid scope.region b.uid;
+        Hashtbl.replace resource_owners b.uid scope.owner;
+        add "ResourceValue" [ b.uid; b.uid ];
+        {
+          values = IntMap.add b.uid b.uid state.values;
+          resources = IntMap.add b.uid b.uid state.resources;
+        }
+    | _ -> { state with values = IntMap.add b.uid b.uid state.values }
+  in
   let view_bindings = ref [] in
   let record_view (b : binding) =
-    let rec separate xs ys =
-      match (xs, ys) with
-      | (fork, x) :: xs, (other, y) :: ys when fork = other -> x <> y || separate xs ys
-      | _ -> false
-    in
     (match b.typ with
-    | Slice (_, root, path) ->
+    | Storage (_, Interval (root, path)) ->
         List.iter
           (fun (other : binding) ->
             match other.typ with
-            | Slice (_, other_root, other_path) when root = other_root && separate path other_path
-              ->
+            | Storage (_, Interval (other_root, other_path))
+              when root = other_root && Storage.separate path other_path ->
                 add "Disjoint" [ b.uid; other.uid ];
                 add "Disjoint" [ other.uid; b.uid ]
             | _ -> ())
@@ -181,14 +193,14 @@ let project program =
           | Branch (c, a, b) ->
               (IntSet.union (free c) (IntSet.union (free_block bound a) (free_block bound b)), bound)
           | Loop (c, _, _, body) -> (IntSet.union (free c) (free_block bound body), bound)
-          | Region (_, body) -> (free_block bound body, bound)
-          | BufferScope (b, c, body) -> (IntSet.union (free c) (free_block (add b) body), bound)
-          | Borrow (p, c, a, b, body) ->
+          | Region (_, None, body) -> (free_block bound body, bound)
+          | Region (b, Some c, body) -> (IntSet.union (free c) (free_block (add b) body), bound)
+          | Lend (p, Storage.Split (c, a, b), body) ->
               ( IntSet.union
                   (IntSet.diff (IntSet.singleton p.uid) bound)
                   (IntSet.union (free c) (free_block (IntSet.add a.uid (add b)) body)),
                 bound )
-          | BufferView (p, b, body) ->
+          | Lend (p, Storage.Whole b, body) ->
               ( IntSet.union (IntSet.diff (IntSet.singleton p.uid) bound) (free_block (add b) body),
                 bound )
           | Have _ | HaveBlock _ -> (IntSet.empty, bound)
@@ -209,14 +221,14 @@ let project program =
         let used =
           match statement.operation with
           | Set (b, x) -> IntSet.add b.uid (assigned_term x)
-          | Borrow (b, c, _, _, body) ->
+          | Lend (b, Storage.Split (c, _, _), body) ->
               IntSet.add b.uid (IntSet.union (assigned_term c) (assigned body))
-          | BufferView (b, _, body) -> IntSet.add b.uid (assigned body)
+          | Lend (b, Storage.Whole _, body) -> IntSet.add b.uid (assigned body)
           | Branch (c, a, b) ->
               IntSet.union (assigned_term c) (IntSet.union (assigned a) (assigned b))
-          | Loop (c, _, _, body) | BufferScope (_, c, body) ->
+          | Loop (c, _, _, body) | Region (_, Some c, body) ->
               IntSet.union (assigned_term c) (assigned body)
-          | Region (_, body) -> assigned body
+          | Region (_, None, body) -> assigned body
           | Bind (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> assigned_term x
           | Have _ | HaveBlock _ -> IntSet.empty
         in
@@ -360,14 +372,7 @@ let project program =
           (free_variables IntSet.empty term);
         let body_state =
           List.fold_left
-            (fun state (ordinal, b) ->
-              binding b;
-              add "Parameter" [ term.id; ordinal; b.uid ];
-              (match b.typ with
-              | Function _ | Ranked _ -> add "OpenFunctionValue" [ b.uid ]
-              | _ -> ());
-              add "Def" [ b.uid; term.id ];
-              { state with values = IntMap.add b.uid b.uid state.values })
+            (parameter { scope with owner = term.id })
             state
             (List.mapi (fun i b -> (i, b)) parameters)
         in
@@ -472,16 +477,18 @@ let project program =
             List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
         | Index (_, index), [ x; i ] when match index.typ with Array _ -> true | _ -> false ->
             add "Gather" [ term.id; x; i ]
-        | Primitive ((`Fill | `ViewWrite), _), view :: _ -> add "WriteValue" [ scope.owner; view ]
-        | Primitive (`ViewAt, _), view :: _ -> add "ReadValue" [ scope.owner; view ]
-        | Primitive ((`Values | `ViewLength), _), [ view ] -> add "ReadValue" [ scope.owner; view ]
-        | Primitive ((`TryAppend | `BufferReserve | `BufferTruncate), _), buffer :: _ ->
-            add "WriteValue" [ scope.owner; buffer ]
-        | Primitive ((`BufferValues | `BufferLength | `BufferCapacity), _), [ buffer ] ->
-            add "ReadValue" [ scope.owner; buffer ]
+        | Primitive (op, _), target :: _ when Option.is_some (Container.find op) ->
+            let plan = (Option.get (Container.find op)).program in
+            if Storage.writes `Contents plan || Storage.writes `Capacity plan then
+              add "WriteValue" [ scope.owner; target ]
+            else add "ReadValue" [ scope.owner; target ]
         | Perform (instance, Host_operation op, _), _ -> (
             add "EffectRequest" [ scope.owner; instance.uid ];
             match op.access with Host.Read -> read scope (-1) | Write -> write scope (-1))
+        | Perform (instance, Scoped_operation _, [ { typ = Storage _; _ } ]), [ target ] ->
+            add "EffectRequest" [ scope.owner; instance.uid ];
+            add "ReadValue" [ scope.owner; target ];
+            add "WriteValue" [ scope.owner; target ]
         | Perform (instance, Scoped_operation _, _), _ ->
             add "EffectRequest" [ scope.owner; instance.uid ]
         | Projection _, [ x ] -> add "ValueFlow" [ term.id; x ]
@@ -567,12 +574,12 @@ let project program =
                   | _ -> ())
                 changed;
               loop_state
-          | Region (region, body) ->
+          | Region (region, None, body) ->
               note region.uid "region" region.name statement.span;
               add "RegionParent" [ region.uid; scope.region ];
               let after = block ?yield_to { scope with region = region.uid } state body in
               merge state after
-          | BufferScope (buffer, capacity, body) ->
+          | Region (buffer, Some capacity, body) ->
               let state, _ = visit scope state capacity in
               let region = fresh "region" (buffer.name ^ ".buffer") statement.span in
               add "RegionParent" [ region; scope.region ];
@@ -590,7 +597,7 @@ let project program =
               in
               let after = block ?yield_to { scope with region } inner body in
               merge state after
-          | BufferView (parent, view, body) ->
+          | Lend (parent, Storage.Whole view, body) ->
               let region = fresh "region" (parent.name ^ ".view") statement.span in
               add "RegionParent" [ region; scope.region ];
               binding view;
@@ -609,7 +616,7 @@ let project program =
               let state = merge state after in
               version scope state statement.span parent
                 (fresh "value" "buffer view result" statement.span)
-          | Borrow (parent, cut, left, right, body) ->
+          | Lend (parent, Storage.Split (cut, left, right), body) ->
               let state, _ = visit scope state cut in
               read scope parent.uid;
               let region = fresh "region" (parent.name ^ ".borrow") statement.span in
@@ -618,7 +625,11 @@ let project program =
                 (fun b ->
                   binding b;
                   record_view b;
-                  let root = match parent.typ with Slice (_, root, _) -> root | _ -> parent.uid in
+                  let root =
+                    match parent.typ with
+                    | Storage (_, Interval (root, _)) -> root
+                    | _ -> parent.uid
+                  in
                   resource 0 root region b.uid;
                   Hashtbl.replace resource_owners b.uid scope.owner;
                   add "Def" [ b.uid; id ];
@@ -662,27 +673,7 @@ let project program =
           (List.mapi (fun i b -> (i, b)) fn.instances)
       in
       let initial =
-        List.fold_left
-          (fun state (ordinal, b) ->
-            binding b;
-            add "Parameter" [ scope.owner; ordinal; b.uid ];
-            (match b.typ with
-            | Function _ | Ranked _ -> add "OpenFunctionValue" [ b.uid ]
-            | _ -> ());
-            add "Def" [ b.uid; scope.owner ];
-            match b.typ with
-            | Slice _ | Buffer _ ->
-                add "BorrowedParameter" [ scope.owner; ordinal; b.uid ];
-                resource 0 b.uid scope.region b.uid;
-                Hashtbl.replace resource_owners b.uid scope.owner;
-                add "ResourceValue" [ b.uid; b.uid ];
-                {
-                  values = IntMap.add b.uid b.uid state.values;
-                  resources = IntMap.add b.uid b.uid state.resources;
-                }
-            | _ -> { state with values = IntMap.add b.uid b.uid state.values })
-          initial
-          (List.mapi (fun i b -> (i, b)) fn.parameters)
+        List.fold_left (parameter scope) initial (List.mapi (fun i b -> (i, b)) fn.parameters)
       in
       let initial =
         List.fold_left

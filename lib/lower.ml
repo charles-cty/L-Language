@@ -197,8 +197,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
               | _ -> ())
             dimensions
       | Scalar _ -> ()
-      | Slice (s, _, _) -> check (depth + 1) (Scalar s)
-      | Buffer s -> check (depth + 1) (Scalar s)
+      | Storage (s, Interval _) -> check (depth + 1) s
+      | Storage (s, Owner) -> check (depth + 1) s
       | _ -> Diagnostic.error at "unsupported native type %s" (Core.type_name ty)
     in
     check 0 ty
@@ -359,10 +359,35 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                   Declare ("LValue", binding_name b, Some (item (id "arguments") (int ordinal))))
                 parameters
           in
+          List.iter
+            (fun (b : binding) ->
+              ensure_type body.span b.typ;
+              match b.typ with
+              | Storage (_, Owner) ->
+                  Hashtbl.replace binding_arenas b.uid
+                    (call "l_storage_owner" [ id (binding_name b) ])
+              | _ -> ())
+            parameters;
           let checks =
-            List.concat_map
-              (fun (b : binding) -> shape_check b.typ (id (binding_name b)))
-              parameters
+            (if machine then
+               List.filter_map
+                 (fun (ordinal, (b : binding)) ->
+                   match b.typ with
+                   | Storage _ ->
+                       Some
+                         (Eval
+                            (call "l_machine_argument"
+                               [
+                                 id "arguments";
+                                 int ordinal;
+                                 int (match b.typ with Storage (_, Interval _) -> 1 | _ -> 0);
+                               ]))
+                   | _ -> None)
+                 (List.mapi (fun ordinal b -> (ordinal, b)) parameters)
+             else [])
+            @ List.concat_map
+                (fun (b : binding) -> shape_check b.typ (id (binding_name b)))
+                parameters
           in
           let code_body, result = compute body in
           let copy, returned = value (call "l_copy" [ ctx; id "dst"; result ]) in
@@ -545,6 +570,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     declarations
     @ [
         Assign (Field (descriptor, "code"), int code);
+        Assign
+          ( Field (descriptor, "borrowed"),
+            id (match request with Storage _ -> "true" | _ -> "false") );
         Assign (Field (descriptor, "abortive"), id (if abortive then "true" else "false"));
         Assign (Field (descriptor, "references"), id (if captures = [] then "NULL" else references));
         Assign (Field (descriptor, "owners"), id (if captures = [] then "NULL" else owners));
@@ -947,6 +975,57 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, x = operand x in
         let after, out = value (call "l_project" [ x; int index ]) in
         (before @ after, out)
+    | Access (definition, args) ->
+        let before, values = operands args in
+        let target = List.hd values in
+        let arg () = List.nth values 1 in
+        let view =
+          match (List.hd args).typ with
+          | Storage (_, Owner) -> call "l_initialized" [ target ]
+          | _ -> target
+        in
+        let guard = function
+          | Storage.Fits -> call "l_fits" values
+          | Larger ->
+              Binary
+                ( `Gt,
+                  Field (arg (), "number"),
+                  Field (call "l_storage_capacity" [ target ], "number") )
+          | Initialized -> call "l_in_prefix" values
+        in
+        let decl, result = value unit in
+        let branch code test yes no = code @ [ If (guard test, yes [], no []) ] in
+        let check code test next =
+          next (code @ [ If (Not (guard test), [ fail "BoundsError" ], []) ])
+        in
+        let change code edit =
+          let command =
+            match edit with
+            | Storage.Initialize -> call "l_initialize" values
+            | Reallocate -> call "l_reallocate" (ctx :: values)
+            | Forget -> call "l_forget" values
+            | Store -> call "l_view_write" values
+            | Broadcast -> call "l_fill" values
+          in
+          code @ [ Eval command ]
+        in
+        let finish code answer =
+          match answer with
+          | Storage.Unit -> code
+          | _ ->
+              let expr =
+                match answer with
+                | Storage.Flag b -> call "l_bool" [ int (Bool.to_int b) ]
+                | Extent -> call "l_number" [ id "L_NAT"; length view ]
+                | Capacity -> call "l_storage_capacity" [ target ]
+                | Snapshot -> call "l_snapshot" [ ctx; !arena; view ]
+                | Load -> call "l_view_at" values
+                | Separate -> call "l_bool" [ int 1 ]
+                | Unit -> assert false
+              in
+              code @ [ Assign (result, expr) ]
+        in
+        (before @ decl @ Storage.run ~branch ~check ~change ~finish [] definition.program, result)
     | Reduce (definition, array) ->
         let before, array = operand array in
         let fold = definition.Reduction.fold in
@@ -985,11 +1064,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let after, out = value (call (native_name name) ((ctx :: !arena :: evidence) @ xs)) in
         (before @ checks @ after @ propagate () @ shape_check t.typ out, out)
   and primitive ?(ranks = []) t name args =
-    let unary helper args =
-      let before, xs = operands args in
-      let after, out = value (call helper xs) in
-      (before @ after, out)
-    in
     let allocated helper args =
       let before, xs = operands args in
       let after, out = value (call helper (ctx :: !arena :: xs)) in
@@ -1184,15 +1258,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                   @ [ Assign (item result (id index), element) ] );
             ],
           result )
-    | `TryAppend, _ -> unary "l_buffer_append" args
-    | `BufferTruncate, _ -> unary "l_buffer_truncate" args
-    | `BufferLength, _ -> unary "l_buffer_length" args
-    | `BufferCapacity, _ -> unary "l_buffer_capacity" args
-    | `BufferValues, _ -> allocated "l_buffer_values" args
-    | `BufferReserve, { Cbpv.form = Variable b; _ } :: _ ->
-        let before, values = operands args in
-        let after, result = value (call "l_buffer_reserve" (ctx :: home b :: values)) in
-        (before @ after, result)
     | `Transpose, _ -> allocated "l_transpose" args
     | `PermuteAxes, _ -> allocated "l_permute_axes" args
     | `Reshape, _ -> allocated "l_reshape" args
@@ -1206,18 +1271,13 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let checks = List.concat (List.map2 shape_check types values) in
         let code, result = apply_values fn values in
         (before @ arguments_code @ checks @ code @ shape_check result_type result, result)
-    | `Fill, _ -> unary "l_fill" args
-    | `ViewAt, _ -> unary "l_view_at" args
-    | `ViewWrite, _ -> unary "l_view_write" args
-    | `Values, _ -> allocated "l_snapshot" args
-    | `Independent, _ -> value (call "l_bool" [ int 1 ])
     | (#Operator.pointwise_builtin as name), _ ->
         let before, xs = operands args in
         let after, out =
           value (call "l_binary" (ctx :: !arena :: id (op (name :> Operator.lifted)) :: xs))
         in
         (before @ after, out)
-    | (`Size | `ViewLength), [ x ] ->
+    | `Size, [ x ] ->
         let before, x = operand x in
         let after, out = value (call "l_number" [ id "L_NAT"; length x ]) in
         (before @ after, out)
@@ -1298,18 +1358,39 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             ],
           out )
     | `BoolNot, args -> allocated "l_bool_not" args
-    | `Map, [ { Cbpv.form = Thunk (params, body); _ }; xs ] ->
+    | `Map, [ callback; xs ] ->
+        let callback_code, callable =
+          match callback.Cbpv.form with
+          | Thunk _ -> ([], None)
+          | _ ->
+              let code, value = operand callback in
+              (code, Some value)
+        in
         let before, xs = operand xs in
         let alloc, out = value (call "l_array" [ ctx; !arena; length xs; id "true" ]) in
         let index = temporary "i" in
-        let code, result = compute body in
-        ( before @ alloc
+        let input = item xs (id index) in
+        let code, result =
+          match (callback.form, callable) with
+          | Thunk ([ parameter ], body), None ->
+              let code, result = compute body in
+              ( Declare ("LValue", binding_name parameter, Some input)
+                :: (shape_check parameter.typ input @ code),
+                result )
+          | _, Some fn ->
+              let parameter =
+                match callback.typ with Function ([ p ], _, _) -> p | _ -> assert false
+              in
+              let code, result = apply_values fn [ input ] in
+              (shape_check parameter input @ code, result)
+          | _ -> assert false
+        in
+        ( callback_code @ before @ alloc
           @ [
               For
                 ( index,
                   length xs,
-                  Declare ("LValue", binding_name (List.hd params), Some (item xs (id index)))
-                  :: (shape_check (List.hd params).typ (item xs (id index)) @ code)
+                  code
                   @ shape_check (Option.get (Core.array_element t.typ)) result
                   @ [ Assign (item out (id index), result) ] );
             ],
@@ -1365,9 +1446,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                   else [] );
             ],
           out )
-    | _ ->
-        ignore unary;
-        Diagnostic.error t.span "native primitive %s is unsupported" (Operator.name name)
+    | _ -> Diagnostic.error t.span "native primitive %s is unsupported" (Operator.name name)
   and function_return x =
     let code, x = compute x in
     let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
@@ -1425,57 +1504,55 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
               While
                 (id "true", code @ [ If (Not (truth c), [ Break ], []) ] @ statements ~return body);
             ]
-        | Region (region, body) ->
+        | Region (region, capacity, body) ->
             let name = "region" ^ string_of_int region.uid in
             let local = Address (id name) in
+            let before, install =
+              match capacity with
+              | None -> ([], [])
+              | Some size ->
+                  let code, capacity = compute size in
+                  Hashtbl.replace binding_arenas region.uid local;
+                  ( code,
+                    [
+                      Declare
+                        ( "LValue",
+                          binding_name region,
+                          Some (call "l_storage_new" [ ctx; local; capacity ]) );
+                    ] )
+            in
             let outer = !arena and stack = !scope_cleanups in
+            let cleanup = Eval (call "l_arena_clear" [ local ]) in
             arena := local;
-            scope_cleanups := Eval (call "l_arena_clear" [ local ]) :: stack;
-            let body = statements ~return body in
-            arena := outer;
-            scope_cleanups := stack;
-            [
-              Scope
-                ((Declare ("LArena", name, None) :: Eval (call "l_arena_open" [ local ]) :: body)
-                @ [ Eval (call "l_arena_clear" [ local ]) ]);
-            ]
-        | BufferScope (buffer, capacity, body) ->
-            let before, capacity = compute capacity in
-            let name = "bufferArena" ^ string_of_int buffer.uid in
-            let local = Address (id name) in
-            Hashtbl.replace binding_arenas buffer.uid local;
-            let outer = !arena and stack = !scope_cleanups in
-            arena := local;
-            scope_cleanups := Eval (call "l_arena_clear" [ local ]) :: stack;
+            scope_cleanups := cleanup :: stack;
             let body = statements ~return body in
             arena := outer;
             scope_cleanups := stack;
             before
             @ [
                 Scope
-                  (Declare ("LArena", name, None)
-                   :: Eval (call "l_arena_open" [ local ])
-                   :: Declare
-                        ( "LValue",
-                          binding_name buffer,
-                          Some (call "l_buffer_new" [ ctx; local; capacity ]) )
-                   :: body
-                  @ [ Eval (call "l_arena_clear" [ local ]) ]);
+                  ([ Declare ("LArena", name, None); Eval (call "l_arena_open" [ local ]) ]
+                  @ install @ body @ [ cleanup ]);
               ]
-        | Borrow (parent, cut, left, right, body) ->
-            let code, cut = compute cut in
+        | Lend (parent, partition, body) ->
+            let code, boundary =
+              match partition with
+              | Storage.Whole _ -> ([], int 0)
+              | Split (cut, _, _) ->
+                  let code, v = compute cut in
+                  (code, Field (v, "number"))
+            in
             let parent_value = id (binding_name parent) in
-            let boundary = Field (cut, "number") in
-            let allocation, buffer, cleanup =
+            let allocation, source, cleanup =
               match parent.typ with
               | Array _ ->
                   let check = Eval (call "l_check_split" [ parent_value; boundary ]) in
-                  let code, buffer = value (call "l_snapshot" [ ctx; home parent; parent_value ]) in
-                  (check :: code, buffer, [ Assign (parent_value, buffer) ])
-              | Buffer _ ->
-                  let code, buffer = value (call "l_buffer_borrow" [ parent_value; boundary ]) in
-                  (code, buffer, [ Eval (call "l_buffer_restore" [ parent_value ]) ])
-              | Slice _ ->
+                  let code, copy = value (call "l_snapshot" [ ctx; home parent; parent_value ]) in
+                  (check :: code, copy, [ Assign (parent_value, copy) ])
+              | Storage (_, Owner) ->
+                  let code, source = value (call "l_storage_borrow" [ parent_value; boundary ]) in
+                  (code, source, [ Eval (call "l_storage_restore" [ parent_value ]) ])
+              | Storage (_, Interval _) ->
                   ([ Eval (call "l_check_split" [ parent_value; boundary ]) ], parent_value, [])
               | _ -> assert false
             in
@@ -1483,27 +1560,17 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             scope_cleanups := cleanup @ stack;
             let body = statements ~return body in
             scope_cleanups := stack;
-            code @ allocation
-            @ [
-                Declare
-                  ( "LValue",
-                    binding_name left,
-                    Some (call "l_view" [ buffer; int 0; Field (cut, "number") ]) );
-                Declare
-                  ( "LValue",
-                    binding_name right,
-                    Some (call "l_view" [ buffer; Field (cut, "number"); length buffer ]) );
-              ]
-            @ body @ cleanup
-        | BufferView (parent, view, body) ->
-            let parent_value = id (binding_name parent) in
-            let cleanup = Eval (call "l_buffer_restore" [ parent_value ]) in
-            let stack = !scope_cleanups in
-            scope_cleanups := cleanup :: stack;
-            let body = statements ~return body in
-            scope_cleanups := stack;
-            [ Declare ("LValue", binding_name view, Some (call "l_buffer_view" [ parent_value ])) ]
-            @ body @ [ cleanup ])
+            let bind b expr = Declare ("LValue", binding_name b, Some expr) in
+            let views =
+              match partition with
+              | Whole b -> [ bind b source ]
+              | Split (_, l, r) ->
+                  [
+                    bind l (call "l_view" [ source; int 0; boundary ]);
+                    bind r (call "l_view" [ source; boundary; length source ]);
+                  ]
+            in
+            code @ allocation @ views @ body @ cleanup)
       body
   in
   let lowered =
@@ -1519,9 +1586,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           List.iter
             (fun (b : binding) ->
               match b.typ with
-              | Buffer _ ->
+              | Storage (_, Owner) ->
                   Hashtbl.replace binding_arenas b.uid
-                    (call "l_buffer_owner" [ id (binding_name b) ])
+                    (call "l_storage_owner" [ id (binding_name b) ])
               | _ -> ())
             fn.parameters;
           result_type :=
@@ -1573,7 +1640,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                    List.filter_map
                      (fun (b : binding) ->
                        match b.typ with
-                       | Slice _ -> Some (Eval (call "l_machine_borrowed" [ Id (binding_name b) ]))
+                       | Storage (_, Interval _) ->
+                           Some (Eval (call "l_machine_borrowed" [ Id (binding_name b) ]))
                        | _ -> None)
                      fn.parameters
                  else [])

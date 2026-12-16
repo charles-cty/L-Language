@@ -285,6 +285,30 @@ let () =
                return handle e:Ask in get[e]() with return x=>x ask()=>7 end end";
               "fun copy(n:Nat) => (r:Bytes) do if n==0 then return [] else return \
                concat([n],copy(n-1)) end end fun main() => (r:Bytes) do return copy(3) end";
+              {|fun apply(f:fn(borrow MutSlice[Nat])->(),v:borrow MutSlice[Nat]) do return f(v) end
+                fun main() => (r:Bytes) do buffer b:Nat capacity 2 do
+                  assert tryAppend(b,[3,7]) borrow bufferView(b) as v do
+                    apply(fun(x:borrow MutSlice[Nat])=>fill(x,17),v)
+                  end return bufferValues(b)
+                end end|};
+              {|fun main() => (r:Bytes) do buffer b:Nat capacity 2 do
+                  assert tryAppend(b,[3,7])
+                  let n:Nat=handle e:Fail[Nat] in do
+                    let f=fun(x:borrow Buffer[Nat])=>do
+                      bufferReserve(x,4)
+                      borrow bufferView(x) as v do fill(v,17) return perform e.fail(7) end
+                    end
+                    return f(b)
+                  end with return x=>0 fail(n)=>n end
+                  assert tryAppend(b,[n]) return bufferValues(b)
+                end end|};
+              {|fun make(f:fn(borrow MutSlice[Nat])->Nat) => (r:Nat) do
+                  var xs:Array[Nat,2]=[3,7]
+                  borrow splitMutChecked(xs,1) as (a,b) do return f(b) end
+                end
+                fun main() => (r:Nat) do return make(fun(v:borrow MutSlice[Nat])=>do
+                  viewWrite(v,0,19) return v[0]
+                end) end|};
             ];
           ensure coverage.metadata "allocation-record failure was not exercised";
           ensure coverage.data "allocation-data failure was not exercised";

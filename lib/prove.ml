@@ -64,8 +64,7 @@ type report = { goals : evidence list; sorts : source_sort IntMap.t; requests : 
 type match_arm = { tag : Proof_symbol.t; binder : (int * typ) option; arm_body : expression }
 
 let match_expression = function
-  | Op (`MatchSum, Op (`Nominal nominal, []) :: subject :: arms) ->
-      Some (Some nominal, subject, arms)
+  | Op (`MatchSum, Op (`Nominal nominal, []) :: subject :: arms) -> Some (nominal, subject, arms)
   | _ -> None
 
 let match_arms arms =
@@ -78,12 +77,10 @@ let match_arms arms =
     arms
 
 let constructor_expression nominal tag payload =
-  match nominal with
-  | Some name -> Op (`Variant, Op (`Nominal name, []) :: Op (tag, []) :: payload)
-  | None -> Op (tag, payload)
+  Op (`Variant, Op (`Nominal nominal, []) :: Op (tag, []) :: payload)
 
 let constructor_payload nominal = function
-  | Op (`Variant, Op (`Nominal name, []) :: Op (tag, []) :: payload) when nominal = Some name ->
+  | Op (`Variant, Op (`Nominal name, []) :: Op (tag, []) :: payload) when nominal = name ->
       Some (tag, payload)
   | _ -> None
 
@@ -130,8 +127,8 @@ let rec expression_type = function
       | _ -> expression_type seed)
   | Op (`RankCallback, [ value ]) -> (
       match expression_type value with Some (Ranked (_, callback)) -> Some callback | _ -> None)
-  | Op (`BufferValues, [ V (id, Buffer scalar) ]) when scalar <> Syntax.Unit ->
-      Some (Array (Scalar scalar, [ Dynamic id ]))
+  | Op (`BufferValues, [ V (id, Storage (scalar, Owner)) ]) when scalar <> Scalar Syntax.Unit ->
+      Some (Array (scalar, [ Dynamic id ]))
   | Op (`Projection, [ value; N index ]) when Z.fits_int index && Z.sign index >= 0 ->
       let fields =
         match expression_type value with
@@ -437,9 +434,9 @@ let rec block_exists term body =
       | Loop (c, invariants, measure, body) ->
           List.exists term ((c.origin :: invariants) @ Option.to_list measure)
           || block_exists term body
-      | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) ->
+      | Lend (_, Storage.Split (cut, _, _), body) | Region (_, Some cut, body) ->
           term cut.origin || block_exists term body
-      | Region (_, body) | BufferView (_, _, body) -> block_exists term body)
+      | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> block_exists term body)
     body
 
 let block_has_expression predicate =
@@ -1777,9 +1774,9 @@ let scalar_problem ~full context goal =
         with
         | Some value -> encode value
         | None -> declare (Length id) Syntax.Nat)
-    | Op (`ViewLength, [ V (id, Slice _) ]) -> declare (View_length id) Syntax.Nat
+    | Op (`ViewLength, [ V (id, Storage (_, Interval _)) ]) -> declare (View_length id) Syntax.Nat
     | Op (`Size, [ V (id, Array (_, [ _ ])) ]) -> declare (Length id) Syntax.Nat
-    | Op (((`BufferLength | `BufferCapacity) as operation), [ V (id, Buffer _) ]) ->
+    | Op (((`BufferLength | `BufferCapacity) as operation), [ V (id, Storage (_, Owner)) ]) ->
         declare (Buffer_field (operation, id)) Syntax.Nat
     | Op (`Size, [ value ]) -> (
         match expression_type value with
@@ -3056,8 +3053,9 @@ let observer_header fn =
   && List.for_all
        (fun (parameter : binding) ->
          match parameter.typ with
-         | Buffer _ | Slice _ | Capability _ -> false
-         | _ -> not (stores_callable parameter.typ))
+         | Storage _ -> Core.observes_storage fn
+         | Capability _ -> false
+         | _ -> parameter.total_callback || not (stores_callable parameter.typ))
        fn.parameters
 
 let observations ?normalized p =
@@ -3603,7 +3601,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
           | MatchSum (x, arms) ->
               let name = match x.typ with Sum (n, _, _) -> n | _ -> assert false in
               ( x,
-                Some name,
+                name,
                 List.map (fun (tag, b, t) -> ((`Constructor tag : Proof_symbol.t), b, t)) arms )
           | _ -> assert false
         in
@@ -3632,26 +3630,24 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                               @ [ (if name = tag then domain else B true) ] ))
                         arms
                     in
-                    match nominal with
-                    | Some name ->
-                        Op (`MatchSum, Op (`Nominal name, []) :: subject :: arm_expressions)
-                    | None -> assert false)
+                    Op (`MatchSum, Op (`Nominal nominal, []) :: subject :: arm_expressions))
                   (sub env context body))
               arms)
     | Execute instruction -> (
         match instruction with
         | Read _ | Text _ -> []
-        | Primitive (`Values, [ _ ]) -> []
         | Primitive ((`RankValue | `RankCallback), [ _ ]) -> []
         | Primitive (`Apply, callback :: arguments) ->
-            callback_domain_goals ~entry_translate env context
+            callback_domain_goals
+              ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
+              ~entry_translate env context
               (substitute env (expression callback))
               (List.map
                  (fun (argument : Cbpv.value) ->
                    (argument.typ, substitute env (expression argument)))
                  arguments)
               t.typ
-        | Primitive (`ViewAt, [ view; index ]) ->
+        | Access ({ program = Return Load; _ }, [ view; index ]) ->
             [
               Op (`Ge, [ substitute env (expression index); N Z.zero ]);
               Op
@@ -3661,7 +3657,8 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                     Op (`ViewLength, [ substitute env (expression view) ]);
                   ] );
             ]
-        | Primitive (`Independent, _) -> []
+        | Access ({ program = Return _; _ }, _) -> []
+        | Access _ -> unresolved ()
         | Variant (name, payload) -> (
             let variants = match t.typ with Sum (_, _, vs) -> vs | _ -> assert false in
 
@@ -3918,7 +3915,10 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                         arguments ranks
                     in
                     let callback_domains =
-                      callback_domain_goals ~entry_translate env (assumptions @ context)
+                      callback_domain_goals
+                        ~total:
+                          (match callback.form with Variable b -> b.total_callback | _ -> false)
+                        ~entry_translate env (assumptions @ context)
                         (substitute env (expression callback))
                         (List.combine actuals contents) result
                     in
@@ -4016,7 +4016,9 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                 let assumptions = List.map2 range_condition indices extents in
                 List.map
                   (bind_coordinates `Forall indices extents)
-                  (callback_domain_goals ~entry_translate env (assumptions @ context)
+                  (callback_domain_goals
+                     ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
+                     ~entry_translate env (assumptions @ context)
                      (substitute env (expression callback))
                      [ (coordinate_type (List.length extents), coordinate) ]
                      (Option.get (Core.array_element t.typ)))
@@ -4032,7 +4034,9 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
               let arguments =
                 if operation = `Foldr then [ item; accumulator ] else [ accumulator; item ]
               in
-              ( callback_domain_goals ~entry_translate env context callback_value arguments seed.typ,
+              ( callback_domain_goals
+                  ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
+                  ~entry_translate env context callback_value arguments seed.typ,
                 Op (`Apply, callback_value :: List.map snd arguments) )
             in
             let checks =
@@ -4069,21 +4073,20 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                   List.map (fun goal -> Op (`Forall, [ index; Op (`Iota, [ length ]); goal ])) goals
             in
             checks
-        | Primitive (`Map, [ { form = Thunk ([ binder ], body); _ }; array ]) ->
+        | Primitive (`Map, [ callback; array ]) ->
             let index = fresh_symbol context value (Scalar Syntax.Nat) in
-            let length = Op (`Size, [ substitute env (expression array) ]) in
-            let element = Op (`Index, [ substitute env (expression array); index ]) in
-            let body_env = IntMap.add binder.uid element env in
+            let array_value = substitute env (expression array) in
+            let length = Op (`Size, [ array_value ]) in
+            let element = Op (`Index, [ array_value; index ]) in
             List.map
               (fun goal -> Op (`Forall, [ index; Op (`Iota, [ length ]); goal ]))
-              (sub body_env (range_condition index length :: context) body
-              @ value_shape_goals body_env binder.typ
-                  (Option.get (Core.array_element array.typ))
-                  element
-              @ value_shape_goals body_env
-                  (Option.get (Core.array_element t.typ))
-                  body.typ
-                  (substitute body_env (translate body.origin)))
+              (callback_domain_goals
+                 ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
+                 ~entry_translate env
+                 (range_condition index length :: context)
+                 (substitute env (expression callback))
+                 [ (Option.get (Core.array_element array.typ), element) ]
+                 (Option.get (Core.array_element t.typ)))
         | Primitive (`Concat, [ a; b ]) ->
             if
               needs_shape_check
@@ -4094,15 +4097,15 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
         | Primitive ((`Max | `Min | `Eq | `BoolAnd | `BoolOr), [ a; b ]) -> shape_domains a b
         | Primitive ((`Add | `Sub | `Mul), [ a; b ]) -> shape_domains a b @ arithmetic ()
         | Primitive
-            ( ( `Size | `ViewLength | `BufferLength | `BufferCapacity | `BufferValues | `All | `Any
-              | `BoolNot | `Sort | `Grade | `Reverse | `Sorted | `ToInteger | `Transpose
-              | `PermuteAxes ),
+            ( ( `Size | `All | `Any | `BoolNot | `Sort | `Grade | `Reverse | `Sorted | `ToInteger
+              | `Transpose | `PermuteAxes ),
               _ ) ->
             []
         | Call _ -> [ Op (`Defined, [ value ]) ]
         | Resume _ | Primitive _ | Perform _ -> unresolved ())
 
-and callback_domain_goals ~entry_translate env context callback arguments result_type =
+and callback_domain_goals ?(total = false) ~entry_translate env context callback arguments
+    result_type =
   let callback = callable_value callback in
   let application = Op (`Apply, callback :: List.map snd arguments) in
   let shape expected (actual, value) = value_shape_goals env expected actual (normalize value) in
@@ -4133,7 +4136,7 @@ and callback_domain_goals ~entry_translate env context callback arguments result
       match expression_type callback with
       | Some (Function (parameters, result, _)) ->
           List.concat (List.map2 shape parameters arguments)
-          @ [ Op (`Defined, [ application ]) ]
+          @ (if total then [] else [ Op (`Defined, [ application ]) ])
           @ value_shape_goals env result_type result (normalize application)
       | _ -> [ Op (`Defined, [ application ]) ])
 
@@ -5114,12 +5117,12 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     List.fold_left
       (fun env (b : binding) ->
         match b.typ with
-        | Buffer scalar ->
+        | Storage (scalar, Owner) ->
             let capacity = fresh_value (Scalar Syntax.Nat) in
-            let contents = fresh_value (Array (Scalar scalar, [ Dynamic b.uid ])) in
+            let contents = fresh_value (Array (scalar, [ Dynamic b.uid ])) in
             IntMap.add b.uid (Op (`BufferState, [ capacity; contents ])) env
-        | Slice (scalar, _, _) ->
-            let contents = fresh_value (Array (Scalar scalar, [ Dynamic b.uid ])) in
+        | Storage (scalar, Interval (_, _)) ->
+            let contents = fresh_value (Array (scalar, [ Dynamic b.uid ])) in
             let root = !fresh in
             decr fresh;
             let length = Op (`Size, [ contents ]) in
@@ -5207,7 +5210,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     @ List.filter_map
         (fun (b : binding) ->
           match b.typ with
-          | Buffer _ ->
+          | Storage (_, Owner) ->
               Some
                 (logical initial_env
                    (Op
@@ -5283,7 +5286,10 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
   in
   let no_writes = Some IntSet.empty in
   let resource_root (b : binding) =
-    match b.typ with Buffer _ -> Some b.uid | Slice (_, root, _) -> Some root | _ -> None
+    match b.typ with
+    | Storage (_, Owner) -> Some b.uid
+    | Storage (_, Interval (root, _)) -> Some root
+    | _ -> None
   in
   let writes_arguments arguments =
     Some
@@ -5304,13 +5310,10 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         then None
         else writes_arguments args
     | Execute (Perform _) -> None
-    | Execute (Primitive (`Apply, { typ = Function (_, _, row); _ } :: _))
-      when not (Effect_row.is_empty row) ->
-        None
-    | Execute (Primitive ((`Fill | `ViewWrite | `TryAppend | `BufferTruncate), args))
-      when field = `Contents ->
+    | Execute (Primitive (`Apply, { typ = Function (_, _, row); _ } :: args)) ->
+        if not (Effect_row.is_empty row) then None else writes_arguments args
+    | Execute (Access (definition, args)) when Storage.writes field definition.program ->
         writes_arguments args
-    | Execute (Primitive (`BufferReserve, args)) when field = `Capacity -> writes_arguments args
     | Snapshot _ -> no_writes
     | _ ->
         List.fold_left
@@ -5328,9 +5331,9 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               term_writes x
           | Branch (c, a, b) ->
               union_writes (term_writes c) (union_writes (block_writes a) (block_writes b))
-          | Loop (c, _, _, b) | BufferScope (_, c, b) | Borrow (_, c, _, _, b) ->
+          | Loop (c, _, _, b) | Region (_, Some c, b) | Lend (_, Storage.Split (c, _, _), b) ->
               union_writes (term_writes c) (block_writes b)
-          | BufferView (_, _, b) | Region (_, b) -> block_writes b
+          | Lend (_, Storage.Whole _, b) | Region (_, None, b) -> block_writes b
         in
         union_writes roots writes)
       no_writes body
@@ -5344,11 +5347,12 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
       (fun (s : Cbpv.statement) ->
         match s.operation with
         | Set (b, x) -> b :: assigned_term x
-        | Borrow (({ typ = Array _; _ } as b), c, _, _, body) ->
+        | Lend (({ typ = Array _; _ } as b), Storage.Split (c, _, _), body) ->
             b :: (assigned_term c @ assigned body)
-        | Borrow (_, c, _, _, body) | Loop (c, _, _, body) | BufferScope (_, c, body) ->
+        | Lend (_, Storage.Split (c, _, _), body) | Loop (c, _, _, body) | Region (_, Some c, body)
+          ->
             assigned_term c @ assigned body
-        | BufferView (_, _, body) | Region (_, body) -> assigned body
+        | Lend (_, Storage.Whole _, body) | Region (_, None, body) -> assigned body
         | Branch (c, a, b) -> assigned_term c @ assigned a @ assigned b
         | Bind (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> assigned_term x
         | Have _ | HaveBlock _ -> [])
@@ -5366,20 +5370,24 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     IntMap.mapi
       (fun key value ->
         let is_buffer =
-          match value with Op (`BufferState, _) | V (_, Buffer _) -> true | _ -> false
+          match value with Op (`BufferState, _) | V (_, Storage (_, Owner)) -> true | _ -> false
         in
         let written = Option.fold ~none:true ~some:(IntSet.mem key) in
         if (not is_buffer) || not (written contents_written || written capacity_written) then value
         else
           let capacity, contents, scalar =
             match value with
-            | V (_, Buffer scalar) ->
+            | V (_, Storage (scalar, Owner)) ->
                 (Op (`BufferCapacity, [ value ]), Op (`BufferValues, [ value ]), scalar)
             | Op (`BufferState, [ capacity; contents ]) ->
-                (capacity, contents, Option.value (scalar_element contents) ~default:Syntax.Unit)
+                ( capacity,
+                  contents,
+                  Option.value
+                    (Option.bind (expression_type contents) Core.array_element)
+                    ~default:(Scalar Syntax.Unit) )
             | _ -> assert false
           in
-          let unknown = fresh_value (Buffer scalar) in
+          let unknown = fresh_value (Storage (scalar, Owner)) in
           if written contents_written && written capacity_written then unknown
           else
             let capacity =
@@ -5405,7 +5413,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         match value with
         | Op (`BufferState, [ capacity; contents ]) ->
             Op (`Le, [ Op (`Size, [ contents ]); capacity ]) :: facts
-        | V (_, Buffer _) ->
+        | V (_, Storage (_, Owner)) ->
             Op (`Le, [ Op (`BufferLength, [ value ]); Op (`BufferCapacity, [ value ]) ]) :: facts
         | _ -> facts)
       env []
@@ -5445,12 +5453,13 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
   in
   let snapshot env (argument : Cbpv.value) value =
     match (argument.form, argument.typ) with
-    | Variable view, Slice _ -> (
+    | Variable view, Storage (_, Interval _) -> (
         match view_state env view with
         | Some (_, _, contents, offset, length) ->
             Op (`ViewValue, [ normalize (Op (`Segment, [ contents; offset; length ])) ])
         | None -> value)
-    | Variable buffer, Buffer _ -> Option.value (IntMap.find_opt buffer.uid env) ~default:value
+    | Variable buffer, Storage (_, Owner) ->
+        Option.value (IntMap.find_opt buffer.uid env) ~default:value
     | _ -> value
   in
   let instantiate (callee : Core.function_decl) values =
@@ -5509,17 +5518,41 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             unreachable context c;
             unreachable_block context a;
             unreachable_block context b
-        | Borrow (_, c, _, _, b) ->
+        | Lend (_, Storage.Split (c, _, _), b) ->
             split_proof context c.source (fun () -> true);
             unreachable context c;
             unreachable_block context b
-        | Loop (c, _, _, b) | BufferScope (_, c, b) ->
+        | Loop (c, _, _, b) | Region (_, Some c, b) ->
             unreachable context c;
             unreachable_block context b
-        | BufferView (_, _, b) | Region (_, b) -> unreachable_block context b
+        | Lend (_, Storage.Whole _, b) | Region (_, None, b) -> unreachable_block context b
         | Bind (_, c) | Set (_, c) | Return c | Assert c | Eval c | Unpack (_, _, c) ->
             unreachable context c)
       body
+  in
+  let havoc_resources env arguments =
+    List.fold_left
+      (fun (after, facts) (argument : Cbpv.value) ->
+        match (argument.form, argument.typ) with
+        | Variable buffer, Storage (scalar, Owner) ->
+            let contents = fresh_value (Array (scalar, [ Dynamic buffer.uid ])) in
+            let capacity = fresh_value (Scalar Syntax.Nat) in
+            (IntMap.add buffer.uid (Op (`BufferState, [ capacity; contents ])) after, facts)
+        | Variable view, Storage (scalar, Interval (_, _)) -> (
+            match view_state after view with
+            | Some (root, capacity, contents, offset, length) ->
+                let replacement = fresh_value (Array (scalar, [ Dynamic view.uid ])) in
+                ( IntMap.add root
+                    (Op
+                       ( `BufferState,
+                         [
+                           capacity; Op (`SegmentReplace, [ contents; offset; length; replacement ]);
+                         ] ))
+                    after,
+                  Op (`Equal, [ Op (`Size, [ replacement ]); length ]) :: facts )
+            | None -> (after, facts))
+        | _ -> (after, facts))
+      (env, []) arguments
   in
   let call ~request env context (t : term) symbol instances arguments values finish =
     let callee = Core.function_by_id p symbol in
@@ -5530,7 +5563,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     in
     let name = symbol.spelling in
     (* Resource observations occur after all operands have completed. *)
-    let before = instantiate callee (List.map2 (snapshot env) arguments values) in
+    let input_values = List.map2 (snapshot env) arguments values in
+    let before = instantiate callee input_values in
     List.iter2
       (fun (parameter : binding) ((argument : Cbpv.value), value) ->
         check_shape before context parameter.typ argument.site value)
@@ -5541,7 +5575,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     in
     let has_resources =
       List.exists
-        (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
+        (fun (b : binding) -> match b.typ with Storage _ -> true | _ -> false)
         callee.parameters
     in
     let results = List.map discharge preconditions in
@@ -5576,41 +5610,21 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         env
       else forget_effect_state env
     in
-    let after, facts =
-      List.fold_left
-        (fun (after, facts) (argument : Cbpv.value) ->
-          match (argument.form, argument.typ) with
-          | Variable buffer, Buffer scalar ->
-              let contents = fresh_value (Array (Scalar scalar, [ Dynamic buffer.uid ])) in
-              let capacity = fresh_value (Scalar Syntax.Nat) in
-              (IntMap.add buffer.uid (Op (`BufferState, [ capacity; contents ])) after, facts)
-          | Variable view, Slice (scalar, _, _) -> (
-              match view_state after view with
-              | Some (root, capacity, contents, offset, length) ->
-                  let replacement = fresh_value (Array (Scalar scalar, [ Dynamic view.uid ])) in
-                  ( IntMap.add root
-                      (Op
-                         ( `BufferState,
-                           [
-                             capacity;
-                             Op (`SegmentReplace, [ contents; offset; length; replacement ]);
-                           ] ))
-                      after,
-                    Op (`Equal, [ Op (`Size, [ replacement ]); length ]) :: facts )
-              | None -> (after, facts))
-          | _ -> (after, facts))
-        (after, []) arguments
+    let readonly =
+      Core.observes_storage callee && not (List.mem callee.source.name (Core.syntax p).externals)
     in
+    let after, facts = if readonly then (after, []) else havoc_resources after arguments in
     let result =
       if
-        has_resources || callee.source.effect_tail <> None || callee.source.effects <> []
+        (has_resources && not readonly) || callee.source.effect_tail <> None
+        || callee.source.effects <> []
         || (contract && callee.ensures <> [] && not (List.mem symbol observed))
       then if t.typ = Scalar Syntax.Unit then Op (`Tuple, []) else fresh_value t.typ
       else
         normalize
           (Op
              ( `Call (symbol, t.id, t.typ :: List.map (fun (arg : Cbpv.value) -> arg.typ) arguments),
-               values ))
+               input_values ))
     in
     let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
     let instantiated = IntMap.add callee.result.uid result instantiated in
@@ -5824,7 +5838,16 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
       match c.operation with
       | Execute (Primitive (`Apply, callback :: args)) -> (
           match (Vcgen.resolve_thunk direct callback).form with
-          | Thunk (parameters, body) -> `Force (parameters, body, args)
+          | Thunk (parameters, body)
+            when (not
+                    (List.exists
+                       (fun (b : binding) -> match b.typ with Storage _ -> true | _ -> false)
+                       parameters))
+                 ||
+                 match callback.typ with
+                 | Function (_, _, row) -> Effect_row.is_empty row
+                 | _ -> false ->
+              `Force (parameters, body, args)
           | _ -> `Compute c.operation)
       | other -> `Compute other
     in
@@ -5841,6 +5864,17 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         compute body
           (fun after facts result ->
             check_shape after facts c.typ body.origin result;
+            let after =
+              List.fold_left2
+                (fun after (parameter : binding) (argument : Cbpv.value) ->
+                  match (parameter.typ, argument.form) with
+                  | Storage (_, Owner), Variable actual -> (
+                      match IntMap.find_opt parameter.uid after with
+                      | Some state -> IntMap.add actual.uid state after
+                      | None -> after)
+                  | _ -> after)
+                after parameters args
+            in
             let outer =
               List.fold_left (fun e (p : binding) -> IntMap.remove p.uid e) after parameters
             in
@@ -5861,99 +5895,82 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               (Some c.typ) env context
               (normalize (operand test))
               (branch a) (branch b) done_
-        | Execute (Primitive (`TryAppend, [ { form = Variable buffer; _ }; arg ])) ->
-            let values = operand arg in
-            let state =
-              Option.value (IntMap.find_opt buffer.uid env) ~default:(V (buffer.uid, buffer.typ))
+        | Execute (Access ({ program = Return Separate; _ }, _)) -> done_ env context (B true)
+        | Execute (Access (definition, { form = Variable resource; _ } :: arguments)) -> (
+            let target =
+              match resource.typ with
+              | Storage (_, Owner) ->
+                  let state =
+                    Option.value
+                      (IntMap.find_opt resource.uid env)
+                      ~default:(V (resource.uid, resource.typ))
+                  in
+                  let capacity, contents =
+                    match normalize state with
+                    | Op (`BufferState, [ capacity; contents ]) -> (capacity, contents)
+                    | state -> (Op (`BufferCapacity, [ state ]), Op (`BufferValues, [ state ]))
+                  in
+                  Some (resource.uid, capacity, contents, N Z.zero, Op (`Size, [ contents ]))
+              | _ -> view_state env resource
             in
-            let capacity, contents =
-              match normalize state with
-              | Op (`BufferState, [ capacity; contents ]) -> (capacity, contents)
-              | state -> (Op (`BufferCapacity, [ state ]), Op (`BufferValues, [ state ]))
-            in
-            let fits =
-              Op
-                (`Le, [ Op (`Plus, [ Op (`Size, [ contents ]); Op (`Size, [ values ]) ]); capacity ])
-            in
-            choose env context fits
-              (fun env context ->
-                let state = Op (`BufferState, [ capacity; Op (`Concat, [ contents; values ]) ]) in
-                done_ (IntMap.add buffer.uid state env) context (B true))
-              (fun env context -> done_ env context (B false))
-        | Execute (Primitive (`BufferReserve, [ { form = Variable buffer; _ }; arg ])) ->
-            let requested = operand arg in
-            let state =
-              Option.value (IntMap.find_opt buffer.uid env) ~default:(V (buffer.uid, buffer.typ))
-            in
-            let capacity, contents =
-              match normalize state with
-              | Op (`BufferState, [ capacity; contents ]) -> (capacity, contents)
-              | state -> (Op (`BufferCapacity, [ state ]), Op (`BufferValues, [ state ]))
-            in
-            choose env context
-              (Op (`Gt, [ requested; capacity ]))
-              (fun env context ->
-                done_
-                  (IntMap.add buffer.uid (Op (`BufferState, [ requested; contents ])) env)
-                  context
-                  (Op (`Tuple, [])))
-              (fun env context -> done_ env context (Op (`Tuple, [])))
-        | Execute (Primitive (`BufferTruncate, [ { form = Variable buffer; _ }; arg ])) ->
-            let length = operand arg in
-            let state =
-              Option.value (IntMap.find_opt buffer.uid env) ~default:(V (buffer.uid, buffer.typ))
-            in
-            let capacity, contents =
-              match normalize state with
-              | Op (`BufferState, [ capacity; contents ]) -> (capacity, contents)
-              | state -> (Op (`BufferCapacity, [ state ]), Op (`BufferValues, [ state ]))
-            in
-            let valid =
-              Op
-                ( `And,
-                  [ Op (`Ge, [ length; N Z.zero ]); Op (`Le, [ length; Op (`Size, [ contents ]) ]) ]
-                )
-            in
-            if verify then runtime_check t context valid;
-            choose env context valid
-              (fun env context ->
-                let state = Op (`BufferState, [ capacity; Op (`Take, [ length; contents ]) ]) in
-                done_ (IntMap.add buffer.uid state env) context (Op (`Tuple, [])))
-              (fun _ _ -> ())
-        | Execute
-            (Primitive
-              ( ((`Values | `ViewLength | `ViewAt | `ViewWrite | `Fill) as operation),
-                { form = Variable view; _ } :: arguments ))
-          when Option.is_some (view_state env view) -> (
-            let values = List.map operand arguments in
-            match view_state env view with
-            | Some (root, capacity, contents, offset, length) -> (
-                let observed = Op (`Segment, [ contents; offset; length ]) in
-                let update replacement =
-                  done_
-                    (IntMap.add root (Op (`BufferState, [ capacity; replacement ])) env)
-                    context
-                    (Op (`Tuple, []))
-                in
-                match (operation, values) with
-                | `ViewLength, [] -> done_ env context length
-                | `Values, [] -> done_ env context observed
-                | `ViewAt, [ index ] ->
-                    if verify then (
-                      runtime_check t context (Op (`Ge, [ index; N Z.zero ]));
-                      runtime_check t context (Op (`Lt, [ index; length ])));
-                    done_ env context (Op (`Index, [ contents; Op (`Plus, [ offset; index ]) ]))
-                | `Fill, [ value ] ->
-                    update (Op (`SegmentFill, [ contents; offset; length; value ]))
-                | `ViewWrite, [ index; value ] ->
-                    if verify then (
-                      runtime_check t context (Op (`Ge, [ index; N Z.zero ]));
-                      runtime_check t context (Op (`Lt, [ index; length ])));
-                    update (Op (`SegmentWrite, [ contents; Op (`Plus, [ offset; index ]); value ]))
-                | _ -> assert false)
+            match target with
             | None ->
                 if verify then runtime_check t context (Unknown t.id);
-                done_ (forget_buffers env) context (Unknown t.id))
+                done_ (forget_buffers env) context (Unknown t.id)
+            | Some (root, capacity, contents, offset, length) ->
+                let values = List.map operand arguments in
+                let arg () = List.hd values in
+                let test = function
+                  | Storage.Fits ->
+                      Op (`Le, [ Op (`Plus, [ length; Op (`Size, [ arg () ]) ]); capacity ])
+                  | Larger -> Op (`Gt, [ arg (); capacity ])
+                  | Initialized ->
+                      Op (`And, [ Op (`Ge, [ arg (); N Z.zero ]); Op (`Le, [ arg (); length ]) ])
+                in
+                let index context =
+                  if verify then (
+                    runtime_check t context (Op (`Ge, [ arg (); N Z.zero ]));
+                    runtime_check t context (Op (`Lt, [ arg (); length ])));
+                  Op (`Plus, [ offset; arg () ])
+                in
+                let change (env, context) edit =
+                  let capacity, contents =
+                    match edit with
+                    | Storage.Initialize -> (capacity, Op (`Concat, [ contents; arg () ]))
+                    | Reallocate -> (arg (), contents)
+                    | Forget -> (capacity, Op (`Take, [ arg (); contents ]))
+                    | Broadcast ->
+                        (capacity, Op (`SegmentFill, [ contents; offset; length; arg () ]))
+                    | Store ->
+                        ( capacity,
+                          Op (`SegmentWrite, [ contents; index context; List.nth values 1 ]) )
+                  in
+                  (IntMap.add root (Op (`BufferState, [ capacity; contents ])) env, context)
+                in
+                let finish (env, context) answer =
+                  let result =
+                    match answer with
+                    | Storage.Flag b -> B b
+                    | Unit -> Op (`Tuple, [])
+                    | Extent -> length
+                    | Capacity -> capacity
+                    | Snapshot -> (
+                        match resource.typ with
+                        | Storage (_, Owner) -> contents
+                        | _ -> Op (`Segment, [ contents; offset; length ]))
+                    | Load -> Op (`Index, [ contents; index context ])
+                    | Separate -> assert false
+                  in
+                  done_ env context result
+                in
+                let branch (env, context) guard yes no =
+                  choose env context (test guard) (fun e c -> yes (e, c)) (fun e c -> no (e, c))
+                in
+                let check (env, context) guard next =
+                  if verify then runtime_check t context (test guard);
+                  branch (env, context) guard next (fun _ -> ())
+                in
+                Storage.run ~branch ~check ~change ~finish (env, context) definition.program)
         | Execute (Call (symbol, instances, _, args)) ->
             let values = List.map operand args in
             let context =
@@ -5993,7 +6010,11 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             | External _ -> done_ (forget_buffers env) context (Unknown t.id)
             | Scoped { ordinal; request = payload; _ } ->
                 let name, _, _ = List.nth (Core.effect_operations instance.typ) ordinal in
-                let values = List.map operand arguments in
+                let values =
+                  match (payload, arguments) with
+                  | Storage _, [ { form = Variable b; _ } ] -> [ V (b.uid, b.typ) ]
+                  | _ -> List.map operand arguments
+                in
                 (match (arguments, values) with
                 | [ argument ], [ value ] -> check_shape env context payload argument.site value
                 | _ -> ());
@@ -6010,16 +6031,31 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                 (fun (operation, argument, clause) ->
                   let protocol = snd (Option.get (Core.effect_signature instance.typ operation)) in
                   let dispatch active env context arguments resume =
-                    let env =
+                    let env, resume =
                       match (argument, arguments) with
-                      | Some binder, [ payload ] -> IntMap.add binder.uid payload env
-                      | Some binder, [] -> IntMap.add binder.uid (Op (`Tuple, [])) env
-                      | None, [] -> env
-                      | None, [ _ ]
-                        when fst (Option.get (Core.effect_signature instance.typ operation))
-                             = Core.unit ->
-                          env
-                      | _ -> assert false
+                      | Some ({ typ = Storage _; _ } as binder : binding), [ V (id, Storage _) ]
+                        when IntMap.mem id env ->
+                          let restore env context result =
+                            let state = IntMap.find binder.uid env in
+                            resume
+                              (IntMap.add id state (IntMap.remove binder.uid env))
+                              context result
+                          in
+                          (IntMap.add binder.uid (IntMap.find id env) env, restore)
+                      | Some ({ typ = Storage _; _ } as binder : binding), [ payload ] ->
+                          ( IntMap.add binder.uid payload (forget_buffers env),
+                            fun env context result -> resume (forget_buffers env) context result )
+                      | _ ->
+                          ( (match (argument, arguments) with
+                            | Some binder, [ payload ] -> IntMap.add binder.uid payload env
+                            | Some binder, [] -> IntMap.add binder.uid (Op (`Tuple, [])) env
+                            | None, [] -> env
+                            | None, [ _ ]
+                              when fst (Option.get (Core.effect_signature instance.typ operation))
+                                   = Core.unit ->
+                                env
+                            | _ -> assert false),
+                            resume )
                     in
                     let enclosing =
                       match protocol with
@@ -6090,7 +6126,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               | MatchSum (x, arms) ->
                   let name = match x.typ with Sum (n, _, _) -> n | _ -> assert false in
                   ( x,
-                    Some name,
+                    name,
                     List.map (fun (tag, b, t) -> ((`Constructor tag : Proof_symbol.t), b, t)) arms
                   )
               | _ -> assert false
@@ -6174,6 +6210,13 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                   handler.opaque_exit env context)
               handlers;
             done_ env context (fresh_value c.typ)
+        | Execute (Primitive (`Apply, { typ = Function (parameters, _, _); _ } :: args))
+          when List.exists (function Storage _ -> true | _ -> false) parameters ->
+            (* A borrowed arrow specifies access, not a state postcondition.
+               Forget resource facts even when its effect row is empty. *)
+            if verify && (total || fn.failures <> []) then runtime_check t context (Unknown t.id);
+            let after, facts = havoc_resources env args in
+            done_ after (facts @ context) (fresh_value c.typ)
         | (Quantify _ | Execute _) as operation ->
             let replacements =
               match operation with
@@ -6370,8 +6413,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               ~skip_no:(fun context -> unreachable_block context b)
               None env context (normalize condition) (arm a) (arm b)
               (fun env context _ -> post env context))
-    | Region (_, body) -> block body post env context
-    | BufferScope (buffer, capacity, body) ->
+    | Region (_, None, body) -> block body post env context
+    | Region (buffer, Some capacity, body) ->
         Hashtbl.replace sorts buffer.uid buffer.typ;
         evaluate env context capacity (fun env context capacity ->
             nested
@@ -6379,7 +6422,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               (IntMap.add buffer.uid (Op (`BufferState, [ capacity; Op (`Vector, []) ])) env)
               (Op (`BufferStateRules, []) :: context)
               body post)
-    | BufferView (parent, view, body) -> (
+    | Lend (parent, Storage.Whole view, body) -> (
         match IntMap.find_opt parent.uid env with
         | Some (Op (`BufferState, [ _; contents ])) ->
             let view_value =
@@ -6436,7 +6479,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                   (!failure, List.sort_uniq Int.compare !dependencies)
             | _ -> assert false)
           induction
-    | Borrow (parent, cut, left, right, body)
+    | Lend (parent, Storage.Split (cut, left, right), body)
       when match parent.typ with Array _ -> true | _ -> false ->
         evaluate env context cut (fun env context boundary ->
             let contents = logical env (V (parent.uid, parent.typ)) in
@@ -6454,7 +6497,10 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               |> IntMap.add right.uid (view cut (Op (`Minus, [ length; cut ])))
             in
             let leave after context =
-              let contents = logical after (Op (`BufferValues, [ V (root, Buffer Syntax.Unit) ])) in
+              let contents =
+                logical after
+                  (Op (`BufferValues, [ V (root, Storage (Scalar Syntax.Unit, Owner)) ]))
+              in
               let env =
                 IntMap.remove root after |> IntMap.remove left.uid |> IntMap.remove right.uid
                 |> IntMap.add parent.uid contents
@@ -6464,8 +6510,10 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             nested ~leave env
               (Op (`BufferStateRules, []) :: Op (`Le, [ cut; length ]) :: context)
               body post)
-    | Borrow (parent, cut, left, right, body)
-      when match parent.typ with Buffer _ -> true | _ -> Option.is_some (view_state env parent) ->
+    | Lend (parent, Storage.Split (cut, left, right), body)
+      when match parent.typ with
+           | Storage (_, Owner) -> true
+           | _ -> Option.is_some (view_state env parent) ->
         evaluate env context cut (fun env context boundary ->
             let root, offset, length =
               match view_state env parent with
@@ -6488,7 +6536,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               ~leave:(fun env context ->
                 (IntMap.remove left.uid (IntMap.remove right.uid env), context))
               env context body post)
-    | Borrow (parent, cut, _, _, body) ->
+    | Lend (parent, Storage.Split (cut, _, _), body) ->
         check_split context cut (Unknown cut.source);
         nested
           ~leave:(fun env _ -> (havoc env [ parent ], initial_context))
@@ -6691,7 +6739,7 @@ end = struct
       if not (Hashtbl.mem total_dependencies name) then (
         Hashtbl.add total_dependencies name ();
         ignore
-          (Vcgen.for_all_calls ~unknown:true
+          (Vcgen.for_all_calls ~program:p ~unknown:true
              ~call:(fun _ callee ->
                mark_total callee;
                true)
@@ -6714,7 +6762,7 @@ end = struct
       && ((not (List.mem fn.source.name (Core.syntax p).externals)) || fn.source.total)
       && fn.source.effect_tail = None
       && List.for_all abortive_effect fn.source.effects
-      && Vcgen.for_all_calls ~unknown:false
+      && Vcgen.for_all_calls ~program:p ~unknown:false
            ~call:(fun site callee ->
              if name = callee then Hashtbl.find_opt descents site = Some true
              else terminating (name :: path) callee)
@@ -6822,12 +6870,7 @@ let assignment_notes condition body =
                   (Core.diagnostic_term rhs.origin) );
             ]
         | Branch (_, a, b) -> writes a @ writes b
-        | Loop (_, _, _, body)
-        | Region (_, body)
-        | BufferScope (_, _, body)
-        | BufferView (_, _, body)
-        | Borrow (_, _, _, _, body) ->
-            writes body
+        | Loop (_, _, _, body) | Region (_, _, body) | Lend (_, _, body) -> writes body
         | _ -> [])
       statements
   in
@@ -7020,7 +7063,7 @@ end = struct
             let context = List.map expression obligation.context in
             if
               List.exists
-                (fun (b : binding) -> match b.typ with Buffer _ | Slice _ -> true | _ -> false)
+                (fun (b : binding) -> match b.typ with Storage _ -> true | _ -> false)
                 callee.parameters
             then callee.requires = [] || List.exists (fun fact -> normalize fact = B false) context
             else
@@ -7094,6 +7137,22 @@ end = struct
     in
     let (), requests =
       Smt.trace (fun () ->
+          List.iter
+            (fun (at, symbol) ->
+              let report, _, _, _ = Lazy.force verification in
+              let dependencies = Core.reachable p ~entry:symbol.spelling in
+              let subjects = List.map (fun fn -> fn.source.name) dependencies in
+              let failures =
+                List.filter
+                  (fun goal -> List.mem goal.subject subjects && not (proved goal))
+                  report.goals
+              in
+              if failures <> [] then
+                reject
+                  (Diagnostic.make "E2501" at Diagnostic.Unknown
+                     ("total callback contract for " ^ symbol.spelling
+                    ^ " is unproved; execution rejected")))
+            (Core.callback_contracts p);
           List.iter
             (fun (id, at) ->
               let _, _, proofs, _ = Lazy.force verification in
@@ -7170,7 +7229,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-75"
+let rules_version = "l-rules-76"
 
 let sort_json (id, sort) =
   let dimension = function
@@ -7225,6 +7284,7 @@ let module_evidence p report =
       let evidence_hash =
         Modules.digest
           ( rules_version,
+            syntax.prelude_digest,
             entry.interface_hash,
             entry.implementation_hash,
             dependencies,

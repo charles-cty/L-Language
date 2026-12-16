@@ -103,7 +103,9 @@ and typ resolve bound = function
                    (expression resolve bound (Syntax.dimension_expression Diagnostic.nowhere arg))
              | TypeArgument t -> TypeArgument (typ resolve bound t))
            ds)
-  | (Scalar _ | Bytes | Never | Borrowed _) as t -> t
+  | TotalArrow t -> TotalArrow (typ resolve bound t)
+  | Borrowed (family, t) -> Borrowed (family, typ resolve bound t)
+  | (Scalar _ | Bytes | Never) as t -> t
 
 and proof_block resolve bound commands =
   let expr = expression resolve bound in
@@ -141,6 +143,7 @@ and block resolve bound = function
       let expr = expression resolve bound in
       let statement, next =
         match s.statement with
+        | Loan (name, x) -> (Loan (name, expr x), (name, name) :: bound)
         | Let (mut, name, t, x) ->
             (Let (mut, name, Option.map (typ resolve bound) t, expr x), (name, name) :: bound)
         | Unpack (w, name, x) -> (Unpack (w, name, expr x), (w, w) :: (name, name) :: bound)
@@ -313,7 +316,9 @@ and block_key body =
     body
 
 and type_key = function
-  | (Borrowed _ | Scalar _ | Bytes | Never) as t -> t
+  | TotalArrow t -> TotalArrow (type_key t)
+  | Borrowed (family, t) -> Borrowed (family, type_key t)
+  | (Scalar _ | Bytes | Never) as t -> t
   | Named (name, ds) ->
       let argument = function
         | TypeArgument t -> TypeArgument (type_key t)

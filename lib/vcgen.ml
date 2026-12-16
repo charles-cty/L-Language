@@ -187,13 +187,13 @@ let join ~normalize ~fresh ~sort ~result_type ~opaque guard facts before (a, fa,
               equations := Op (`Equal, [ v; Op (`If, [ guard; l; r ]) ]) :: !equations;
               v
           | _ -> raise Separate)
-      | Some (Core.Buffer scalar) -> (
+      | Some (Core.Storage (scalar, Owner)) -> (
           match (l, r) with
           | Op (`BufferState, [ a; xs ]), Op (`BufferState, [ b; ys ]) ->
               let capacity = phi (Some (Core.Scalar Syntax.Nat)) a b in
               let contents =
                 phi
-                  (Some (Core.Array (Core.Scalar scalar, [ Core.Dynamic (-1) ])))
+                  (Some (Core.Array (scalar, [ Core.Dynamic (-1) ])))
                   (normalize xs) (normalize ys)
               in
               Op (`BufferState, [ capacity; contents ])
@@ -360,10 +360,12 @@ and reify temps (c : Cbpv.computation) =
           | Some (Index_array _, _) -> Gather (v x, v i)
           | Some _ -> Op (`Index, [ v x; v i ])
           | None -> assert false)
-      | Primitive ((`Fill | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate), _)
-      | Resume _ | Perform _ ->
-          Unknown c.source
-      | Primitive (`Independent, _) -> B true
+      | Resume _ | Perform _ -> Unknown c.source
+      | Access (definition, args) -> (
+          match definition.program with
+          | Storage.Return Separate -> B true
+          | Return _ -> Op ((definition.source :> Proof_symbol.t), List.map v args)
+          | _ -> Unknown c.source)
       | Reduce (definition, array) ->
           (* Retain the named observation for library rewrite matching. Its
              ordered scalar definition is shared with execution in Reduction. *)
@@ -391,8 +393,9 @@ let rec for_all_roots ~bind term body =
       | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> term x
       | Branch (c, a, b) -> term c && block a && block b
       | Loop (c, _, _, body) -> term c && block body
-      | Borrow (_, cut, _, _, body) | BufferScope (_, cut, body) -> term cut && block body
-      | Region (_, body) | BufferView (_, _, body) -> block body)
+      | Lend (_, Storage.Split (cut, _, _), body) | Region (_, Some cut, body) ->
+          term cut && block body
+      | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> block body)
     body
 
 (* A call in a stored thunk has one source ID across all applications.
@@ -444,18 +447,58 @@ let resolve_thunk locals (callback : Cbpv.value) =
 
 (* Creating a thunk does not evaluate its body. Follow latent calls only
    when forced, using the same edges for WP reachability and termination. *)
-let for_all_calls ~unknown ~call body =
-  let locals = local_thunks body in
+let for_all_calls ~program ~unknown ~call body =
+  (* Termination depends on immutable value identity, not whether a closure
+     escapes a local direct-call optimization. Retain aliases and projections. *)
+  let definitions = Hashtbl.create 16 in
+  let bind (b : Core.binding) (c : Cbpv.computation) =
+    if not b.mutable_ then Hashtbl.replace definitions b.uid c.origin
+  in
+  let rec collect (c : Cbpv.computation) =
+    match c.operation with
+    | Block body -> for_all_roots ~bind collect body
+    | _ -> List.for_all collect (Cbpv.children c)
+  in
+  ignore (for_all_roots ~bind collect body);
+  let rec resolve visited (t : Core.term) =
+    match t.node with
+    | Variable b when (not b.mutable_) && not (IntSet.mem b.uid visited) ->
+        Option.fold ~none:t
+          ~some:(resolve (IntSet.add b.uid visited))
+          (Hashtbl.find_opt definitions b.uid)
+    | Projection (x, i) -> (
+        let x = resolve visited x in
+        match x.node with
+        | Tuple xs -> resolve visited (List.nth xs i)
+        | RecordLiteral (_, fields) -> (
+            match x.typ with
+            | Record (_, _, _, types) ->
+                resolve visited (List.assoc (fst (List.nth types i)) fields)
+            | _ -> t)
+        | _ -> t)
+    | _ -> t
+  in
   let rec finite_term (c : Cbpv.computation) =
     match c.operation with
-    | Execute (Call (name, _, _, _)) -> call c.source name
+    | Execute (Call (name, _, _, args)) ->
+        let callee = Core.function_by_id program name in
+        call c.source name
+        && List.for_all2
+             (fun (p : Core.binding) arg -> (not p.total_callback) || finite_callback arg)
+             callee.parameters args
     | Execute
         ( Rank (_, f, _)
         | Primitive ((`Apply | `Rank | `Map | `Foldl | `Foldr | `Scanl), f :: _)
-        | Primitive (`Tabulate, [ _; f ]) ) -> (
-        match (resolve_thunk locals f).form with
-        | Thunk (_, body) -> finite_term body
-        | _ -> unknown)
+        | Primitive (`Tabulate, [ _; f ]) ) ->
+        finite_callback f
     | _ -> List.for_all finite_term (Cbpv.children c)
+  and finite_callback (f : Cbpv.value) =
+    match f.form with
+    | Thunk (_, body) -> finite_term body
+    | _ -> (
+        match (resolve IntSet.empty f.site).node with
+        | Core.Variable b when b.total_callback -> true
+        | Core.Lambda (_, body) -> finite_term (Cbpv.specification body)
+        | _ -> unknown)
   in
   for_all_roots ~bind:(fun _ _ -> ()) finite_term body

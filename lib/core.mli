@@ -10,10 +10,9 @@ type typ =
   | Sum of string * typ list * (string * typ option) list
   | Function of typ list * typ * Effect_row.t
   | Ranked of int list * typ
-  | Slice of Syntax.scalar * int * (int * bool) list
+  | Storage of typ * Storage.authority
   | Capability of capability
   | Bottom
-  | Buffer of Syntax.scalar
 
 and capability =
   | RegionScope
@@ -25,7 +24,14 @@ and capability =
 
 and resumption = Abort | Once of typ
 
-type binding = private { uid : int; name : string; typ : typ; mutable_ : bool }
+type binding = private {
+  uid : int;
+  name : string;
+  typ : typ;
+  mutable_ : bool;
+  total_callback : bool;
+}
+
 type operation_ref = Host_operation of Host.operation | Scoped_operation of int
 type function_id = private { slot : int; spelling : string }
 
@@ -71,10 +77,8 @@ and operation = private
   | Loop of term * term list * term option * statement list
   | Branch of term * statement list * statement list
   | Eval of term
-  | Borrow of binding * term * binding * binding * statement list
-  | BufferView of binding * binding * statement list
-  | Region of binding * statement list
-  | BufferScope of binding * term * statement list
+  | Lend of binding * (term, binding) Storage.partition * statement list
+  | Region of binding * term option * statement list
   | Unpack of binding * binding * term
 
 and proof_block = private {
@@ -139,6 +143,7 @@ val array_element : typ -> typ option
 val source_type : Diagnostic.span -> typ -> Syntax.typ
 val check : Syntax.program -> t
 val check_interface : Syntax.program -> unit
+val observes_storage : function_decl -> bool
 val functions : t -> function_decl list
 val function_at : t -> Diagnostic.span -> string
 val reachable : t -> entry:string -> function_decl list
@@ -146,6 +151,7 @@ val function_by_id : t -> function_id -> function_decl
 val syntax : t -> Syntax.program
 val guards : t -> guard list
 val calls : t -> call_obligation list
+val callback_contracts : t -> (Diagnostic.span * function_id) list
 val call_types : t -> term -> typ list
 val call_substitution : t -> term -> typ -> typ
 val call_instances : t -> term -> binding list

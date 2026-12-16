@@ -43,12 +43,14 @@ and typ =
   | Function of typ list * typ * effect_row
   | Ranked of typ * expr list
   | Named of string * type_argument list
-  | Borrowed of string * scalar
+  | TotalArrow of typ
+  | Borrowed of string * typ
 
 and type_argument = TypeArgument of typ | DimensionArgument of expr
 and stmt = { statement : stmt_node; span : span }
 
 and stmt_node =
+  | Loan of string * expr
   | Let of bool * string * typ option * expr
   | Assign of string * expr
   | Return of expr
@@ -694,7 +696,11 @@ and suffix ?(fields = true) p minimum left =
     | _ -> left
 
 and parse_type p =
-  if accept p "fn" then (
+  if accept p "total" then
+    match parse_type p with
+    | Function _ as t -> TotalArrow t
+    | _ -> error (current p).at "expected a function type after total"
+  else if accept p "fn" then (
     expect p "(";
     let parameters = separated p ")" parse_type in
     expect p "->";
@@ -708,8 +714,8 @@ and parse_type p =
     expect p "[";
     let scalar =
       match parse_type p with
-      | Scalar s -> s
-      | _ -> error (current p).at "borrowed resources require scalar elements"
+      | (Scalar _ | Named (_, [])) as element -> element
+      | _ -> error (current p).at "storage requires a scalar or an abstract element type"
     in
     expect p "]";
     Borrowed (family, scalar))
@@ -883,7 +889,11 @@ and statement p =
     match peek p with
     | "let" | "var" ->
         let mutable_ = (take p).text = "var" in
-        if (not mutable_) && accept p "unpack" then (
+        if (not mutable_) && accept p "borrow" then (
+          let name = identifier p in
+          expect p "=";
+          Loan (name, expression p 0))
+        else if (not mutable_) && accept p "unpack" then (
           expect p "(";
           let witness = identifier p in
           expect p ",";
@@ -1338,7 +1348,9 @@ let rec structure p ~standard_effects ~file ~nested module_name constraint_ =
           | Result (a, b) -> Result (rename a, rename b)
           | Function (ps, r, row) -> Function (List.map rename ps, rename r, row)
           | Ranked (t, rs) -> Ranked (rename t, rs)
-          | (Scalar _ | Bytes | Never | Borrowed _) as t -> t
+          | TotalArrow t -> TotalArrow (rename t)
+          | Borrowed (family, t) -> Borrowed (family, rename t)
+          | (Scalar _ | Bytes | Never) as t -> t
         in
         let operations =
           List.map

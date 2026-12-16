@@ -14,10 +14,8 @@ module Block = struct
     | Loop of 'a * Core.term list * Core.term option * 'a statement list
     | Branch of 'a * 'a statement list * 'a statement list
     | Eval of 'a
-    | Borrow of Core.binding * 'a * Core.binding * Core.binding * 'a statement list
-    | BufferView of Core.binding * Core.binding * 'a statement list
-    | Region of Core.binding * 'a statement list
-    | BufferScope of Core.binding * 'a * 'a statement list
+    | Lend of Core.binding * ('a, Core.binding) Storage.partition * 'a statement list
+    | Region of Core.binding * 'a option * 'a statement list
     | Unpack of Core.binding * Core.binding * 'a
 end
 
@@ -72,6 +70,7 @@ and instruction =
   | Binary of Operator.eager * value * value
   | Index of value * value
   | Primitive of Operator.primitive * value list
+  | Access of Container.definition * value list
   | Reduce of Reduction.definition * value
   | Rank of int list * value * value list
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
@@ -89,7 +88,13 @@ let body program symbol = Hashtbl.find program.blocks symbol
 
 let operands = function
   | Read _ | Text _ -> []
-  | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, _, _, vs) | Perform (_, _, vs) -> vs
+  | Vector vs
+  | Tuple vs
+  | Primitive (_, vs)
+  | Access (_, vs)
+  | Call (_, _, _, vs)
+  | Perform (_, _, vs) ->
+      vs
   | Record (_, fields) -> List.map snd fields
   | Resume (_, v) | Projection (v, _) | Unary (_, v) | Reduce (_, v) -> [ v ]
   | Variant (_, v) -> Option.to_list v
@@ -103,9 +108,9 @@ let rec block_roots body =
       match s.operation with
       | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> [ x ]
       | Branch (c, yes, no) -> c :: (block_roots yes @ block_roots no)
-      | Loop (c, _, _, body) | Borrow (_, c, _, _, body) | BufferScope (_, c, body) ->
+      | Loop (c, _, _, body) | Lend (_, Storage.Split (c, _, _), body) | Region (_, Some c, body) ->
           c :: block_roots body
-      | Region (_, body) | BufferView (_, _, body) -> block_roots body
+      | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> block_roots body
       | Have _ | HaveBlock _ -> [])
     body
 
@@ -128,17 +133,12 @@ let rec logical_block = function
 let rec has_effects c =
   let latent v = match v.form with Thunk (_, body) -> has_effects body | _ -> false in
   match c.operation with
-  | Handle _
-  | Execute
-      ( Resume _ | Perform _ | Call _
-      | Primitive
-          ( ( `Fill | `ViewAt | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate
-            | `BufferValues | `BufferLength | `BufferCapacity ),
-            _ ) ) ->
-      true
+  | Handle _ | Execute (Resume _ | Perform _ | Call _ | Access _) -> true
   | Execute (Primitive (`Apply, callback :: _))
     when match callback.typ with
-         | Core.Function (_, _, row) -> not (Effect_row.is_empty row)
+         | Core.Function (parameters, _, row) ->
+             (not (Effect_row.is_empty row))
+             || List.exists (function Core.Storage _ -> true | _ -> false) parameters
          | _ -> false ->
       true
   | Execute ins -> List.exists latent (operands ins)
@@ -209,7 +209,7 @@ let rec compatible a b =
   | Core.Function (ps, r, _), Core.Function (qs, s, _) ->
       List.length ps = List.length qs && List.for_all2 compatible ps qs && compatible r s
   | Core.Ranked (rs, t), Core.Ranked (ss, u) -> rs = ss && compatible t u
-  | Core.Slice (s, _, _), Core.Slice (t, _, _) -> s = t
+  | Core.Storage (s, Interval (_, _)), Core.Storage (t, Interval (_, _)) -> s = t
   | _ -> false
 
 (* Source bindings have already passed Core's scope and resource checks. Check
@@ -399,7 +399,7 @@ let validate root =
                   | _ -> List.mem scalar [ Syntax.Nat; I64; Integer ])
             | Core.Bottom -> ()
             | _ -> require false)
-        | Primitive (_, vs) -> List.iter (value scope) vs
+        | Access (_, vs) | Primitive (_, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
             value scope v;
             require (compatible c.typ v.typ)
@@ -481,7 +481,10 @@ let normalizer ~terms ~call =
               operands args (fun vs ->
                   match (Reduction.find name, vs) with
                   | Some definition, [ array ] -> execute (Reduce (definition, array))
-                  | _ -> execute (Primitive (name, vs)))
+                  | _ -> (
+                      match Container.find name with
+                      | Some definition -> execute (Access (definition, vs))
+                      | None -> execute (Primitive (name, vs))))
           | Core.Rank (ranks, f, args) ->
               operands (f :: args) (function
                 | f :: args -> execute (Rank (ranks, f, args))
@@ -543,10 +546,11 @@ let normalizer ~terms ~call =
               Option.iter (fun t -> ignore (term t)) decreases;
               Loop (term c, invariants, decreases, block body)
           | Core.Branch (c, a, b) -> Branch (term c, block a, block b)
-          | Core.Borrow (p, c, l, r, b) -> Borrow (p, term c, l, r, block b)
-          | Core.Region (r, b) -> Region (r, block b)
-          | Core.BufferView (p, v, b) -> BufferView (p, v, block b)
-          | Core.BufferScope (b, c, xs) -> BufferScope (b, term c, block xs)
+          | Core.Lend (p, Storage.Split (c, l, r), b) ->
+              Lend (p, Storage.Split (term c, l, r), block b)
+          | Core.Region (r, None, b) -> Region (r, None, block b)
+          | Core.Lend (p, Storage.Whole v, b) -> Lend (p, Storage.Whole v, block b)
+          | Core.Region (b, Some c, xs) -> Region (b, Some (term c), block xs)
         in
         { operation; span = s.span })
       body
@@ -684,7 +688,7 @@ let captures ?(types = []) parameters body =
             List.iter (binding bound) instances;
             List.iter (typ bound) types;
             List.iter (value bound) vs
-        | Vector vs | Tuple vs | Primitive (_, vs) -> List.iter (value bound) vs
+        | Vector vs | Tuple vs | Primitive (_, vs) | Access (_, vs) -> List.iter (value bound) vs
         | Rank (_, f, args) -> List.iter (value bound) (f :: args)
         | Record (_, fields) -> List.iter (fun (_, v) -> value bound v) fields
         | Perform (b, _, vs) ->
@@ -723,19 +727,19 @@ let captures ?(types = []) parameters body =
               expression c;
               block bound body;
               bound
-          | Region (_, body) ->
+          | Region (_, None, body) ->
               block bound body;
               bound
-          | Borrow (p, c, a, b, body) ->
+          | Lend (p, Storage.Split (c, a, b), body) ->
               expression c;
               binding bound p;
               block (bind (bind bound a) b) body;
               bound
-          | BufferScope (b, c, body) ->
+          | Region (b, Some c, body) ->
               expression c;
               block (bind bound b) body;
               bound
-          | BufferView (p, b, body) ->
+          | Lend (p, Storage.Whole b, body) ->
               binding bound p;
               block (bind bound b) body;
               bound
@@ -818,6 +822,8 @@ and format fmt (c : computation) =
             (match definition.fold.direction with Reduction.Left -> "left" | Right -> "right")
             (Operator.name definition.fold.combine)
             format_value array
+      | Access (definition, vs) ->
+          fprintf fmt "storage[%s](%a)" (Operator.name definition.source) values vs
       | Primitive (name, vs) -> fprintf fmt "%s(%a)" (Operator.name name) values vs
       | Rank (ranks, f, args) ->
           fprintf fmt "rank[%s](%a;%a)"
@@ -853,10 +859,10 @@ and format_statement fmt (s : statement) =
   | Unpack (w, b, x) -> named ("unpack " ^ w.name) b x
   | Branch (c, a, b) -> fprintf fmt "if (%a) { %a } else { %a }" format c body a body b
   | Loop (c, _, _, xs) -> fprintf fmt "while (%a) { %a }" format c body xs
-  | Region (b, xs) -> fprintf fmt "region %s { %a }" b.name body xs
-  | BufferScope (b, c, xs) -> fprintf fmt "buffer %s (%a) { %a }" b.name format c body xs
-  | BufferView (b, v, xs) -> fprintf fmt "borrow %s as %s { %a }" b.name v.name body xs
-  | Borrow (p, c, a, b, xs) ->
+  | Region (b, None, xs) -> fprintf fmt "region %s { %a }" b.name body xs
+  | Region (b, Some c, xs) -> fprintf fmt "buffer %s (%a) { %a }" b.name format c body xs
+  | Lend (b, Storage.Whole v, xs) -> fprintf fmt "borrow %s as %s { %a }" b.name v.name body xs
+  | Lend (p, Storage.Split (c, a, b), xs) ->
       fprintf fmt "split %s (%a) as %s,%s { %a }" p.name format c a.name b.name body xs
 
 (* Tail position is semantic control position, including administrative binds
@@ -905,8 +911,8 @@ let tail_resumptions roots =
             computation false c;
             block tail a;
             block tail b
-        | Region (_, b) | BufferView (_, _, b) -> block tail b
-        | BufferScope (_, c, b) | Borrow (_, c, _, _, b) ->
+        | Region (_, None, b) | Lend (_, Storage.Whole _, b) -> block tail b
+        | Region (_, Some c, b) | Lend (_, Storage.Split (c, _, _), b) ->
             computation false c;
             block tail b
         | Loop (c, _, _, b) ->

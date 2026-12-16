@@ -143,7 +143,31 @@ let write ~expression ~statement ~runtime fmt program =
               (function Eval (Call ("l_machine_borrowed", [ Id n ])) -> n = name | _ -> false)
               c.fn.body
           in
-          if borrowed then fprintf fmt "e->%s=lm_relocate_slice(f,old,e->%s);@\n" name name
+          let arguments =
+            List.filter_map
+              (function
+                | Eval (Call ("l_machine_argument", [ Id n; Int index; Int slice ])) when n = name
+                  ->
+                    Some (Z.to_int index, not (Z.equal slice Z.zero))
+                | _ -> None)
+              c.fn.body
+          in
+          if arguments <> [] then (
+            fprintf fmt "{LValue packed=e->%s;e->%s=l_array(ctx,&f->inputs,packed.length,false);@\n"
+              name name;
+            fprintf fmt "for(size_t i=0;i<packed.length;i++){@\n";
+            let slices =
+              List.filter_map (fun (i, slice) -> if slice then Some i else None) arguments
+            in
+            let condition =
+              match slices with
+              | [] -> "false"
+              | _ -> String.concat "||" (List.map (Printf.sprintf "i==%d") slices)
+            in
+            fprintf fmt
+              "e->%s.items[i]=(%s)?lm_relocate_slice(f,old,packed.items[i]):lm_relocate_value(ctx,f,old,packed.items[i]);}}@\n"
+              name condition)
+          else if borrowed then fprintf fmt "e->%s=lm_relocate_slice(f,old,e->%s);@\n" name name
           else fprintf fmt "e->%s=lm_relocate_value(ctx,f,old,e->%s);@\n" name name)
         c.fn.parameters;
       fprintf fmt "}@\n")
@@ -158,6 +182,22 @@ let write ~expression ~statement ~runtime fmt program =
             Call
               ("lm_effect", [ rename handler; rename count; Id dispatcher; Id (factory dispatcher) ])
         | Call ("l_closure", [ ctx; arena; code; arity; captures; Id dispatcher ]) ->
+            let target =
+              match code with
+              | Int code ->
+                  let name = "l_closure" ^ Z.to_string code in
+                  if
+                    List.exists
+                      (fun c ->
+                        c.fn.name = name
+                        && List.exists
+                             (function Eval (Call ("l_machine_argument", _)) -> true | _ -> false)
+                             c.fn.body)
+                      functions
+                  then name
+                  else dispatcher
+              | _ -> dispatcher
+            in
             Call
               ( "lm_closure",
                 [
@@ -167,7 +207,7 @@ let write ~expression ~statement ~runtime fmt program =
                   rename arity;
                   rename captures;
                   Id dispatcher;
-                  Id (factory dispatcher);
+                  Id (factory target);
                 ] )
         | Call ("l_machine_continuation", _) -> Id "((LValue){.continuation=f->continuation})"
         | Call (n, args) -> Call (n, List.map rename args)
@@ -376,7 +416,7 @@ let write ~expression ~statement ~runtime fmt program =
                       checks next
                 | _ -> None)
             | Action
-                ( Eval (Call (("l_arena_clear" | "l_leave" | "l_tick_at" | "l_buffer_restore"), _)),
+                ( Eval (Call (("l_arena_clear" | "l_leave" | "l_tick_at" | "l_storage_restore"), _)),
                   next ) ->
                 follow visited aliases constructor checks next
             | _ -> None
@@ -448,7 +488,7 @@ let write ~expression ~statement ~runtime fmt program =
             fprintf fmt
               "if(target.tag==L_EFFECT)return lm_request(ctx,f,%a,%a,target,argument,false);@\n"
               expr arena expression slot;
-            fprintf fmt "LValue args[]={target,argument};";
+            fprintf fmt "l_check_call(target,argument);LValue args[]={target,argument};";
             if Option.is_some tail then
               fprintf fmt "if(!lm_can_tail(f))return target.machine(ctx,%a,f,%a,args,2);@\n" expr
                 arena expression slot;
@@ -513,7 +553,11 @@ let write ~expression ~statement ~runtime fmt program =
               fprintf fmt "f->pc=%d;return lm_request(ctx,f,f->dst,NULL,%a,%a,true);@\n" next expr
                 evidence expr value
           | Action
-              ( Eval (Call (("l_enter" | "l_leave" | "l_machine_mode" | "l_machine_borrowed"), _)),
+              ( Eval
+                  (Call
+                    ( ( "l_enter" | "l_leave" | "l_machine_mode" | "l_machine_borrowed"
+                      | "l_machine_argument" ),
+                      _ )),
                 next ) ->
               jump next
           | Action ((Eval (Call ("l_arena_open", [ arena ])) as s), next) ->
@@ -524,13 +568,11 @@ let write ~expression ~statement ~runtime fmt program =
               fprintf fmt "lm_untrack(f,%a,l_unit());@\n" expr arena;
               emit s;
               jump next
-          | Action
-              ((Assign (_, Call (("l_buffer_borrow" | "l_buffer_view"), buffer :: _)) as s), next)
-            ->
+          | Action ((Assign (_, Call ("l_storage_borrow", buffer :: _)) as s), next) ->
               emit s;
               fprintf fmt "lm_track_buffer(f,%a);@\n" expr buffer;
               jump next
-          | Action ((Eval (Call ("l_buffer_restore", [ buffer ])) as s), next) ->
+          | Action ((Eval (Call ("l_storage_restore", [ buffer ])) as s), next) ->
               fprintf fmt "lm_untrack(f,NULL,%a);@\n" expr buffer;
               emit s;
               jump next
