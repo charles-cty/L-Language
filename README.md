@@ -145,7 +145,9 @@ the runtime header and Souffle rules.
 
 Standard sum and effect declarations live in [prelude.l](stdlib/prelude.l),
 parsed by the ordinary frontend. Effects support explicit instances and
-declared row parameters. The expression `resume(value)` targets the nearest
+declared row parameters. Callback types use [row unification](docs/effect-rows.md#unifying-callback-rows).
+Closed rows must match exactly. Unannotated immutable lambdas and their
+direct aliases can instantiate an inferred outer row per use. The expression `resume(value)` targets the nearest
 operation clause. See [effect rows](docs/effect-rows.md) for non-tail
 resumption, row-polymorphic callbacks and the limits of tail-call elimination.
 [affine_effects.l](examples/affine_effects.l) shows these features in use.

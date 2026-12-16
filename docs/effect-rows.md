@@ -45,12 +45,68 @@ end
 
 [Run this example](../examples/affine_effects.l) with `lc run` or `lc build`.
 It returns 22. Each call instantiates `r` independently. Row parameters are
-rigid when checking the generic function body. Arrow compatibility includes
-latent effects; an effectful callback cannot be passed as a pure callback.
-Several callback arguments sharing a row contribute to the permitted effects.
-The checker solves these variables within the call. An unhandled effect
-must appear in the enclosing function's declaration, even when reached
+rigid when checking the generic function body. An unhandled effect must
+appear in the enclosing function's declaration, including when reached
 through a forward or recursive call.
+
+## Unifying callback rows
+
+Function values must agree on argument types, result types and latent effect
+rows. This also applies to arrows inside another type. Two closed rows must
+match exactly, including instance identities and label multiplicities.
+An open row can unify with another row by solving its flexible tail.
+
+```text
+fun both[r:Effect](f:fn()->Nat effects {|r}, g:fn()->Nat effects {|r})
+    => (out:Nat) effects {|r}
+do
+    return f()+g()
+end
+
+fun main() => (out:Nat) do
+    let n:Nat=3
+    let f=fun()=>n
+    let alias=f
+    let first=both(alias,f)
+    return handle e:Reader[Nat] in
+        first+both(alias,fun()=>perform e.get())
+    with
+        return x=>x
+        get()=>resume(5)
+    end
+end
+```
+
+The result is `14`. The first call instantiates the shared row to `{}`.
+In the second, the two callbacks start with `{|a}` and `{e|b}`. Unification
+sets `a` to `{e|b}`. The remaining unconstrained tail closes to `{}` when the
+call needs its execution effects, giving both callbacks the same row `{e}`.
+The handler consumes that label. Swapping the arguments gives the same row.
+
+An inferred lambda gets a fresh outer tail when its body has a closed row.
+An unannotated immutable `let` generalizes this tail for a lambda or a direct
+alias of such a binding. Each read gets a fresh instance. The closure is
+created once. Captured labels, rigid tails from the environment, parameter
+and result types, and resource permissions stay fixed. No such generalization
+occurs for `var`, explicit annotations, parameters, loans or computed bindings.
+A nested call can leave an unconstrained result tail open for the enclosing
+call. Evidence obligations and borrowed access require their rows to be
+settled before those checks.
+
+If `f` above is declared as `let f:fn()->Nat=fun()=>n`, both `f` and its
+alias have the closed row `{}`. The second call then fails. Prefer an open
+callback interface when the effect should vary. To adapt a fixed callback
+at a particular call site, write `both(fun()=>alias(),fun()=>perform e.get())`.
+The wrapper has its own inferred row and still requires every effect of
+calling `alias`.
+
+## Computations and captures
+
+A body may use fewer effects than its declaration allows. The checker
+compares the operations left after handling with those permissions without
+solving row variables. This check cannot convert a value of type
+`fn()->Nat effects {}` to `fn()->Nat effects {e}`. Module implementations
+also retain the separate [signature refinement](module-refinement.md) check.
 
 Rows contain scoped instance identities and an optional row variable. Their
 representation retains duplicate labels, and removal consumes one matching
@@ -61,11 +117,20 @@ row. Effect capture in a returned function remains in that function's arrow
 row and cannot be erased to escape the installation.
 
 Functions can also request [implicit instance evidence](implicit-evidence.md#effect-evidence)
-or exclude an instance or family with a lack constraint. Row variables must be
-declared in function headers. Each call solves its own row variables.
+or exclude an instance or family with a lack constraint. Source-level row
+variables must be declared in function headers. Each call gets its own row
+variables.
 Mutable-resource captures and escaping continuation values remain unsupported.
 Handler clauses can still access their enclosing live bindings and resources;
 the capture restriction applies to ordinary value closures.
+
+The shared-row rule and the use of fresh tails follow Leijen's
+[Koka paper](https://arxiv.org/abs/1406.2061) (§§2.3–2.4 and 3.2). L limits
+local generalization to the outer tail described above. [Prism](https://www.stephendiehl.com/posts/prism/)
+distinguishes computation effects from usage requirements. L tracks storage
+permissions and captures separately through its [borrow rules](borrowed-arrows.md).
+
+## Execution and verification
 
 The interpreter, native backend, and verifier consume the shared CBPV core.
 Non-tail `resume` returns the handled computation's answer to the operation

@@ -18,7 +18,9 @@ Checking is bidirectional. An unannotated binding synthesizes its type from
 the initializer. An annotation or declared result checks the expression
 against that type. Named function signatures are fixed before checking bodies,
 including for mutual recursion. Generic arguments are solved at each call.
-Local bindings are monomorphic.
+Local value types stay monomorphic. An unannotated immutable lambda or its
+direct alias can generalize the [outer effect row](effect-rows.md#unifying-callback-rows).
+Each use instantiates that row independently while sharing the same closure.
 
 [Pure callback contracts](callback-contracts.md) verify scalar and bounded
 behavior premises for these values, including returned public interfaces.

@@ -51,10 +51,11 @@ parameter is an error. There is no explicit type-application syntax.
 
 Unconstrained numeric literals use I64. An annotation supplies another type
 when no argument or result context determines it. Generic record and sum
-constructors still need their expected nominal type. Local bindings hold
-monomorphic values. Named array callbacks such as `rank(identity,0)` instantiate
-the function at the cell types. An explicit lambda can adapt a generic name
-to another higher-order argument.
+constructors still need their expected nominal type. Local bindings do not
+generalize value-type parameters. Inferred lambdas can generalize their
+[outer effect row](effect-rows.md#unifying-callback-rows). Named array callbacks
+such as `rank(identity,0)` instantiate the function at the cell types. An
+explicit lambda can adapt a generic name to another higher-order argument.
 
 ## Execution and safety
 
@@ -103,7 +104,7 @@ direct calls, named array callbacks, and CLI argument adapters.
 
 Proof reports use [the current rules](vcgen.md#proof-rules). Replay checks the source and rule version and
 reruns the trusted verifier. General higher-order behavioral contracts,
-polymorphic local bindings, resource polymorphism,
+local value-type generalization, resource polymorphism,
 and general abstract type aliases remain open.
 
 Run [generic_functions.l](../examples/generic_functions.l) from the repository
