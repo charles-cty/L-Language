@@ -365,7 +365,10 @@ let rec type_name = function
   | Storage (s, Owner) -> "Buffer[" ^ type_name s ^ "]"
 
 let intrinsic label scalar =
- List.exists (fun (p:Syntax.protocol) -> p.capability_name=label && List.mem scalar p.primitives) Syntax.prelude.protocols
+  List.exists
+    (fun (p : Syntax.protocol) -> p.capability_name = label && List.mem scalar p.primitives)
+    Syntax.prelude.protocols
+
 let numeric = intrinsic "FromInteger"
 let element = function Scalar s | Array (Scalar s, _) -> Some s | _ -> None
 let array_element = function Array (t, _) -> Some t | _ -> None
@@ -725,6 +728,8 @@ let check_affine continuation body =
   in
   ignore (count body)
 
+exception Need_library of Syntax.function_decl
+
 let elaborate ~interface_only (syntax : Syntax.program) =
   let next = ref 0 in
   let fresh () =
@@ -854,6 +859,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     expanding := name :: !expanding;
     Fun.protect ~finally:(fun () -> expanding := List.tl !expanding) action
   in
+  let lower_bounds = Hashtbl.create 16 in
   let translate_row env at (row : Syntax.effect_row) =
     let labels =
       List.map
@@ -877,7 +883,12 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           | Some row -> row.Effect_row.tail
           | None -> error at "unbound effect-row parameter %s" name)
     in
-    Effect_row.make ?tail labels
+    let row = Effect_row.make ?tail labels in
+    match tail with
+    | Some v ->
+        Effect_row.union row
+          (Option.value ~default:Effect_row.empty (Hashtbl.find_opt lower_bounds v.id))
+    | None -> row
   in
   let row_check at action =
     try action () with Effect_row.Mismatch message -> error at "%s" message
@@ -912,15 +923,15 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     | Syntax.Borrowed _ ->
         error at "borrowed types are permitted only as direct function parameters"
     | Syntax.Named (name, []) when List.mem_assoc name parameters -> List.assoc name parameters
+    | Syntax.Named (name, _) when List.mem_assoc name parameters ->
+        error at "type parameter %s has kind Type and cannot be applied" name
     | Syntax.Named (name, arguments) -> (
         match
           List.find_opt (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
         with
         | Some declaration ->
             let type_count = List.length declaration.record_types in
-            require at
-              (List.length arguments = type_count + List.length declaration.record_dimensions)
-              "record argument count mismatch";
+            Kind.data at type_count (List.length declaration.record_dimensions) arguments;
             let type_arguments = List.filteri (fun i _ -> i < type_count) arguments in
             let actual_types =
               List.map
@@ -958,9 +969,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             require at
               (not (List.mem name !expanding))
               "recursive value storage needs an explicit indirection";
-            require at
-              (List.length arguments = List.length declaration.type_parameters)
-              "sum type argument count mismatch";
+            Kind.data at (List.length declaration.type_parameters) 0 arguments;
             let actuals =
               List.map
                 (function
@@ -1033,7 +1042,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       | Some d -> d
       | None -> error at "unknown effect family %s" kind
     in
-    Kind.apply at {inputs=Kind.types (List.length declaration.parameters);output=Effect} (Kind.types (List.length arguments)) Effect;
+    Kind.apply at
+      { inputs = Kind.types (List.length declaration.parameters); output = Effect }
+      (Kind.types (List.length arguments))
+      Effect;
     let parameters = List.combine declaration.parameters arguments @ parameters in
     let operations =
       List.map
@@ -1196,23 +1208,34 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let protocols = Syntax.prelude.protocols @ syntax.protocols in
   unique nowhere (List.map (fun p -> p.Syntax.capability_name) protocols);
   let protocol at name =
-    match List.find_opt (fun p -> p.Syntax.capability_name=name) protocols with
+    match List.find_opt (fun p -> p.Syntax.capability_name = name) protocols with
     | Some p -> p
     | None -> error at "unknown capability %s" name
   in
-  let method_type (p:Syntax.protocol) target (m:Syntax.function_decl) =
-    let translate = translate_type ~parameters:[p.parameter,target] [] m.span in
-    Function(List.map(fun (_,ty)->translate ty)m.parameters,translate m.result_type,Effect_row.empty)
+  let method_type (p : Syntax.protocol) target (m : Syntax.function_decl) =
+    let translate = translate_type ~parameters:[ (p.parameter, target) ] [] m.span in
+    Function
+      ( List.map (fun (_, ty) -> translate ty) m.parameters,
+        translate m.result_type,
+        Effect_row.empty )
   in
-  List.iter (fun (p:Syntax.protocol) ->
-    unique nowhere (List.map(fun (m:Syntax.function_decl)->m.name)p.methods);
-    require nowhere (p.methods<>[]) "empty capability signature";
-    List.iter(fun (m:Syntax.function_decl)->
-      require m.span (m.instances=[] && m.type_parameters=[] && m.dimensions=[] && m.row_parameters=[] && m.effects=[] && m.effect_tail=None && m.bounds=[] && m.requires=[] && m.ensures=[] && m.failures=[] && m.witness=None) "dictionary methods require pure first-order signatures without contracts";
-      ignore(method_type p (TypeParameter(-1,p.parameter)) m))p.methods)protocols;
-  let type_bounds=Hashtbl.create 16 and effect_bounds=Hashtbl.create 16 in
-  let dictionary_slots=Hashtbl.create 16 and providers=ref [] in
-  let automatic=Hashtbl.create 16 in
+  List.iter
+    (fun (p : Syntax.protocol) ->
+      unique nowhere (List.map (fun (m : Syntax.function_decl) -> m.name) p.methods);
+      require nowhere (p.methods <> []) "empty capability signature";
+      List.iter
+        (fun (m : Syntax.function_decl) ->
+          require m.span
+            (m.instances = [] && m.type_parameters = [] && m.dimensions = []
+           && m.row_parameters = [] && m.effects = [] && m.effect_tail = None && m.bounds = []
+           && m.requires = [] && m.ensures = [] && m.failures = [] && m.witness = None)
+            "dictionary methods require pure first-order signatures without contracts";
+          ignore (method_type p (TypeParameter (-1, p.parameter)) m))
+        p.methods)
+    protocols;
+  let type_bounds = Hashtbl.create 16 and effect_bounds = Hashtbl.create 16 in
+  let dictionary_slots = Hashtbl.create 16 and providers = ref [] in
+  let automatic = Hashtbl.create 16 in
   let interfaces =
     List.map
       (fun (source : Syntax.function_decl) ->
@@ -1271,56 +1294,104 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               | _ -> error source.span "instance parameter requires a declared effect family")
             source.instances
         in
-        let slots=ref [] and extra=ref [] in
-        let env_with_instances = List.map(fun b->b.name,b)instances @ env in
-        List.iter(fun (bound:Syntax.bound) ->
-          let label,args=match bound.label with
-          | Syntax.Named (name,args)->name,args
-          | _ -> error source.span "a constraint requires a capability or effect label" in
-          let subject=bound.subject in
-          let add table id value =
-            let previous=Option.value ~default:[] (Hashtbl.find_opt table id) in
-            require source.span (not(List.mem_assoc value previous)) "duplicate or contradictory row constraint";
-            Hashtbl.replace table id ((value,bound.lacks)::previous)
-          in
-          match List.assoc_opt subject type_parameters,List.assoc_opt subject rows with
-          | Some(TypeParameter(id,_ ) as t),_ ->
-            Kind.apply source.span {inputs=[Type];output=Constraint} (Kind.types (1+List.length args)) Constraint;
-            let p=protocol source.span label in add type_bounds id label;
-            if not bound.lacks then List.iter(fun (m:Syntax.function_decl)->
-              let b=bind (Evidence.method_slot subject label m.name) (method_type p t m) in
-              slots:=(b,t,label,m.name)::!slots)p.methods
-          | _,Some row ->
-            let id=(Option.get row.Effect_row.tail).id in
-            (match List.assoc_opt label env_with_instances with
-            | Some {typ=Capability _;uid;_} when args=[] -> add effect_bounds id (`Instance uid)
-            | _ ->
-              let arguments=List.map(function Syntax.TypeArgument t->translate_type ~parameters:type_parameters env source.span t | _->error source.span "expected effect type argument")args in
-              let typ=effect_type env type_parameters source.span label arguments in
-              add effect_bounds id (`Family typ);
-              if not bound.lacks then (
-                 let b=bind ("$effect$"^subject^"$"^label) typ in
-                 Hashtbl.add automatic b.uid (subject,label);
-                 extra:= b::!extra))
-          | _->error source.span "unknown constraint subject %s" subject)source.bounds;
+        let slots = ref [] and extra = ref [] in
+        let env_with_instances = List.map (fun b -> (b.name, b)) instances @ env in
+        List.iter
+          (fun (bound : Syntax.bound) ->
+            let label, args =
+              match bound.label with
+              | Syntax.Named (name, args) -> (name, args)
+              | _ -> error source.span "a constraint requires a capability or effect label"
+            in
+            let subject = bound.subject in
+            let label_kind =
+              if List.exists (fun p -> p.Syntax.capability_name = label) protocols then
+                Kind.Constraint
+              else Effect
+            in
+            let subject_kind =
+              if List.mem_assoc subject type_parameters then Kind.Row Constraint else Row Effect
+            in
+            Kind.row source.span subject_kind label_kind;
+            let add table id value =
+              let previous = Option.value ~default:[] (Hashtbl.find_opt table id) in
+              require source.span
+                (not (List.mem_assoc value previous))
+                "duplicate or contradictory row constraint";
+              Hashtbl.replace table id ((value, bound.lacks) :: previous)
+            in
+            match (List.assoc_opt subject type_parameters, List.assoc_opt subject rows) with
+            | Some (TypeParameter (id, _) as t), _ ->
+                Kind.apply source.span
+                  { inputs = [ Type ]; output = Constraint }
+                  (Kind.types (1 + List.length args))
+                  Constraint;
+                let p = protocol source.span label in
+                add type_bounds id label;
+                if not bound.lacks then
+                  List.iter
+                    (fun (m : Syntax.function_decl) ->
+                      let b =
+                        bind (Evidence.method_slot subject label m.name) (method_type p t m)
+                      in
+                      slots := (b, t, label, m.name) :: !slots)
+                    p.methods
+            | _, Some row -> (
+                let id = (Option.get row.Effect_row.tail).id in
+                match List.assoc_opt label env_with_instances with
+                | Some { typ = Capability _; uid; _ } when args = [] ->
+                    add effect_bounds id (`Instance uid)
+                | _ ->
+                    let arguments =
+                      List.map
+                        (function
+                          | Syntax.TypeArgument t ->
+                              translate_type ~parameters:type_parameters env source.span t
+                          | _ -> error source.span "expected effect type argument")
+                        args
+                    in
+                    let typ = effect_type env type_parameters source.span label arguments in
+                    add effect_bounds id (`Family typ);
+                    if not bound.lacks then (
+                      let b = bind ("$effect$" ^ subject ^ "$" ^ label) typ in
+                      Hashtbl.add automatic b.uid (subject, label);
+                      extra := b :: !extra))
+            | _ -> error source.span "unknown constraint subject %s" subject)
+          source.bounds;
         Hashtbl.add dictionary_slots source.name (List.rev !slots);
         (* Allocate implicit host evidence from the public header alone.
            Latent arrows in nested types participate in the same ABI. *)
-        let implicit=List.filter(fun (uid,n,_) ->
-          not(List.mem_assoc n source.instances) &&
-          (List.mem n source.effects ||
-           List.exists(fun ty ->
-             let rec mentions = function
-             | Syntax.Function(ps,r,row)->List.mem n row.labels || mentions r || List.exists mentions ps
-             | Product ts -> List.exists mentions ts
-             | Result(a,b)->mentions a || mentions b
-             | Array(t,_) | Ranked(t,_) | TotalArrow t | Borrowed(_,t)->mentions t
-             | Named(_,args)->List.exists(function Syntax.TypeArgument t -> mentions t|_->false)args
-             | _ -> false in
-             mentions ty || (match ty with
-              | Named _ -> type_uses_instance uid (translate_type ~parameters:type_parameters env_with_instances source.span ty)
-              | _ ->false))
-           (source.result_type::List.map snd source.parameters)))Host.instances in
+        let implicit =
+          List.filter
+            (fun (uid, n, _) ->
+              (not (List.mem_assoc n source.instances))
+              && (List.mem n source.effects
+                 || List.exists
+                      (fun ty ->
+                        let rec mentions = function
+                          | Syntax.Function (ps, r, row) ->
+                              List.mem n row.labels || mentions r || List.exists mentions ps
+                          | Product ts -> List.exists mentions ts
+                          | Result (a, b) -> mentions a || mentions b
+                          | Array (t, _) | Ranked (t, _) | TotalArrow t | Borrowed (_, t) ->
+                              mentions t
+                          | Named (_, args) ->
+                              List.exists
+                                (function Syntax.TypeArgument t -> mentions t | _ -> false)
+                                args
+                          | _ -> false
+                        in
+                        mentions ty
+                        ||
+                        match ty with
+                        | Named _ ->
+                            type_uses_instance uid
+                              (translate_type ~parameters:type_parameters env_with_instances
+                                 source.span ty)
+                        | _ -> false)
+                      (source.result_type :: List.map snd source.parameters)))
+            Host.instances
+        in
         let instances =
           instances @ List.rev !extra
           @ List.map
@@ -1330,6 +1401,27 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 b)
               implicit
         in
+        List.iter
+          (fun (r, (row : Effect_row.t)) ->
+            let id = (Option.get row.tail).id in
+            let required = Option.value ~default:[] (Hashtbl.find_opt effect_bounds id) in
+            let labels =
+              List.filter_map
+                (fun (b : binding) ->
+                  if
+                    List.assoc_opt (`Instance b.uid) required = Some false
+                    ||
+                    match Hashtbl.find_opt automatic b.uid with Some (s, _) -> s = r | _ -> false
+                  then (
+                    require source.span
+                      (List.assoc_opt (`Family b.typ) required <> Some true)
+                      "contradictory instance and family constraints";
+                    Some (b.uid, b.name))
+                  else None)
+                instances
+            in
+            Hashtbl.add lower_bounds id (Effect_row.make labels))
+          rows;
         Hashtbl.add effect_environments source.name instances;
         let env = List.map (fun b -> (b.name, b)) instances @ env in
         let row =
@@ -1337,17 +1429,6 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             translate_row env source.span
               { Syntax.labels = source.effects; tail = source.effect_tail }
           else Effect_row.empty
-        in
-        let row = match source.effect_tail with
-        | None -> row
-        | Some r ->
-          let id=(Option.get (List.assoc r rows).tail).id in
-          let required=Option.value ~default:[] (Hashtbl.find_opt effect_bounds id) in
-          let labels=List.filter_map(fun (b:binding)->
-            if List.assoc_opt (`Instance b.uid) required=Some false ||
-              (match Hashtbl.find_opt automatic b.uid with Some(s,_)->s=r | _->false)
-            then Some (b.uid,b.name) else None)instances in
-          Effect_row.union row (Effect_row.make labels)
         in
         Hashtbl.add function_rows source.name row;
         let parameters =
@@ -1369,22 +1450,59 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           bind source.result
             (translate_type ~parameters:type_parameters result_env source.span source.result_type)
         in
-        Option.iter(fun (pr:Syntax.provider)->
-          let p=protocol source.span pr.protocol in
-          let target=translate_type ~parameters:type_parameters env source.span pr.target in
-          require source.span (match target with TypeParameter _ -> false | _ -> true) "implicit module head must have a constructor";
-          let m=Evidence.unique source.span pr.method_name (List.filter(fun (m:Syntax.function_decl)->m.name=pr.method_name)p.methods) in
-          let actual=Function(List.map(fun(b:binding)->b.typ)parameters,result.typ,row) in
-          require source.span (actual=method_type p target m && instances=[] && source.row_parameters=[] && source.witness=None) "implicit method does not match signature";
-          providers:=(pr,target,source)::!providers)source.provider;
-        let parameters=parameters @ List.map(fun (b,_,_,_)->b)(List.rev !slots) in
+        Option.iter
+          (fun (pr : Syntax.provider) ->
+            let p = protocol source.span pr.protocol in
+            let target = translate_type ~parameters:type_parameters env source.span pr.target in
+            require source.span
+              (match target with TypeParameter _ -> false | _ -> true)
+              "implicit module head must have a constructor";
+            List.iter
+              (fun (_, ty) ->
+                match ty with
+                | TypeParameter (id, _) ->
+                    let seen = ref false in
+                    ignore
+                      (map_type_parameters
+                         (fun i n ->
+                           if i = id then seen := true;
+                           TypeParameter (i, n))
+                         target);
+                    require source.span !seen
+                      "all implicit module parameters must occur in the instance head"
+                | _ -> assert false)
+              type_parameters;
+            let m =
+              Evidence.unique source.span pr.method_name
+                (List.filter (fun (m : Syntax.function_decl) -> m.name = pr.method_name) p.methods)
+            in
+            let actual =
+              Function (List.map (fun (b : binding) -> b.typ) parameters, result.typ, row)
+            in
+            require source.span
+              (actual = method_type p target m
+              && instances = [] && source.row_parameters = [] && source.witness = None)
+              "implicit method does not match signature";
+            providers := (pr, target, source) :: !providers)
+          source.provider;
+        let parameters = parameters @ List.map (fun (b, _, _, _) -> b) (List.rev !slots) in
         (source, dimensions, parameters, result, witness))
       syntax.functions
   in
-  List.iter(fun ((pr:Syntax.provider),_,(source:Syntax.function_decl))->
-    let p=protocol source.span pr.protocol in
-    List.iter(fun (m:Syntax.function_decl)->
-      require source.span (List.exists(fun ((other:Syntax.provider),_,(f:Syntax.function_decl))-> f.span.file=source.span.file && other.module_id=pr.module_id && other.protocol=pr.protocol && other.method_name=m.name) !providers) "incomplete implicit module")p.methods)!providers;
+  List.iter
+    (fun ((pr : Syntax.provider), _, (source : Syntax.function_decl)) ->
+      let p = protocol source.span pr.protocol in
+      List.iter
+        (fun (m : Syntax.function_decl) ->
+          require source.span
+            (List.exists
+               (fun ((other : Syntax.provider), _, (f : Syntax.function_decl)) ->
+                 f.span.file = source.span.file && other.module_id = pr.module_id
+                 && other.protocol = pr.protocol && other.method_name = m.name)
+               !providers)
+            "incomplete implicit module")
+        p.methods)
+    !providers;
   let proof_interfaces =
     List.map
       (fun (t : Syntax.theorem) ->
@@ -1451,7 +1569,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             total = false;
             effects = [];
             effect_tail = None;
-            bounds = []; provider = None; row_parameters = [];
+            bounds = [];
+            provider = None;
+            row_parameters = [];
             effects_explicit = true;
             span = t.span;
           }
@@ -1689,82 +1809,173 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   (* Matching never binds inference variables. Only variables in the provider
      head are patterns; every dependency must be a proper subterm. *)
   let matches_head head target =
-    let variables = Hashtbl.create 4 in
+    let variables = Hashtbl.create 4 and dimensions = Hashtbl.create 4 in
     let rec matches a b =
-      let many xs ys = List.length xs=List.length ys && List.for_all2 matches xs ys in
-      let dims ds es = List.length ds=List.length es && List.for_all2 (fun d e -> match d with Symbol _->true | _-> d=e) ds es in
-      match a,b with
-      | TypeParameter(i,_), t -> (match Hashtbl.find_opt variables i with
-        | Some u -> t=u | None -> Hashtbl.add variables i t;true)
-      | Capability(Declared a),Capability(Declared b)->a.family=b.family && many a.arguments b.arguments
-      | Array(x,ds),Array(y,es)-> dims ds es && matches x y
+      let many xs ys = List.length xs = List.length ys && List.for_all2 matches xs ys in
+      let dims ds es =
+        List.length ds = List.length es
+        && List.for_all2
+             (fun d e ->
+               match d with
+               | Symbol (id, _) -> (
+                   match Hashtbl.find_opt dimensions id with
+                   | Some x -> x = e
+                   | None ->
+                       Hashtbl.add dimensions id e;
+                       true)
+               | _ -> d = e)
+             ds es
+      in
+      match (a, b) with
+      | TypeParameter (i, _), t -> (
+          match Hashtbl.find_opt variables i with
+          | Some u -> t = u
+          | None ->
+              Hashtbl.add variables i t;
+              true)
+      | Capability (Declared a), Capability (Declared b) ->
+          a.family = b.family && many a.arguments b.arguments
+      | Array (x, ds), Array (y, es) -> dims ds es && matches x y
       | Product xs, Product ys -> many xs ys
-      | Record(n,xs,ds,_),Record(m,ys,es,_) -> n=m && dims ds es && many xs ys
-      | Sum(n,xs,_),Sum(m,ys,_) -> n=m && many xs ys
-      | _->a=b
-    in matches head target
+      | Record (n, xs, ds, _), Record (m, ys, es, _) -> n = m && dims ds es && many xs ys
+      | Sum (n, xs, _), Sum (m, ys, _) -> n = m && many xs ys
+      | _ -> a = b
+    in
+    matches head target
   in
   let rec structural caller = function
     | Scalar s -> intrinsic "Eq" s
-    | Array(t,_) -> structural caller t
+    | Array (t, _) -> structural caller t
     | Product ts -> List.for_all (structural caller) ts
-    | Record(n,_,_,fs) -> representation_access caller n && List.for_all(fun (_,t)->structural caller t)fs
-    | Sum(n,_,vs) -> representation_access caller n && List.for_all(fun (_,t)->Option.fold ~none:true ~some:(structural caller)t)vs
+    | Record (n, _, _, fs) ->
+        representation_access caller n && List.for_all (fun (_, t) -> structural caller t) fs
+    | Sum (n, _, vs) ->
+        representation_access caller n
+        && List.for_all (fun (_, t) -> Option.fold ~none:true ~some:(structural caller) t) vs
     | _ -> false
   in
   let built_in caller label = function
     | Scalar s -> intrinsic label s
-    | t -> label="Eq" && structural caller t
+    | t -> (protocol nowhere label).structural && structural caller t
   in
   let candidates caller label target =
-    let origin=List.assoc_opt caller syntax.module_origins in
-    List.filter_map (fun ((pr:Syntax.provider),head,(f:Syntax.function_decl))->
-      if pr.protocol=label && matches_head head target &&
-         List.assoc_opt f.name syntax.module_origins=origin then Some (pr,f.name) else None) !providers
+    let origin = List.assoc_opt caller syntax.module_origins in
+    let metadata file =
+      List.find_opt (fun m -> Some m.Syntax.source_file = file) syntax.module_interfaces
+    in
+    let visible (f : Syntax.function_decl) =
+      let owner = List.assoc_opt f.name syntax.module_origins in
+      owner = origin
+      || List.mem f.name syntax.module_exports
+         &&
+         match (metadata origin, metadata owner) with
+         | Some here, Some there -> List.mem there.owner here.imports_used
+         | _ -> false
+    in
+    List.filter_map
+      (fun ((pr : Syntax.provider), head, (f : Syntax.function_decl)) ->
+        if pr.protocol = label && matches_head head target && visible f then Some (pr, f.name)
+        else None)
+      !providers
+  in
+  let rec derives caller label t =
+    built_in caller label t
+    || candidates caller label t <> []
+    ||
+    match t with
+    | Array (item, _) when (protocol nowhere label).pointwise -> derives caller label item
+    | TypeParameter (id, _) ->
+        List.assoc_opt label (Option.value ~default:[] (Hashtbl.find_opt type_bounds id))
+        = Some false
+    | _ -> false
   in
   let type_row caller = function
-    | TypeParameter(id,_) ->
-      let bounds=Option.value ~default:[] (Hashtbl.find_opt type_bounds id) in
-      let labels neg=List.filter_map(fun (name,lacks)->if neg=lacks then Some name else None)bounds in
-      Evidence.{members=labels false; excluded=labels true;closed=false}
+    | TypeParameter (id, _) ->
+        let bounds = Option.value ~default:[] (Hashtbl.find_opt type_bounds id) in
+        let labels neg =
+          List.filter_map (fun (name, lacks) -> if neg = lacks then Some name else None) bounds
+        in
+        Evidence.{ members = labels false; excluded = labels true; closed = false }
     | target ->
-      let members=List.filter_map(fun p->let l=p.Syntax.capability_name in
-        if built_in caller l target || candidates caller l target<>[] then Some l else None)protocols in
-      Evidence.{members;excluded=[];closed=true}
+        let members =
+          List.filter_map
+            (fun p ->
+              let l = p.Syntax.capability_name in
+              if derives caller l target then Some l else None)
+            protocols
+        in
+        let closed = ref true in
+        ignore
+          (map_type_parameters
+             (fun id n ->
+               closed := false;
+               TypeParameter (id, n))
+             target);
+        Evidence.{ members; excluded = []; closed = !closed }
   in
   let choose ?selected env caller at target label method_name =
-    let target=resolve_type target in
-    let goal=label^"["^type_name target^"]" in
+    let target = resolve_type target in
+    let goal = label ^ "[" ^ type_name target ^ "]" in
     match target with
-    | TypeParameter(_,n) ->
-      Evidence.prove at ~matches:(=) ~describe:Fun.id (type_row caller target) (Has label);
-      let b=lookup at env (Evidence.method_slot n label method_name) in
-      `Parameter b
-    | _ ->
-      let choices=List.filter_map(fun ((pr:Syntax.provider),name)->
-        if pr.method_name=method_name && (selected=None || Some pr.module_id=selected) then Some (`Module name) else None)
-        (candidates caller label target) in
-      let choices=if selected=None && built_in caller label target then `Intrinsic::choices else choices in
-      Evidence.unique at goal choices
+    | TypeParameter (_, n) ->
+        require at (selected = None) "abstract evidence cannot be replaced";
+        Evidence.prove at ~matches:( = ) ~describe:Fun.id (type_row caller target) (Has label);
+        let b = lookup at env (Evidence.method_slot n label method_name) in
+        `Parameter b
+    | _ -> (
+        let choices =
+          List.filter_map
+            (fun ((pr : Syntax.provider), name) ->
+              if pr.method_name = method_name && (selected = None || Some pr.module_id = selected)
+              then Some (`Module name)
+              else None)
+            (candidates caller label target)
+        in
+        let choices =
+          if
+            selected = None && built_in caller label target
+            && (choices = [] || match target with Scalar _ -> true | _ -> false)
+          then `Intrinsic :: choices
+          else choices
+        in
+        match (choices, target) with
+        | [], Array (item, _) when selected = None && (protocol at label).pointwise -> `Lift item
+        | _ -> Evidence.unique at goal choices)
   in
   let intrinsic_method at label method_name target ps result =
-    let params=List.mapi(fun i ty->bind ("$x"^string_of_int i)ty)ps in
-    let args=List.map(fun (b:binding)->term at b.typ (Variable b))params in
-    let make=term at result in
-    let body=match method_name,args with
-    | "neg",[x]->make(Unary(`Minus,x))
-    | "toInteger",[x]->make(Primitive(`ToInteger,[x]))
-    | "fromInteger",[x] when target=Scalar Syntax.I64->x
-    | "fromInteger",[x] when target=Scalar Syntax.Nat->make(Primitive(`CheckedNat,[x]))
-    | "fromInteger",[x] when target=Scalar Syntax.Integer->make(Primitive(`ToInteger,[x]))
-    | "min",_->make(Primitive(`Min,args))
-    | "max",_->make(Primitive(`Max,args))
-    | _,[a;b]->
-       let op=List.assoc method_name ["add",`Plus;"sub",`Minus;"mul",`Times;"divide",`Divide;"equal",`Equal;"lt",`Lt;"le",`Le;"gt",`Gt;"ge",`Ge] in
-       make(Binary(op,a,b))
-    | _ -> error at "no intrinsic dictionary for %s[%s]" label (type_name target)
+    let params = List.mapi (fun i ty -> bind ("$x" ^ string_of_int i) ty) ps in
+    let args = List.map (fun (b : binding) -> term at b.typ (Variable b)) params in
+    let make = term at result in
+    let body =
+      match (method_name, args) with
+      | "neg", [ x ] -> make (Unary (`Minus, x))
+      | "toInteger", [ x ] -> make (Primitive (`ToInteger, [ x ]))
+      | "fromInteger", [ x ] when target = Scalar Syntax.I64 -> x
+      | "fromInteger", [ x ] when target = Scalar Syntax.Nat ->
+          make (Primitive (`CheckedNat, [ x ]))
+      | "fromInteger", [ x ] when target = Scalar Syntax.Integer ->
+          make (Primitive (`ToInteger, [ x ]))
+      | "min", _ -> make (Primitive (`Min, args))
+      | "max", _ -> make (Primitive (`Max, args))
+      | _, [ a; b ] ->
+          let op =
+            List.assoc method_name
+              [
+                ("add", `Plus);
+                ("sub", `Minus);
+                ("mul", `Times);
+                ("divide", `Divide);
+                ("equal", `Equal);
+                ("lt", `Lt);
+                ("le", `Le);
+                ("gt", `Gt);
+                ("ge", `Ge);
+              ]
+          in
+          make (Binary (op, a, b))
+      | _ -> error at "no intrinsic dictionary for %s[%s]" label (type_name target)
     in
-    term at (Function(ps,result,Effect_row.empty)) (Lambda(params,body))
+    term at (Function (ps, result, Effect_row.empty)) (Lambda (params, body))
   in
   (* A hint (e.g. a scalar type for a lifted operand) need not be the
      expression's type. Only check_expr enforces a typing judgment. *)
@@ -1795,11 +2006,31 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           match arguments with [ x ] -> x | xs -> Syntax.expr e.span (Syntax.Tuple xs)
         in
         variant env context caller e expected name (Some payload)
-    | Syntax.Call ({node=Syntax.Field({node=Syntax.Name label;_},method_name);_},args)
-      when not (List.mem_assoc label env) && List.exists(fun p->p.Syntax.capability_name=label)protocols ->
-      let args=List.map (fun x->recurse x)args in
-      let target=match args,expected with a::_,_->a.typ | [],Some t->t | _->error e.span "method needs a type context" in
-      invoke env context caller e.span target label method_name args
+    | Syntax.Call ({ node = Syntax.Field ({ node = Syntax.Name label; _ }, method_name); _ }, args)
+      when (not (List.mem_assoc label env))
+           && List.exists (fun p -> p.Syntax.capability_name = label) protocols ->
+        let p = protocol e.span label in
+        let m =
+          Evidence.unique e.span method_name
+            (List.filter (fun (m : Syntax.function_decl) -> m.name = method_name) p.methods)
+        in
+        let is_target ty = ty = Syntax.Named (p.parameter, []) in
+        let target = ref (if is_target m.result_type then expected else None) in
+        require e.span
+          (List.length m.parameters = List.length args)
+          "wrong number of method arguments";
+        let args =
+          List.map2
+            (fun (_, ty) arg ->
+              let a = recurse ?expected:(if is_target ty then !target else None) arg in
+              if is_target ty then target := Some (resolve_type a.typ);
+              a)
+            m.parameters args
+        in
+        let target =
+          match !target with Some t -> t | None -> error e.span "method needs a type context"
+        in
+        invoke env context caller e.span target label method_name args
     | Syntax.RecordLiteral (name, members) ->
         require e.span
           (representation_access caller name)
@@ -1865,12 +2096,18 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     | Syntax.StringLiteral value ->
         guard e.span "string allocation";
         make (Scalar Syntax.String) (StringLiteral value)
-    | Syntax.Number n when (match expected with
-        | Some (TypeParameter(id,_))->not(Hashtbl.mem inference id) && List.assoc_opt "FromInteger" (Option.value ~default:[] (Hashtbl.find_opt type_bounds id))=Some false
-        | Some t -> candidates caller "FromInteger" t<>[]
-        | _->false) ->
+    | Syntax.Number n
+      when match expected with
+           | Some (TypeParameter (id, _)) ->
+               (not (Hashtbl.mem inference id))
+               && List.assoc_opt "FromInteger"
+                    (Option.value ~default:[] (Hashtbl.find_opt type_bounds id))
+                  = Some false
+           | Some t -> candidates caller "FromInteger" t <> []
+           | _ -> false ->
         require e.span (Z.fits_int64 n) "dictionary literal is out of I64 range";
-        invoke env context caller e.span (Option.get expected) "FromInteger" "fromInteger" [make (Scalar Syntax.I64)(Number n)]
+        invoke env context caller e.span (Option.get expected) "FromInteger" "fromInteger"
+          [ make (Scalar Syntax.I64) (Number n) ]
     | Syntax.Number n ->
         let ty = Option.value numeric_expected ~default:(Scalar Syntax.I64) in
         (match ty with
@@ -1942,13 +2179,12 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     | Syntax.Unary (`Minus, ({ node = Syntax.Number n; _ } as x)) ->
         let negative = { x with Syntax.node = Syntax.Number (Z.neg n) } in
         recurse ?expected negative
-    | Syntax.Unary (`Not,x) ->
-        make bool (Unary(`Not,check_expr env context caller bool x))
-    | Syntax.Unary (`Minus,x) ->
-        let x=recurse ?expected x in
-        pointwise env context caller e "Neg" "neg" [x] (fun out ->
-          if element out=Some Syntax.I64 then guard e.span "checked I64 negation";
-          make out (Unary(`Minus,x)))
+    | Syntax.Unary (`Not, x) -> make bool (Unary (`Not, check_expr env context caller bool x))
+    | Syntax.Unary (`Minus, x) ->
+        let x = recurse ?expected x in
+        pointwise env context caller e "Neg" "neg" [ x ] (fun out ->
+            if element out = Some Syntax.I64 then guard e.span "checked I64 negation";
+            make out (Unary (`Minus, x)))
     | Syntax.Binary (op, a, b) ->
         if List.mem op [ `And; `Or; `Implies; `Iff ] then (
           let a = recurse ~expected:bool a in
@@ -1972,26 +2208,37 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             | t, _ -> t
           in
           let b = recurse ~expected:expected_b b in
-          let label,method_name=match op with
-          | `Plus->"Add","add" | `Minus->"Sub","sub" | `Times->"Mul","mul" | `Divide->"Div","divide"
-          | `Lt->"Ord","lt" | `Le->"Ord","le" | `Gt->"Ord","gt" | `Ge->"Ord","ge"
-          | `Equal | `NotEqual ->"Eq","equal" | _->assert false in
-          let target=resolve_type a.typ in
-          if label="Eq" then
-            (match choose env caller e.span target label method_name with
-             | `Intrinsic ->
-               (match (a.typ,b.typ) with
-                | Array(s,_),Array(t,_)->compatible e.span s t
-                | _->compatible e.span a.typ b.typ);
-               make bool (Binary(op,a,b))
-             | _ ->
-               let result=invoke env context caller e.span target label method_name [a;b] in
-               if op=`NotEqual then make bool (Unary(`Not,result)) else result)
-          else pointwise env context caller e label method_name [a;b] (fun out->
-            if label<>"Ord" then guard e.span
-                (if element out = Some Syntax.I64 then "checked I64 arithmetic"
-                 else "numeric storage and domain checks");
-            make out (Binary(op,a,b)))
+          let label, method_name =
+            match op with
+            | `Plus -> ("Add", "add")
+            | `Minus -> ("Sub", "sub")
+            | `Times -> ("Mul", "mul")
+            | `Divide -> ("Div", "divide")
+            | `Lt -> ("Ord", "lt")
+            | `Le -> ("Ord", "le")
+            | `Gt -> ("Ord", "gt")
+            | `Ge -> ("Ord", "ge")
+            | `Equal | `NotEqual -> ("Eq", "equal")
+            | _ -> assert false
+          in
+          let target = resolve_type a.typ in
+          if label = "Eq" then
+            match choose env caller e.span target label method_name with
+            | `Intrinsic ->
+                (match (a.typ, b.typ) with
+                | Array (s, _), Array (t, _) -> compatible e.span s t
+                | _ -> compatible e.span a.typ b.typ);
+                make bool (Binary (op, a, b))
+            | _ ->
+                let result = invoke env context caller e.span target label method_name [ a; b ] in
+                if op = `NotEqual then make bool (Unary (`Not, result)) else result
+          else
+            pointwise env context caller e label method_name [ a; b ] (fun out ->
+                if label <> "Ord" then
+                  guard e.span
+                    (if element out = Some Syntax.I64 then "checked I64 arithmetic"
+                     else "numeric storage and domain checks");
+                make out (Binary (op, a, b)))
     | Syntax.If (c, a, b) ->
         let c = recurse ~expected:bool c in
         compatible c.span bool c.typ;
@@ -2169,10 +2416,18 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           if prefix = [] then call
           else make result (Block (prefix @ [ { operation = Return call; span = e.span } ])))
         else
-          let instance=match List.assoc_opt name env with
-          | Some _->lookup e.span env name
-          | None->Evidence.unique e.span name (List.filter_map(fun (_, (b:binding))->
-            match b.typ with Capability(Declared d) when d.family=name -> Some b | _ -> None)env) in
+          let instance =
+            match List.assoc_opt name env with
+            | Some _ -> lookup e.span env name
+            | None ->
+                Evidence.unique e.span name
+                  (List.filter_map
+                     (fun (_, (b : binding)) ->
+                       match b.typ with
+                       | Capability (Declared d) when d.family = name -> Some b
+                       | _ -> None)
+                     env)
+          in
           use_row e.span caller (Effect_row.make [ (instance.uid, instance.name) ]);
           match (instance.typ, operation, args) with
           | Capability (Declared _), _, arguments ->
@@ -2715,42 +2970,68 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             make out (Primitive (`Apply, fn :: args))
         | _ -> error e.span "only direct functions and explicit lambdas are callable in this subset"
         )
-  and pointwise env context caller (e:Syntax.expr) label method_name args lower =
-    let at=e.span in
-    let first=(List.hd args).typ in
-    let shape=List.fold_left(fun t (a:term)->lifted at t a.typ)first(List.tl args) in
-    let target,frame=match shape with
-      | Array(t,ds) when candidates caller label shape=[] ->t,Some ds
-      | t->t,None in
-    let p=protocol at label in
-    let m=List.find(fun(m:Syntax.function_decl)->m.name=method_name)p.methods in
-    let typ=method_type p target m in
-    let out=match typ with Function(_,out,_)->out|_->assert false in
-    match choose env caller at target label method_name,frame with
-    | `Intrinsic,_->lower(match frame with None->out|Some ds->Array(out,ds))
-    | _,None ->invoke env context caller at target label method_name args
-    | _,Some _->
-      let callback=dictionary env context caller at target label method_name typ in
-      ranked_application env e (List.map(fun _->0)args)callback args
+  and pointwise env context caller (e : Syntax.expr) label method_name args lower =
+    let at = e.span in
+    let first = (List.hd args).typ in
+    let shape = List.fold_left (fun t (a : term) -> lifted at t a.typ) first (List.tl args) in
+    let target, frame =
+      match shape with
+      | Array (t, ds) when candidates caller label shape = [] -> (t, Some ds)
+      | t -> (t, None)
+    in
+    let p = protocol at label in
+    let m = List.find (fun (m : Syntax.function_decl) -> m.name = method_name) p.methods in
+    let typ = method_type p target m in
+    let out = match typ with Function (_, out, _) -> out | _ -> assert false in
+    match (choose env caller at target label method_name, frame) with
+    | `Intrinsic, _ -> lower (match frame with None -> out | Some ds -> Array (out, ds))
+    | _, None -> invoke env context caller at target label method_name args
+    | _, Some _ ->
+        let callback = dictionary env context caller at target label method_name typ in
+        ranked_application env e (List.map (fun _ -> 0) args) callback args
   and dictionary ?selected env context caller at target label method_name typ =
-    let ps,result=match typ with Function(ps,result,_)->ps,result | _->assert false in
+    let ps, result =
+      match typ with Function (ps, result, _) -> (ps, result) | _ -> assert false
+    in
     match choose ?selected env caller at target label method_name with
     | `Parameter b -> active at b
     | `Intrinsic -> intrinsic_method at label method_name target ps result
+    | `Lift item ->
+        let p = protocol at label in
+        let m = List.find (fun (m : Syntax.function_decl) -> m.name = method_name) p.methods in
+        let callback =
+          dictionary env context caller at item label method_name (method_type p item m)
+        in
+        let params = List.mapi (fun i ty -> bind ("$item" ^ string_of_int i) ty) ps in
+        let args = List.map (fun (b : binding) -> term at b.typ (Variable b)) params in
+        let body =
+          ranked_application env
+            (Syntax.expr at (Syntax.Name method_name))
+            (List.map (fun _ -> 0) args)
+            callback args
+        in
+        compatible at result body.typ;
+        term at typ (Lambda (params, body))
     | `Module name ->
-       let fn=function_argument ~result env context caller at (Syntax.expr at (Syntax.Name name)) ps in
-       compatible at typ fn.typ; fn
+        let fn =
+          function_argument ~result env context caller at (Syntax.expr at (Syntax.Name name)) ps
+        in
+        compatible at typ fn.typ;
+        fn
   and invoke env context caller at target label method_name args =
-    let p=protocol at label in
-    let m=Evidence.unique at method_name (List.filter(fun(m:Syntax.function_decl)->m.name=method_name)p.methods) in
-    let typ=method_type p target m in
-    let ps,out=match typ with Function(ps,out,_)->ps,out|_->assert false in
-    require at (List.length ps=List.length args) "method argument count mismatch";
-    List.iter2(fun t (a:term)->compatible at t a.typ)ps args;
-    let fn=dictionary env context caller at target label method_name typ in
-    check_resource_call env at ps args [] [fn];
-    term at out (Primitive(`Apply,fn::args))
-  and named_application ~proof env context caller expected (e : Syntax.expr) name args =
+    let p = protocol at label in
+    let m =
+      Evidence.unique at method_name
+        (List.filter (fun (m : Syntax.function_decl) -> m.name = method_name) p.methods)
+    in
+    let typ = method_type p target m in
+    let ps, out = match typ with Function (ps, out, _) -> (ps, out) | _ -> assert false in
+    require at (List.length ps = List.length args) "method argument count mismatch";
+    List.iter2 (fun t (a : term) -> compatible at t a.typ) ps args;
+    let fn = dictionary env context caller at target label method_name typ in
+    check_resource_call env at ps args [] [ fn ];
+    term at out (Primitive (`Apply, fn :: args))
+  and named_application ?provided ~proof env context caller expected (e : Syntax.expr) name args =
     let make = term e.span in
     let source, dims, parameters, result, witness = find_function e.span name in
     require e.span (Hashtbl.mem symbols name <> proof) "unknown function or theorem";
@@ -2758,9 +3039,11 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       require e.span
         ((!specification && not !entry_condition) || List.mem caller syntax.models)
         "model functions are available only in proofs and postconditions";
-    let slots=Option.value ~default:[] (Hashtbl.find_opt dictionary_slots name) in
-    let parameters=List.filteri(fun i _->i<List.length parameters-List.length slots)parameters in
-    let selections=ref [] in
+    let slots = Option.value ~default:[] (Hashtbl.find_opt dictionary_slots name) in
+    let parameters =
+      List.filteri (fun i _ -> i < List.length parameters - List.length slots) parameters
+    in
+    let selections = ref [] in
     let supplied_instances =
       match e.node with
       | Syntax.TheoremApply _ | Syntax.Call ({ node = Syntax.Name _; _ }, _) -> []
@@ -2769,8 +3052,11 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           List.filter_map
             (fun (a : Syntax.expr) ->
               match a.node with
-              | Syntax.Name n when List.exists(fun ((pr:Syntax.provider),_,_)->pr.module_id=n)!providers ->
-                  selections:=n::!selections;None
+              | Syntax.Name n
+                when List.exists (fun ((pr : Syntax.provider), _, _) -> pr.module_id = n) !providers
+                ->
+                  selections := n :: !selections;
+                  None
               | Syntax.Name name ->
                   let b =
                     match (Host.instance name, List.assoc_opt name env) with
@@ -2786,10 +3072,35 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       | _ -> assert false
     in
     let formal_instances = Hashtbl.find effect_environments name in
-    let explicit_count=List.length source.instances in
-    let given=List.filteri(fun i _->i<explicit_count)supplied_instances in
-    let overrides=ref(List.filteri(fun i _->i>=explicit_count)supplied_instances) in
-    require e.span (List.length given=explicit_count) "missing explicit effect instance";
+    (* Implicit search can use known type arguments, but cannot choose the type
+       of an unconstrained literal or mutate an inference variable. *)
+    let anchors = Hashtbl.create 4 in
+    let rec anchor formal actual =
+      let many xs ys = if List.length xs = List.length ys then List.iter2 anchor xs ys in
+      match (formal, resolve_type actual) with
+      | TypeParameter (id, _), t when t <> Bottom -> Hashtbl.replace anchors id t
+      | Array (t, _), Array (u, _) -> anchor t u
+      | (Record (n, xs, _, _), Record (m, ys, _, _) | Sum (n, xs, _), Sum (m, ys, _)) when n = m ->
+          many xs ys
+      | Product xs, Product ys -> many xs ys
+      | Function (ps, r, _), Function (qs, u, _) ->
+          many ps qs;
+          anchor r u
+      | _ -> ()
+    in
+    if List.exists (fun (b : binding) -> Hashtbl.mem automatic b.uid) formal_instances then (
+      Option.iter (anchor result.typ) expected;
+      if List.length parameters = List.length args then
+        List.iter2
+          (fun (b : binding) (a : Syntax.expr) ->
+            match a.node with
+            | Name n -> Option.iter (fun (x : binding) -> anchor b.typ x.typ) (List.assoc_opt n env)
+            | _ -> ())
+          parameters args);
+    let explicit_count = List.length source.instances in
+    let given = List.filteri (fun i _ -> i < explicit_count) supplied_instances in
+    let overrides = ref (List.filteri (fun i _ -> i >= explicit_count) supplied_instances) in
+    require e.span (List.length given = explicit_count) "missing explicit effect instance";
     let supplied_instances =
       given
       @ List.filter_map
@@ -2797,22 +3108,43 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             if Hashtbl.mem defaults b.uid then
               Some (resolve_default env e.span (Option.get (Host.instance b.name)))
             else if Hashtbl.mem automatic b.uid then
-              (match !overrides with
-               | x::xs -> overrides:=xs;Some x
-               | [] ->
-                 let _,family=Hashtbl.find automatic b.uid in
-                 let choices=List.filter_map(fun (_, (x:binding))->
-                   match x.typ with Capability(Declared d) when d.family=family && matches_head b.typ x.typ ->Some x
-                   | _->None)env in
-                 let choices=match choices with
-                 | []->List.filter_map(fun ((_,_,f) as h)->if f=family then Some(resolve_default env e.span h) else None)Host.instances
-                 | xs->xs in
-                 Some(Evidence.unique e.span family choices))
+              match !overrides with
+              | x :: xs ->
+                  overrides := xs;
+                  Some x
+              | [] ->
+                  let _, family = Hashtbl.find automatic b.uid in
+                  let head =
+                    map_type_parameters
+                      (fun i n ->
+                        Option.value ~default:(TypeParameter (i, n)) (Hashtbl.find_opt anchors i))
+                      b.typ
+                  in
+                  let choices =
+                    List.filter_map
+                      (fun (_, (x : binding)) ->
+                        match x.typ with
+                        | Capability (Declared d) when d.family = family && matches_head head x.typ
+                          ->
+                            Some x
+                        | _ -> None)
+                      env
+                  in
+                  let choices =
+                    match choices with
+                    | [] ->
+                        List.filter_map
+                          (fun ((_, _, f) as h) ->
+                            if f = family then Some (resolve_default env e.span h) else None)
+                          Host.instances
+                    | xs -> xs
+                  in
+                  Some (Evidence.unique e.span family choices)
             else None)
           formal_instances
     in
     require e.span
-      (!overrides=[] && List.length formal_instances = List.length supplied_instances)
+      (!overrides = [] && List.length formal_instances = List.length supplied_instances)
       "function needs one explicit instance argument per instance parameter";
     require e.span
       ((not !specification) || supplied_instances = [])
@@ -2869,45 +3201,76 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     Option.iter (fun expected -> compatible e.span expected result_type) expected;
     require e.span (List.length args = List.length parameters) "function argument count mismatch";
     let args =
-      List.map2
-        (fun ((formal : binding), expected) a ->
-          let argument =
-            match expected with
-            | Function (ps, r, _) when formal.total_callback ->
-                let argument = function_argument ~result:r env context caller e.span a ps in
-                total_callbacks := (argument, ps, Some r) :: !total_callbacks;
-                argument
-            | _ -> check_expr env context caller expected a
-          in
-          if formal.total_callback then compatible a.span expected argument.typ;
-          argument)
-        (List.combine parameters formal_types)
-        args
+      match provided with
+      | Some values ->
+          List.iter2 (fun ty (x : term) -> compatible e.span ty x.typ) formal_types values;
+          values
+      | None ->
+          List.map2
+            (fun ((formal : binding), expected) a ->
+              let argument =
+                match expected with
+                | Function (ps, r, _) when formal.total_callback ->
+                    let argument = function_argument ~result:r env context caller e.span a ps in
+                    total_callbacks := (argument, ps, Some r) :: !total_callbacks;
+                    argument
+                | _ -> check_expr env context caller expected a
+              in
+              if formal.total_callback then compatible a.span expected argument.typ;
+              argument)
+            (List.combine parameters formal_types)
+            args
     in
     List.iter (fun (_, row) -> Effect_row.close row) row_variables;
     let binding_for uid =
-      List.find_opt(fun (b:binding)->b.uid=uid)(supplied_instances @ List.map snd env @ List.map (host_binding e.span)Host.instances)
+      match
+        List.find_opt (fun (b : binding) -> b.uid = uid) (supplied_instances @ List.map snd env)
+      with
+      | Some _ as b -> b
+      | None ->
+          Option.map (host_binding e.span) (List.find_opt (fun (i, _, _) -> uid = i) Host.instances)
     in
-    let effect_matches goal uid=match goal with
-      | `Instance id->id=uid
-      | `Family ty->(match binding_for uid with Some b->b.typ=ty | None->true)
+    let effect_matches goal uid =
+      match goal with
+      | `Instance id -> id = uid
+      | `Family ty -> (
+          match binding_for uid with Some b -> resolve_type b.typ = ty | None -> false)
     in
-    let constraints id=Option.value ~default:[] (Hashtbl.find_opt effect_bounds id) in
-    List.iter(fun (id,row)->
-      let row=Effect_row.normalize row in
-      let inherited=match row.tail with None->[]|Some tail->constraints tail.id in
-      let excluded=List.filter_map(fun(l,neg)->if neg then Some l else None)inherited in
-      let obligations=List.map(fun(l,neg)->
-        let label=match l with
-        | `Instance i->`Instance(fst(List.assoc i instance_labels))
-        | `Family t->`Family(resolve_type(instantiate_types t)) in label,neg)(constraints id) in
-      let members=List.map(fun (uid,_)->`Instance uid)row.labels @
-         List.filter_map(fun(l,neg)->if neg then None else Some l)(obligations @ inherited) in
-      List.iter(fun(l,neg)->
-        let matches goal member=match member with `Instance uid->effect_matches goal uid | `Family _->member=goal in
-        let describe=function `Instance _->"effect instance" | `Family t->type_name t in
-        Evidence.prove e.span ~matches ~describe {members;excluded;closed=row.tail=None}
-          (if neg then Lacks l else Has l))obligations)row_variables;
+    let constraints id = Option.value ~default:[] (Hashtbl.find_opt effect_bounds id) in
+    List.iter
+      (fun (id, row) ->
+        let row = Effect_row.normalize row in
+        let inherited = match row.tail with None -> [] | Some tail -> constraints tail.id in
+        let excluded = List.filter_map (fun (l, neg) -> if neg then Some l else None) inherited in
+        let obligations =
+          List.map
+            (fun (l, neg) ->
+              let label =
+                match l with
+                | `Instance i -> `Instance (fst (List.assoc i instance_labels))
+                | `Family t -> `Family (resolve_type (instantiate_types t))
+              in
+              (label, neg))
+            (constraints id)
+        in
+        let required = Option.value ~default:Effect_row.empty (Hashtbl.find_opt lower_bounds id) in
+        let members =
+          List.map (fun (uid, _) -> `Instance uid) (row.labels @ (instantiate_row required).labels)
+          @ List.filter_map (fun (l, neg) -> if neg then None else Some l) inherited
+        in
+        List.iter
+          (fun (l, neg) ->
+            let matches goal member =
+              match member with
+              | `Instance uid -> effect_matches goal uid || (neg && binding_for uid = None)
+              | `Family _ -> member = goal
+            in
+            let describe = function `Instance _ -> "effect instance" | `Family t -> type_name t in
+            Evidence.prove e.span ~matches ~describe
+              { members; excluded; closed = row.tail = None }
+              (if neg then Lacks l else Has l))
+          obligations)
+      row_variables;
     use_row e.span caller (instantiate_row (Hashtbl.find function_rows name));
     check_resource_call ~observation:true env e.span formal_types args supplied_instances [];
     record_resumptions e.span caller
@@ -2972,23 +3335,48 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       | t -> t
     in
     let out = instantiate (resolve_type result_type) in
-    let actual t=instantiate (resolve_type (instantiate_types t)) in
-    List.iter(fun (_,t)->match t with
-      | TypeParameter(id,_) ->
-        List.iter(fun (label,lacks)->if lacks then
-          Evidence.prove e.span ~matches:(=) ~describe:Fun.id (type_row caller (actual t)) (Lacks label))
-          (Option.value ~default:[] (Hashtbl.find_opt type_bounds id))
-      | _->())(Hashtbl.find type_environments name);
-    let used=ref [] in
-    let dictionaries=List.map(fun ((b:binding),target,label,method_name)->
-      let target=actual target in
-      let alternatives=List.filter(fun m->List.exists(fun ((pr:Syntax.provider),_)->pr.module_id=m)(candidates caller label target))!selections in
-      let selected=match alternatives with []->None | ms->Some(Evidence.unique e.span label ms) in
-      used:=alternatives @ !used;
-      dictionary ?selected env context caller e.span target label method_name (actual b.typ))slots in
-    require e.span (List.for_all(fun m->List.mem m !used)!selections) "unused implicit module argument";
-    let args=args@dictionaries in
-    let expected_arguments = List.map (fun typ -> instantiate (resolve_type typ)) formal_types @ List.map(fun (x:term)->x.typ)dictionaries in
+    let actual t = instantiate (resolve_type (instantiate_types t)) in
+    List.iter
+      (fun (_, t) ->
+        match t with
+        | TypeParameter (id, _) ->
+            List.iter
+              (fun (label, lacks) ->
+                if lacks then
+                  Evidence.prove e.span ~matches:( = ) ~describe:Fun.id
+                    (type_row caller (actual t))
+                    (Lacks label))
+              (Option.value ~default:[] (Hashtbl.find_opt type_bounds id))
+        | _ -> ())
+      (Hashtbl.find type_environments name);
+    let used = ref [] in
+    let dictionaries =
+      List.map
+        (fun ((b : binding), target, label, method_name) ->
+          let target = actual target in
+          let alternatives =
+            List.filter
+              (fun m ->
+                List.exists
+                  (fun ((pr : Syntax.provider), _) -> pr.module_id = m)
+                  (candidates caller label target))
+              !selections
+          in
+          let selected =
+            match alternatives with [] -> None | ms -> Some (Evidence.unique e.span label ms)
+          in
+          used := alternatives @ !used;
+          dictionary ?selected env context caller e.span target label method_name (actual b.typ))
+        slots
+    in
+    require e.span
+      (List.for_all (fun m -> List.mem m !used) !selections)
+      "unused implicit module argument";
+    let args = args @ dictionaries in
+    let expected_arguments =
+      List.map (fun typ -> instantiate (resolve_type typ)) formal_types
+      @ List.map (fun (x : term) -> x.typ) dictionaries
+    in
     if !specification && (not proof) && source.total then
       List.iter2
         (fun expected argument ->
@@ -3429,15 +3817,37 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           when a = b && Storage.separate left right ->
             make bool (Primitive (name, xs))
         | _ -> error e.span "independence requires disjoint paths in one borrow tree")
-    | `Sum | `Product | `Minimum | `Maximum | `Sums ->
-        unary ?expected:arithmetic_context (fun x ->
-            let s =
-              match vector x with
-              | Scalar s when numeric s -> s
-              | _ -> error e.span "numeric reduction requires numeric elements"
+    | `Sum | `Product | `Minimum | `Maximum | `Sums | `Grade | `Sort | `Sorted ->
+        let context_hint =
+          match name with `Grade | `Sorted -> None | `Sort -> expected | _ -> arithmetic_context
+        in
+        unary ?expected:context_hint (fun x ->
+            let item = vector x in
+            let library =
+              List.find (fun (f : Syntax.function_decl) -> f.name = spelling) Syntax.constrained
             in
-            guard e.span "reduction arithmetic, domain, and allocation";
-            make (if name = `Sums then x.typ else Scalar s) (Primitive (name, [ x ])))
+            let direct =
+              List.for_all
+                (fun (bound : Syntax.bound) ->
+                  let label = match bound.label with Named (n, []) -> n | _ -> assert false in
+                  let p = protocol e.span label in
+                  choose env caller e.span item label (List.hd p.methods).name = `Intrinsic)
+                library.bounds
+            in
+            if direct then (
+              let out =
+                match name with
+                | `Grade -> Array (Scalar Syntax.Nat, dimensions_of x.typ)
+                | `Sorted -> bool
+                | `Sums | `Sort -> x.typ
+                | _ -> item
+              in
+              if name <> `Sorted then guard e.span "vector operation domain and allocation";
+              make out (Primitive (name, [ x ])))
+            else
+              let name = "$library$" ^ spelling in
+              if not (Hashtbl.mem interfaces name) then raise (Need_library { library with name });
+              named_application ~provided:[ x ] ~proof:false env context caller expected e name args)
     | `All | `Any ->
         unary
           ~expected:(Array (Scalar Syntax.Bool, [ Dynamic (fresh ()) ]))
@@ -3462,17 +3872,11 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               | _ -> Dynamic (fresh ())
             in
             make (Array (Scalar Syntax.Nat, [ d ])) (Primitive (name, [ x ])))
-    | `Grade | `Sort | `Reverse ->
+    | `Reverse ->
         unary ?expected (fun x ->
-            let s = vector x in
-            if name <> `Reverse then
-              require e.span
-                (match s with Scalar s -> numeric s | _ -> false)
-                "sort requires scalar integer ordering";
+            ignore (vector x);
             guard e.span "array allocation";
-            make
-              (if name = `Grade then Array (Scalar Syntax.Nat, dimensions_of x.typ) else x.typ)
-              (Primitive (name, [ x ])))
+            make x.typ (Primitive (name, [ x ])))
     | `OrbitAt | `VisitsWithin ->
         let table =
           infer_arg ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) (List.hd args)
@@ -3490,13 +3894,6 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         make
           (if name = `OrbitAt then Scalar Syntax.Nat else bool)
           (Primitive (name, table :: indices))
-    | `Sorted ->
-        unary (fun x ->
-            let s = vector x in
-            require e.span
-              (match s with Scalar s -> numeric s | _ -> false)
-              "sorted requires scalar numeric elements";
-            make bool (Primitive (name, [ x ])))
     | `Compress ->
         let mask = infer_arg (List.nth args 0) in
         let input_expected =
@@ -3519,14 +3916,21 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           | _ -> expected
         in
         let a = infer_arg ?expected (List.nth args 0) in
-        let hint=match a.typ with Array(t,_)->t | t->t in
-        let b=infer_arg ~expected:hint (List.nth args 1) in
-        let label,method_name=match name with
-          | `Max->"Max","max" | `Min->"Min","min" | `Add->"Add","add"
-          | `Sub->"Sub","sub" | `Mul->"Mul","mul" | `Eq->"Eq","equal" | _->assert false in
-        pointwise env context caller e label method_name [a;b] (fun out->
-          guard e.span "lifted operation domain and allocation";
-          make out (Primitive(name,[a;b])))
+        let hint = match a.typ with Array (t, _) -> t | t -> t in
+        let b = infer_arg ~expected:hint (List.nth args 1) in
+        let label, method_name =
+          match name with
+          | `Max -> ("Max", "max")
+          | `Min -> ("Min", "min")
+          | `Add -> ("Add", "add")
+          | `Sub -> ("Sub", "sub")
+          | `Mul -> ("Mul", "mul")
+          | `Eq -> ("Eq", "equal")
+          | _ -> assert false
+        in
+        pointwise env context caller e label method_name [ a; b ] (fun out ->
+            guard e.span "lifted operation domain and allocation";
+            make out (Primitive (name, [ a; b ])))
     | `Take | `Drop ->
         let k = infer_arg ~expected:(Scalar Syntax.Nat) (List.nth args 0) in
         compatible e.span (Scalar Syntax.Nat) k.typ;
@@ -3582,7 +3986,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         let result = if name = `Scanl then Array (seed.typ, [ Dynamic (fresh ()) ]) else seed.typ in
         make result (Primitive (name, [ f; seed; x ]))
     | `ToInteger ->
-        unary(fun x->pointwise env context caller e "ToInteger" "toInteger" [x] (fun out->make out (Primitive(name,[x]))))
+        unary (fun x ->
+            pointwise env context caller e "ToInteger" "toInteger" [ x ] (fun out ->
+                make out (Primitive (name, [ x ]))))
     | `BoolNot ->
         unary (fun x ->
             require e.span (element x.typ = Some Syntax.Bool) "boolNot requires Bool";
@@ -4449,7 +4855,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           source =
             {
               f.source with
-              effects = List.map snd row.labels;
+              effects = f.source.effects;
               effect_tail = Option.map (fun v -> v.Effect_row.name) row.tail;
             };
           instances = List.map binding f.instances;
@@ -4513,13 +4919,16 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         !theorem_calls;
   }
 
-let check_program ~interface_only syntax = elaborate ~interface_only syntax
+let rec check_program ~interface_only (syntax : Syntax.program) =
+  try elaborate ~interface_only syntax
+  with Need_library fn ->
+    check_program ~interface_only { syntax with functions = syntax.functions @ [ fn ] }
 
 let check syntax = check_program ~interface_only:false syntax
 
 (* Check the definitions in their own scope, without exporting runtime
    symbols or occupying slots in user modules. *)
-let () = ignore (check { Syntax.prelude with protocols=[]; sums = []; effect_declarations = [] })
+let () = ignore (check { Syntax.prelude with protocols = []; sums = []; effect_declarations = [] })
 let check_interface syntax = ignore (check_program ~interface_only:true syntax)
 
 let rec print_term ~ids ~value fmt t =

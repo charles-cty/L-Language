@@ -14,7 +14,9 @@ let theorem_declaration (theorem : Syntax.theorem) =
     total = false;
     effects = [];
     effect_tail = None;
-    bounds = []; provider = None; row_parameters = [];
+    bounds = [];
+    provider = None;
+    row_parameters = [];
     effects_explicit = true;
     span = theorem.span;
     body = [ { Syntax.statement = Syntax.Return theorem.proposition; span = theorem.span } ];
@@ -77,6 +79,8 @@ let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
         in
         {
           program with
+          protocols = context.protocols;
+          module_interfaces = context.module_interfaces;
           module_origins = origin @ context.module_origins;
           module_exports = context.module_exports;
           assumptions = context.assumptions;

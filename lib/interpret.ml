@@ -1340,7 +1340,7 @@ and primitive state env at typ name args k =
       let n = count at n in
       allocate state at n;
       k (Vector (Array.init n (fun i -> Num (Syntax.Nat, Z.of_int i))))
-  | `CheckedNat,[x] -> k (checked at Syntax.Nat (number at x))
+  | `CheckedNat, [ x ] -> k (checked at Syntax.Nat (number at x))
   | `ToInteger, [ x ] -> (
       let convert = function
         | Num (_, n) -> Num (Syntax.Integer, n)

@@ -165,7 +165,9 @@ let adapter syntax name target arguments =
     total = false;
     effects = [ "files" ];
     effect_tail = None;
-    bounds = []; provider = None; row_parameters = [];
+    bounds = [];
+    provider = None;
+    row_parameters = [];
     effects_explicit = true;
     body = [ { Syntax.statement = Syntax.Return call; span = fn.span } ];
   }

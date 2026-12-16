@@ -501,7 +501,7 @@ let validate root =
                 require
                   (match definition.fold.seed with
                   | Reduction.Literal (Boolean _) -> scalar = Syntax.Bool
-                  | _ -> List.mem scalar [ Syntax.Nat; I64; Integer ])
+                  | _ -> Core.numeric scalar)
             | Core.Bottom -> ()
             | _ -> require false)
         | Construct (_, vs) | Access (_, vs) | Primitive (_, vs) -> List.iter (value scope) vs

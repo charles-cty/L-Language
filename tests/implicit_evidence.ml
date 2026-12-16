@@ -1,0 +1,107 @@
+open L_language
+open Harness
+
+let execute expected src =
+  let program = parse_and_check src |> Prove.admit in
+  ensure (interpreted program = Ok expected) ("interpreting " ^ src);
+  ensure (native program = Ok expected) ("compiling " ^ src)
+
+let reject src = ensure (rejects (fun () -> parse_and_check src)) src
+let twice = "fun twice[T:Add](x:T) => (r:T) do return x+x end "
+
+let reader =
+  "fun ask[e:Effect]() => (r:Nat) effects {|e} where e:Reader[Nat] do return perform Reader.get() \
+   end "
+
+let family = "implicit signature Value[T] do fun value(x:T) => (r:Nat) end end "
+
+let instance m v =
+  "implicit module " ^ m ^ " : Value[Nat] do fun value(x:Nat) => (r:Nat) do return " ^ v
+  ^ " end end "
+
+let get = "fun get[T:Value](x:T) => (r:Nat) do return Value.value(x) end "
+
+let safe =
+  "fun safe[e:Effect](f:fn()->Nat effects {|e}) => (n:Nat) effects {|e} where e: !Reader[Nat] do \
+   return f() end "
+
+let () =
+  execute "12" (twice ^ "fun main() => (r:Nat) do return twice(6) end");
+  execute "6"
+    (twice
+   ^ {|
+ record Box[A] do value:A end
+ implicit module B[T:Add] : Add[Box[T]] do
+   fun add(x:Box[T], y:Box[T]) => (r:Box[T]) do return Box{value=x.value+y.value} end
+ end
+ fun main() => (r:Nat) do let x:Box[Nat]=Box{value=3} return twice(x).value end|}
+    );
+  execute "17"
+    (reader
+   ^ "fun main() => (r:Nat) do return handle c:Reader[Nat] in ask() with return x=>x \
+      get()=>resume(17) end end");
+  execute "5" (safe ^ "fun main() => (r:Nat) do return safe(fun()=>5) end");
+  execute "(6,[1,2,3],[3,4,6])"
+    {|
+ fun foo[T:Add+FromInteger+Ord,n:Nat](xs:Array[T,n]) => (r:(T,Array[T,n],Array[T,n])) do
+   return (sum(xs),sort(xs),sums(xs))
+ end
+ fun main() => (r:(Nat,Array[Nat,3],Array[Nat,3])) do return foo([3,1,2]) end|};
+  let both = family ^ instance "A" "x" ^ instance "B" "x+1" ^ get in
+  execute "8" (both ^ "fun main() => (r:Nat) do let n:Nat=7 return get[B](n) end");
+  reject (both ^ "fun main() => (r:Nat) do let n:Nat=7 return get(n) end");
+  reject
+    (safe
+   ^ "fun main() => (n:Nat) do return handle c:Reader[Nat] in safe(fun()=>perform c.get()) with \
+      return x=>x get()=>resume(1) end end");
+  reject
+    (safe
+   ^ "fun forward[r:Effect](f:fn()->Nat effects {|r}) => (n:Nat) effects {|r} do return safe(f) end"
+    );
+  reject (reader ^ "fun main() => (r:Nat) do return ask() end");
+  reject "fun f[T:Add+!Add](x:T) do end";
+  reject "fun f[T](x:T) => (r:T) do return x+x end";
+  reject "fun f[T:!Add](x:T) do end fun main() do f(3) end";
+  reject "fun f[T:!Add](x:T) do end fun g[T](x:T) do f(x) end";
+  reject "fun f[T](x:T) where T:Reader[Nat] do end";
+  reject "fun f[e:Effect]() where e:Add do end";
+  reject "fun f[F,T](x:F[T]) do end";
+  reject
+    (family
+   ^ "implicit module Wrong : Value[Nat] do fun value(x:Bool) => (r:Nat) do return 5 end end")
+
+let () =
+  execute "[4,8]" (twice ^ "fun main() => (r:Array[Nat,2]) do return twice([2,4]) end");
+  execute "17"
+    {|
+    fun read[A,r:Effect](x:A) => (n:A) effects {|r} where r:Reader[A] do
+      return perform Reader.get()
+    end
+    fun main() => (n:Nat) do
+      return handle a:Reader[Bool] in
+        handle cfg:Reader[Nat] in read(3)
+        with return x=>x get()=>resume(17) end
+      with return x=>x get()=>resume(true) end
+    end|};
+  reject
+    (reader
+   ^ {|
+    fun main() => (r:Nat) do
+      return handle a:Reader[Nat] in
+        handle b:Reader[Nat] in ask() with return x=>x get()=>resume(1) end
+      with return x=>x get()=>resume(2) end
+    end|}
+    );
+  ignore
+    (parse_and_check
+       (safe
+      ^ "fun forward[r:Effect](f:fn()->Nat effects {|r}) => (n:Nat) effects {|r} where r: \
+         !Reader[Nat] do return safe(f) end"));
+  ignore
+    (parse_and_check
+       "fun f[T:!Add](x:T) do end fun g[T:!Add](x:T) do f(x) end fun main() do g(true) end");
+  reject (family ^ instance "A" "x" ^ get ^ "fun main() => (r:Nat) do return get(7) end");
+  reject "fun f[T:Eq](x:T) => (r:T) do return x+x end";
+  reject "fun f[e:Effect, a:Reader[Nat]]() effects {|e} where e:a, e:!Reader[Nat] do end";
+  reject "fun f[e:Effect]() where e:Reader[Nat] do let x=perform Reader.get() end";
+  reject "fun f[e:Effect]() where e:Reader[Nat], e:!Reader[Nat] do end"

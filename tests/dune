@@ -3,6 +3,7 @@
   integration
   core_boundary
   bidirectional
+  implicit_evidence
   normalized_program
   storage_protocols
   observer_contracts

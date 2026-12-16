@@ -1307,10 +1307,10 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           result )
     | `Reshape, _ -> allocated "l_reshape" args
     | `Shape, _ -> allocated "l_shape" args
-    | `CheckedNat,[x] ->
-        let before,x=operand x in
-        let after,out=value (call "l_number" [id "L_NAT"; Field(x,"number")]) in
-        (before@after,out)
+    | `CheckedNat, [ x ] ->
+        let before, x = operand x in
+        let after, out = value (call "l_number" [ id "L_NAT"; Field (x, "number") ]) in
+        (before @ after, out)
     | `Apply, callback :: arguments ->
         let before, fn = operand callback in
         let arguments_code, values = operands arguments in

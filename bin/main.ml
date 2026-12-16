@@ -235,7 +235,9 @@ let () =
             total = false;
             effects = fn.effects;
             effect_tail = None;
-            bounds = []; provider = None; row_parameters = [];
+            bounds = [];
+            provider = None;
+            row_parameters = [];
             effects_explicit = true;
             body = [ { Syntax.statement = Syntax.Return call; span = fn.span } ];
           }
