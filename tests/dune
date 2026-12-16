@@ -3,6 +3,7 @@
   integration
   core_boundary
   bidirectional
+  normalized_program
   storage_protocols
   observer_contracts
   derived_reductions

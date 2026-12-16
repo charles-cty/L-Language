@@ -48,7 +48,9 @@ It returns 22. Each call instantiates `r` independently. Row parameters are
 rigid when checking the generic function body. Arrow compatibility includes
 latent effects; an effectful callback cannot be passed as a pure callback.
 Several callback arguments sharing a row contribute to the permitted effects.
-Forward and recursive calls participate in function-body effect inference.
+The checker solves these variables within the call. An unhandled effect
+must appear in the enclosing function's declaration, even when reached
+through a forward or recursive call.
 
 Rows contain scoped instance identities and an optional row variable. Their
 representation retains duplicate labels, and removal consumes one matching

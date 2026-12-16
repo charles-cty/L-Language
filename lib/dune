@@ -1,5 +1,6 @@
 (library
  (name l_language)
+ (private_modules checked normal)
  (libraries zarith yojson unix))
 
 (rule

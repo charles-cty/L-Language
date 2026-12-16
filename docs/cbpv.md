@@ -1,15 +1,26 @@
 # Shared CBPV core
 
-The checked Core retains typed source structure for contracts, proof rules, and
-relational facts. `Cbpv.normalize` constructs a read-only block per function.
-The interpreter, C backend and [verification condition generator](vcgen.md)
-all take their control flow and operand order from these blocks. The operands
-of executable statements are typed computations. Invariants, measures and
-erased proof commands retain source references for logical checks.
-`Cbpv.specification` uses the same normalizer for standalone formulas with
-erased call metadata. `lc dump-core` prints the normalized expression bodies.
+[Bidirectional checking](closures.md) produces a checked surface program.
+[`Cbpv.normalize`](../lib/normal.ml) lowers it to an abstract `Cbpv.t` with
+function signatures, blocks, contracts, loop annotations, proof commands and
+obligations. The program keeps source syntax for theorem elaboration, module
+metadata and certificate fingerprints. It retains no checked expression tree.
+
+`Prove.Admission.check_normalized` accepts this program directly. The
+interpreter, C backend, [verification condition generator](vcgen.md) and
+`lc dump-core` use the same normalized blocks. The prover uses
+`Cbpv.readback` to reconstruct a typed view for existing logical rules,
+diagnostics and evidence. Readback follows a temporary to its producer.
+Execution reads its already computed value. Standalone formulas use
+`Cbpv.specification` with erased call metadata.
 
 ## Values and computations
+
+Every computation has type `F A` for a value type `A`. A function value has
+type `U(parameters, F result, effects)`. This parameterized thunk combines
+forcing and argument application in a single `Force` instruction. Direct
+named calls retain their own `Call` instruction. The runtime representation
+of data and function types is shared with the surface checker.
 
 Values contain numbers, booleans, unit, immutable source bindings,
 administrative temporaries, and function thunks. A thunk pairs parameters with

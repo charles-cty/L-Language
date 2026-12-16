@@ -90,7 +90,7 @@ unsupported safety obligation blocks execution in every build mode.
 
 ## 3. 代码组织
 
-[前端](../lib/syntax.ml) 解析源码和证明命令，[模块系统](../lib/modules.ml) 解析导入和接口。[Core](../lib/core.ml) 检查类型、形状、效应与权限，并通过[抽象接口](../lib/core.mli)限制已检查程序的构造。[规范化](../lib/cbpv.ml) 固定求值顺序，供[解释器](../lib/interpret.ml)、[原生后端](../lib/lower.ml)与[验证条件生成器](../lib/vcgen.ml)使用。[证明器](../lib/prove.ml) 检查证据与准入条件。[事实导出](../lib/facts.ml) 和[关系规则](../analysis/analysis.dl)描述程序的静态关系。
+[前端](../lib/syntax.ml) 解析源码和证明命令，[模块系统](../lib/modules.ml) 解析导入和接口。[Core](../lib/checked.ml) 检查类型、形状、效应与权限，并通过[抽象接口](../lib/core.mli)限制已检查程序的构造。[规范化](../lib/normal.ml) 固定求值顺序，供[解释器](../lib/interpret.ml)、[原生后端](../lib/lower.ml)与[验证条件生成器](../lib/vcgen.ml)使用。[证明器](../lib/prove.ml) 检查证据与准入条件。[事实导出](../lib/facts.ml) 和[关系规则](../analysis/analysis.dl)描述程序的静态关系。
 
 ### 3.1 原语与派生定义
 
@@ -125,29 +125,23 @@ unsupported safety obligation blocks execution in every build mode.
 ### 4.1 保留可证明的高层结构
 
 ```text
-Value:
-  Var(id) | Literal(v) | Pair(v,w) | Inject(tag,v)
-  | ArrayValue(shape,elements) | Thunk(body,captures) | Capability(id)
-
-Comp:
-  Return(v) | Bind(id,M,N) | Force(v)
-  | Lambda(param,body) | Apply(fun,arg) | Case(v,branches)
-  | ArrayOp(op,args,shape,cell_rank)
-  | Region(id,body) | Perform(instance,op,args) | Handle(M,H)
-  | Loop(init,step,condition,contract) | Rec(...)
+ValueType = Data(type) | U(parameters, CompType, effects)
+CompType  = F(ValueType)
+Value     = Variable | Temporary | Number | Boolean | Unit | Thunk(parameters, body)
+Comp      = Return(value) | Bind(id, producer, body) | Execute(instruction)
+          | Case | MatchSum | Quantify | Block | Snapshot | Handle | ResumeScope
+Instruction = Force(value, args) | Call | Read | Perform | Resume | ...
 ```
 
-这是 D §4 的 CBPV 结构的工程简化，采用中立的构造名表示；实际实现为 OCaml 的互递归 variant 和 record。模式匹配必须覆盖所有构造；以 `.mli` 隐藏 checked Core 的构造权限，并由检查入口返回抽象类型。该封装防止绕过检查，具体的类型与资源健全性仍需证明。`Lambda` 属计算类别，源层函数值经 `Thunk` 表示；循环可理解为受控递归的保留结构。数组组合子保留到完成性质传播和验证之后再降低，避免将数组代数提前变成 CFG 循环。
-
-每个 binder、表达式、区域、效应实例使用唯一整数 ID，并保留 source span。每个计算附带类型、形状、效应摘要、捕获资源；声明保存前后置条件。纯度/总性分别记录；不要用一个 `pure` 布尔值同时表示无效应、可复制与终止。
+[CBPV 程序](cbpv.md) 保存带类型的函数签名、计算块、契约和证明义务。函数值由 `Thunk` 表示，`Force` 传入实参并执行其计算体。循环和区域保留为块内语句。解释器和原生后端直接消费通过准入检查的同一个程序。证明器从规范化计算重建逻辑规则需要的表达式，保留原有编号和源位置。源语法仍用于定理展开、模块信息和证书指纹。
 
 ### 4.2 检查流程
 
 1. 名称绑定与模块接口解析；引入唯一 binder/region/effect IDs。
-2. 双向类型检查；优先使用明确的函数签名和局部统一，存在形状在局部解包。
+2. 双向类型检查先固定命名函数签名，再逐个检查函数体。局部绑定可从初始化式综合类型，匿名函数可从上下文取得参数类型。泛型实参在调用处求解，存在形状在局部解包。
 3. 形状约束求解：简单等式、常量折叠与区间；剩余线性约束作为局部 VC。
 4. 资源环境检查：顺序传递独占权限，分支比较权限出口，检查捕获和作用域退出。
-5. 效应行检查使用规范化的有限集合及显式效应行参数；为不同实例分配 ID，handler 仅移除自己的实例。
+5. 命名函数省略效应行表示纯函数。调用只使用声明的效应行。效应标签保留实例 ID 和重复次数，处理器仅移除自己处理的实例。
 6. 生成数组与命令义务；保持已验证契约和后续分析可见的结构。
 
 Before execution admission, check definite initialization on every reachable

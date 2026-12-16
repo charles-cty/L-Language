@@ -341,11 +341,11 @@ let () =
         Emit_c.build ~reachable_only:!reachable_only ~runtime:!runtime ~output:!output
           ~sanitize:!sanitize ~limits admitted ~entry:!entry
     | "dump-core" ->
-        let normalized = Cbpv.normalize p in
-        let term_string term = Format.asprintf "%a" Cbpv.format (Cbpv.find normalized term) in
+        let normalized = Prove.Admission.normalized admitted in
+        let term_string term = Format.asprintf "%a" Cbpv.format term in
         let rec block depth body =
           List.iter
-            (fun (s : Core.statement) ->
+            (fun (s : Cbpv.statement) ->
               let prefix = String.make depth ' ' in
               match s.operation with
               | Bind (b, x) ->
@@ -358,9 +358,8 @@ let () =
               | Return x -> Printf.printf "%sreturn %s\n" prefix (term_string x)
               | Assert x -> Printf.printf "%sassert %s\n" prefix (term_string x)
               | Have (x, reference, _) ->
-                  Printf.printf "%shave %s by %s\n" prefix (Core.term_string x) reference.lemma
-              | HaveBlock (x, _) ->
-                  Printf.printf "%shave %s proof ... end\n" prefix (Core.term_string x)
+                  Printf.printf "%shave %s by %s\n" prefix (term_string x) reference.lemma
+              | HaveBlock (x, _) -> Printf.printf "%shave %s proof ... end\n" prefix (term_string x)
               | Loop (c, _, _, body) ->
                   Printf.printf "%swhile %s\n" prefix (term_string c);
                   block (depth + 2) body
@@ -386,9 +385,9 @@ let () =
         in
         List.iter
           (fun fn ->
-            Printf.printf "fun %s\n" fn.Core.source.name;
+            Printf.printf "fun %s\n" fn.Cbpv.source.name;
             block 2 fn.body)
-          (Core.functions p)
+          (Cbpv.functions normalized)
     | "dump-facts" -> Facts.write !output p
     | "analyze" -> Facts.run ~rules:!rules ~directory:!output p
     | _ -> usage ());

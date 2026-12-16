@@ -429,15 +429,18 @@ let rec block_exists term body =
   List.exists
     (fun (statement : Cbpv.statement) ->
       match statement.operation with
-      | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> term x.origin
-      | Have (x, _, _) -> term x
-      | HaveBlock (x, proof) -> term x || List.exists (fun (_, value) -> term value) proof.formulas
-      | Branch (c, a, b) -> term c.origin || block_exists term a || block_exists term b
+      | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) ->
+          term (Cbpv.origin x)
+      | Have (x, _, _) -> term (Cbpv.origin x)
+      | HaveBlock (x, proof) ->
+          term (Cbpv.origin x)
+          || List.exists (fun (_, value) -> term (Cbpv.origin value)) proof.formulas
+      | Branch (c, a, b) -> term (Cbpv.origin c) || block_exists term a || block_exists term b
       | Loop (c, invariants, measure, body) ->
-          List.exists term ((c.origin :: invariants) @ Option.to_list measure)
+          List.exists (fun c -> term (Cbpv.origin c)) ((c :: invariants) @ Option.to_list measure)
           || block_exists term body
       | Lend (_, Storage.Split (cut, _, _), body) | Region (_, Some cut, body) ->
-          term cut.origin || block_exists term body
+          term (Cbpv.origin cut) || block_exists term body
       | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> block_exists term body)
     body
 
@@ -3051,17 +3054,19 @@ let observations ?normalized p =
     let fn = Core.function_by_id p symbol in
     let immediate (v : Cbpv.value) = match v.form with Thunk _ -> false | _ -> true in
     let rec term (c : Cbpv.computation) =
-      let arm (t : Cbpv.computation) = (not (needs_shape_check c.typ t.typ)) && term t in
+      let arm (t : Cbpv.computation) =
+        (not (needs_shape_check (Cbpv.result_type c) (Cbpv.result_type t))) && term t
+      in
       match c.operation with
       | Return v -> immediate v
       | Bind (_, producer, rest) -> term producer && term rest
       | Case (`If, _, a, b) -> arm a && arm b
       | MatchSum (_, arms) -> List.for_all (fun (_, _, t) -> arm t) arms
-      | Block statements -> body c.typ statements
+      | Block statements -> body (Cbpv.result_type c) statements
       | Execute ins -> (
           List.for_all immediate (Cbpv.operands ins)
           &&
-          match (ins, c.typ) with
+          match (ins, Cbpv.result_type c) with
           | Record (_, fields), Record (_, _, _, types) ->
               List.for_all
                 (fun (label, (field : Cbpv.value)) ->
@@ -3090,12 +3095,13 @@ let observations ?normalized p =
     and body expected (statements : Cbpv.statement list) =
       match statements with
       | [ { operation = Return result; _ } ] ->
-          (not (needs_shape_check expected result.typ)) && term result
+          (not (needs_shape_check expected (Cbpv.result_type result))) && term result
       | { operation = Have _ | HaveBlock _; _ } :: rest -> body expected rest
       | { operation = Assert { operation = Return { form = Boolean true; _ }; _ }; _ } :: rest ->
           body expected rest
       | { operation = Bind (binding, value); _ } :: rest ->
-          (not (needs_shape_check binding.typ value.typ)) && term value && body expected rest
+          (not (needs_shape_check binding.typ (Cbpv.result_type value)))
+          && term value && body expected rest
       | [ { operation = Branch (c, yes, no); _ } ] ->
           term c && body expected yes && body expected no
       | _ -> false
@@ -3431,7 +3437,7 @@ let rec domain_goals ?(translate = expression) ?entry_translate env context t =
     (Cbpv.specification t)
 
 and computation_domains ~executing ~translate ~entry_translate env context (c : Cbpv.computation) =
-  let t = c.origin in
+  let t = Cbpv.origin c in
   let value = substitute env (translate t) in
   if (not executing) && List.mem (Op (`Defined, [ value ])) context && not (contains_block c) then
     []
@@ -3439,7 +3445,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
     let sub env context body =
       computation_domains ~executing:false ~translate ~entry_translate env context body
     in
-    let expression (v : Cbpv.value) = translate v.site in
+    let expression (v : Cbpv.value) = translate (Cbpv.site v) in
     let unresolved () = if executing then [ Unknown c.source ] else [ Op (`Defined, [ value ]) ] in
     let shape_domains (a : Cbpv.value) (b : Cbpv.value) =
       match (a.typ, b.typ) with
@@ -3484,15 +3490,16 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
           match body with
           | [] -> []
           | { Cbpv.Block.operation = Bind (b, x); _ } :: rest ->
-              let value = substitute env (translate x.origin) in
+              let value = substitute env (translate (Cbpv.origin x)) in
               sub env context x
-              @ value_shape_goals env b.typ x.typ value
+              @ value_shape_goals env b.typ (Cbpv.result_type x) value
               @ block (IntMap.add b.uid value env) (Op (`Defined, [ value ]) :: context) rest
           | [ { operation = Return x; _ } ] ->
               sub env context x
-              @ value_shape_goals env c.typ x.typ (substitute env (translate x.origin))
+              @ value_shape_goals env (Cbpv.result_type c) (Cbpv.result_type x)
+                  (substitute env (translate (Cbpv.origin x)))
           | [ { operation = Branch (test, a, b); _ } ] ->
-              let guard = substitute env (translate test.origin) in
+              let guard = substitute env (translate (Cbpv.origin test)) in
               let branch guard body =
                 List.map
                   (fun goal -> Op (`Implies, [ guard; goal ]))
@@ -3513,7 +3520,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
         branch guard yes @ branch (Op (`Not, [ guard ])) no
     | Quantify (quantifier, binder, domain, predicate) -> (
         let domain_value = normalize (substitute env (expression domain)) in
-        let body_value env = substitute env (translate predicate.origin) in
+        let body_value env = substitute env (translate (Cbpv.origin predicate)) in
         let continue predicate =
           if quantifier = `Forall then predicate else Op (`Not, [ predicate ])
         in
@@ -3600,7 +3607,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
         match instruction with
         | Read _ | Text _ -> []
         | Primitive ((`RankValue | `RankCallback), [ _ ]) -> []
-        | Primitive (`Apply, callback :: arguments) ->
+        | Force (callback, arguments) ->
             callback_domain_goals
               ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
               ~entry_translate env context
@@ -4098,7 +4105,7 @@ and callback_domain_goals ?(total = false) ~entry_translate env context callback
                parameters arguments)
           @ computation_domains ~executing:false ~translate:formula ~entry_translate body_env
               context body
-          @ value_shape_goals body_env result_type body.typ
+          @ value_shape_goals body_env result_type (Cbpv.result_type body)
               (normalize (substitute body_env (Vcgen.reify IntMap.empty body)))
       | None -> [ Op (`Defined, [ application ]) ])
   | _ -> (
@@ -5774,7 +5781,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     match (origin, computation_body) with
     | Some { domain = false; site; condition; _ }, [ { operation = Return result; _ } ]
       when fn.requires = [] && fn.parameters = [] && simple_predicate condition -> (
-        let result = result.origin in
+        let result = Cbpv.origin result in
         match (site, result.node) with
         | Postcondition, _ -> literal result
         | Requirement id, Call (_, args) -> result.id = id && List.for_all literal args
@@ -5861,7 +5868,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         then None
         else writes_arguments args
     | Execute (Perform _) -> None
-    | Execute (Primitive (`Apply, { typ = Function (_, _, row); _ } :: args)) ->
+    | Execute (Force ({ typ = Function (_, _, row); _ }, args)) ->
         if not (Effect_row.is_empty row) then None else writes_arguments args
     | Execute (Access (definition, args)) when Storage.writes field definition.program ->
         writes_arguments args
@@ -6049,14 +6056,14 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
       (Hashtbl.find_opt split_sites site)
   in
   let check_split context (cut : Cbpv.computation) condition =
-    if total then runtime_check cut.origin context condition;
+    if total then runtime_check (Cbpv.origin cut) context condition;
     split_proof context cut.source (fun () ->
         Smt.with_purpose "splitMut boundary" (fun () ->
             Option.is_some (establish context condition)))
   in
   let rec unreachable context (c : Cbpv.computation) =
     match c.operation with
-    | Execute (Call _) -> record_call c.origin context true
+    | Execute (Call _) -> record_call (Cbpv.origin c) context true
     | Block body -> unreachable_block context body
     | _ -> List.iter (unreachable context) (Cbpv.children c)
   and unreachable_block context (body : Cbpv.statement list) =
@@ -6064,7 +6071,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
       (fun s ->
         match s.Cbpv.Block.operation with
         | Have (claim, _, _) | HaveBlock (claim, _) ->
-            proof_results := (claim, induction_dependencies context, true) :: !proof_results
+            proof_results :=
+              (Cbpv.origin claim, induction_dependencies context, true) :: !proof_results
         | Branch (c, a, b) ->
             unreachable context c;
             unreachable_block context a;
@@ -6118,7 +6126,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     let before = instantiate callee input_values in
     List.iter2
       (fun (parameter : binding) ((argument : Cbpv.value), value) ->
-        check_shape before context parameter.typ argument.site value)
+        check_shape before context parameter.typ (Cbpv.site argument) value)
       callee.parameters (List.combine arguments values);
     let translate goal = contract_expression ~reduce:false ~entry:before before (expression goal) in
     let preconditions =
@@ -6340,7 +6348,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
      checked source node carries only domains, shapes and diagnostic sites. *)
   let rec wp_compute ~verify ~handlers temps (c : Cbpv.computation) : Vcgen.transformer =
    fun finish env context ->
-    let t = c.origin in
+    let t = Cbpv.origin c in
     let operand v = logical_raw env (Vcgen.value temps v) in
     let compute ?(handlers = handlers) c = wp_compute ~verify ~handlers temps c in
     let context = match c.operation with Bind _ -> context | _ -> buffer_facts env @ context in
@@ -6381,13 +6389,13 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     let branch (arm : Cbpv.computation) post env context =
       compute arm
         (fun env context value ->
-          check_shape env context t.typ arm.origin value;
+          check_shape env context t.typ (Cbpv.origin arm) value;
           post env context value)
         env context
     in
     let operation =
       match c.operation with
-      | Execute (Primitive (`Apply, callback :: args)) -> (
+      | Execute (Force (callback, args)) -> (
           match (Vcgen.resolve_thunk direct callback).form with
           | Thunk (parameters, body)
             when (not
@@ -6408,13 +6416,13 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
           List.fold_left2
             (fun local (p : binding) (arg : Cbpv.value) ->
               let value = operand arg in
-              check_shape local context p.typ arg.site value;
+              check_shape local context p.typ (Cbpv.site arg) value;
               IntMap.add p.uid value local)
             env parameters args
         in
         compute body
           (fun after facts result ->
-            check_shape after facts c.typ body.origin result;
+            check_shape after facts (Cbpv.result_type c) (Cbpv.origin body) result;
             let after =
               List.fold_left2
                 (fun after (parameter : binding) (argument : Cbpv.value) ->
@@ -6443,7 +6451,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             choice
               ~skip_yes:(fun context -> unreachable context a)
               ~skip_no:(fun context -> unreachable context b)
-              (Some c.typ) env context
+              (Some (Cbpv.result_type c))
+              env context
               (normalize (operand test))
               (branch a) (branch b) done_
         | Execute (Access ({ program = Return Separate; _ }, _)) -> done_ env context (B true)
@@ -6567,7 +6576,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                   | _ -> List.map operand arguments
                 in
                 (match (arguments, values) with
-                | [ argument ], [ value ] -> check_shape env context payload argument.site value
+                | [ argument ], [ value ] ->
+                    check_shape env context payload (Cbpv.site argument) value
                 | _ -> ());
                 request env context instance name values done_)
         | ResumeScope (_, body) -> compute body done_ env context
@@ -6623,13 +6633,13 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                     | Once response, Some clause ->
                         compute ~handlers:enclosing clause
                           (fun env context value ->
-                            check_shape env context response clause.origin value;
+                            check_shape env context response (Cbpv.origin clause) value;
                             resume env context value)
                           env context
                     | Abort, _ ->
                         compute ~handlers:enclosing clause
                           (fun env context value ->
-                            check_shape env context t.typ clause.origin value;
+                            check_shape env context t.typ (Cbpv.origin clause) value;
                             !boundary env context value)
                           env context
                     | Once response, None ->
@@ -6641,7 +6651,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                         let outer = !boundary in
                         let dispatch _ env context arguments after =
                           let value = List.hd arguments in
-                          check_shape env context response body.origin value;
+                          check_shape env context response (Cbpv.origin body) value;
                           let previous = !boundary in
                           boundary := after;
                           Fun.protect
@@ -6743,15 +6753,15 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               done_ (IntMap.filter (fun uid _ -> IntMap.mem uid env) after) facts value
             in
             let exit (source : Core.term) after facts value =
-              check_shape after facts c.typ source value;
+              check_shape after facts (Cbpv.result_type c) source value;
               finish after facts value
             in
             wp_block ~verify ~handlers ~exit body
               (fun env facts -> finish env facts (Op (`Tuple, [])))
               env context
         | Snapshot body -> compute body (fun _ _ v -> done_ env context v) initial_env context
-        | Execute (Primitive (`Apply, { typ = Function (_, _, row); _ } :: _))
-          when not (Effect_row.is_empty row) ->
+        | Execute (Force ({ typ = Function (_, _, row); _ }, _)) when not (Effect_row.is_empty row)
+          ->
             if verify && fn.failures <> [] then runtime_check t context (Unknown t.id);
             let row = Effect_row.normalize row in
             let env = forget_effect_state env in
@@ -6760,20 +6770,20 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                 if row.tail <> None || List.exists (fun (label, _) -> label = uid) row.labels then
                   handler.opaque_exit env context)
               handlers;
-            done_ env context (fresh_value c.typ)
-        | Execute (Primitive (`Apply, { typ = Function (parameters, _, _); _ } :: args))
+            done_ env context (fresh_value (Cbpv.result_type c))
+        | Execute (Force ({ typ = Function (parameters, _, _); _ }, args))
           when List.exists (function Storage _ -> true | _ -> false) parameters ->
             (* A borrowed arrow specifies access, not a state postcondition.
                Forget resource facts even when its effect row is empty. *)
             if verify && (total || fn.failures <> []) then runtime_check t context (Unknown t.id);
             let after, facts = havoc_resources env args in
-            done_ after (facts @ context) (fresh_value c.typ)
+            done_ after (facts @ context) (fresh_value (Cbpv.result_type c))
         | (Quantify _ | Execute _) as operation ->
             let replacements =
               match operation with
               | Execute ins ->
-                  List.map (fun (v : Cbpv.value) -> (v.site.id, operand v)) (Cbpv.operands ins)
-              | Quantify (_, _, domain, _) -> [ (domain.site.id, operand domain) ]
+                  List.map (fun (v : Cbpv.value) -> (v.id, operand v)) (Cbpv.operands ins)
+              | Quantify (_, _, domain, _) -> [ (domain.id, operand domain) ]
               | _ -> assert false
             in
             let context =
@@ -6797,10 +6807,9 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             let env =
               match operation with
               | Execute
-                  ( Rank _
-                  | Primitive
-                      ( (`Fill | `ViewWrite | `Apply | `Foldl | `Foldr | `Scanl | `Map | `Tabulate),
-                        _ ) ) ->
+                  ( Rank _ | Force _
+                  | Primitive ((`Fill | `ViewWrite | `Foldl | `Foldr | `Scanl | `Map | `Tabulate), _)
+                    ) ->
                   forget_buffers env
               | _ -> env
             in
@@ -6848,6 +6857,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     in
     match s.operation with
     | Have (claim, reference, application) ->
+        let claim = Cbpv.origin claim and application = Option.map Cbpv.application application in
         let value term = logical_raw env (expression term) in
         let domains term =
           domain_goals ~translate:value
@@ -6899,6 +6909,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         let context = if valid then normalize goal :: (dependencies @ context) else context in
         post env context
     | HaveBlock (claim, proof) ->
+        let claim = Cbpv.origin claim and proof = Cbpv.proof proof in
         let translate term = logical_raw env (expression term) in
         let entry_translate term = logical_raw initial_env (expression term) in
         let typed source = List.assoc source proof.formulas in
@@ -6955,11 +6966,11 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         post env context
     | Bind (b, x) | Set (b, x) ->
         evaluate env context x (fun env context value ->
-            check_shape env context b.typ x.origin value;
+            check_shape env context b.typ (Cbpv.origin x) value;
             (match (s.operation, b.typ) with
             | Set _, Array (_, [ Dynamic _ ]) when total ->
                 let previous = logical env (V (b.uid, b.typ)) in
-                runtime_check x.origin context (Op (`SameShape, [ previous; value ]))
+                runtime_check (Cbpv.origin x) context (Op (`SameShape, [ previous; value ]))
             | _ -> ());
             Hashtbl.replace sorts b.uid b.typ;
             Vcgen.assign b.uid value post env context)
@@ -6971,11 +6982,12 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     | Assert x ->
         let check env facts value =
           emit
-            ~origin:(obligation ~bindings:env Assertion x.origin)
-            (Core.term_string x.origin) facts value
+            ~origin:(obligation ~bindings:env Assertion (Cbpv.origin x))
+            (Core.term_string (Cbpv.origin x))
+            facts value
         in
         evaluate ~verify:true env context x (Vcgen.assertion check post)
-    | Return x -> evaluate env context x (exit x.origin)
+    | Return x -> evaluate env context x (exit (Cbpv.origin x))
     | Branch (c, a, b) ->
         evaluate env context c (fun env context condition ->
             let arm body k = block body (fun env context -> k env context (Op (`Tuple, []))) in
@@ -7010,6 +7022,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               ~leave:(fun env _ -> (havoc env [ parent ], initial_context))
               env initial_context body post)
     | Loop (condition, invariants, decrease, body) ->
+        let invariants = List.map Cbpv.origin invariants
+        and decrease = Option.map Cbpv.origin decrease in
         let failure = ref (check_invariants Entry env context invariants) in
         let dependencies = ref (induction_dependencies context) in
         let induction =
@@ -7220,7 +7234,7 @@ module Proof_cache : sig
 
   val verify_program :
     ?cache:t ->
-    Core.t ->
+    Cbpv.t ->
     source_sort IntMap.t
     * evidence list
     * (int * path_result) list
@@ -7295,8 +7309,8 @@ end = struct
               Option.iter (fun rule -> Hashtbl.replace entries key rule) result;
             result
 
-  let verify_program ?cache p =
-    let normalized = Cbpv.normalize p in
+  let verify_program ?cache normalized =
+    let p = Cbpv.readback normalized in
     let standard_source = lazy (Modules.read (standard_theory_file ())) in
     let base = standard_theory ~source:standard_source () in
     let structural = observations ~normalized p in
@@ -7496,13 +7510,15 @@ end = struct
       solver observed certified theorems )
 end
 
-let verify_program = Proof_cache.verify_program
+let verify_program ?cache p = Proof_cache.verify_program ?cache (Cbpv.normalize p)
 
-let run_with_calls ?cache p =
+let run_normalized_with_calls ?cache p =
   let (sorts, goals, calls, proofs, solver), requests =
-    Smt.trace (fun () -> verify_program ?cache p)
+    Smt.trace (fun () -> Proof_cache.verify_program ?cache p)
   in
   ({ goals; sorts; requests }, calls, proofs, solver)
+
+let run_with_calls ?cache p = run_normalized_with_calls ?cache (Cbpv.normalize p)
 
 let run_incremental cache p =
   Smt.with_cache (fun () ->
@@ -7531,7 +7547,7 @@ let assignment_notes condition body =
             [
               ( s.span,
                 Printf.sprintf "note: loop assignment: %s := %s" b.name
-                  (Core.diagnostic_term rhs.origin) );
+                  (Core.diagnostic_term (Cbpv.origin rhs)) );
             ]
         | Branch (_, a, b) -> writes a @ writes b
         | Loop (_, _, _, body)
@@ -7662,23 +7678,29 @@ module Admission : sig
 
   val check : ?on_reject:(Diagnostic.t -> unit) -> Core.t -> t * report Lazy.t
   val verify_open : ?on_reject:(Diagnostic.t -> unit) -> Core.t -> t * report Lazy.t
+  val normalized : t -> Cbpv.t
+  val executable : t -> Cbpv.t
+  val check_normalized : ?on_reject:(Diagnostic.t -> unit) -> Cbpv.t -> t * report Lazy.t
   val closed : t -> Core.t
   val checked : t -> Core.t
   val requests : t -> Smt.request list
 end = struct
-  type t = Admitted of Core.t * Smt.request list
+  type t = Admitted of Cbpv.t * Smt.request list
 
-  let checked (Admitted (p, _)) = p
+  let normalized (Admitted (p, _)) = p
+  let checked admitted = Cbpv.readback (normalized admitted)
   let requests (Admitted (_, requests)) = requests
 
   let require_closed p =
-    if (Core.syntax p).assumptions <> [] || (Core.syntax p).externals <> [] then
+    if (Cbpv.syntax p).assumptions <> [] || (Cbpv.syntax p).externals <> [] then
       Diagnostic.error Diagnostic.nowhere "conditional module requires a verified link";
     p
 
-  let closed admitted = require_closed (checked admitted)
+  let executable admitted = require_closed (normalized admitted)
+  let closed admitted = Cbpv.readback (executable admitted)
 
-  let verify_open ?(on_reject = fun _ -> ()) p =
+  let verify_normalized ?(on_reject = fun _ -> ()) normalized =
+    let p = Cbpv.readback normalized in
     let reject (diagnostic : Diagnostic.t) =
       on_reject diagnostic;
       Diagnostic.error diagnostic.primary "%s" (Diagnostic.message_text diagnostic)
@@ -7695,7 +7717,7 @@ end = struct
               reject { diagnostic with labels = diagnostic.labels @ [ (at, label) ] }
           | None -> true)
     in
-    let verification = lazy (Smt.with_cache (fun () -> run_with_calls p)) in
+    let verification = lazy (Smt.with_cache (fun () -> run_normalized_with_calls normalized)) in
     let results id outcomes =
       List.filter_map (fun (site, valid) -> if site = id then Some valid else None) outcomes
     in
@@ -7840,19 +7862,21 @@ end = struct
               Smt.with_purpose goal.reason (fun () -> safety goal))
             (Core.obligations p))
     in
-    ( Admitted (p, requests),
+    ( Admitted (normalized, requests),
       lazy
         (let report, _, _, _ = Lazy.force verification in
          report) )
 
-  let check ?on_reject p = verify_open ?on_reject (require_closed p)
+  let verify_open ?on_reject p = verify_normalized ?on_reject (Cbpv.normalize p)
+  let check_normalized ?on_reject p = verify_normalized ?on_reject (require_closed p)
+  let check ?on_reject p = check_normalized ?on_reject (Cbpv.normalize p)
 end
 
 let admit p = fst (Admission.check p)
 
 let rec expression_json = function
   | Closure (source, value) ->
-      `List [ `String "closure-source"; `Int source.site.id; expression_json value ]
+      `List [ `String "closure-source"; `Int source.id; expression_json value ]
   | N n -> `List [ `String "number"; `String (Z.to_string n) ]
   | B b -> `List [ `String "bool"; `Bool b ]
   | V (id, typ) -> `List [ `String "variable"; `Int id; `String (Core.type_name typ) ]

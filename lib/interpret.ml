@@ -50,8 +50,7 @@ type handler = {
 }
 
 type state = {
-  program : Core.t;
-  normalized : Cbpv.t;
+  program : Cbpv.t;
   tail_resumes : int list;
   limits : limits;
   mutable steps : int;
@@ -528,7 +527,7 @@ let tail_constructor state env at id typ instruction =
       let opaque =
         List.exists
           (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_)
-          (Core.syntax state.program).records
+          (Cbpv.syntax state.program).records
       in
       let names = List.map fst fields in
       shape (List.map snd fields) (fun values ->
@@ -543,7 +542,7 @@ let tail_constructor state env at id typ instruction =
       let opaque =
         List.exists
           (fun (s : Syntax.sum_decl) -> s.sum_name = family && s.opaque_)
-          (Core.syntax state.program).sums
+          (Cbpv.syntax state.program).sums
       in
       shape [ payload ] (function
         | [ value ] ->
@@ -555,18 +554,16 @@ let tail_constructor state env at id typ instruction =
 let rec tail_constructors state env id (body : Cbpv.computation) =
   let make instruction typ = tail_constructor state env body.span id typ instruction in
   match body.operation with
-  | Execute instruction -> Option.map (fun c -> [ (body.span, c) ]) (make instruction body.typ)
-  | Bind (next, { operation = Execute instruction; typ; _ }, rest) -> (
-      match (make instruction typ, tail_constructors state env next rest) with
+  | Execute instruction ->
+      Option.map (fun c -> [ (body.span, c) ]) (make instruction (Cbpv.result_type body))
+  | Bind (next, ({ operation = Execute instruction; _ } as next_c), rest) -> (
+      match (make instruction (Cbpv.result_type next_c), tail_constructors state env next rest) with
       | Some c, Some rest -> Some ((body.span, c) :: rest)
       | _ -> None)
   | Return { form = Temporary n; _ } when n = id -> Some []
   | _ -> None
 
-let rec eval state env old (t : term) continuation =
-  compute state env old (Cbpv.find state.normalized t) continuation
-
-and compute state env old (c : Cbpv.computation) continuation =
+let rec compute state env old (c : Cbpv.computation) continuation =
   let k value = more c.span (fun () -> continuation value) in
   more c.span (fun () ->
       let at = c.span in
@@ -595,7 +592,7 @@ and compute state env old (c : Cbpv.computation) continuation =
       | Block body ->
           block state env old at body
             (fun v ->
-              validate_local env at c.typ v;
+              validate_local env at (Cbpv.result_type c) v;
               k v)
             (fun () -> k Unit)
       | Handle (instance, body, result, returned, clauses) ->
@@ -642,17 +639,17 @@ and execute state env (c : Cbpv.computation) instruction k =
   match instruction with
   | Cbpv.Variant (name, payload) ->
       let payload = Option.map value payload in
-      let type_name = match c.typ with Sum (n, _, _) -> n | _ -> assert false in
+      let type_name = match Cbpv.result_type c with Sum (n, _, _) -> n | _ -> assert false in
       let opaque =
         List.exists
           (fun (d : Syntax.sum_decl) -> d.sum_name = type_name && d.opaque_)
-          (Core.syntax state.program).sums
+          (Cbpv.syntax state.program).sums
       in
       let v =
         if opaque then OpaqueVariantValue (type_name, name, payload)
         else VariantValue (type_name, name, payload)
       in
-      validate_local env at c.typ v;
+      validate_local env at (Cbpv.result_type c) v;
       allocate state at (if Option.is_some payload then 1 else 0);
       k v
   | Cbpv.Read b -> k (lookup env at b)
@@ -662,7 +659,7 @@ and execute state env (c : Cbpv.computation) instruction k =
   | Vector vs ->
       let vs = values vs in
       let value = Vector (Array.of_list vs) in
-      validate_local env at c.typ value;
+      validate_local env at (Cbpv.result_type c) value;
       allocate state at (List.length vs);
       k value
   | Tuple vs ->
@@ -671,15 +668,17 @@ and execute state env (c : Cbpv.computation) instruction k =
       k (Tuple vs)
   | Cbpv.Record (name, fields) ->
       let fields = List.map (fun (n, v) -> (n, value v)) fields in
-      let declared = match c.typ with Core.Record (_, _, _, types) -> types | _ -> assert false in
+      let declared =
+        match Cbpv.result_type c with Core.Record (_, _, _, types) -> types | _ -> assert false
+      in
       let fields = List.map (fun (n, _) -> (n, List.assoc n fields)) declared in
       let opaque =
         List.exists
           (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_)
-          (Core.syntax state.program).records
+          (Cbpv.syntax state.program).records
       in
       let record = if opaque then OpaqueRecord (name, fields) else Record (name, fields) in
-      validate_local env at c.typ record;
+      validate_local env at (Cbpv.result_type c) record;
       allocate state at (List.length fields);
       k record
   | Projection (v, index) -> (
@@ -752,7 +751,7 @@ and execute state env (c : Cbpv.computation) instruction k =
                   validate_local handler.env at handler_request payload;
                   compute state clause_env handler.old response (fun value ->
                       validate_local handler.env at handler_response value;
-                      validate_local env at c.typ value;
+                      validate_local env at (Cbpv.result_type c) value;
                       state.handlers <- suspended;
                       k value)
               | None ->
@@ -772,7 +771,7 @@ and execute state env (c : Cbpv.computation) instruction k =
                           (fun response tail after ->
                             resumed := true;
                             validate_local handler.env at handler_response response;
-                            validate_local env at c.typ response;
+                            validate_local env at (Cbpv.result_type c) response;
                             if tail then (
                               unwind state captured_cleanups;
                               state.handlers <- suspended;
@@ -871,7 +870,7 @@ and execute state env (c : Cbpv.computation) instruction k =
         match callback.typ with Function (ps, r, _) -> (ps, r) | _ -> assert false
       in
       rank_apply state env at ranks parameters result (value callback) (values arguments) k
-  | Primitive (`Apply, callback :: arguments) ->
+  | Force (callback, arguments) ->
       let fn = value callback and arguments = values arguments in
       let parameters, result =
         match callback.typ with Function (ps, r, _) -> (ps, r) | _ -> assert false
@@ -947,7 +946,7 @@ and execute state env (c : Cbpv.computation) instruction k =
       let xs = vector at (value array) in
       let literal = function
         | Reduction.Boolean b -> Bool b
-        | Reduction.Number n -> Num (Option.get (element c.typ), n)
+        | Reduction.Number n -> Num (Option.get (element (Cbpv.result_type c)), n)
       in
       let reduce length =
         Reduction.evaluate definition.fold ~literal ~combine:(scalar_binary at)
@@ -960,18 +959,18 @@ and execute state env (c : Cbpv.computation) instruction k =
         k (Vector (Array.init (Array.length xs) (fun index -> reduce (index + 1)))))
       else k (reduce (Array.length xs))
   | Construct (definition, args) ->
-      construct state env at c.typ (Array_plan.bind definition (values args)) k
-  | Primitive (name, args) -> primitive state env at c.typ name (values args) k
+      construct state env at (Cbpv.result_type c) (Array_plan.bind definition (values args)) k
+  | Primitive (name, args) -> primitive state env at (Cbpv.result_type c) name (values args) k
   | Call (name, instances, types, args) ->
       let args = values args in
       List.iter2 (validate_local env at) types args;
       invoke
         ~instances:(List.map (lookup env at) instances)
         state at
-        (Core.function_by_id state.program name)
+        (Cbpv.function_by_id state.program name)
         args
         (fun v ->
-          validate_local env at c.typ v;
+          validate_local env at (Cbpv.result_type c) v;
           k v)
 
 and compute_tail ?tail state env old (c : Cbpv.computation) k =
@@ -1059,21 +1058,21 @@ and compute_tail ?tail state env old (c : Cbpv.computation) k =
               compute_tail ~tail state env old body finish
           | _ -> fail c.span "match requires a sum")
       | Execute (Call (symbol, instances, types, args)) ->
-          add_tail_check tail env c.span c.typ;
+          add_tail_check tail env c.span (Cbpv.result_type c);
           let args = List.map (eval_value env c.span) args in
           List.iter2 (validate_local env c.span) types args;
           invoke ~tail
             ~instances:(List.map (lookup env c.span) instances)
             state c.span
-            (Core.function_by_id state.program symbol)
+            (Cbpv.function_by_id state.program symbol)
             args finish
-      | Execute (Primitive (`Apply, callback :: args)) ->
-          add_tail_check tail env c.span c.typ;
+      | Execute (Force (callback, args)) ->
+          add_tail_check tail env c.span (Cbpv.result_type c);
           apply ~tail state c.span (eval_value env c.span callback)
             (List.map (eval_value env c.span) args)
             finish
       | Block body ->
-          add_tail_check tail env c.span c.typ;
+          add_tail_check tail env c.span (Cbpv.result_type c);
           block ~tail state env old c.span body finish (fun () -> finish Unit)
       | _ -> compute state env old c finish)
 
@@ -1522,7 +1521,7 @@ and block ?tail state env old at stmts k finish =
               | Split (cut, _, _) ->
                   compute state env old cut (fun cut -> lend (number statement.span cut)))))
 
-and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Core.function_decl) args
+and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Cbpv.function_decl) args
     k =
   more at (fun () ->
       if List.length args <> List.length fn.parameters then fail at "entry argument count mismatch";
@@ -1582,10 +1581,9 @@ and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Core
             in
             add_tail_check tail env fn.source.span result_type;
             let finish value = finish_tail state tail value in
-            block ~tail state env old fn.source.span (Cbpv.body state.normalized fn.symbol) finish
-              (fun () -> finish Unit)
+            block ~tail state env old fn.source.span fn.body finish (fun () -> finish Unit)
         | condition :: rest ->
-            eval state env old condition (fun v ->
+            compute state env old condition (fun v ->
                 if not (boolean at v) then fail at "PreconditionFailed";
                 preconditions rest)
       in
@@ -1598,26 +1596,24 @@ let drive state step =
         if state.steps >= state.limits.steps then
           fail at
             (Printf.sprintf "ResourceExhausted: step budget (limit %d)%s" state.limits.steps
-               (Core.function_at state.program at));
+               (Cbpv.function_at state.program at));
         state.steps <- state.steps + 1;
         loop (next ())
   in
   loop step
 
 let run ?(limits = default_limits) admitted ~entry arguments =
-  if List.mem entry (Core.syntax (Prove.Admission.closed admitted)).models then
+  let program = Prove.Admission.executable admitted in
+  if List.mem entry (Cbpv.syntax program).models then
     Diagnostic.error Diagnostic.nowhere "model function cannot be an entry";
   let state =
     {
-      program = Prove.Admission.closed admitted;
-      normalized = Cbpv.normalize (Prove.Admission.checked admitted);
+      program;
       tail_resumes =
-        (let program = Prove.Admission.checked admitted in
-         let normalized = Cbpv.normalize program in
-         Cbpv.tail_resumptions
-           (List.concat_map
-              (fun (fn : Core.function_decl) -> Cbpv.block_roots (Cbpv.body normalized fn.symbol))
-              (Core.functions program)));
+        Cbpv.tail_resumptions
+          (List.concat_map
+             (fun (fn : Cbpv.function_decl) -> Cbpv.block_roots fn.body)
+             (Cbpv.functions program));
       limits;
       steps = 0;
       allocated = 0;
@@ -1634,7 +1630,9 @@ let run ?(limits = default_limits) admitted ~entry arguments =
          (fun () ->
            let fn =
              match
-               List.find_opt (fun f -> f.source.name = entry) (Core.functions state.program)
+               List.find_opt
+                 (fun (f : Cbpv.function_decl) -> f.source.name = entry)
+                 (Cbpv.functions state.program)
              with
              | Some fn -> fn
              | None -> fail Diagnostic.nowhere ("unknown entry " ^ entry)

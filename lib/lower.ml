@@ -99,16 +99,15 @@ let capture_references captures body =
 let lower ?(reachable_only = false) ?owner admitted ~entry =
   let p =
     match owner with
-    | None -> Prove.Admission.closed admitted
-    | Some _ -> Prove.Admission.checked admitted
+    | None -> Prove.Admission.executable admitted
+    | Some _ -> Prove.Admission.normalized admitted
   in
-  let syntax = Core.syntax p in
+  let syntax = Cbpv.syntax p in
   let qualified name =
     match owner with
     | Some root when not (String.contains name ':') -> root ^ "::" ^ name
     | _ -> name
   in
-  let normalized = Cbpv.normalize p in
   let rec general_continuation (c : Cbpv.computation) =
     (match c.operation with
     | ResumeScope _ -> Option.is_none (Cbpv.tail_response c)
@@ -123,7 +122,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
   in
   let rec has_call (c : Cbpv.computation) =
     (match c.operation with
-    | Execute (Call _ | Primitive (`Apply, _)) -> true
+    | Execute (Call _ | Force _) -> true
     | Execute ins ->
         List.exists
           (fun (v : Cbpv.value) ->
@@ -136,25 +135,27 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
   let machine =
     Option.is_some owner
     || List.exists
-         (fun (fn : Core.function_decl) ->
-           List.exists
-             (fun c -> general_continuation c || has_call c)
-             (Cbpv.block_roots (Cbpv.body normalized fn.symbol)))
-         (Core.functions p)
+         (fun (fn : Cbpv.function_decl) ->
+           List.exists (fun c -> general_continuation c || has_call c) (Cbpv.block_roots fn.body))
+         (Cbpv.functions p)
   in
   let tail_resumes =
     Cbpv.tail_resumptions
       (List.concat_map
-         (fun (fn : Core.function_decl) -> Cbpv.block_roots (Cbpv.body normalized fn.symbol))
-         (Core.functions p))
+         (fun (fn : Cbpv.function_decl) -> Cbpv.block_roots fn.body)
+         (Cbpv.functions p))
   in
   let arena = ref function_arena in
   let function_cleanup = Eval (call "l_arena_clear" [ function_arena ]) in
   let scope_cleanups = ref [ function_cleanup ] in
   let binding_arenas = Hashtbl.create 32 in
   let home (b : binding) = Hashtbl.find binding_arenas b.uid in
-  let functions = if reachable_only then Core.reachable p ~entry else Core.functions p in
-  let functions = List.filter (fun fn -> not (List.mem fn.source.name syntax.models)) functions in
+  let functions = if reachable_only then Cbpv.reachable p ~entry else Cbpv.functions p in
+  let functions =
+    List.filter
+      (fun (fn : Cbpv.function_decl) -> not (List.mem fn.source.name syntax.models))
+      functions
+  in
   let native_name symbol =
     if Option.is_some owner && List.mem symbol.spelling syntax.module_exports then
       "l_public_" ^ Modules.digest (qualified symbol.spelling)
@@ -163,7 +164,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
   let entry_function =
     if entry = "" && Option.is_some owner then None
     else
-      match List.find_opt (fun f -> f.source.name = entry) functions with
+      match List.find_opt (fun (f : Cbpv.function_decl) -> f.source.name = entry) functions with
       | Some f when f.parameters = [] && f.source.instances = [] -> Some f
       | _ ->
           Diagnostic.error Diagnostic.nowhere "native entry must name a function with no parameters"
@@ -317,8 +318,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
   let lifted = ref [] and closures = Hashtbl.create 16 in
   let closure_count = ref 0 in
   let effect_count = ref 0 in
-  let rec term (t : term) = compute (Cbpv.find normalized t)
-  and operand (v : Cbpv.value) =
+  let rec operand (v : Cbpv.value) =
     match v.form with
     | Number n ->
         if not (Z.fits_int64 n) then
@@ -400,7 +400,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 :: Declare ("LArena", "scratch", None)
                 :: Eval (call "l_arena_open" [ function_arena ])
                 :: declarations
-                @ checks @ code_body @ shape_check body.typ result @ copy
+                @ checks @ code_body
+                @ shape_check (Cbpv.result_type body) result
+                @ copy
                 @ [
                     Eval (call "l_arena_clear" [ function_arena ]);
                     Eval (call "l_leave" [ ctx ]);
@@ -472,7 +474,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     let request, response = Option.get (Core.effect_signature instance.typ operation) in
     let abortive = response = Abort && not machine in
     let payload =
-      if machine then clause.typ else match response with Abort -> request | Once t -> t
+      if machine then Cbpv.result_type clause
+      else match response with Abort -> request | Once t -> t
     in
     let clause =
       if abortive || machine then clause
@@ -587,8 +590,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         (before @ code, values @ [ result ]))
       ([], []) xs
   and compute (t : Cbpv.computation) =
-    ensure_type t.span t.typ;
-    let site = Diagnostic.location t.span ^ Core.function_at p t.span in
+    ensure_type t.span (Cbpv.result_type t);
+    let site = Diagnostic.location t.span ^ Cbpv.function_at p t.span in
     let tick = Eval (call "l_tick_at" [ ctx; Text site ]) in
     let stmts, result =
       match t.operation with
@@ -612,7 +615,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           in
           let return x =
             let code, result = compute x in
-            let checks = shape_check t.typ result in
+            let checks = shape_check (Cbpv.result_type t) result in
             let promote, result =
               if !arena = destination then ([], result)
               else value (call "l_copy" [ ctx; destination; result ])
@@ -797,14 +800,14 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | Cbpv.Variant (name, payload) ->
         let before, values = operands (Option.to_list payload) in
         let type_name, variants =
-          match t.typ with Sum (n, _, vs) -> (n, vs) | _ -> assert false
+          match Cbpv.result_type t with Sum (n, _, vs) -> (n, vs) | _ -> assert false
         in
         let index = Option.get (List.find_index (fun (n, _) -> n = name) variants) in
         let payload_value = match values with [] -> unit | [ v ] -> v | _ -> assert false in
         let opaque =
           List.exists
             (fun (d : Syntax.sum_decl) -> d.sum_name = type_name && d.opaque_)
-            (Core.syntax p).sums
+            (Cbpv.syntax p).sums
         in
         let wanted = List.assoc name variants in
         let checks = match (wanted, values) with Some typ, [ v ] -> shape_check typ v | _ -> [] in
@@ -857,7 +860,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           match protocol with
           | Once _ ->
               let code, result = value (call "l_dispatch" [ ctx; !arena; evidence; payload ]) in
-              ( pack @ shape_check request payload @ code @ propagate () @ shape_check t.typ result,
+              ( pack @ shape_check request payload @ code @ propagate ()
+                @ shape_check (Cbpv.result_type t) result,
                 result )
           | Abort ->
               ( pack @ shape_check request payload
@@ -888,7 +892,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
               result ))
     | Vector xs ->
         let before, values = operands xs in
-        let element = Option.get (Core.array_element t.typ) in
+        let element = Option.get (Core.array_element (Cbpv.result_type t)) in
         let checks = List.concat_map (shape_check element) values in
         let alloc, out = value (call "l_array" [ ctx; !arena; int (List.length xs); id "true" ]) in
         (before @ checks @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
@@ -923,7 +927,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | Cbpv.Record (name, fields) ->
         let before, vs = operands (List.map snd fields) in
         let declared =
-          match t.typ with Core.Record (_, _, _, types) -> types | _ -> assert false
+          match Cbpv.result_type t with Core.Record (_, _, _, types) -> types | _ -> assert false
         in
         let fields = List.combine (List.map fst fields) vs in
         let names = String.concat "," (List.map fst declared) in
@@ -931,7 +935,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           let opaque =
             List.exists
               (fun (r : Syntax.record_decl) -> r.record_name = name && r.opaque_)
-              (Core.syntax p).records
+              (Cbpv.syntax p).records
           in
           value
             (call "l_record"
@@ -949,7 +953,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           @ allocation
           @ List.mapi (fun i (n, _) -> Assign (item out (int i), List.assoc n fields)) declared
           @
-          match Core.record_paths p name with
+          match Cbpv.record_paths p name with
           | [] -> []
           | paths ->
               let rank = int (List.length paths) in
@@ -1031,7 +1035,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let fold = definition.Reduction.fold in
         let seed =
           match fold.seed with
-          | Reduction.Literal (Number n) -> number (scalar_tag (Option.get (element t.typ))) n
+          | Reduction.Literal (Number n) ->
+              number (scalar_tag (Option.get (element (Cbpv.result_type t)))) n
           | Literal (Boolean b) -> call "l_bool" [ int (if b then 1 else 0) ]
           | First -> unit
         in
@@ -1108,17 +1113,18 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                       ] );
                 ],
               out ))
+    | Force (f, args) -> primitive t `Apply (f :: args)
     | Primitive (name, args) -> primitive t name args
     | Rank (ranks, f, args) -> primitive ~ranks t `Rank (f :: args)
     | Call (name, instances, types, args) ->
-        List.iter (ensure_type t.span) (t.typ :: types);
+        List.iter (ensure_type t.span) (Cbpv.result_type t :: types);
         let before, xs = operands args in
         let checks = List.concat (List.map2 shape_check types xs) in
         let evidence =
           List.map (fun (b : binding) -> if b.uid < 0 then unit else id (binding_name b)) instances
         in
         let after, out = value (call (native_name name) ((ctx :: !arena :: evidence) @ xs)) in
-        (before @ checks @ after @ propagate () @ shape_check t.typ out, out)
+        (before @ checks @ after @ propagate () @ shape_check (Cbpv.result_type t) out, out)
   and primitive ?(ranks = []) t name args =
     let allocated helper args =
       let before, xs = operands args in
@@ -1276,7 +1282,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                       binding_name parameter,
                       Some (call "l_tabulate_index" [ ctx; !arena; shape; id index ]) )
                   :: body_code
-                  @ shape_check (Option.get (Core.array_element t.typ)) body_value
+                  @ shape_check (Option.get (Core.array_element (Cbpv.result_type t))) body_value
                   @ [ Assign (item result (id index), body_value) ] );
             ],
           result )
@@ -1295,7 +1301,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 ( index,
                   length result,
                   coordinate_code @ code
-                  @ shape_check (Option.get (Core.array_element t.typ)) element
+                  @ shape_check (Option.get (Core.array_element (Cbpv.result_type t))) element
                   @ [ Assign (item result (id index), element) ] );
             ],
           result )
@@ -1375,7 +1381,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 ( index,
                   length xs,
                   code
-                  @ shape_check (Option.get (Core.array_element t.typ)) result
+                  @ shape_check (Option.get (Core.array_element (Cbpv.result_type t))) result
                   @ [ Assign (item out (id index), result) ] );
             ],
           out )
@@ -1559,7 +1565,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
   in
   let lowered =
     List.map
-      (fun (fn : Core.function_decl) ->
+      (fun (fn : Cbpv.function_decl) ->
         if List.mem fn.source.name syntax.externals then
           {
             name = native_name fn.symbol;
@@ -1630,7 +1636,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                      fn.parameters
                  else [])
               @ dimension_decls @ argument_checks
-              @ statements ~return:function_return (Cbpv.body normalized fn.symbol)
+              @ statements ~return:function_return fn.body
               @ [
                   Eval (call "l_arena_clear" [ !arena ]); Eval (call "l_leave" [ ctx ]); Return unit;
                 ];
@@ -1648,7 +1654,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             let guards =
               List.concat_map
                 (fun condition ->
-                  let code, value = term condition in
+                  let code, value = compute condition in
                   code @ [ If (Not (truth value), [ fail "PreconditionFailed" ], []) ])
                 requirements
             in

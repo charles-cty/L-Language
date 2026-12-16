@@ -338,14 +338,21 @@ and reify temps (c : Cbpv.computation) =
       | Tuple xs -> Op (`Tuple, List.map v xs)
       | Record (n, xs) ->
           let fields =
-            match c.typ with Core.Record (_, _, _, fields) -> fields | _ -> assert false
+            match Cbpv.result_type c with
+            | Core.Record (_, _, _, fields) -> fields
+            | _ -> assert false
           in
           Op (`Record n, List.map (fun (name, _) -> v (List.assoc name xs)) fields)
       | Variant (n, x) ->
-          Op (`Variant, nominal c.typ :: Op (`Constructor n, []) :: List.map v (Option.to_list x))
+          Op
+            ( `Variant,
+              nominal (Cbpv.result_type c)
+              :: Op (`Constructor n, [])
+              :: List.map v (Option.to_list x) )
       | Projection (x, i) -> Op (`Projection, [ v x; N (Z.of_int i) ])
       | Unary (op, x) -> Op ((op :> Proof_symbol.t), [ v x ])
-      | Binary ((#Operator.comparison as op), a, b) when Core.array_element c.typ <> None ->
+      | Binary ((#Operator.comparison as op), a, b)
+        when Core.array_element (Cbpv.result_type c) <> None ->
           let lifting =
             match (a.typ, b.typ) with
             | Array _, Array _ -> `Array_array
@@ -374,6 +381,7 @@ and reify temps (c : Cbpv.computation) =
       | Primitive (`VisitsWithin, [ table; start; target ]) ->
           let table = v table in
           Op (`VisitsWithin, [ table; v start; v target; Op (`Size, [ table ]) ])
+      | Force (f, args) -> Op (`Apply, List.map v (f :: args))
       | Primitive (op, args) -> Op ((op :> Proof_symbol.t), List.map v args)
       | Rank (ranks, f, args) ->
           Op
@@ -381,7 +389,8 @@ and reify temps (c : Cbpv.computation) =
               v f :: Op (`CellRanks, List.map (fun n -> N (Z.of_int n)) ranks) :: List.map v args )
       | Call (f, _, _, args) ->
           Op
-            ( `Call (f, c.source, c.typ :: List.map (fun (a : Cbpv.value) -> a.typ) args),
+            ( `Call
+                (f, c.source, Cbpv.result_type c :: List.map (fun (a : Cbpv.value) -> a.typ) args),
               List.map v args ))
 
 (* Traverse executable roots without entering delayed code. *)
@@ -427,8 +436,7 @@ let local_thunks body =
   and inspect direct (c : Cbpv.computation) =
     let direct = match c.operation with Quantify _ -> false | _ -> direct in
     (match c.operation with
-    | Execute (Primitive (`Apply, { form = Variable _; _ } :: args)) when direct ->
-        List.iter escape args
+    | Execute (Force ({ form = Variable _; _ }, args)) when direct -> List.iter escape args
     | Execute ins -> List.iter escape (Cbpv.operands ins)
     | Return v | Case (_, v, _, _) | MatchSum (v, _) | Quantify (_, _, v, _) -> escape v
     | ResumeScope _ | Bind _ | Block _ | Handle _ | Snapshot _ -> ());
@@ -456,7 +464,7 @@ let for_all_calls ~program ~unknown ~call body =
      escapes a local direct-call optimization. Retain aliases and projections. *)
   let definitions = Hashtbl.create 16 in
   let bind (b : Core.binding) (c : Cbpv.computation) =
-    if not b.mutable_ then Hashtbl.replace definitions b.uid c.origin
+    if not b.mutable_ then Hashtbl.replace definitions b.uid c
   in
   let rec collect (c : Cbpv.computation) =
     match c.operation with
@@ -464,23 +472,26 @@ let for_all_calls ~program ~unknown ~call body =
     | _ -> List.for_all collect (Cbpv.children c)
   in
   ignore (for_all_roots ~bind collect body);
-  let rec resolve visited (t : Core.term) =
-    match t.node with
-    | Variable b when (not b.mutable_) && not (IntSet.mem b.uid visited) ->
-        Option.fold ~none:t
-          ~some:(resolve (IntSet.add b.uid visited))
-          (Hashtbl.find_opt definitions b.uid)
-    | Projection (x, i) -> (
-        let x = resolve visited x in
-        match x.node with
-        | Tuple xs -> resolve visited (List.nth xs i)
-        | RecordLiteral (_, fields) -> (
-            match x.typ with
-            | Record (_, _, _, types) ->
-                resolve visited (List.assoc (fst (List.nth types i)) fields)
-            | _ -> t)
-        | _ -> t)
-    | _ -> t
+  (* Follow projection paths through immutable aliases without evaluating the thunk. *)
+  let rec resolve visited path (v : Cbpv.value) =
+    match v.form with
+    | Variable b when not (IntSet.mem b.uid visited) -> (
+        match Hashtbl.find_opt definitions b.uid with
+        | Some c -> producer (IntSet.add b.uid visited) path c
+        | None -> if path = [] then Some v else None)
+    | Temporary _ -> Option.bind v.producer (producer visited path)
+    | _ -> if path = [] then Some v else None
+  and producer visited path (c : Cbpv.computation) =
+    match (c.operation, path) with
+    | Bind (_, _, body), _ -> producer visited path body
+    | Return x, _ -> resolve visited path x
+    | Execute (Projection (x, i)), _ -> resolve visited (i :: path) x
+    | Execute (Tuple xs), i :: rest -> resolve visited rest (List.nth xs i)
+    | Execute (Record (_, xs)), i :: rest -> (
+        match Cbpv.result_type c with
+        | Record (_, _, _, ts) -> resolve visited rest (List.assoc (fst (List.nth ts i)) xs)
+        | _ -> None)
+    | _ -> None
   in
   let rec finite_term (c : Cbpv.computation) =
     match c.operation with
@@ -492,7 +503,8 @@ let for_all_calls ~program ~unknown ~call body =
              callee.parameters args
     | Execute
         ( Rank (_, f, _)
-        | Primitive ((`Apply | `Rank | `Map | `Foldl | `Foldr | `Scanl), f :: _)
+        | Force (f, _)
+        | Primitive ((`Rank | `Map | `Foldl | `Foldr | `Scanl), f :: _)
         | Primitive (`Tabulate, [ _; f ]) ) ->
         finite_callback f
     | _ -> List.for_all finite_term (Cbpv.children c)
@@ -500,9 +512,9 @@ let for_all_calls ~program ~unknown ~call body =
     match f.form with
     | Thunk (_, body) -> finite_term body
     | _ -> (
-        match (resolve IntSet.empty f.site).node with
-        | Core.Variable b when b.total_callback -> true
-        | Core.Lambda (_, body) -> finite_term (Cbpv.specification body)
+        match resolve IntSet.empty [] f with
+        | Some { form = Variable b; _ } when b.total_callback -> true
+        | Some { form = Thunk (_, body); _ } -> finite_term body
         | _ -> unknown)
   in
   for_all_roots ~bind:(fun _ _ -> ()) finite_term body

@@ -181,3 +181,147 @@ val abortive_effect : typ -> bool
 val resumable_effect : typ -> bool
 val term_string : term -> string
 val diagnostic_term : ?value:(binding -> string option) -> term -> string
+
+module Normal : sig
+  type checked = t
+
+  module Block : sig
+    type 'a application = binding list * binding list * 'a list * 'a
+
+    type 'a proof = private {
+      commands : Syntax.proof_command list;
+      formulas : (Syntax.expr * 'a) list;
+      applications : (Syntax.proof_reference * 'a application) list;
+      bindings : binding list;
+    }
+
+    type 'a statement = private { operation : 'a operation; span : Diagnostic.span }
+
+    and 'a operation = private
+      | Bind of binding * 'a
+      | Set of binding * 'a
+      | Return of 'a
+      | Assert of 'a
+      | Have of 'a * Syntax.proof_reference * 'a application option
+      | HaveBlock of 'a * 'a proof
+      | Loop of 'a * 'a list * 'a option * 'a statement list
+      | Branch of 'a * 'a statement list * 'a statement list
+      | Eval of 'a
+      | Lend of binding * ('a, binding) Storage.partition * 'a statement list
+      | Region of binding * 'a option * 'a statement list
+      | Unpack of binding * binding * 'a
+  end
+
+  type dispatch = private
+    | External of Host.operation
+    | Scoped of { ordinal : int; request : typ; protocol : resumption }
+
+  type value_type = Data of typ | U of typ list * computation_type * Effect_row.t
+  and computation_type = F of value_type
+
+  type value = private {
+    id : int;
+    at : Diagnostic.span;
+    producer : computation option;
+    typ : typ;
+    form : value_form;
+  }
+
+  and value_form = private
+    | Number of Z.t
+    | Boolean of bool
+    | Unit
+    | Variable of binding
+    | Temporary of int
+    | Thunk of binding list * computation
+
+  and computation = private {
+    source : int;
+    ctype : computation_type;
+    span : Diagnostic.span;
+    operation : operation;
+  }
+
+  and operation = private
+    | Return of value
+    | Bind of int * computation * computation
+    | Execute of instruction
+    | Case of [ `And | `Or | `Implies | `If ] * value * computation * computation
+    | MatchSum of value * (string * binding option * computation) list
+    | Quantify of Operator.quantifier * binding * value * computation
+    | Block of computation Block.statement list
+    | ResumeScope of binding * computation
+    | Snapshot of computation
+    | Handle of
+        binding * computation * binding * computation * (string * binding option * computation) list
+
+  and instruction = private
+    | Read of binding
+    | Text of string
+    | Vector of value list
+    | Tuple of value list
+    | Record of string * (string * value) list
+    | Variant of string * value option
+    | Projection of value * int
+    | Unary of Operator.unary * value
+    | Binary of Operator.eager * value * value
+    | Index of value * value
+    | Force of value * value list
+    | Primitive of Operator.primitive * value list
+    | Access of Container.definition * value list
+    | Construct of Array_plan.definition * value list
+    | Reduce of Reduction.definition * value
+    | Rank of int list * value * value list
+    | Call of function_id * binding list * typ list * value list
+    | Resume of binding * value
+    | Perform of binding * dispatch * value list
+
+  type statement = computation Block.statement
+
+  type function_decl = private {
+    symbol : function_id;
+    source : Syntax.function_decl;
+    instances : binding list;
+    parameters : binding list;
+    dimensions : binding list;
+    result : binding;
+    witness : binding option;
+    requires : computation list;
+    ensures : computation list;
+    failures : (binding * computation) list;
+    body : statement list;
+  }
+
+  type t
+
+  val functions : t -> function_decl list
+  val function_by_id : t -> function_id -> function_decl
+  val syntax : t -> Syntax.program
+  val reachable : t -> entry:string -> function_decl list
+  val function_at : t -> Diagnostic.span -> string
+  val record_paths : t -> string -> (int list * int) list
+  val value_type : value -> value_type
+  val result_type : computation -> typ
+  val validate_program : t -> unit
+  val readback : t -> checked
+  val origin : computation -> term
+  val site : value -> term
+  val application : computation Block.application -> binding list * binding list * term list * term
+  val proof : computation Block.proof -> proof_block
+  val body : t -> function_id -> statement list
+  val operands : instruction -> value list
+  val children : computation -> computation list
+  val block_roots : statement list -> computation list
+  val logical_block : statement list -> bool
+  val has_effects : computation -> bool
+
+  (* Logical terms use the same normalization with erased call metadata. *)
+  val specification : term -> computation
+  val normalize : checked -> t
+  val find : t -> term -> computation
+  val format : Format.formatter -> computation -> unit
+  val captures : ?types:typ list -> binding list -> computation -> (int * typ) list
+  val tail_response : computation -> computation option
+  val tail_resumptions : computation list -> int list
+  val protocol : binding -> dispatch -> int * typ * resumption * Host.operation option
+end
