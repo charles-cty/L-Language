@@ -103,7 +103,11 @@ let iter_branches f = function
       f base;
       f step
 
+type bound = { subject:string; lacks:bool; label:typ }
+type provider = { module_id:string; protocol:string; target:typ; method_name:string }
 type function_decl = {
+  bounds: bound list;
+  provider: provider option;
   name : string;
   type_parameters : string list;
   instances : (string * typ) list;
@@ -175,7 +179,9 @@ type module_interface = {
   imports_used : string list;
 }
 
+type protocol = { capability_name:string; parameter:string; methods:function_decl list; primitives:scalar list }
 type program = {
+  protocols:protocol list;
   assumptions : (string * string) list;
   externals : string list;
   models : string list;
@@ -231,7 +237,7 @@ let prelude_digest = Digest.to_hex (Digest.string Prelude_source.text)
 
 let program ?(effects = []) ?(records = []) ?(sums = []) functions theorems =
   {
-    assumptions = [];
+    protocols=[]; assumptions = [];
     externals = [];
     models = [];
     abstract_types = [];
@@ -1031,7 +1037,13 @@ let dimensions p =
         name)
   else []
 
-let generic_parameters p =
+let bound p subject =
+ let lacks = accept p "!" in
+ let label = parse_type p in
+ {subject;lacks;label}
+
+let generic_parameters ?(constraints=[]) p =
+ let bounds = ref [] in
   let at = (current p).at in
   let binders =
     if accept p "[" then
@@ -1041,7 +1053,12 @@ let generic_parameters p =
             if accept p ":" then
               if accept p "Nat" then `Dimension
               else if accept p "Effect" then `Row
-              else `Instance (parse_type p)
+              else if peek p = "!" || List.mem (peek p) constraints then (
+ let rec more () =
+   bounds := bound p name :: !bounds;
+   if accept p "+" then more ()
+ in more (); `Type)
+ else `Instance (parse_type p)
             else `Type
           in
           (name, annotation))
@@ -1058,13 +1075,13 @@ let generic_parameters p =
   ( List.filter_map (function n, `Type -> Some n | _ -> None) binders,
     List.filter_map (function n, `Dimension -> Some n | _ -> None) binders,
     List.filter_map (function n, `Instance t -> Some (n, t) | _ -> None) binders,
-    List.filter_map (function n, `Row -> Some n | _ -> None) binders )
+    List.filter_map (function n, `Row -> Some n | _ -> None) binders, List.rev !bounds )
 
-let function_decl ?(signature = false) p total =
+let function_decl ?(constraints=[]) ?(signature = false) p total =
   let span = (current p).at in
   expect p "fun";
   let name = identifier p in
-  let type_parameters, dimensions, instances, row_parameters = generic_parameters p in
+  let type_parameters, dimensions, instances, row_parameters, inline = generic_parameters ~constraints p in
   expect p "(";
   let parameters = separated p ")" parameter in
   let witness, result, result_type =
@@ -1084,12 +1101,20 @@ let function_decl ?(signature = false) p total =
       (witness, result, ty))
     else (None, "unit_result", Scalar Unit)
   in
+  let bounds = ref (List.rev inline) in
   let effects = ref []
   and effect_tail = ref None
   and effects_explicit = ref false
   and failures = ref [] in
   let rec contracts req ens =
     match peek p with
+    | "where" ->
+        ignore(take p);
+        let rec more () =
+          let subject = identifier p in expect p ":";
+          bounds := bound p subject :: !bounds;
+          if accept p "," then more ()
+        in more (); contracts req ens
     | "requires" ->
         ignore (take p);
         contracts (expression p 0 :: req) ens
@@ -1142,7 +1167,7 @@ let function_decl ?(signature = false) p total =
     effects = !effects;
     effect_tail = !effect_tail;
     effects_explicit = signature || !effects_explicit;
-    row_parameters;
+    bounds=List.rev !bounds; provider=None; row_parameters;
     span;
   }
 
@@ -1151,7 +1176,7 @@ let theorem ?(signature = false) p public_ =
   let rewrite = accept p "rewrite" in
   expect p "theorem";
   let theorem_name = identifier p in
-  let type_parameters, dimensions, instances, row_parameters = generic_parameters p in
+  let type_parameters, dimensions, instances, row_parameters, _ = generic_parameters p in
   if row_parameters <> [] then error span "theorems cannot bind effect rows";
   if instances <> [] then error span "theorem parameters cannot be effect instances";
   expect p "(";
@@ -1316,7 +1341,7 @@ let module_signature p =
             let start = p.position in
             let at = (take p).at in
             let name = identifier p in
-            let types, dimensions, instances, rows = generic_parameters p in
+            let types, dimensions, instances, rows, _ = generic_parameters p in
             if rows <> [] then error (current p).at "abstract types cannot bind effect rows";
             if instances <> [] then error at "abstract types cannot bind effect instances";
             if peek p = "=" then (
@@ -1334,7 +1359,7 @@ let module_signature p =
   let members = items [] in
   { signature_name; members; location }
 
-let rec structure p ~standard_effects ~file ~nested module_name constraint_ =
+let rec structure p ~constraints ~standard_effects ~file ~nested module_name constraint_ =
   let children = ref [] and aliases = ref [] and includes = ref [] in
   let equations = ref [] and models = ref [] in
   let module_signatures = ref [] in
@@ -1381,7 +1406,9 @@ let rec structure p ~standard_effects ~file ~nested module_name constraint_ =
           error declaration.at "standard effect declaration has an invalid protocol"
     | None -> effects := declaration :: !effects
   in
+  let protocols = ref [] in
   let rec declarations fs ts =
+    let constraints = constraints @ List.map (fun x -> x.capability_name) !protocols in
     match peek p with
     | "end" when not nested -> error (current p).at "unexpected end of module"
     | "<eof>" when nested -> error (current p).at "unterminated module"
@@ -1410,9 +1437,37 @@ let rec structure p ~standard_effects ~file ~nested module_name constraint_ =
               (program ~effects:(List.rev !effects) ~records:(List.rev !records)
                  ~sums:(List.rev !sums) (List.rev fs) (List.rev ts))
               with
-              models = List.rev !models;
+              protocols=List.rev !protocols; models = List.rev !models;
             };
         }
+    | "implicit" ->
+      let at = (take p).at in
+      if accept p "signature" then (
+        let capability_name=identifier p in
+        expect p "["; let parameter=identifier p in expect p "]";
+        let primitives = if accept p "intrinsic" then (
+          if standard_effects <> [] then error at "intrinsics belong to the prelude";
+          expect p "["; separated p "]" (fun p -> match parse_type p with Scalar s -> s | _ -> error at "expected primitive type")
+        ) else [] in
+        expect p "do";
+        let rec methods acc = if accept p "end" then List.rev acc else
+          let fn=function_decl ~signature:true p false in methods (fn::acc) in
+        let methods=methods [] in
+        protocols:={capability_name;parameter;methods;primitives}::!protocols;
+        declarations fs ts
+      ) else (
+        expect p "module"; let module_id=identifier p in
+        let types,dims,instances,rows,bounds=generic_parameters ~constraints p in
+        if instances<>[] || rows<>[] then error at "implicit modules take type and dimension parameters";
+        expect p ":"; let protocol=identifier p in expect p "[";
+        let target=parse_type p in expect p "]"; expect p "do";
+        let rec methods acc =
+          if accept p "end" then (if acc=[] then error at "empty implicit module"; declarations (acc @ fs) ts)
+          else let fn=function_decl ~constraints p false in
+          if fn.type_parameters<>[] || fn.dimensions<>[] then error at "method parameters belong on the implicit module";
+          let provider=Some {module_id;protocol;target;method_name=fn.name} in
+          methods ({fn with name=module_id^"$"^fn.name;provider;type_parameters=types; dimensions=dims;bounds=bounds@fn.bounds}::acc)
+        in methods [])
     | "module" ->
         ignore (take p);
         let name = identifier p in
@@ -1420,7 +1475,7 @@ let rec structure p ~standard_effects ~file ~nested module_name constraint_ =
          else
            let constraint_ = if accept p ":" then Some (signature_ref p) else None in
            expect p "do";
-           let child = structure p ~standard_effects ~file ~nested:true (Some name) constraint_ in
+           let child = structure p ~constraints ~standard_effects ~file ~nested:true (Some name) constraint_ in
            children := (name, child) :: !children);
         declarations fs ts
     | "include" ->
@@ -1471,16 +1526,16 @@ let rec structure p ~standard_effects ~file ~nested module_name constraint_ =
         ignore (take p);
         if peek p = "fun" || peek p = "total" then
           let total = accept p "total" in
-          let fn = function_decl ~signature:true p total in
+          let fn = function_decl ~constraints ~signature:true p total in
           signatures := fn :: !signatures
         else module_signatures := module_signature p :: !module_signatures;
         declarations fs ts
     | "fun" ->
-        let f = function_decl p false in
+        let f = function_decl ~constraints p false in
         declarations (f :: fs) ts
     | "total" ->
         ignore (take p);
-        let f = function_decl p true in
+        let f = function_decl ~constraints p true in
         declarations (f :: fs) ts
     | "theorem" | "rewrite" ->
         let t = theorem p false in
@@ -1492,7 +1547,7 @@ let rec structure p ~standard_effects ~file ~nested module_name constraint_ =
   in
   declarations [] []
 
-let parse_unit_with ~standard_effects ~file source =
+let parse_unit_with ~constraints ~standard_effects ~file source =
   let p = { tokens = Lexer.scan ~file source; position = 0 } in
   let name, constraint_ =
     if accept p "module" then
@@ -1504,10 +1559,10 @@ let parse_unit_with ~standard_effects ~file source =
       else (Some name, constraint_)
     else (None, None)
   in
-  structure p ~standard_effects ~file ~nested:false name constraint_
+  structure p ~constraints ~standard_effects ~file ~nested:false name constraint_
 
 let prelude =
-  let unit = parse_unit_with ~standard_effects:[] ~file:"<prelude.l>" Prelude_source.text in
+  let unit = parse_unit_with ~constraints:[] ~standard_effects:[] ~file:"<prelude.l>" Prelude_source.text in
   let source = unit.implementation in
   if
     unit.module_name <> None || unit.imports <> [] || unit.signatures <> []
@@ -1558,7 +1613,7 @@ let forwarders =
 let standard_sums () = prelude.sums
 let standard_effects () = prelude.effect_declarations
 let is_standard_effect name = List.exists (fun d -> d.effect_name = name) (standard_effects ())
-let parse_unit ~file source = parse_unit_with ~standard_effects:(standard_effects ()) ~file source
+let parse_unit ~file source = parse_unit_with ~constraints:(List.map (fun x -> x.capability_name) prelude.protocols) ~standard_effects:(standard_effects ()) ~file source
 
 let parse ~file source =
   let unit = parse_unit ~file source in

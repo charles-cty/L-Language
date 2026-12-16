@@ -237,6 +237,10 @@ let function_decl resolve rename name (fn : function_decl) =
     fn with
     name;
     type_parameters = types;
+    bounds=List.map (fun b -> {b with subject=rename b.subject;label=(match b.label with
+    | Named(n,args) -> Named(rename n,List.map(function TypeArgument t -> TypeArgument(typ resolve env t)|d->d)args)
+    | t -> typ resolve env t)}) fn.bounds;
+    provider=Option.map(fun (pr:provider)->{pr with target=typ resolve env pr.target})fn.provider;
     row_parameters = List.map rename fn.row_parameters;
     effect_tail = Option.map rename fn.effect_tail;
     dimensions;
@@ -375,7 +379,7 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
        = List.map (fun (_, t) -> type_key t) definition.instances
   in
   if
-    (not same_types)
+    (not same_types) || signature.bounds <> definition.bounds
     || (definition.effects_explicit && definition.effect_tail <> signature.effect_tail)
     || not (row_subset definition.effects signature.effects)
   then
@@ -1912,6 +1916,7 @@ let load_source ?(bindings = []) ?(imports = []) ?(separate = false) ?(on_interf
         externals = names (fun p -> p.externals);
         models = names (fun p -> p.models);
         abstract_types = names (fun p -> p.abstract_types);
+        protocols = List.concat_map (fun loaded -> loaded.unit.implementation.protocols) (List.rev !order);
         effect_declarations;
         sums;
         records;

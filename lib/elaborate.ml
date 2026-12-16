@@ -14,7 +14,7 @@ let theorem_declaration (theorem : Syntax.theorem) =
     total = false;
     effects = [];
     effect_tail = None;
-    row_parameters = [];
+    bounds = []; provider = None; row_parameters = [];
     effects_explicit = true;
     span = theorem.span;
     body = [ { Syntax.statement = Syntax.Return theorem.proposition; span = theorem.span } ];

@@ -364,7 +364,9 @@ let rec type_name = function
   | Bottom -> "!"
   | Storage (s, Owner) -> "Buffer[" ^ type_name s ^ "]"
 
-let numeric = function Syntax.Nat | I64 | Integer -> true | _ -> false
+let intrinsic label scalar =
+ List.exists (fun (p:Syntax.protocol) -> p.capability_name=label && List.mem scalar p.primitives) Syntax.prelude.protocols
+let numeric = intrinsic "FromInteger"
 let element = function Scalar s | Array (Scalar s, _) -> Some s | _ -> None
 let array_element = function Array (t, _) -> Some t | _ -> None
 let dimensions_of = function Array (_, ds) -> ds | Scalar _ -> [] | _ -> []
@@ -1031,9 +1033,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
       | Some d -> d
       | None -> error at "unknown effect family %s" kind
     in
-    require at
-      (List.length arguments = List.length declaration.parameters)
-      "effect type argument count mismatch";
+    Kind.apply at {inputs=Kind.types (List.length declaration.parameters);output=Effect} (Kind.types (List.length arguments)) Effect;
     let parameters = List.combine declaration.parameters arguments @ parameters in
     let operations =
       List.map
@@ -1193,6 +1193,26 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
         bind ~total_callback:true name typ
     | _ -> bind name (translate_type ~parameters env at source)
   in
+  let protocols = Syntax.prelude.protocols @ syntax.protocols in
+  unique nowhere (List.map (fun p -> p.Syntax.capability_name) protocols);
+  let protocol at name =
+    match List.find_opt (fun p -> p.Syntax.capability_name=name) protocols with
+    | Some p -> p
+    | None -> error at "unknown capability %s" name
+  in
+  let method_type (p:Syntax.protocol) target (m:Syntax.function_decl) =
+    let translate = translate_type ~parameters:[p.parameter,target] [] m.span in
+    Function(List.map(fun (_,ty)->translate ty)m.parameters,translate m.result_type,Effect_row.empty)
+  in
+  List.iter (fun (p:Syntax.protocol) ->
+    unique nowhere (List.map(fun (m:Syntax.function_decl)->m.name)p.methods);
+    require nowhere (p.methods<>[]) "empty capability signature";
+    List.iter(fun (m:Syntax.function_decl)->
+      require m.span (m.instances=[] && m.type_parameters=[] && m.dimensions=[] && m.row_parameters=[] && m.effects=[] && m.effect_tail=None && m.bounds=[] && m.requires=[] && m.ensures=[] && m.failures=[] && m.witness=None) "dictionary methods require pure first-order signatures without contracts";
+      ignore(method_type p (TypeParameter(-1,p.parameter)) m))p.methods)protocols;
+  let type_bounds=Hashtbl.create 16 and effect_bounds=Hashtbl.create 16 in
+  let dictionary_slots=Hashtbl.create 16 and providers=ref [] in
+  let automatic=Hashtbl.create 16 in
   let interfaces =
     List.map
       (fun (source : Syntax.function_decl) ->
@@ -1251,8 +1271,41 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
               | _ -> error source.span "instance parameter requires a declared effect family")
             source.instances
         in
+        let slots=ref [] and extra=ref [] in
+        let env_with_instances = List.map(fun b->b.name,b)instances @ env in
+        List.iter(fun (bound:Syntax.bound) ->
+          let label,args=match bound.label with
+          | Syntax.Named (name,args)->name,args
+          | _ -> error source.span "a constraint requires a capability or effect label" in
+          let subject=bound.subject in
+          let add table id value =
+            let previous=Option.value ~default:[] (Hashtbl.find_opt table id) in
+            require source.span (not(List.mem_assoc value previous)) "duplicate or contradictory row constraint";
+            Hashtbl.replace table id ((value,bound.lacks)::previous)
+          in
+          match List.assoc_opt subject type_parameters,List.assoc_opt subject rows with
+          | Some(TypeParameter(id,_ ) as t),_ ->
+            Kind.apply source.span {inputs=[Type];output=Constraint} (Kind.types (1+List.length args)) Constraint;
+            let p=protocol source.span label in add type_bounds id label;
+            if not bound.lacks then List.iter(fun (m:Syntax.function_decl)->
+              let b=bind (Evidence.method_slot subject label m.name) (method_type p t m) in
+              slots:=(b,t,label,m.name)::!slots)p.methods
+          | _,Some row ->
+            let id=(Option.get row.Effect_row.tail).id in
+            (match List.assoc_opt label env_with_instances with
+            | Some {typ=Capability _;uid;_} when args=[] -> add effect_bounds id (`Instance uid)
+            | _ ->
+              let arguments=List.map(function Syntax.TypeArgument t->translate_type ~parameters:type_parameters env source.span t | _->error source.span "expected effect type argument")args in
+              let typ=effect_type env type_parameters source.span label arguments in
+              add effect_bounds id (`Family typ);
+              if not bound.lacks then (
+                 let b=bind ("$effect$"^subject^"$"^label) typ in
+                 Hashtbl.add automatic b.uid (subject,label);
+                 extra:= b::!extra))
+          | _->error source.span "unknown constraint subject %s" subject)source.bounds;
+        Hashtbl.add dictionary_slots source.name (List.rev !slots);
         let instances =
-          instances
+          instances @ List.rev !extra
           @ List.map
               (fun host ->
                 let b = { (host_binding source.span host) with uid = fresh () } in
@@ -1267,6 +1320,17 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             translate_row env source.span
               { Syntax.labels = source.effects; tail = source.effect_tail }
           else Effect_row.empty
+        in
+        let row = match source.effect_tail with
+        | None -> row
+        | Some r ->
+          let id=(Option.get (List.assoc r rows).tail).id in
+          let required=Option.value ~default:[] (Hashtbl.find_opt effect_bounds id) in
+          let labels=List.filter_map(fun (b:binding)->
+            if List.assoc_opt (`Instance b.uid) required=Some false ||
+              (match Hashtbl.find_opt automatic b.uid with Some(s,_)->s=r | _->false)
+            then Some (b.uid,b.name) else None)instances in
+          Effect_row.union row (Effect_row.make labels)
         in
         Hashtbl.add function_rows source.name row;
         let parameters =
@@ -1288,9 +1352,22 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
           bind source.result
             (translate_type ~parameters:type_parameters result_env source.span source.result_type)
         in
+        Option.iter(fun (pr:Syntax.provider)->
+          let p=protocol source.span pr.protocol in
+          let target=translate_type ~parameters:type_parameters env source.span pr.target in
+          require source.span (match target with TypeParameter _ -> false | _ -> true) "implicit module head must have a constructor";
+          let m=Evidence.unique source.span pr.method_name (List.filter(fun (m:Syntax.function_decl)->m.name=pr.method_name)p.methods) in
+          let actual=Function(List.map(fun(b:binding)->b.typ)parameters,result.typ,row) in
+          require source.span (actual=method_type p target m && instances=[] && source.row_parameters=[] && source.witness=None) "implicit method does not match signature";
+          providers:=(pr,target,source)::!providers)source.provider;
+        let parameters=parameters @ List.map(fun (b,_,_,_)->b)(List.rev !slots) in
         (source, dimensions, parameters, result, witness))
       syntax.functions
   in
+  List.iter(fun ((pr:Syntax.provider),_,(source:Syntax.function_decl))->
+    let p=protocol source.span pr.protocol in
+    List.iter(fun (m:Syntax.function_decl)->
+      require source.span (List.exists(fun ((other:Syntax.provider),_,(f:Syntax.function_decl))-> f.span.file=source.span.file && other.module_id=pr.module_id && other.protocol=pr.protocol && other.method_name=m.name) !providers) "incomplete implicit module")p.methods)!providers;
   let proof_interfaces =
     List.map
       (fun (t : Syntax.theorem) ->
@@ -1357,7 +1434,7 @@ let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
             total = false;
             effects = [];
             effect_tail = None;
-            row_parameters = [];
+            bounds = []; provider = None; row_parameters = [];
             effects_explicit = true;
             span = t.span;
           }
