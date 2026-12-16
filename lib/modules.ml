@@ -399,7 +399,8 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
   in
   if
     (not same_types)
-    || signature.bounds <> definition.bounds
+    || List.map (fun b -> { b with label = type_key b.label }) signature.bounds
+       <> List.map (fun b -> { b with label = type_key b.label }) definition.bounds
     || (definition.effects_explicit && definition.effect_tail <> signature.effect_tail)
     || not (row_subset definition.effects signature.effects)
   then

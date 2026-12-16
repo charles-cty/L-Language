@@ -184,7 +184,7 @@ type protocol = {
   capability_name : string;
   parameter : string;
   methods : function_decl list;
-  primitives : scalar list;
+  primitives : (scalar * string option) list;
   pointwise : bool;
   structural : bool;
 }
@@ -1428,7 +1428,7 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
           error declaration.at "standard effect declaration has an invalid protocol"
     | None -> effects := declaration :: !effects
   in
-  let protocols = ref [] in
+  let protocols = ref [] and module_ids = ref [] in
   let rec declarations fs ts =
     let constraints = constraints @ List.map (fun x -> x.capability_name) !protocols in
     match peek p with
@@ -1482,7 +1482,9 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
               if standard_effects <> [] then error at "intrinsics belong to the prelude";
               expect p "[";
               separated p "]" (fun p ->
-                  match parse_type p with Scalar s -> s | _ -> error at "expected primitive type"))
+                  match parse_type p with
+                  | Scalar s -> (s, if accept p "=" then Some (identifier p) else None)
+                  | _ -> error at "expected primitive type"))
             else []
           in
           expect p "do";
@@ -1499,6 +1501,8 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
         else (
           expect p "module";
           let module_id = identifier p in
+          if List.mem module_id !module_ids then error at "duplicate implicit module %s" module_id;
+          module_ids := module_id :: !module_ids;
           let types, dims, instances, rows, bounds = generic_parameters ~constraints p in
           if instances <> [] || rows <> [] then
             error at "implicit modules take type and dimension parameters";

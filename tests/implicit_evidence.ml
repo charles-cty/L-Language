@@ -1,8 +1,8 @@
 open L_language
 open Harness
 
-let execute expected src =
-  let program = parse_and_check src |> Prove.admit in
+let execute ?file expected src =
+  let program = parse_and_check ?file src |> Prove.admit in
   ensure (interpreted program = Ok expected) ("interpreting " ^ src);
   ensure (native program = Ok expected) ("compiling " ^ src)
 
@@ -105,3 +105,54 @@ let () =
   reject "fun f[e:Effect, a:Reader[Nat]]() effects {|e} where e:a, e:!Reader[Nat] do end";
   reject "fun f[e:Effect]() where e:Reader[Nat] do let x=perform Reader.get() end";
   reject "fun f[e:Effect]() where e:Reader[Nat], e:!Reader[Nat] do end"
+
+let () =
+  let constrained =
+    parse_and_check
+      (reader
+     ^ "fun main() => (r:Nat) do return handle c:Reader[Nat] in ask() with return x=>x \
+        get()=>resume(7) end end")
+  in
+  ignore (Elaborate.check (Core.syntax constrained));
+  let ask =
+    List.find (fun (f : Core.function_decl) -> f.source.name = "ask") (Core.functions constrained)
+  in
+  ensure
+    (List.exists (fun (b : Core.binding) -> List.mem b.name ask.source.effects) ask.instances)
+    "the verifier must see the elaborated lower bound";
+  let wrong =
+    parse_and_check
+      {|
+    record Counter do v:Nat end
+    implicit module TakeLeft : Add[Counter] do
+      fun add(x:Counter,y:Counter) => (r:Counter) do return x end
+    end
+    fun main() => (r:Nat) ensures r==5 do
+      let a:Counter=Counter{v=2}
+      let b:Counter=Counter{v=3}
+      return (a+b).v
+    end|}
+  in
+  ensure (not (Prove.success (Prove.run wrong))) "custom addition inherited built-in laws";
+  with_file ".l" (fun path ->
+      let client =
+        Printf.sprintf
+          {|import "%s" as I
+      fun main() => (r:Nat) do let x:I::X=I::X{value=7} return (x+x).value end|}
+          (Filename.basename path)
+      in
+      let provider export =
+        Printf.sprintf
+          {|
+      module Impl
+      export record X do value:Nat end
+      %s implicit module PlusX : Add[X] do
+        fun add(x:X,y:X) => (r:X) do return X{value=x.value+y.value} end
+      end|}
+          export
+      in
+      write path (provider "");
+      let file = Filename.concat (Filename.dirname path) "client.l" in
+      ensure (rejects (fun () -> parse_and_check ~file client)) "private implicit module escaped";
+      write path (provider "export");
+      execute ~file "14" client)

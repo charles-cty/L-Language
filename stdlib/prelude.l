@@ -50,7 +50,7 @@ end
 implicit signature Eq[T] structural intrinsic [Nat,I64,Integer,Bool,String,()] do
     fun equal(x:T,y:T) => (result:Bool) end
 end
-implicit signature FromInteger[T] intrinsic [Nat,I64,Integer] do
+implicit signature FromInteger[T] intrinsic [Nat=checkedNat,I64=identity,Integer=toInteger] do
     fun fromInteger(x:I64) => (result:T) end
 end
 implicit signature ToInteger[T] intrinsic [Nat,I64,Integer,Bool] do

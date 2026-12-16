@@ -366,7 +366,7 @@ let rec type_name = function
 
 let intrinsic label scalar =
   List.exists
-    (fun (p : Syntax.protocol) -> p.capability_name = label && List.mem scalar p.primitives)
+    (fun (p : Syntax.protocol) -> p.capability_name = label && List.mem_assoc scalar p.primitives)
     Syntax.prelude.protocols
 
 let numeric = intrinsic "FromInteger"
@@ -1946,15 +1946,17 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     let params = List.mapi (fun i ty -> bind ("$x" ^ string_of_int i) ty) ps in
     let args = List.map (fun (b : binding) -> term at b.typ (Variable b)) params in
     let make = term at result in
+    let implementation =
+      match target with
+      | Scalar s -> Option.value ~default:method_name (List.assoc s (protocol at label).primitives)
+      | _ -> method_name
+    in
     let body =
-      match (method_name, args) with
+      match (implementation, args) with
       | "neg", [ x ] -> make (Unary (`Minus, x))
       | "toInteger", [ x ] -> make (Primitive (`ToInteger, [ x ]))
-      | "fromInteger", [ x ] when target = Scalar Syntax.I64 -> x
-      | "fromInteger", [ x ] when target = Scalar Syntax.Nat ->
-          make (Primitive (`CheckedNat, [ x ]))
-      | "fromInteger", [ x ] when target = Scalar Syntax.Integer ->
-          make (Primitive (`ToInteger, [ x ]))
+      | "identity", [ x ] -> x
+      | "checkedNat", [ x ] -> make (Primitive (`CheckedNat, [ x ]))
       | "min", _ -> make (Primitive (`Min, args))
       | "max", _ -> make (Primitive (`Max, args))
       | _, [ a; b ] ->
@@ -2426,7 +2428,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                        match b.typ with
                        | Capability (Declared d) when d.family = name -> Some b
                        | _ -> None)
-                     env)
+                     (Evidence.visible env))
           in
           use_row e.span caller (Effect_row.make [ (instance.uid, instance.name) ]);
           match (instance.typ, operation, args) with
@@ -2972,8 +2974,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         )
   and pointwise env context caller (e : Syntax.expr) label method_name args lower =
     let at = e.span in
-    let first = (List.hd args).typ in
-    let shape = List.fold_left (fun t (a : term) -> lifted at t a.typ) first (List.tl args) in
+    let first = resolve_type (List.hd args).typ in
+    let shape =
+      List.fold_left (fun t (a : term) -> lifted at t (resolve_type a.typ)) first (List.tl args)
+    in
     let target, frame =
       match shape with
       | Array (t, ds) when candidates caller label shape = [] -> (t, Some ds)
@@ -3053,8 +3057,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             (fun (a : Syntax.expr) ->
               match a.node with
               | Syntax.Name n
-                when List.exists (fun ((pr : Syntax.provider), _, _) -> pr.module_id = n) !providers
-                ->
+                when (not (List.mem_assoc n env))
+                     && List.exists
+                          (fun ((pr : Syntax.provider), _, _) -> pr.module_id = n)
+                          !providers ->
                   selections := n :: !selections;
                   None
               | Syntax.Name name ->
@@ -3128,7 +3134,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                           ->
                             Some x
                         | _ -> None)
-                      env
+                      (Evidence.visible env)
                   in
                   let choices =
                     match choices with
@@ -3230,11 +3236,15 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       | None ->
           Option.map (host_binding e.span) (List.find_opt (fun (i, _, _) -> uid = i) Host.instances)
     in
-    let effect_matches goal uid =
+    let effect_matches ~negative goal uid =
       match goal with
       | `Instance id -> id = uid
       | `Family ty -> (
-          match binding_for uid with Some b -> resolve_type b.typ = ty | None -> false)
+          match binding_for uid with
+          | Some b ->
+              let actual = resolve_type b.typ in
+              actual = ty || (negative && (matches_head ty actual || matches_head actual ty))
+          | None -> negative)
     in
     let constraints id = Option.value ~default:[] (Hashtbl.find_opt effect_bounds id) in
     List.iter
@@ -3262,7 +3272,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           (fun (l, neg) ->
             let matches goal member =
               match member with
-              | `Instance uid -> effect_matches goal uid || (neg && binding_for uid = None)
+              | `Instance uid -> effect_matches ~negative:neg goal uid
               | `Family _ -> member = goal
             in
             let describe = function `Instance _ -> "effect instance" | `Family t -> type_name t in
@@ -4855,7 +4865,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           source =
             {
               f.source with
-              effects = f.source.effects;
+              (* Verification follows the concrete effect identity, including
+                 hidden bounds. The syntax stored below remains recheckable. *)
+              effects = List.map snd row.labels;
               effect_tail = Option.map (fun v -> v.Effect_row.name) row.tail;
             };
           instances = List.map binding f.instances;
@@ -4881,7 +4893,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   {
     callback_contracts = List.sort_uniq compare !callback_contracts;
     functions = Array.of_list functions;
-    syntax = { syntax with functions = List.map (fun f -> f.source) functions };
+    syntax;
     record_invariants;
     record_paths = !record_paths;
     constructions = List.rev !constructions;
@@ -4919,6 +4931,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         !theorem_calls;
   }
 
+(* Add each requested library body once. The set of prelude declarations
+   bounds retries independently of user recursion and the call graph. *)
 let rec check_program ~interface_only (syntax : Syntax.program) =
   try elaborate ~interface_only syntax
   with Need_library fn ->

@@ -18,3 +18,15 @@ let unique at goal = function
   | _ -> error at "ambiguous implicit evidence for %s" goal
 
 let method_slot subject label method_name = "$dict$" ^ subject ^ "$" ^ label ^ "$" ^ method_name
+
+(* Environments are innermost first. Different names with the same protocol
+   remain distinct candidates, even when their request types coincide. *)
+let visible env =
+  let seen = Hashtbl.create 8 in
+  List.filter
+    (fun (name, _) ->
+      if Hashtbl.mem seen name then false
+      else (
+        Hashtbl.add seen name ();
+        true))
+    env
