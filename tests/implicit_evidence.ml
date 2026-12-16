@@ -156,3 +156,31 @@ let () =
       ensure (rejects (fun () -> parse_and_check ~file client)) "private implicit module escaped";
       write path (provider "export");
       execute ~file "14" client)
+
+let () =
+  let using instance =
+    Printf.sprintf
+      {|
+      fun run[reader:Reader[Nat],r:Effect](cb:fn()->Nat effects {|r}) => (n:Nat)
+          effects {|r} where r:!reader do return cb() end
+      fun main() => (n:Nat) do
+          return handle a:Reader[Nat] in
+              handle b:Reader[Nat] in run[%s](fun()=>perform b.get())
+              with return y=>y get()=>resume(9) end
+          with return x=>x get()=>resume(18) end
+      end|}
+      instance
+  in
+  reject (using "b");
+  execute "9" (using "a");
+  execute "8"
+    {|
+    effect Ask do ask: () -> Nat end
+    fun read[e:Effect]() => (r:Nat) effects {|e} where e:Ask do
+        return perform Ask.ask()
+    end
+    fun main() => (r:Nat) do
+        return handle a:Ask in
+            handle b:Ask in read[a]() with return x=>x ask()=>resume(4) end
+        with return x=>x ask()=>resume(8) end
+    end|}
