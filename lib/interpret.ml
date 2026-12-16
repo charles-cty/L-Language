@@ -853,6 +853,22 @@ and execute state env (c : Cbpv.computation) instruction k =
           validate_local env at result v;
           k v)
   | Primitive ((`RankValue | `RankCallback), [ callback ]) -> k (value callback)
+  | Reduce (definition, array) ->
+      let xs = vector at (value array) in
+      let literal = function
+        | Reduction.Boolean b -> Bool b
+        | Reduction.Number n -> Num (Option.get (element c.typ), n)
+      in
+      let reduce length =
+        Reduction.evaluate definition.fold ~literal ~combine:(scalar_binary at)
+          ~is_bool:(fun expected -> function Bool value -> value = expected | _ -> false)
+          ~empty:(fun () -> fail at "DomainError: empty extremum")
+          ~length ~get:(Array.get xs)
+      in
+      if definition.prefixes then (
+        allocate state at (Array.length xs);
+        k (Vector (Array.init (Array.length xs) (fun index -> reduce (index + 1)))))
+      else k (reduce (Array.length xs))
   | Primitive (name, args) -> primitive state env at c.typ name (values args) k
   | Call (name, instances, types, args) ->
       let args = values args in
@@ -1069,15 +1085,6 @@ and primitive state env at typ name args k =
     allocate state at (Array.length xs);
     k (Vector xs)
   in
-  let reduction op seed xs right =
-    let acc = ref seed in
-    if right then
-      for i = Array.length xs - 1 downto 0 do
-        acc := scalar_binary at op xs.(i) !acc
-      done
-    else Array.iter (fun x -> acc := scalar_binary at op !acc x) xs;
-    !acc
-  in
   (* A callback applied once per element of a result of known size. *)
   let collect callback size argument finish =
     allocate state at size;
@@ -1275,18 +1282,6 @@ and primitive state env at typ name args k =
           k (Matrix (shape, Array.map (fun x -> Bool (not (boolean at x))) xs))
       | Vector xs -> array_result (Array.map (fun x -> Bool (not (boolean at x))) xs)
       | _ -> k (Bool (not (boolean at x))))
-  | (`Sum | `Product), [ Vector xs ] ->
-      let s = Option.get (element typ) in
-      k
-        (reduction
-           (if name = `Sum then `Plus else `Times)
-           (Num (s, if name = `Sum then Z.zero else Z.one))
-           xs true)
-  | (`All | `Any), [ Vector xs ] ->
-      k (Bool (if name = `All then Array.for_all (boolean at) xs else Array.exists (boolean at) xs))
-  | (`Minimum | `Maximum), [ Vector xs ] ->
-      if Array.length xs = 0 then fail at "DomainError: empty extremum";
-      k (Array.fold_left (scalar_binary at (if name = `Minimum then `Min else `Max)) xs.(0) xs)
   | `Reverse, [ Vector xs ] ->
       array_result (Array.init (Array.length xs) (fun i -> xs.(Array.length xs - 1 - i)))
   | (`Grade | `Sort), [ Vector xs ] ->
@@ -1356,13 +1351,6 @@ and primitive state env at typ name args k =
                   loop (i + 1) value))
       in
       loop 0 seed
-  | `Sums, [ Vector xs ] ->
-      allocate state at (Array.length xs);
-      let s = Option.get (element typ) in
-      k
-        (Vector
-           (Array.init (Array.length xs) (fun i ->
-                reduction `Plus (Num (s, Z.zero)) (Array.sub xs 0 (i + 1)) true)))
   | _ -> fail at ("unsupported runtime primitive " ^ Operator.name name)
 
 and permute_array state at value order k =

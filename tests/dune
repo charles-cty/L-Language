@@ -1,6 +1,7 @@
 (tests
  (names
   integration
+  derived_reductions
   property
   cli
   analysis

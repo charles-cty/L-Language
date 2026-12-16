@@ -73,6 +73,7 @@ and instruction = private
   | Binary of Operator.eager * value * value
   | Index of value * value
   | Primitive of Operator.primitive * value list
+  | Reduce of Reduction.definition * value
   | Rank of int list * value * value list
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
   | Resume of Core.binding * value

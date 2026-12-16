@@ -625,9 +625,30 @@ static LValue l_index(LContext *ctx, LArena *arena, LValue x, LValue index) {
   for (size_t i=0;i<index.length;i++) result.items[i]=l_index_one(x,index.items[i]);
   return result;
 }
-static LValue l_reduce(LOp op, LValue seed, LValue xs) {
-  for (size_t i=xs.length;i>0;i--) seed=l_scalar(op,xs.items[i-1],seed);
+/* A checked ordered scalar fold. The caller supplies the algebra and cost
+   policy; no source-library operation is recognized here. Prefixes share
+   storage and are bounded by the already validated vector descriptor. */
+static LValue l_ordered_reduce(LContext *ctx, LOp op, LValue seed, LValue xs,
+    bool first, bool right, int stop, bool ticks, size_t length) {
+  if (length>xs.length) l_fail("BoundsError");
+  if (first) {
+    if (!length) l_fail("DomainError: empty extremum");
+    seed=xs.items[0];
+  }
+  for (size_t i=0;i<length;i++) {
+    if (ticks) l_tick(ctx);
+    LValue item=xs.items[right?length-1-i:i];
+    seed=right?l_scalar(op,item,seed):l_scalar(op,seed,item);
+    if (stop>=0 && l_truth(seed)==(bool)stop) break;
+  }
   return seed;
+}
+static LValue l_prefix_reduce(LArena *arena, LContext *ctx, LOp op, LValue seed,
+    LValue xs, bool first, bool right, int stop, bool ticks) {
+  LValue result=l_array(ctx,arena,xs.length,true);
+  for (size_t end=0;end<xs.length;end++)
+    result.items[end]=l_ordered_reduce(ctx,op,seed,xs,first,right,stop,ticks,end+1);
+  return result;
 }
 static LValue l_shape(LContext *ctx, LArena *arena, LValue value) {
   size_t rank=l_rank(value);
@@ -811,15 +832,6 @@ static LValue l_reshape(LContext *ctx, LArena *arena, LValue shape, LValue value
   LValue result=l_array(ctx,arena,size,true);
   for(size_t i=0;i<size;i++) result.items[i]=values.items[i];
   if(shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
-  return result;
-}
-static LValue l_sums(LContext *ctx, LArena *arena, LValue values, LTag scalar) {
-  LValue result=l_array(ctx,arena,values.length,true);
-  for(size_t end=0;end<values.length;end++) {
-    LValue sum=l_number(scalar,0);
-    for(size_t i=end+1;i>0;i--) {l_tick(ctx);sum=l_scalar(OP_ADD,values.items[i-1],sum);}
-    result.items[end]=sum;
-  }
   return result;
 }
 static LValue l_permute_axes(LContext *ctx, LArena *arena, LValue order, LValue values) {

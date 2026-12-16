@@ -364,6 +364,10 @@ and reify temps (c : Cbpv.computation) =
       | Resume _ | Perform _ ->
           Unknown c.source
       | Primitive (`Independent, _) -> B true
+      | Reduce (definition, array) ->
+          (* Retain the named observation for library rewrite matching. Its
+             ordered scalar definition is shared with execution in Reduction. *)
+          Op ((definition.source :> Proof_symbol.t), [ v array ])
       | Primitive (op, args) -> Op ((op :> Proof_symbol.t), List.map v args)
       | Rank (ranks, f, args) ->
           Op

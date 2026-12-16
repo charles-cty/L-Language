@@ -947,6 +947,32 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, x = operand x in
         let after, out = value (call "l_project" [ x; int index ]) in
         (before @ after, out)
+    | Reduce (definition, array) ->
+        let before, array = operand array in
+        let fold = definition.Reduction.fold in
+        let seed =
+          match fold.seed with
+          | Reduction.Literal (Number n) -> number (scalar_tag (Option.get (element t.typ))) n
+          | Literal (Boolean b) -> call "l_bool" [ int (if b then 1 else 0) ]
+          | First -> unit
+        in
+        let args =
+          [
+            ctx;
+            id (op fold.combine);
+            seed;
+            array;
+            id (if fold.seed = Reduction.First then "true" else "false");
+            id (if fold.direction = Reduction.Right then "true" else "false");
+            int (Option.fold ~none:(-1) ~some:(fun b -> if b then 1 else 0) fold.stop);
+            id (if definition.native_ticks then "true" else "false");
+          ]
+        in
+        let after, result =
+          if definition.prefixes then value (call "l_prefix_reduce" (!arena :: args))
+          else value (call "l_ordered_reduce" (args @ [ length array ]))
+        in
+        (before @ after, result)
     | Primitive (name, args) -> primitive t name args
     | Rank (ranks, f, args) -> primitive ~ranks t `Rank (f :: args)
     | Call (name, instances, types, args) ->
@@ -1169,12 +1195,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         (before @ after, result)
     | `Transpose, _ -> allocated "l_transpose" args
     | `PermuteAxes, _ -> allocated "l_permute_axes" args
-    | `Sums, [ x ] ->
-        let before, x = operand x in
-        let after, out =
-          value (call "l_sums" [ ctx; !arena; x; id (scalar_tag (Option.get (element t.typ))) ])
-        in
-        (before @ after, out)
     | `Reshape, _ -> allocated "l_reshape" args
     | `Shape, _ -> allocated "l_shape" args
     | `Apply, callback :: arguments ->
@@ -1219,59 +1239,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                ((ctx :: !arena :: xs) @ [ id (if name = `Grade then "true" else "false") ]))
         in
         (before @ after, out)
-    | (`Sum | `Product), [ x ] ->
-        let before, x = operand x in
-        let seed =
-          number (scalar_tag (Option.get (element t.typ))) (if name = `Sum then Z.zero else Z.one)
-        in
-        let after, out =
-          value (call "l_reduce" [ id (if name = `Sum then "OP_ADD" else "OP_MUL"); seed; x ])
-        in
-        (before @ after, out)
-    | (`Minimum | `Maximum), [ x ] ->
-        let before, x = operand x in
-        let decl, out = value unit in
-        let index = temporary "i" in
-        ( before @ decl
-          @ [
-              If (Binary (`Equal, length x, int 0), [ fail "DomainError: empty extremum" ], []);
-              Assign (out, item x (int 0));
-              For
-                ( index,
-                  length x,
-                  [
-                    Assign
-                      ( out,
-                        call "l_scalar"
-                          [
-                            id (if name = `Minimum then "OP_MIN" else "OP_MAX");
-                            out;
-                            item x (id index);
-                          ] );
-                  ] );
-            ],
-          out )
-    | (`All | `Any), [ x ] ->
-        let before, x = operand x in
-        let decl, out = value (call "l_bool" [ int (if name = `All then 1 else 0) ]) in
-        let index = temporary "i" in
-        let v = truth (item x (id index)) in
-        let test = if name = `All then Not v else v in
-        ( before @ decl
-          @ [
-              For
-                ( index,
-                  length x,
-                  [
-                    If
-                      ( test,
-                        [
-                          Assign (out, call "l_bool" [ int (if name = `All then 0 else 1) ]); Break;
-                        ],
-                        [] );
-                  ] );
-            ],
-          out )
     | (`AncestorAt | `Ancestor), _ ->
         let before, xs = operands args in
         let after, out =

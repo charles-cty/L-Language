@@ -1288,18 +1288,32 @@ let rec normalize = function
                  [
                    Op (op, List.map fst parts); Op (`Vector, [ Op (scalar_op, List.map snd parts) ]);
                  ] ))
-      | `Sum, [ Op (`Vector, []) ] -> N Z.zero
+      | name, [ Op (`Vector, values) ]
+        when Option.is_some (Reduction.find name)
+             && List.for_all (function N _ | B _ -> true | _ -> false) values ->
+          let definition = Option.get (Reduction.find name) in
+          let values = Array.of_list values in
+          let reduce length =
+            Reduction.evaluate definition.fold
+              ~literal:(function Reduction.Number n -> N n | Boolean b -> B b)
+              ~combine:(fun op left right ->
+                let symbol : Proof_symbol.t =
+                  match op with `BoolAnd -> `And | `BoolOr -> `Or | op -> (op :> Proof_symbol.t)
+                in
+                normalize (Op (symbol, [ left; right ])))
+              ~is_bool:(fun expected value -> value = B expected)
+              ~empty:(fun () -> Op (name, args))
+              ~length ~get:(Array.get values)
+          in
+          if definition.prefixes then
+            Op (`Vector, List.init (Array.length values) (fun index -> reduce (index + 1)))
+          else reduce (Array.length values)
       | `Sum, [ Op (`Concat, [ prefix; Op (`Vector, [ last ]) ]) ]
         when match scalar_element prefix with Some (Syntax.Nat | Integer) -> true | _ -> false ->
           normalize (Op (`Plus, [ Op (`Sum, [ prefix ]); last ]))
       | `Sum, [ Op (`Iota, [ N n ]) ] when Z.equal n Z.zero -> N Z.zero
       | `Sum, [ Op (`Iota, [ N n ]) ] when Z.sign n >= 0 ->
           N (Z.div (Z.mul n (Z.sub n Z.one)) (Z.of_int 2))
-      | `Sum, [ Op (`Vector, xs) ] when List.for_all (function N _ -> true | _ -> false) xs ->
-          N
-            (List.fold_left
-               (fun acc -> function N n -> Z.add acc n | _ -> assert false)
-               Z.zero xs)
       | ((`Plus | `Minus | `Times | `Max | `Min) as op), [ Op (`Vector, xs); Op (`Vector, ys) ] ->
           if List.length xs = List.length ys then
             Op (`Vector, List.map2 (fun a b -> normalize (Op (op, [ a; b ]))) xs ys)
@@ -1323,8 +1337,6 @@ let rec normalize = function
       | `Le, [ N a; N b ] -> B (Z.leq a b)
       | `Equal, [ N a; N b ] -> B (Z.equal a b)
       | `NotEqual, [ N a; N b ] -> B (not (Z.equal a b))
-      | `All, [ Op (`Vector, xs) ] when List.for_all (function B _ -> true | _ -> false) xs ->
-          B (List.for_all (( = ) (B true)) xs)
       | `Old, [ x ] -> Op (`Old, [ x ])
       | `Defined, [ V (_, Scalar _) ] -> B true
       | `Equal, [ a; b ] when a = b -> B true
@@ -1365,6 +1377,34 @@ let rec normalize = function
           | Some dimensions when product dimensions <> Op (name, args) ->
               normalize (product dimensions)
           | _ -> Op (name, args))
+      | ( ((`Foldl | `Foldr) as direction),
+          [
+            Op
+              ( `Lambda,
+                [ V (left, Scalar a); V (right, Scalar b); Op (combine, [ V (x, _); V (y, _) ]) ] );
+            seed;
+            array;
+          ] )
+        when a = b && left = x && right = y -> (
+          let definition =
+            List.find_opt
+              (fun (definition : Reduction.definition) ->
+                (not definition.prefixes)
+                && (definition.fold.direction = if direction = `Foldr then Reduction.Right else Left)
+                && scalar_operation (definition.fold.combine :> Proof_symbol.t)
+                   = scalar_operation combine
+                && Option.is_some (scalar_operation combine)
+                && seed
+                   =
+                   match definition.fold.seed with
+                   | Reduction.Literal (Number n) -> N n
+                   | Literal (Boolean b) -> B b
+                   | First -> Op (`Index, [ array; N Z.zero ]))
+              Reduction.definitions
+          in
+          match definition with
+          | Some definition -> normalize (Op ((definition.source :> Proof_symbol.t), [ array ]))
+          | None -> Op (name, args))
       | _ -> Op (name, args))
   | x -> x
 
@@ -3718,36 +3758,39 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
             if op = `Ancestor then
               [ range_condition (substitute env (expression last)) (Op (`Size, [ parent_value ])) ]
             else []
-        | Primitive (((`Sum | `Product | `Sums) as op), [ x ]) -> (
-            if Core.element t.typ <> Some Syntax.I64 then []
-            else
-              (* The runtime folds from the right, once per prefix for sums.
-             Checking the normalized result would miss intermediate overflow. *)
-              let step, seed = if op = `Product then (`Times, Z.one) else (`Plus, Z.zero) in
-              let reduction reversed =
-                let _, checks =
-                  List.fold_left
-                    (fun (acc, checks) item ->
-                      let next = normalize (Op (step, [ item; acc ])) in
-                      (next, i64_bounds next @ checks))
-                    (N seed, []) reversed
-                in
-                checks
-              in
-              match explicit_elements (normalize (substitute env (expression x))) with
-              | Some elements when List.length elements <= 64 ->
-                  if op <> `Sums then reduction (List.rev elements)
-                  else
-                    let rec prefixes prefix = function
-                      | [] -> []
-                      | item :: rest ->
-                          let prefix = item :: prefix in
-                          reduction prefix @ prefixes prefix rest
+        | Reduce (definition, x) -> (
+            let fold = definition.Reduction.fold in
+            match fold.seed with
+            | Reduction.First ->
+                [ Op (`Gt, [ Op (`Size, [ substitute env (expression x) ]); N Z.zero ]) ]
+            | Literal (Boolean _) -> []
+            | Literal (Number _) when Core.element t.typ <> Some Syntax.I64 -> []
+            | Literal (Number _) -> (
+                (* Use the executable fold order to collect EVERY intermediate
+                   bound. Normalizing only its result would erase overflow. *)
+                match explicit_elements (normalize (substitute env (expression x))) with
+                | Some elements when List.length elements <= 64 ->
+                    let elements = Array.of_list elements in
+                    let checks = ref [] in
+                    let reduce length =
+                      ignore
+                        (Reduction.evaluate fold
+                           ~literal:(function Reduction.Number n -> N n | Boolean b -> B b)
+                           ~combine:(fun op left right ->
+                             let next = normalize (Op ((op :> Proof_symbol.t), [ left; right ])) in
+                             checks := i64_bounds next @ !checks;
+                             next)
+                           ~is_bool:(fun expected value -> value = B expected)
+                           ~empty:(fun () -> Unknown t.id)
+                           ~length ~get:(Array.get elements))
                     in
-                    prefixes [] elements
-              | _ -> [ Unknown t.id ])
-        | Primitive ((`Minimum | `Maximum), [ x ]) ->
-            [ Op (`Gt, [ Op (`Size, [ substitute env (expression x) ]); N Z.zero ]) ]
+                    if definition.prefixes then
+                      for length = 1 to Array.length elements do
+                        reduce length
+                      done
+                    else reduce (Array.length elements);
+                    !checks
+                | _ -> [ Unknown t.id ]))
         | Primitive (`Reshape, [ shape; input ]) -> (
             match substitute env (expression shape) with
             | Op (`Vector, dimensions) ->
@@ -7127,7 +7170,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-74"
+let rules_version = "l-rules-75"
 
 let sort_json (id, sort) =
   let dimension = function

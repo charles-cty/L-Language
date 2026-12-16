@@ -72,6 +72,7 @@ and instruction =
   | Binary of Operator.eager * value * value
   | Index of value * value
   | Primitive of Operator.primitive * value list
+  | Reduce of Reduction.definition * value
   | Rank of int list * value * value list
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
   | Resume of Core.binding * value
@@ -90,7 +91,7 @@ let operands = function
   | Read _ | Text _ -> []
   | Vector vs | Tuple vs | Primitive (_, vs) | Call (_, _, _, vs) | Perform (_, _, vs) -> vs
   | Record (_, fields) -> List.map snd fields
-  | Resume (_, v) | Projection (v, _) | Unary (_, v) -> [ v ]
+  | Resume (_, v) | Projection (v, _) | Unary (_, v) | Reduce (_, v) -> [ v ]
   | Variant (_, v) -> Option.to_list v
   | Binary (_, a, b) | Index (a, b) -> [ a; b ]
   | Rank (_, f, args) -> f :: args
@@ -386,6 +387,18 @@ let validate root =
                   (match protocol with
                   | Core.Abort -> c.typ = Core.Bottom
                   | Core.Once result -> compatible result c.typ))
+        | Reduce (definition, array) -> (
+            value scope array;
+            match array.typ with
+            | Core.Array (Core.Scalar scalar, [ _ ]) ->
+                let expected = if definition.prefixes then array.typ else Core.Scalar scalar in
+                require (compatible expected c.typ);
+                require
+                  (match definition.fold.seed with
+                  | Reduction.Literal (Boolean _) -> scalar = Syntax.Bool
+                  | _ -> List.mem scalar [ Syntax.Nat; I64; Integer ])
+            | Core.Bottom -> ()
+            | _ -> require false)
         | Primitive (_, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
             value scope v;
@@ -464,7 +477,11 @@ let normalizer ~terms ~call =
           | Core.Binary ((#Operator.eager as op), a, b) ->
               binary a b (fun a b -> execute (Binary (op, a, b)))
           | Core.Index (a, b) -> binary a b (fun a b -> execute (Index (a, b)))
-          | Core.Primitive (name, args) -> operands args (fun vs -> execute (Primitive (name, vs)))
+          | Core.Primitive (name, args) ->
+              operands args (fun vs ->
+                  match (Reduction.find name, vs) with
+                  | Some definition, [ array ] -> execute (Reduce (definition, array))
+                  | _ -> execute (Primitive (name, vs)))
           | Core.Rank (ranks, f, args) ->
               operands (f :: args) (function
                 | f :: args -> execute (Rank (ranks, f, args))
@@ -673,7 +690,7 @@ let captures ?(types = []) parameters body =
         | Perform (b, _, vs) ->
             binding bound b;
             List.iter (value bound) vs
-        | Projection (v, _) | Unary (_, v) -> value bound v
+        | Projection (v, _) | Unary (_, v) | Reduce (_, v) -> value bound v
         | Binary (_, a, b) | Index (a, b) ->
             value bound a;
             value bound b)
@@ -795,6 +812,12 @@ and format fmt (c : computation) =
       | Binary (op, a, b) ->
           fprintf fmt "%s(%a,%a)" (Operator.name op) format_value a format_value b
       | Index (a, b) -> fprintf fmt "index(%a,%a)" format_value a format_value b
+      | Reduce (definition, array) ->
+          fprintf fmt "%s-fold[%s,%s](%a)"
+            (if definition.prefixes then "prefix" else "scalar")
+            (match definition.fold.direction with Reduction.Left -> "left" | Right -> "right")
+            (Operator.name definition.fold.combine)
+            format_value array
       | Primitive (name, vs) -> fprintf fmt "%s(%a)" (Operator.name name) values vs
       | Rank (ranks, f, args) ->
           fprintf fmt "rank[%s](%a;%a)"
