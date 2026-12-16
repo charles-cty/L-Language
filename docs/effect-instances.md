@@ -40,8 +40,9 @@ dimensions still need stored array witnesses in value parameters.
 
 Every operation on a formal instance requires that instance in the function's
 effect row. Forwarding an instance to another function applies the same rule.
-A fresh local handler supplies and handles its own instance. The external
-`files` capability retains its existing declaration and protocol.
+A fresh local handler supplies and handles its own instance. The default
+[`files` instance](custom-effects.md#default-host-instance) uses lexical
+evidence with a host fallback.
 
 Two instances with the same payload type keep separate identities. Passing
 one instance to two Reader parameters is permitted. It makes both requests use
@@ -112,12 +113,11 @@ The verifier can prove an effectful function's established normal
 postconditions when its existing rules suffice. Each arbitrary Reader response
 has a fresh typed symbol; separate requests carry no assumed equality.
 Reader requests still invalidate affected state facts.
-[Failure contracts](failure-contracts.md) now
+[Failure contracts](failure-contracts.md)
 describe explicit escaping `Fail[E]` requests and their borrowed exit states.
 The symbolic evaluator inspects fixed templates and keeps unknown Reader
 responses for summarized calls. General handler protocols remain open.
-Reports use [the current rules](implementation-status.md#proof-rules) and retain the trusted verifier boundary.
-Lean/Rocq mechanization remains deferred.
+Reports use [the current rules](vcgen.md#proof-rules) and retain the trusted verifier boundary.
 
 Run [effect_instances.l](../examples/effect_instances.l):
 

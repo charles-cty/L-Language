@@ -1,5 +1,10 @@
 # Generic sum types
 
+`Result[A,E]` is the protected prelude sum `Ok(A) | Err(E)`, declared in
+[`prelude.l`](../stdlib/prelude.l). It uses the same
+checked type, constructors, matching, proof representation and runtime storage
+as user sums; it has no separate Core/CBPV or runtime tag.
+
 A sum declaration defines a nominal type and its constructors:
 
 ```text
@@ -90,7 +95,7 @@ call-depth, and stack limits also apply to sums.
 Recursive declarations are rejected, including recursion through records,
 functions, arrays, and generic applications. Explicit recursive storage still
 requires its representation and ownership rules. [Arrays of ADTs](value-arrays.md)
-now use the general array element representation.
+use the general array element representation.
 
 ## Modules, proofs, and execution
 
@@ -105,18 +110,18 @@ constructors and can return instantiated generic sums.
 matching, and representation equality private. It permits private named
 payload types and masks result printing. See [opaque sums](opaque-sums.md).
 
-`Result` remains a built-in type with `Ok` and `Err` constructors. Source
-declarations cannot replace built-in types or Result constructors. Its matches
+`Result` remains a protected prelude name with `Ok` and `Err` constructors. User
+declarations cannot replace the type or these constructors. Its matches
 use the same exhaustiveness checks and allow either arm order.
 
 Proof expressions preserve nominal tags and payloads. Known constructors
 reduce through matching and equality rules. Payload evaluation and shape
 obligations remain visible in specifications, including when an arm discards
-the payload. [Symbolic match proofs](match-proofs.md) now split every constructor
+the payload. [Symbolic match proofs](match-proofs.md) split every constructor
 case, retain active payload domains, and carry branch-local state and failure
 exits. Function postconditions describe successful
-execution. Reports use [the current rules](implementation-status.md#proof-rules) and replay through the trusted
-verifier. Semantic mechanization remains deferred.
+execution. Reports use [the current rules](vcgen.md#proof-rules) and replay through the trusted
+verifier.
 
 The normalized Core has sum construction instructions and sum elimination
 computations. The relational projection retains payload flow, match binders,

@@ -86,19 +86,20 @@ Pure quantifier observations preserve tracked state and support
 Named calls with Reader or external effects also invalidate the wider state
 before their explicit borrowed postconditions are applied. Fail-only calls
 retain the disjoint resource frames. [Failure contracts](failure-contracts.md)
-now propagate established buffer/slice exit states to fixed Fail handlers.
-[Result and sum matches](match-proofs.md) now preserve separate branch states
+propagate established buffer/slice exit states to fixed Fail handlers.
+[Result and sum matches](match-proofs.md) preserve separate branch states
 and check branch-local borrowed/value calls against their current premises.
 A borrowed call with preconditions inside an uninspected expression remains
 rejected. A call without resource parameters cannot mutate caller-owned
 resources through ordinary value parameters; declared effects still apply.
 
 General handler protocols, exceptional external protocols, resource transfer,
-resource-bearing closures, region/interval binders, higher-order borrowed
-arrows, and general array induction need further rules. Lean/Rocq semantics
-and rule mechanization remain deferred.
+escaping resource captures, region/interval binders and general array
+induction need further rules. [Borrowed arrows](borrowed-arrows.md#proofs-and-analysis)
+support known pure lambdas. Unknown callbacks preserve the disjoint frame
+without promising specific updates.
 
-Reports use [the current rules](implementation-status.md#proof-rules). They list established callee contracts, buffer-state
+Reports use [the current rules](vcgen.md#proof-rules). They list established callee contracts, buffer-state
 rules, and scalar solver dependencies. Replay reruns the trusted verifier and
 rejects older rule versions. VC generation, state transitions, frame rules,
 the solver, SCI, primitive implementations, lowering, and cleanup remain in

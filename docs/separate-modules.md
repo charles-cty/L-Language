@@ -3,7 +3,10 @@
 A signature describes a service. A module gives the service an identity.
 A compilation unit stores declarations; its path is not the identity of a type.
 The module layer resolves paths and type equations before checking Core.
-Modules have no run-time values, dynamic lookup, implicit instances or functors.
+Modules have no run-time values, dynamic lookup or functors. Functions
+can receive implicit host evidence derived from their public effect and
+arrow rows. The caller selects the lexical instance, including across
+a module signature.
 
 ## Workflow
 
@@ -74,11 +77,12 @@ parameters or effect instances. It can appear in postconditions, proof
 steps, theorems and other models. It cannot run as a host entry, a runtime
 assertion or an executable precondition. The compiler omits model bodies
 from native code. Use a normal function to expose a runtime observation.
-For unconditional total observations with first-order inputs and outputs,
-the provider must also establish a deterministic domain. The current check
-recognizes a conservative subset of straight-line expressions, bindings,
-proof steps and literal true assertions. Other implementations can use
-ordinary contracts without declaring a total observation.
+For total observations with first-order inputs and outputs, the provider must
+establish the full domain and termination contract, including transitive calls.
+Checked loops and decreasing recursion can implement the same public interface.
+Conditional observations retain their preconditions. See
+[library observations](library-observers.md) for the evidence order and rewrite
+interfaces; an unchecked `total` annotation cannot authorize a provider object.
 
 ## Artifacts and reuse
 

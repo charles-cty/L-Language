@@ -85,7 +85,7 @@ The generic buffer-state invariant supplies nonnegative length/capacity and
 state to source values. The verifier cannot reuse pre-loop contents as the
 post-loop contents.
 
-[Content loop proofs](content-loops.md) now use array-equality length facts and
+[Content loop proofs](content-loops.md) use array-equality length facts and
 guarded pointwise consequences to prove `iota` construction and prefix copies.
 The rules retain fresh states and available scalar type information at havoc.
 
@@ -100,10 +100,10 @@ conservatively. General handler protocols and array induction remain open.
 ## Evidence and runtime checks
 
 Proof records include `trusted buffer state rules` in the dependency list for
-goals under these rules. Reports use [the current rules](implementation-status.md#proof-rules); replay rejects earlier rule
+goals under these rules. Reports use [the current rules](vcgen.md#proof-rules); replay rejects earlier rule
 versions and reruns the trusted verifier. State transitions, expression
 sequencing, domain translation, primitive implementations, and the selected
-SMT backend remain trusted components. Lean/Rocq mechanization is deferred.
+SMT backend remain trusted components.
 
 Expression-definedness facts preserve the complete source expression.
 Simplifying a projection or length cannot erase an undefined sibling field,

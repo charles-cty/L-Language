@@ -1,9 +1,10 @@
 # Native closures and calls
 
-Pure function values now execute in both backends. They can be returned,
+Pure function values execute in both backends. They can be returned,
 selected by a branch, stored in products or Result, captured by another closure,
 and passed through a checked arrow-typed parameter. Source closures still reject
-mutable captures and resource permissions. Effectful bodies use
+mutable captures and captured resource permissions. They can accept
+[borrowed parameters](borrowed-arrows.md) without retaining those permissions. Effectful bodies use
 [arrow effect rows](effect-rows.md); scoped instance captures cannot escape
 their handler lifetime.
 
@@ -11,7 +12,7 @@ Write an anonymous function as `fun(x:T) => expression`. Each parameter has a
 type annotation. The expression determines the result type and can use
 immutable bindings from the surrounding scope.
 
-[Pure callback contracts](callback-contracts.md) now verify scalar and bounded
+[Pure callback contracts](callback-contracts.md) verify scalar and bounded
 behavior premises for these values, including returned public interfaces.
 
 ```text
@@ -77,12 +78,24 @@ is called as `f()`. A closure written `fun(x:()) => expression` has a
 single-argument type `fn(()) -> A` and is called as `f(())`. A function that
 returns another function can have a type such as `fn(I64) -> fn(I64) -> I64`.
 
-Rank, tabulate, folds, and scanl can call nonliteral pure function values in the
+Map, rank, tabulate, folds, and scanl can call nonliteral pure function values in the
 native backend. Rank derives cell and result shapes from the declared callback
 interface, then checks each actual result. Its callback scratch is still released
 per frame cell. Fold accumulators retain their declared shape checks, including
-the last step. Map still requires the existing conservative proof of a pure
-total callback; an arbitrary arrow type alone does not supply that proof.
+the last step. Map tracks totality evidence through immutable aliases and
+product/record projections. A mutable binding loses that evidence. Named
+callbacks must be pure `total fun` definitions without preconditions or
+instance parameters. Direct lambdas undergo a structural totality check.
+Admission verifies those functions and their dependencies; a `total` annotation
+alone is not evidence. A direct `total fn` parameter carries that contract.
+An arbitrary arrow type still does not supply that proof.
+
+A lambda in a buffer or slice scope may use immutable snapshots or unrelated
+values. Capturing an outer resource,
+a mutable location, or an effect with an overlapping/unknown resource footprint
+remains rejected for ordinary closures. A [scoped borrowed
+function](borrowed-arrows.md#scoped-resource-bindings) uses hidden resource
+arguments and may only be invoked while the underlying access is valid.
 
 ## Stack and copy bounds
 
@@ -112,7 +125,7 @@ The verifier checks indirect termination separately. A plain pure arrow type
 does not establish that its body terminates. `total` functions that invoke an
 unknown callback remain unproved until a behavioral termination contract is
 available. Literal callbacks can be checked through their bodies. Creating a
-closure does not execute that body. Proof reports use [the current rules](implementation-status.md#proof-rules) so earlier
+closure does not execute that body. Proof reports use [the current rules](vcgen.md#proof-rules) so earlier
 termination evidence cannot replay under these rules.
 
 ## Validation

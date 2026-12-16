@@ -3,11 +3,9 @@
 L separates an operation's response type from continuation usage. `-> !`
 provides no continuation. Every other response type permits zero or one resume;
 it never permits copying or reusing the continuation. Operation declarations
-contain only request and response types. Resumption grades have been removed.
+contain only request and response types.
 The only resumption expression is `resume(value)`, bound to the lexically nearest
 operation clause. An operation returning `!` masks any outer continuation.
-Explicit handler continuation binders and named resumption expressions have
-been removed as well.
 
 An operation's response type is the argument type of `resume`; the expression
 itself returns the handler's answer type. Dropping the continuation returns the

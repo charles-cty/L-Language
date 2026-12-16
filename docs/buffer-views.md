@@ -80,7 +80,7 @@ is copied to the target handler before that cleanup can invalidate storage.
 
 A scoped Reader clause can use an active view under the existing evidence
 rules. Forwarded requests and Fail unwinding keep the borrow's lifetime.
-[Borrowed function parameters](borrowed-parameters.md) now pass exclusive
+[Borrowed function parameters](borrowed-parameters.md) pass exclusive
 views to named helpers. Resource ownership transfer and escaping resource
 closures remain open.
 
@@ -93,13 +93,12 @@ overlap. These facts remain conservative analysis results and do not authorize
 check removal.
 
 The original straight-line array split/fill proof rule remains available.
-[Buffer state verification](buffer-contracts.md) now models scoped append,
+[Buffer state verification](buffer-contracts.md) models scoped append,
 reserve, snapshots, and nested-view writes. Unsupported state claims stay
 unproved. View lengths have a stable nonnegative scalar model, so zero and full-view
 split bounds can be established without a buffer state contract.
-Reports use [the current rules](implementation-status.md#proof-rules); replay rejects earlier rule versions. Runtime
+Reports use [the current rules](vcgen.md#proof-rules); replay rejects earlier rule versions. Runtime
 bounds and allocation checks remain enabled in development and normal builds.
-Lean/Rocq mechanization remains deferred.
 
 Run these commands from the repository root:
 

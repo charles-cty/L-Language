@@ -1,6 +1,7 @@
 # Abortive failure contracts
 
-Functions can specify an escaping `Fail[E]` request with
+Functions can specify an escaping abortive request with payload `E`, including
+`Fail[E]` and user-declared operations returning `!`, with
 `fails error:E ensures condition`. The clause is part of the function header:
 
 ```text
@@ -25,7 +26,8 @@ type `Bool`. They cannot mutate resources or perform effects.
 
 ## Exit rules
 
-A matching formal `Fail[E]` instance must exist. A payload type has at most one
+A formal effect instance must expose an abortive operation with the matching
+payload type `E`. A payload type has at most one
 failure clause. If several formal instances have that type, the clause covers
 every escaping request on those instances. Different payload types can have
 separate clauses. Runtime instance identities still select the actual handler.
@@ -39,7 +41,8 @@ or request an outer instance; the latter creates an outer failure exit.
 The payload expression completes before dispatch. A bounds, arithmetic,
 allocation, or other terminal runtime failure during that computation keeps
 its existing terminal path. The source `fails E` clause currently covers
-explicit `Fail[E]` requests. Terminal runtime error categories and external
+explicit abortive requests on formal instances, including declared effects.
+Terminal runtime error categories and external
 protocol failures need separate source interfaces and proof rules.
 The verifier can retain conservative paths after a terminally failing payload
 expression. Such paths can leave a valid failure condition unproved; they
@@ -73,8 +76,8 @@ proofs and keeps the runtime checks.
 
 ## Calls, handlers, and state
 
-The symbolic evaluator tracks direct Fail requests and the existing fixed
-Reader/Fail handler templates. It evaluates operands in source order and skips
+The symbolic evaluator tracks abortive requests and the shared declared
+effect handler protocol. It evaluates operands in source order and skips
 the remainder of an abandoned computation. A Fail clause runs in the surrounding
 handler scope, so a request from that clause can reach an outer instance.
 
@@ -98,7 +101,7 @@ cleanup, borrow restoration, and failure forwarding. Failure contracts add
 proof metadata and preserve those runtime paths. Native expression statements
 explicitly discard their result, including a handler result.
 
-[Result and sum matches](match-proofs.md) now carry each branch's failure state
+[Result and sum matches](match-proofs.md) carry each branch's failure state
 through the inspected symbolic paths. Effectful quantifiers retain an unproved
 protocol obligation when failure contracts or active handlers depend on them.
 General user-defined handlers, protocol summaries,
@@ -121,11 +124,10 @@ their mandatory checks. No failure clause is inserted as a runtime assertion.
 
 Reports list declared failure interfaces and identify exit goals with
 `fails binder:`. A declared interface can have no exit goals when no matching
-request escapes. [The current rules](implementation-status.md#proof-rules)
+request escapes. [The current rules](vcgen.md#proof-rules)
 invalidate earlier replay records. Replay reruns the trusted verifier and
 retains `certificate_checked: false`. The frontend, symbolic state, contract
 substitution, proof rules, solver, backends, and cleanup remain trusted.
-Lean/Rocq mechanization remains deferred.
 
 ```sh
 dune exec lc -- prove examples/failure_contracts.l --json _build/failure-contracts.json

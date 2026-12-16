@@ -1,5 +1,11 @@
 # User-defined effect interfaces
 
+The implicit prelude supplies `Reader[A]`, `Fail[E]`, and `FileSystem` as
+ordinary effect declarations. They share the same nominal capability and
+operation protocol as user declarations, including the bidirectional check
+on type arguments. See the [default host instance](#default-host-instance)
+for the injectable file protocol.
+
 A source declaration introduces a nominal effect family with zero or more
 type parameters and one or more operations.
 
@@ -35,9 +41,9 @@ end
 ```
 
 The request and response can use scalar, array, record, sum, Result, product,
-and pure function value types under the ordinary type rules. They cannot
-contain resource permissions. A product is one request value, so its operation
-call passes a product argument. `()` requests can omit the argument.
+and pure function value types under the ordinary type rules. Ordinary values cannot
+contain resource permissions. A product request accepts one product or
+a comma-separated list of its fields. `()` requests can omit the argument.
 An operation can take or return a function value using `fn(...) -> T`, as in
 `apply: (fn(Nat) -> Nat) -> Nat`.
 An abortive operation declares `-> !`. A function that always
@@ -191,6 +197,65 @@ the clause activation; they do not retain a return continuation for the clause.
 Non-tail resumptions retain that continuation until the resumed computation
 returns. Abandoning either path releases its owned resources.
 
+## Borrowed requests
+
+```text
+effect Edit do put:borrow Buffer[Nat] -> () end
+
+fun clear(b:borrow Buffer[Nat]) do
+    handle e:Edit in perform e.put(b) with
+        return x=>x
+        put(x)=>resume(bufferTruncate(x,0))
+    end
+end
+```
+
+A direct request can lend a buffer or a mutable slice. The clause receives
+exclusive access through its binder. A tail resumption restores access
+to the suspended computation with the updated state. Abortive operations,
+borrowed responses, non-tail use and reentry that can access the original
+permission are rejected. The permission cannot escape through an ordinary
+payload. See [scoped access](borrowed-arrows.md#scoped-resource-bindings).
+
+## Default host instance
+
+A call to a function using the default `files` label supplies the lexical
+`FileSystem` instance, including through intermediate functions. If none
+is installed, the host implements the operations. A function value retains
+the evidence it captured when created, even under another installation.
+The same convention is used by separately compiled functions. Explicit
+instance parameters remain available to pass a different instance.
+
+The [prelude](../stdlib/prelude.l) declares `read`, `write`, `tryRead` and
+`tryWrite`. This example returns `[7]` without opening a file.
+
+```text
+fun fetch() => (r:Bytes) effects {files} do
+    return perform files.read("ignored")
+end
+
+fun main() => (r:Bytes) do
+    return handle files:FileSystem in fetch() with
+        return x=>x
+        read(path)=>resume([7])
+        write(request)=>resume(())
+        tryRead(path)=>resume(Ok([7]))
+        tryWrite(request)=>resume(Ok(()))
+    end
+end
+```
+
+For a product request, `perform files.write(path,bytes)` passes a single
+pair, just like `perform files.write((path,bytes))`. The clause binds that
+pair as `request`. The same syntax applies to user-defined operations.
+
+Elaboration resolves the function and arrow rows, then adds an implicit
+instance parameter where the default capability is required. The caller
+supplies the in-scope instance. A local installation cannot escape its
+lifetime. The [host adapter](../lib/host.ml) connects the default operations
+to the runtime, which checks paths, byte ranges and budgets and closes the
+file even on failure. An I/O failure can leave a partial write.
+
 ## Safety and execution
 
 Function position and request operands retain source evaluation order. An
@@ -249,10 +314,9 @@ share those failure clauses. Call summaries consider every operation in a
 declared instance row. General operation trace protocols and higher-order
 handler contracts remain open.
 
-Reports use [the current rules](implementation-status.md#proof-rules) and list `effect_interfaces` with family names,
+Reports use [the current rules](vcgen.md#proof-rules) and list `effect_interfaces` with family names,
 ordered `type_parameters`, operations, and resumption protocols. Replay checks
-source and rule versions and reruns the trusted verifier. Certificate checking and Lean/Rocq
-mechanization remain deferred.
+source and rule versions and reruns the trusted verifier.
 
 Run [custom_effects.l](../examples/custom_effects.l):
 

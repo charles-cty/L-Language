@@ -20,8 +20,10 @@ end
 The arguments must be direct resource bindings. The function receives permission
 for the duration of the call. Its return restores that permission. A normal
 value result can be a scalar observation or an immutable snapshot. The syntax
-applies only to direct parameters of named functions. Resource types cannot
-occur in local annotations, result types, aggregates, or arrow parameters.
+applies to direct parameters of named functions, lambdas and
+[ordinary function arrows](borrowed-arrows.md). Resource permissions themselves
+cannot occur in local value annotations, result types or aggregates. A function
+value with borrowed parameters does not contain its future arguments’ permissions.
 
 Elements are Bool, Nat, I64, or Integer. Integer remains executable only in the
 interpreter. Native type checking also rejects Integer in an unused borrowed
@@ -48,7 +50,7 @@ captures. The checker includes these captures in call interference checks.
 A clause that captures the same buffer or an overlapping view is rejected when
 that resource is also borrowed by the call. A clause that uses a disjoint
 sibling view is permitted. The capture scan follows nested Reader requests.
-An unknown Reader capture footprint is conservatively rejected for a borrowed
+An unknown resumable-handler capture footprint is conservatively rejected for a borrowed
 call. This includes forwarding a formal Reader instance together with a
 borrowed argument. General footprint contracts remain open.
 
@@ -66,7 +68,7 @@ overlapping slice arguments and duplicate exclusive buffer arguments. A slice
 keeps its relative start/end offsets, so a callee cannot index outside its
 borrowed interval.
 
-The C backend passes descriptors as LValue parameters. A buffer descriptor now
+The C backend passes descriptors as LValue parameters. A buffer descriptor
 carries its owner arena. `bufferReserve` in a callee uses that owner, including
 when called from a nested region or a scoped Reader clause. The replacement
 survives callee scratch cleanup. The callee releases only the temporary storage
@@ -96,14 +98,13 @@ Borrowed parameters support [state contracts](borrowed-contracts.md), including
 entry snapshots with `old(...)`, current-state call preconditions, and
 established normal postconditions. Calls create fresh passed-resource states
 and preserve untouched resources and disjoint intervals. Unproved contracts
-cannot preserve stale length/content facts. Higher-order borrowed arrows and
+cannot preserve stale length/content facts. [Higher-order borrowed arrows](borrowed-arrows.md) share the access checks;
 explicit resource/region/interval binders remain open. Permissions determine
 the current parameter footprint.
 
-Proof reports use [the current rules](implementation-status.md#proof-rules) and replay through the trusted verifier. The
+Proof reports use [the current rules](vcgen.md#proof-rules) and replay through the trusted verifier. The
 frontend interference checker, runtime descriptors, analysis rules, lowering,
-cleanup, and primitive implementations remain trusted. Lean/Rocq mechanization
-remains deferred.
+cleanup, and primitive implementations remain trusted.
 
 Run [borrowed_parameters.l](../examples/borrowed_parameters.l):
 
