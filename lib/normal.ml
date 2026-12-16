@@ -109,7 +109,7 @@ type function_decl = {
   witness : Core.binding option;
   requires : computation list;
   ensures : computation list;
-  failures : (Core.binding * computation) list;
+  operation_conditions : (((Core.binding * string) * Core.binding) * computation) list;
   body : statement list;
 }
 
@@ -130,6 +130,7 @@ type t = {
   terms : (int, computation) Hashtbl.t;
   declarations : function_decl array;
   syntax : Syntax.program;
+  operation_contracts : ((string * string) * Core.operation_contract) list;
   guards : Core.guard list;
   calls :
     (int
@@ -743,7 +744,7 @@ let validate_program p =
         (fun c ->
           validate c;
           require (compatible Core.bool (result_type c)))
-        (fn.requires @ fn.ensures @ List.map snd fn.failures);
+        (fn.requires @ fn.ensures @ List.map snd fn.operation_conditions);
       statements fn.result.typ fn.body;
       List.iter validate (block_roots fn.body))
     p.declarations
@@ -764,7 +765,7 @@ let normalize (program : Core.t) =
       witness = f.witness;
       requires = many f.requires;
       ensures = many f.ensures;
-      failures = List.map (fun (b, x) -> (b, term x)) f.failures;
+      operation_conditions = List.map (fun (b, x) -> (b, term x)) f.operation_conditions;
       body = block f.body;
     }
   in
@@ -799,6 +800,7 @@ let normalize (program : Core.t) =
       paths = program.record_paths;
       constructions = program.constructions;
       callbacks = program.callback_contracts;
+      operation_contracts = program.operation_contracts;
       call_types = program.call_types;
       call_instances = program.call_instances;
     }
@@ -914,13 +916,14 @@ let readback p : Core.t =
       witness = f.witness;
       requires = many f.requires;
       ensures = many f.ensures;
-      failures = List.map (fun (b, x) -> (b, origin x)) f.failures;
+      operation_conditions = List.map (fun (b, x) -> (b, origin x)) f.operation_conditions;
       body = read_block f.body;
     }
   in
   {
     functions = Array.map declaration p.declarations;
     syntax = p.syntax;
+    operation_contracts = p.operation_contracts;
     guards = p.guards;
     calls =
       List.map

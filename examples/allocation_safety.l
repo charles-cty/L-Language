@@ -41,7 +41,7 @@ fun stop[errors:Fail[Array[Nat,2]]](output:borrow Buffer[Nat])
     requires bufferLength(output)==0
     requires bufferCapacity(output)>=3
     ensures false
-    fails payload:Array[Nat,2] ensures payload==[7,11] and bufferValues(output)==[17,7,11]
+    on errors.fail(payload) ensures payload==[7,11] and bufferValues(output)==[17,7,11]
 do
     region payload do
         assert tryAppend(output,[3,7,11])

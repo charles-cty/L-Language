@@ -119,7 +119,7 @@ type function_decl = {
   witness : string option;
   requires : expr list;
   ensures : expr list;
-  failures : (string * typ * expr) list;
+  operation_conditions : (string * string * string * expr) list;
   body : stmt list;
   total : bool;
   effects : string list;
@@ -161,7 +161,16 @@ type sum_decl = {
   at : span;
 }
 
-type effect_operation = { operation : string; request : typ; response : typ option }
+type operation_footprint = Unspecified | Readonly | Request_storage
+
+type effect_operation = {
+  operation : string;
+  request : typ;
+  response : typ option;
+  request_condition : (string * expr) option;
+  response_condition : (string * string * expr) option;
+  footprint : operation_footprint;
+}
 
 type effect_decl = {
   effect_name : string;
@@ -449,11 +458,13 @@ let identifier p =
         "invariant";
         "decreases";
         "assert";
-        "fails";
+        "on";
         "old";
         "handle";
         "perform";
         "resume";
+        "resumes";
+        "modifies";
         "effect";
         "with";
         "borrow";
@@ -1120,7 +1131,7 @@ let function_decl ?(constraints = []) ?(signature = false) p total =
   let effects = ref []
   and effect_tail = ref None
   and effects_explicit = ref false
-  and failures = ref [] in
+  and operation_conditions = ref [] in
   let rec contracts req ens =
     match peek p with
     | "where" ->
@@ -1147,14 +1158,17 @@ let function_decl ?(constraints = []) ?(signature = false) p total =
         effects := row.labels;
         effect_tail := row.tail;
         contracts req ens
-    | "fails" ->
+    | "on" ->
         ignore (take p);
+        let instance = identifier p in
+        expect p ".";
+        let operation = identifier p in
+        expect p "(";
         let name = identifier p in
-        expect p ":";
-        let typ = parse_type p in
+        expect p ")";
         expect p "ensures";
         let condition = expression p 0 in
-        failures := (name, typ, condition) :: !failures;
+        operation_conditions := (instance, operation, name, condition) :: !operation_conditions;
         contracts req ens
     | "do" when not signature -> (List.rev req, List.rev ens)
     | "end" when signature -> (List.rev req, List.rev ens)
@@ -1179,7 +1193,7 @@ let function_decl ?(constraints = []) ?(signature = false) p total =
     witness;
     requires;
     ensures;
-    failures = List.rev !failures;
+    operation_conditions = List.rev !operation_conditions;
     body;
     total;
     effects = !effects;
@@ -1305,7 +1319,38 @@ let effect_decl p public_ =
         error (current p).at
           "operation resumption annotations have been removed; declare the result type only";
       let response = match response with Never -> None | response -> Some response in
-      operations ({ operation; request; response } :: acc)
+      let request_condition =
+        if accept p "requires" then (
+          expect p "(";
+          let input = identifier p in
+          expect p ")";
+          Some (input, expression p 0))
+        else None
+      in
+      let response_condition =
+        if accept p "resumes" then (
+          if Option.is_none response then
+            error (current p).at "an abortive operation cannot specify a response";
+          expect p "(";
+          let input = identifier p in
+          expect p ",";
+          let output = identifier p in
+          expect p ")";
+          Some (input, output, expression p 0))
+        else None
+      in
+      let footprint =
+        if accept p "modifies" then (
+          expect p "{";
+          if accept p "}" then Readonly
+          else (
+            expect p "request";
+            expect p "}";
+            Request_storage))
+        else Unspecified
+      in
+      operations
+        ({ operation; request; response; request_condition; response_condition; footprint } :: acc)
   in
   let operations = operations [] in
   if operations = [] then error at "effect interface needs at least one operation";
@@ -1659,7 +1704,7 @@ let forwarders =
     (fun (f : function_decl) ->
       let reject () = error f.span "invalid transparent prelude definition" in
       if
-        f.requires <> [] || f.ensures <> [] || f.instances <> [] || f.failures <> []
+        f.requires <> [] || f.ensures <> [] || f.instances <> [] || f.operation_conditions <> []
         || f.effects <> [] || f.type_parameters <> [] || f.row_parameters <> [] || f.witness <> None
         || f.total
       then reject ();

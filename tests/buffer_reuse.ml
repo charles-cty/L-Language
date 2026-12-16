@@ -95,7 +95,7 @@ let good =
      bufferValues(b)==old(bufferValues(b))do bufferTruncate(a,0)end";
     "fun reuse(b:borrow Buffer[Nat])requires bufferCapacity(b)>=1 ensures bufferValues(b)==[19]do \
      bufferTruncate(b,0)assert tryAppend(b,[19])end";
-    "fun failure[f:Fail[Nat]](b:borrow Buffer[Nat])effects{f}fails error:Nat ensures error==7 and \
+    "fun failure[f:Fail[Nat]](b:borrow Buffer[Nat])effects{f}on f.fail(error) ensures error==7 and \
      bufferLength(b)==0 do bufferTruncate(b,0)return perform f.fail(7)end";
   ]
 

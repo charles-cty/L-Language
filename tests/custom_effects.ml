@@ -6,6 +6,42 @@ let native_outcome = native
 let native program = unwrap (native_outcome program)
 let interpreted program = unwrap (Harness.interpreted program)
 
+let () =
+  let protocol =
+    {|effect Input do
+        read: Nat -> Bytes
+            requires (count) count > 0
+            resumes (count, bytes) size(bytes) == count
+            modifies {}
+      end
+      fun readOne[e:Input]() => (out:Bytes)
+          effects {e} on e.read(count) ensures count==1
+          ensures size(out)==1
+      do return perform e.read(1) end
+    |}
+  in
+  let main response =
+    protocol ^ {|fun main() => (r:Nat) do
+      return handle e:Input in
+        let bytes=readOne[e]()
+        bytes[0]
+      with return value=>value read(count)=>|} ^ response ^ " end end"
+  in
+  let source = main "resume([7])" in
+  let program = checked source in
+  ensure (Prove.success (Prove.run program)) "operation contract proof";
+  let admitted = Prove.admit program in
+  ensure (interpreted admitted = "7" && native admitted = "7") "operation contract execution";
+  ensure (rejects (fun () -> Prove.admit (checked (main "resume([])"))))
+    "an invalid response was admitted";
+  ensure
+    (rejects (fun () ->
+         Prove.admit
+           (checked (protocol ^ "fun invalid[e:Input]() => (r:Bytes) effects {e} do return perform e.read(0) end"))))
+    "an invalid request was admitted";
+  let discarded = checked (main "9") |> Prove.admit in
+  ensure (interpreted discarded = "9") "a discarded continuation required a response"
+
 let good =
   [
     ( "effect Ask do ask:() -> Nat end fun main() => (r:Nat) do return handle e:Ask in perform \
@@ -41,13 +77,12 @@ let good =
        =>resume(iota(n)) end end",
       "[0,1,2]" );
     ( "effect Stop[E] do stop:E -> ! end fun abort[e:Stop[Nat]](x:Nat) => (r:!) effects {e} \
-       ensures false fails error:Nat ensures error==x do perform e.stop(x) end fun main() => \
+       ensures false on e.stop(error) ensures error==x do perform e.stop(x) end fun main() => \
        (r:Nat) ensures r==19 do return handle e:Stop[Nat] in abort[e](19) with return value=>0 \
        stop(error)=>error end end",
       "19" );
     ( "effect Stop[E] do stop:E -> ! end fun abort[e:Stop[Nat]](b:borrow Buffer[Nat],x:Nat) \
-       effects {e} requires bufferLength(b)<bufferCapacity(b) ensures false fails error:Nat \
-       ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do assert \
+       effects {e} requires bufferLength(b)<bufferCapacity(b) ensures false on e.stop(error) ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do assert \
        tryAppend(b,[x]) perform e.stop(x) end fun main() => (r:Bytes) do buffer b:Nat capacity 1 \
        do return handle e:Stop[Nat] in abort[e](b,19) with return value=>[] \
        stop(error)=>bufferValues(b) end end end",

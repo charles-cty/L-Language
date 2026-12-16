@@ -17,7 +17,10 @@ let describe (goal : Prove.evidence) =
         | Prove.Entry -> "invariant on entry"
         | Preservation _ -> "invariant after iteration"
         | Postcondition -> "ensures"
-        | Failure_postcondition -> "fails"
+        | Failure_postcondition -> "abortive exit"
+        | Operation_boundary op -> "outgoing request of " ^ op
+        | Operation_request op -> "request of " ^ op
+        | Operation_response op -> "response of " ^ op
         | Assertion -> "assert"
         | Requirement _ -> "requires"
         | Evaluation -> "runtime check"

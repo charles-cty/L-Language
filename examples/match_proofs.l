@@ -19,7 +19,7 @@ end
 fun requireInput[errors:Fail[String]](input:Input) => (result:Nat)
     effects { errors }
     ensures match input with Value(value)=>result==value Missing=>false Invalid(reason)=>false end
-    fails message:String ensures match input with
+    on errors.fail(message) ensures match input with
         Missing=>message=="missing"
         Value(value)=>false
         Invalid(reason)=>message==reason

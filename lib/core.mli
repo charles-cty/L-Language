@@ -98,7 +98,7 @@ type function_decl = private {
   witness : binding option;
   requires : term list;
   ensures : term list;
-  failures : (binding * term) list;
+  operation_conditions : (((binding * string) * binding) * term) list;
   body : statement list;
 }
 
@@ -132,6 +132,14 @@ type record_invariant = private {
 }
 
 val record_invariants : t -> record_invariant list
+type operation_contract = private {
+  type_parameters : int list;
+  request_condition : (binding * term) option;
+  response_condition : (binding * binding * term) option;
+  footprint : Syntax.operation_footprint;
+}
+
+val operation_contracts : t -> ((string * string) * operation_contract) list
 val constructions : t -> (int * Diagnostic.span) list
 
 type proof_obligation = private { at : Diagnostic.span; caller : function_id; claim : term }
@@ -159,6 +167,8 @@ val proof_application : t -> term -> binding list * binding list * term list * t
 val map_effect_rows : (Effect_row.t -> Effect_row.t) -> typ -> typ
 val map_dimensions : (dim -> dim) -> typ -> typ
 val map_type_parameters : (int -> string -> typ) -> typ -> typ
+val map_term_types : (typ -> typ) -> term -> term
+val at_span : Diagnostic.span -> term -> term
 val obligations : t -> safety_obligation list
 val type_name : typ -> string
 val numeric : Syntax.scalar -> bool
@@ -288,7 +298,7 @@ module Normal : sig
     witness : binding option;
     requires : computation list;
     ensures : computation list;
-    failures : (binding * computation) list;
+    operation_conditions : (((binding * string) * binding) * computation) list;
     body : statement list;
   }
 

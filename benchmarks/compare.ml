@@ -197,12 +197,12 @@ let signature (fn : Syntax.function_decl) =
       ("effects", json_strings fn.effects);
       ("requires", `List (List.map expression_json fn.requires));
       ("ensures", `List (List.map expression_json fn.ensures));
-      ( "fails",
+      ( "operation_contracts",
         `List
           (List.map
-             (fun (name, typ, condition) ->
-               `List [ `String name; type_json typ; expression_json condition ])
-             fn.failures) );
+             (fun (instance, operation, name, condition) ->
+               `List [ `String instance; `String operation; `String name; expression_json condition ])
+             fn.operation_conditions) );
     ]
 
 let rec annotations body =

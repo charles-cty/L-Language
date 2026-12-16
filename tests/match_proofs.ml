@@ -72,7 +72,7 @@ let good =
      Put(n)=>values(view)==update(old(values(view)),0,n) end do match request with Keep=>() \
      Put(n)=>write(view,0,n) end end";
     "type Request=Good(Nat) | Bad(Nat) fun fail[e:Fail[Nat]](request:Request) => (r:Nat) effects \
-     {e} ensures match request with Good(n)=>r==n Bad(n)=>false end fails error:Nat ensures match \
+     {e} ensures match request with Good(n)=>r==n Bad(n)=>false end on e.fail(error) ensures match \
      request with Bad(n)=>error==n Good(n)=>false end do return match request with Good(n)=>n \
      Bad(n)=>perform e.fail(n) end end";
     "type Option[A]=None | Some(A) fun theoremUse(x:Option[Nat]) => (r:Nat) ensures r==0 do have \
@@ -111,7 +111,7 @@ let bad =
      bufferValues(b)==old(bufferValues(b)) do match request with Keep=>false \
      Put(n)=>tryAppend(b,[n]) end end";
     "type Request=Good(Nat) | Bad(Nat) fun fail[e:Fail[Nat]](request:Request) => (r:Nat) effects \
-     {e} fails error:Nat ensures false do return match request with Good(n)=>n Bad(n)=>perform \
+     {e} on e.fail(error) ensures false do return match request with Good(n)=>n Bad(n)=>perform \
      e.fail(n) end end";
   ]
 
@@ -144,8 +144,7 @@ let executions =
     ( "fun main() => (r:Nat) do let x:Result[Nat,Nat]=Ok(3/0) return match x with Ok(n)=>7 \
        Err(n)=>7 end end",
       Error "DivisionByZero" );
-    ( "fun abort[e:Fail[Nat]]() => (r:Result[Nat,Nat]) effects {e} ensures false fails error:Nat \
-       ensures error==7 do return perform e.fail(7) end fun main() => (r:Nat) ensures r==7 do \
+    ( "fun abort[e:Fail[Nat]]() => (r:Result[Nat,Nat]) effects {e} ensures false on e.fail(error) ensures error==7 do return perform e.fail(7) end fun main() => (r:Nat) ensures r==7 do \
        return handle errors:Fail[Nat] in match abort[errors]() with Ok(n)=>1/0 Err(n)=>1/0 end \
        with return value=>0 fail(error)=>error end end",
       Ok "7" );

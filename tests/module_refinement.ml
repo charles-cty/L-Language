@@ -35,18 +35,16 @@ let good =
       "import \"library.l\" as R fun main() => (r:Nat) do return R::count(7) end",
       "7" );
     ( "module R signature fun fail[e:Fail[Nat]](b:borrow Buffer[Nat],x:Nat) effects {e} requires \
-       bufferLength(b)==0 requires bufferCapacity(b)>0 ensures false fails error:Nat ensures \
+       bufferLength(b)==0 requires bufferCapacity(b)>0 ensures false on e.fail(error) ensures \
        bufferLength(b)==1 end fun fail[errors:Fail[Nat]](out:borrow Buffer[Nat],value:Nat) effects \
-       {errors} requires bufferLength(out)<bufferCapacity(out) ensures false fails problem:Nat \
-       ensures problem==value and bufferValues(out)==concat(old(bufferValues(out)),[value]) do \
+       {errors} requires bufferLength(out)<bufferCapacity(out) ensures false on errors.fail(problem) ensures problem==value and bufferValues(out)==concat(old(bufferValues(out)),[value]) do \
        assert tryAppend(out,[value]) perform errors.fail(value) end",
       "import \"library.l\" as R fun main() => (r:Bytes) do buffer b:Nat capacity 1 do return \
        handle e:Fail[Nat] in R::fail[e](b,19) with return value=>[] fail(error)=>bufferValues(b) \
        end end end",
       "[19]" );
     ( "module R signature fun fail[e:Fail[Nat]](x:Nat) => (r:Nat) effects {e} end fun \
-       fail[errors:Fail[Nat]](value:Nat) => (out:Nat) effects {errors} ensures false fails \
-       problem:Nat ensures true do return perform errors.fail(value) end",
+       fail[errors:Fail[Nat]](value:Nat) => (out:Nat) effects {errors} ensures false on errors.fail(problem) ensures true do return perform errors.fail(value) end",
       "import \"library.l\" as R fun main() => (r:Nat) do return handle e:Fail[Nat] in \
        R::fail[e](7) with return value=>value fail(error)=>error end end",
       "7" );
@@ -67,8 +65,8 @@ let good =
        R::grow(b,19) return bufferValues(b) end end",
       "[19]" );
     ( "module R signature fun fail[e:Fail[Nat]](x:Nat) => (r:Nat) effects {e} ensures false \
-       fails error:Nat ensures error>=x end fun fail[errors:Fail[Nat]](value:Nat) => (out:Nat) \
-       effects {errors} ensures false fails problem:Nat ensures problem==value+1 do return perform \
+       on e.fail(error) ensures error>=x end fun fail[errors:Fail[Nat]](value:Nat) => (out:Nat) \
+       effects {errors} ensures false on errors.fail(problem) ensures problem==value+1 do return perform \
        errors.fail(value+1) end",
       "import \"library.l\" as R fun main() => (r:Nat) do return handle e:Fail[Nat] in \
        R::fail[e](7) with return value=>value fail(error)=>error end end",
@@ -160,13 +158,12 @@ let () =
            end fun id[m:Nat](values:Array[Nat,m]) => (out:Nat) requires m==0 ensures out==values[0] \
            do return 0 end";
           "module R signature fun fail[e:Fail[Nat]](x:Nat) => (r:Nat) effects {e} ensures false \
-           fails error:Nat ensures error==x end fun fail[errors:Fail[Nat]](value:Nat) \
-           => (out:Nat) effects {errors} ensures false fails problem:Nat ensures \
+           on e.fail(error) ensures error==x end fun fail[errors:Fail[Nat]](value:Nat) \
+           => (out:Nat) effects {errors} ensures false on errors.fail(problem) ensures \
            problem>=value do return perform errors.fail(value+1) end";
           "module R signature fun fail[e:Fail[Nat]](x:Nat,b:borrow Buffer[Nat]) effects {e} \
-           requires bufferLength(b)==0 requires bufferCapacity(b)>0 ensures false fails error:Nat \
-           ensures bufferLength(b)==1 end fun fail[errors:Fail[Nat]](value:Nat,out:borrow \
-           Buffer[Nat]) effects {errors} requires true ensures false fails problem:Nat ensures \
+           requires bufferLength(b)==0 requires bufferCapacity(b)>0 ensures false on e.fail(error) ensures bufferLength(b)==1 end fun fail[errors:Fail[Nat]](value:Nat,out:borrow \
+           Buffer[Nat]) effects {errors} requires true ensures false on errors.fail(problem) ensures \
            true do perform errors.fail(value) end";
         ]
       in

@@ -39,7 +39,7 @@ let good =
      Ok(value)=>tryAppend(b,[value]) Err(value)=>false end i:=i+1 end return bufferValues(b) end \
      end";
     "fun fail[e:Fail[Nat]](n:Nat,b:borrow Buffer[Nat]) effects {e} requires \
-     bufferValues(b)==iota(n) requires n<bufferCapacity(b) ensures false fails error:Nat ensures \
+     bufferValues(b)==iota(n) requires n<bufferCapacity(b) ensures false on e.fail(error) ensures \
      bufferValues(b)==iota(n+1) and error==n do assert tryAppend(b,[n]) perform e.fail(n) end";
     "fun cycle(x:Bytes,y:Bytes) => (r:Bytes) requires x==y requires y==x ensures r==y do \
      return x end";

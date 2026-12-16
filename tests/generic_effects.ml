@@ -33,14 +33,12 @@ let good =
        e.stop() with return value=>0 stop()=>19 end end",
       "19" );
     ( "effect Mixed[A,B,E] do ask:A -> B stop:E -> ! end fun \
-       abort[A,B,E,e:Mixed[A,B,E]](payload:E) => (r:B) effects {e} ensures false fails error:E \
-       ensures true do return perform e.stop(payload) end fun main() => (r:Nat) do return handle \
+       abort[A,B,E,e:Mixed[A,B,E]](payload:E) => (r:B) effects {e} ensures false on e.stop(error) ensures true do return perform e.stop(payload) end fun main() => (r:Nat) do return handle \
        e:Mixed[Bool,Nat,String] in abort[e](\"bad\") with return x=>0 ask(v) =>resume(7) \
        stop(error)=>if error==\"bad\" then 19 else 0 end end end",
       "19" );
     ( "effect Mixed[A,B,E] do ask:A -> B stop:E -> ! end fun \
-       abort[e:Mixed[Nat,String,Nat]](payload:Nat) => (r:String) effects {e} ensures false fails \
-       error:Nat ensures error==payload do return perform e.stop(payload) end fun main() => \
+       abort[e:Mixed[Nat,String,Nat]](payload:Nat) => (r:String) effects {e} ensures false on e.stop(error) ensures error==payload do return perform e.stop(payload) end fun main() => \
        (r:Nat) ensures r==26 do return handle e:Mixed[Nat,String,Nat] in abort[e](19) with return \
        x=>0 stop(v)=>v+7 ask(v) =>resume(\"response\") end end",
       "26" );
@@ -153,7 +151,7 @@ let () =
         "generic effects established a false result or failure claim")
     [
       "effect Query[A,B,E] do ask:A -> B stop:E -> ! end fun abort[e:Query[String,Bool,Nat]]() => \
-       (r:Bool) effects {e} ensures false fails error:Nat ensures error==7 do return perform \
+       (r:Bool) effects {e} ensures false on e.stop(error) ensures error==7 do return perform \
        e.stop(19) end";
       "effect Query[A,B] do ask:A -> B end fun main() => (r:Nat) ensures r==7 do return handle \
        e:Query[String,Nat] in perform e.ask(\"request\") with return x=>x ask(v) =>resume(19) end \

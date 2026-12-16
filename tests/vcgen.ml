@@ -234,7 +234,7 @@ end
       "total fun bad() do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i+1/0 do i:=i+1 end end";
       "total fun bad() do var i:Nat=0 while i<1 invariant i==0 decreases 1-i do i:=i+1 end end";
       "total fun bad() do while true do assert true end end";
-      "fun bad[e:Fail[Nat]](p:Bool) effects {e} fails code:Nat ensures code==0 do if p then perform \
+      "fun bad[e:Fail[Nat]](p:Bool) effects {e} on e.fail(code) ensures code==0 do if p then perform \
        e.fail(1) else assert not p end end";
     ];
   ignore (verify "fun partial() do while true do assert true end end");

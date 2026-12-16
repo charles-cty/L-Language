@@ -38,6 +38,9 @@ let goal_kind evidence =
       | Requirement _ -> "precondition"
       | Postcondition -> "postcondition"
       | Failure_postcondition -> "failure_postcondition"
+      | Operation_boundary _ -> "operation_boundary"
+      | Operation_request _ -> "operation_request"
+      | Operation_response _ -> "operation_response"
       | Entry | Preservation _ -> "invariant"
       | Proof_step _ -> "proof")
 
@@ -462,7 +465,7 @@ let source_sorts normalized program =
   in
   List.iter
     (fun fn ->
-      List.iter collect (fn.requires @ fn.ensures @ List.map snd fn.failures);
+      List.iter collect (fn.requires @ fn.ensures @ List.map snd fn.operation_conditions);
       ignore
         (block_exists
            (fun t ->
@@ -5740,14 +5743,14 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
          block_has_expression has_callback computation_body
          || List.exists
               (fun term -> has_callback (expression term))
-              (fn.requires @ fn.ensures @ List.map snd fn.failures)
+              (fn.requires @ fn.ensures @ List.map snd fn.operation_conditions)
        then [ Op (`CallbackRules, []) ]
        else [])
     @ (if
          block_has_expression has_reverse computation_body
          || List.exists
               (fun term -> has_reverse (expression term))
-              (fn.requires @ fn.ensures @ List.map snd fn.failures)
+              (fn.requires @ fn.ensures @ List.map snd fn.operation_conditions)
        then [ Op (`ReverseRules, []) ]
        else [])
     @ (if IntMap.is_empty initial_env then [] else [ Op (`BufferStateRules, []) ])
@@ -5990,6 +5993,24 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     | _ -> None
   in
   let root_aliases = Hashtbl.create 8 in
+  let operation_contract (instance : binding) operation =
+    match instance.typ with
+    | Capability (Declared { family; arguments; _ }) ->
+        Option.map
+          (fun (c : Core.operation_contract) ->
+            let substitution = List.combine c.type_parameters arguments in
+            let apply =
+              Core.map_type_parameters (fun id name ->
+                  Option.value (List.assoc_opt id substitution) ~default:(TypeParameter (id, name)))
+            in
+            ( Option.map (fun (a, claim) -> (a, Core.map_term_types apply claim))
+                c.request_condition,
+              Option.map (fun (a, b, claim) -> (a, b, Core.map_term_types apply claim))
+                c.response_condition,
+              c.footprint ))
+          (List.assoc_opt (family, operation) (Core.operation_contracts p))
+    | _ -> None
+  in
   let forget_loop_buffers env condition body =
     let roots field =
       let roots = union_writes (term_writes field condition) (block_writes field body) in
@@ -6033,15 +6054,61 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         | None -> env)
       env callee.dimensions
   in
-  let failure_exit env context payload_type payload =
+  let operation_name (instance : binding) operation = instance.name ^ "." ^ operation in
+  let payload = function [] -> Op (`Tuple, []) | [ value ] -> value | values -> Op (`Tuple, values) in
+  let operation_exit env context (instance : binding) operation response arguments =
     List.iter
-      (fun ((error : binding), condition) ->
-        if Core.same_failure_type error.typ payload_type then
-          emit_term ~site:Failure_postcondition
-            ~prefix:("fails " ^ error.name ^ ": ")
-            (IntMap.add error.uid payload env)
-            context condition)
-      fn.failures
+      (fun ((((target : binding), name), binder), condition) ->
+        if target.uid = instance.uid && name = operation then
+          let site =
+            match response with
+            | Abort -> Failure_postcondition
+            | Once _ -> Operation_boundary (operation_name instance operation)
+          in
+          emit_term ~site ~prefix:("on " ^ operation_name instance operation ^ ": ")
+            (IntMap.add binder.uid (payload arguments) env) context condition)
+      fn.operation_conditions
+  in
+  let request_snapshot env value =
+    match value with
+    | V (id, Storage (_, Owner)) -> Option.value (IntMap.find_opt id env) ~default:value
+    | V (id, Storage (_, Interval _)) -> (
+        match IntMap.find_opt id env with
+        | Some (Op (`ViewState, [ N root; offset; length ])) -> (
+            match IntMap.find_opt (Z.to_int root) env with
+            | Some state ->
+                let contents = normalize (Op (`BufferValues, [ state ])) in
+                Op (`ViewValue, [ normalize (Op (`Segment, [ contents; offset; length ])) ])
+            | None -> value)
+        | _ -> value)
+    | _ -> value
+  in
+  let protocol_conditions ?site ~at ~entry env context goal =
+    let translate t = logical_expression ~reduce:false ~entry env (expression t) in
+    let entry_translate t = logical_expression ~reduce:false ~entry entry (expression t) in
+    let domains = domain_goals ~translate ~entry_translate IntMap.empty context goal in
+    let value = logical_expression ~entry env (expression goal) in
+    Option.iter
+      (fun site ->
+        let origin = Core.at_span at goal in
+        Vcgen.clause ~subject:fn.source.name ~site ~bindings:env
+          ~label:(Core.term_string goal) ~domain_label:("domain of " ^ Core.term_string goal)
+          ~domains ~condition:origin context value
+        |> List.iter (fun vc -> ignore (discharge vc)))
+      site;
+    domains @ [ value ]
+  in
+  let request_conditions ?site ~at env context arguments (binder, goal) =
+    let bindings = IntMap.singleton binder.uid (request_snapshot env (payload arguments)) in
+    protocol_conditions ?site ~at ~entry:bindings bindings context goal
+  in
+  let response_conditions ?site ~at before env context arguments response (a, b, goal) =
+    let argument = payload arguments in
+    let entry = IntMap.singleton a.uid (request_snapshot before argument) in
+    let bindings =
+      IntMap.singleton a.uid (request_snapshot env argument) |> IntMap.add b.uid response
+    in
+    protocol_conditions ?site ~at ~entry bindings context goal
   in
   let split_sites =
     Core.obligations p
@@ -6243,65 +6310,41 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
       (fun (formal : binding) (actual : binding) ->
         if List.mem formal.name callee.source.effects then
           List.iter
-            (fun (operation, payload_type, response) ->
-              match response with
-              | Abort ->
-                  let actual_payload =
-                    fst (Option.get (Core.effect_signature actual.typ operation))
-                  in
-                  let payload = fresh_value actual_payload in
-                  let instantiated =
-                    instantiate callee (List.map2 (snapshot after) arguments values)
-                  in
-                  let conditions =
-                    if contract then
-                      List.filter_map
-                        (fun ((error : binding), condition) ->
-                          if Core.same_failure_type error.typ payload_type then
-                            let translate goal =
-                              contract_expression ~reduce:false ~entry:before
-                                (IntMap.add error.uid payload instantiated)
-                                (expression goal)
-                            in
-                            let entry_translate goal =
-                              contract_expression ~reduce:false ~entry:before before
-                                (expression goal)
-                            in
-                            Some
-                              ((if has_application (expression condition) then
-                                  domain_goals ~translate ~entry_translate IntMap.empty context
-                                    condition
-                                else [])
-                              @ [
-                                  contract_expression ~entry:before
-                                    (IntMap.add error.uid payload instantiated)
-                                    (expression condition);
-                                ])
-                          else None)
-                        callee.failures
-                      |> List.concat
-                    else []
-                  in
-                  let resolve = resolve_post conditions in
-                  let failure_context =
-                    List.map resolve (conditions @ facts)
-                    @ context
-                    @ if contract then [ dependency ] else []
-                  in
-                  if
-                    not
-                      (List.exists (fun condition -> normalize condition = B false) failure_context)
-                  then
-                    request (IntMap.map resolve after) failure_context actual operation
-                      [ resolve payload ]
-                      (fun _ _ _ -> assert false)
-              | Once _ ->
-                  let request_type =
-                    fst (Option.get (Core.effect_signature actual.typ operation))
-                  in
-                  request after context actual operation
-                    (if request_type = Core.unit then [] else [ fresh_value request_type ])
-                    (fun _ _ _ -> ()))
+            (fun (operation, _, response) ->
+              let payload_type = fst (Option.get (Core.effect_signature actual.typ operation)) in
+              let payload =
+                if payload_type = Core.unit then Op (`Tuple, []) else fresh_value payload_type
+              in
+              let instantiated = instantiate callee (List.map2 (snapshot after) arguments values) in
+              let conditions =
+                if contract then
+                  List.concat_map
+                    (fun ((((target : binding), name), binder), condition) ->
+                      if target.uid <> formal.uid || name <> operation then []
+                      else
+                        let bindings = IntMap.add binder.uid payload instantiated in
+                        let translate goal =
+                          contract_expression ~reduce:false ~entry:before bindings (expression goal)
+                        in
+                        let entry_translate goal =
+                          contract_expression ~reduce:false ~entry:before before (expression goal)
+                        in
+                        (if has_application (expression condition) then
+                           domain_goals ~translate ~entry_translate IntMap.empty context condition
+                         else [])
+                        @ [ contract_expression ~entry:before bindings (expression condition) ])
+                    callee.operation_conditions
+                else []
+              in
+              let resolve = resolve_post conditions in
+              let context =
+                List.map resolve (conditions @ facts) @ context
+                @ if contract then [ dependency ] else []
+              in
+              if not (List.exists (fun condition -> normalize condition = B false) context) then
+                request ~summary:true (IntMap.map resolve after) context actual operation
+                  [ resolve payload ]
+                  (match response with Abort -> (fun _ _ _ -> assert false) | Once _ -> (fun _ _ _ -> ())))
             (Core.effect_operations formal.typ))
       callee.instances instances
   in
@@ -6375,15 +6418,46 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         | Function _ | Ranked _ -> value
         | _ -> if stores_callable t.typ && has_closure value then value else normalize value)
     in
-    let request env context (instance : binding) operation arguments finish =
+    let request ~summary env context (instance : binding) operation arguments finish =
+      let name = operation_name instance operation in
+      let input, output, footprint =
+        Option.value (operation_contract instance operation) ~default:(None, None, Syntax.Unspecified)
+      in
+      let context =
+        match input with
+        | None -> context
+        | Some condition ->
+            let site = if summary then None else Some (Operation_request name) in
+            request_conditions ?site ~at:t.span env context arguments condition @ context
+      in
       match List.assoc_opt (instance.uid, operation) handlers with
       | Some handler -> handler.dispatch handlers env context arguments finish
       | None -> (
           match Core.effect_signature instance.typ operation with
-          | Some (payload_type, Abort) ->
-              failure_exit env context payload_type
-                (match arguments with [] -> Op (`Tuple, []) | [ p ] -> p | _ -> assert false)
-          | Some (_, Once response) -> finish (forget_buffers env) context (fresh_value response)
+          | Some (_, Abort) -> operation_exit env context instance operation Abort arguments
+          | Some (_, Once response) ->
+              operation_exit env context instance operation (Once response) arguments;
+              let after =
+                match (footprint, payload arguments) with
+                | Syntax.Readonly, _ -> env
+                | Syntax.Request_storage, V (id, Storage _) ->
+                    let root =
+                      match IntMap.find_opt id env with
+                      | Some (Op (`ViewState, [ N root; _; _ ])) -> Z.to_int root
+                      | _ -> id
+                    in
+                    let written = IntSet.singleton root in
+                    forget_buffers ~contents_written:written ~capacity_written:written env
+                | _ -> forget_buffers env
+              in
+              let value = fresh_value response in
+              let context =
+                match output with
+                | None -> context
+                | Some condition ->
+                    response_conditions ~at:t.span env after context arguments value condition @ context
+              in
+              finish after context value
           | _ -> finish (forget_buffers env) context (Unknown t.id))
     in
     let branch (arm : Cbpv.computation) post env context =
@@ -6579,7 +6653,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                 | [ argument ], [ value ] ->
                     check_shape env context payload (Cbpv.site argument) value
                 | _ -> ());
-                request env context instance name values done_)
+                request ~summary:false env context instance name values done_)
         | ResumeScope (_, body) -> compute body done_ env context
         | Execute (Resume (binder, value)) -> (
             match List.assoc_opt (binder.uid, "$resume") handlers with
@@ -6589,23 +6663,39 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             let boundary = ref done_ in
             let installed =
               List.map
-                (fun (operation, argument, clause) ->
+                (fun (operation, argument, (clause : Cbpv.computation)) ->
                   let protocol = snd (Option.get (Core.effect_signature instance.typ operation)) in
                   let dispatch active env context arguments resume =
+                    let before = env in
+                    let response =
+                      Option.bind (operation_contract instance operation) (fun (_, response, _) -> response)
+                    in
+                    let resume_checked at env context value =
+                      let context =
+                        match response with
+                        | None -> context
+                        | Some condition ->
+                            let site = Operation_response (operation_name instance operation) in
+                            response_conditions ~site ~at before env context arguments value condition
+                            @ context
+                      in
+                      resume env context value
+                    in
                     let env, resume =
                       match (argument, arguments) with
                       | Some ({ typ = Storage _; _ } as binder : binding), [ V (id, Storage _) ]
                         when IntMap.mem id env ->
                           let restore env context result =
                             let state = IntMap.find binder.uid env in
-                            resume
+                            (fun env context result -> resume_checked clause.span env context result)
                               (IntMap.add id state (IntMap.remove binder.uid env))
                               context result
                           in
                           (IntMap.add binder.uid (IntMap.find id env) env, restore)
                       | Some ({ typ = Storage _; _ } as binder : binding), [ payload ] ->
                           ( IntMap.add binder.uid payload (forget_buffers env),
-                            fun env context result -> resume (forget_buffers env) context result )
+                            fun env context result ->
+                              resume_checked clause.span (forget_buffers env) context result )
                       | _ ->
                           ( (match (argument, arguments) with
                             | Some binder, [ payload ] -> IntMap.add binder.uid payload env
@@ -6616,7 +6706,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                                    = Core.unit ->
                                 env
                             | _ -> assert false),
-                            resume )
+                            resume_checked clause.span )
                     in
                     let enclosing =
                       match protocol with
@@ -6762,7 +6852,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         | Snapshot body -> compute body (fun _ _ v -> done_ env context v) initial_env context
         | Execute (Force ({ typ = Function (_, _, row); _ }, _)) when not (Effect_row.is_empty row)
           ->
-            if verify && fn.failures <> [] then runtime_check t context (Unknown t.id);
+            if verify && fn.operation_conditions <> [] then runtime_check t context (Unknown t.id);
             let row = Effect_row.normalize row in
             let env = forget_effect_state env in
             List.iter
@@ -6775,7 +6865,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
           when List.exists (function Storage _ -> true | _ -> false) parameters ->
             (* A borrowed arrow specifies access, not a state postcondition.
                Forget resource facts even when its effect row is empty. *)
-            if verify && (total || fn.failures <> []) then runtime_check t context (Unknown t.id);
+            if verify && (total || fn.operation_conditions <> []) then runtime_check t context (Unknown t.id);
             let after, facts = havoc_resources env args in
             done_ after (facts @ context) (fresh_value (Cbpv.result_type c))
         | (Quantify _ | Execute _) as operation ->
@@ -7578,6 +7668,9 @@ let proof_diagnostic outcome { condition; site; domain; bindings } =
         ("loop invariant", " after a loop iteration", assignment_notes condition body)
     | Postcondition -> ("postcondition", "", [])
     | Failure_postcondition -> ("failure postcondition", "", [])
+    | Operation_boundary op -> ("outgoing request of " ^ op, "", [])
+    | Operation_request op -> ("request of " ^ op, "", [])
+    | Operation_response op -> ("response of " ^ op, "", [])
     | Assertion -> ("assertion", "", [])
     | Evaluation -> ("runtime check", "", [])
     | Requirement _ -> ("precondition", "", [])
@@ -7614,7 +7707,8 @@ let proof_diagnostic outcome { condition; site; domain; bindings } =
     | Assertion -> "E2301"
     | Proof_step _ -> "E2401"
     | Evaluation -> "E2501"
-    | Postcondition | Failure_postcondition -> "E2101"
+    | Postcondition | Failure_postcondition | Operation_boundary _ -> "E2101"
+    | Operation_request _ | Operation_response _ -> "E2701"
   in
   Diagnostic.make ~labels ~notes code condition.span outcome message
 
@@ -7828,6 +7922,16 @@ end = struct
     in
     let (), requests =
       Smt.trace (fun () ->
+          if Core.operation_contracts p <> [] then (
+            let report, _, _, _ = Lazy.force verification in
+            List.iter
+              (fun goal ->
+                match goal.origin with
+                | Some ({ site = (Operation_request _ | Operation_response _); _ } as origin)
+                  when not (proved goal) ->
+                    reject (proof_diagnostic goal.outcome origin)
+                | _ -> ())
+              report.goals);
           List.iter
             (fun (at, symbol) ->
               let report, _, _, _ = Lazy.force verification in
@@ -7943,7 +8047,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-84"
+let rules_version = "l-rules-85"
 
 let sort_json (id, sort) =
   let dimension = function
@@ -8114,20 +8218,22 @@ let admitted_json admitted report =
           (Digest.to_hex (Digest.string (Marshal.to_string (Core.syntax p) [ Marshal.No_sharing ])))
       );
       ("certificate_checked", `Bool false);
-      ( "failure_contracts",
+      ( "operation_contracts",
         `List
           (List.concat_map
              (fun (fn : Core.function_decl) ->
                List.map
-                 (fun ((binder : binding), condition) ->
+                 (fun ((((instance : binding), operation), binder), condition) ->
                    `Assoc
                      [
                        ("function", `String fn.source.name);
+                       ("instance", `String instance.name);
+                       ("operation", `String operation);
                        ("binder", `String binder.name);
                        ("payload", `String (Core.type_name binder.typ));
                        ("condition", expression_json (expression condition));
                      ])
-                 fn.failures)
+                 fn.operation_conditions)
              (Core.functions p)) );
       ("status", `String (if success report then "proved (trusted backend)" else "unproved"));
       ( "safety",

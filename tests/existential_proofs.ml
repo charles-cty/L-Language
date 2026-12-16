@@ -5,8 +5,7 @@ let checked = parse_and_check ~file:"existential-proofs.l"
 
 let good =
   [
-    "fun stop[f:Fail[Nat],n:Nat](xs:Array[I64,n]) effects {f} requires exists v in xs. v>0 fails \
-     error:Nat ensures error>0 do return perform f.fail(n) end";
+    "fun stop[f:Fail[Nat],n:Nat](xs:Array[I64,n]) effects {f} requires exists v in xs. v>0 on f.fail(error) ensures error>0 do return perform f.fail(n) end";
     "theorem prefixes[n:Nat](xs:Array[Nat,n]):(exists k in iota(n). size(take(k,xs))>0) implies n>1 \
      proof assume exists k in iota(n). size(take(k,xs))>0 show n>1 by arithmetic end";
     "theorem outer(n:Nat):(forall i in iota(1). exists j in iota(n). j>i) implies n>1 proof assume \
@@ -72,8 +71,7 @@ let good =
 
 let bad =
   [
-    "fun stop[f:Fail[Nat],n:Nat](xs:Array[I64,n]) effects {f} requires exists v in xs. v>0 fails \
-     error:Nat ensures error>1 do return perform f.fail(n) end";
+    "fun stop[f:Fail[Nat],n:Nat](xs:Array[I64,n]) effects {f} requires exists v in xs. v>0 on f.fail(error) ensures error>1 do return perform f.fail(n) end";
     "theorem witnesses(n:Nat,m:Nat):(exists i in iota(n). i==0) implies (exists i in iota(m). \
      i==1) implies false proof assume exists i in iota(n). i==0 assume exists i in iota(m). i==1 \
      show false by arithmetic end";

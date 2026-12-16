@@ -2,7 +2,7 @@ total fun firstOrFail[errors:Fail[String],n:Nat](input:Array[I64,n]) => (result:
     effects { errors }
     ensures n>0
     ensures n>0 implies result==input[0]
-    fails message:String ensures n==0 and message=="empty"
+    on errors.fail(message) ensures n==0 and message=="empty"
 do
     if n==0 then
         return perform errors.fail("empty")

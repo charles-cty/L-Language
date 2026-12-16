@@ -183,7 +183,7 @@ let () =
             witness = None;
             requires = [];
             ensures = [];
-            failures = [];
+            operation_conditions = [];
             total = false;
             body = [ { Syntax.statement = Syntax.Eval call; span = fn.span } ];
           }
@@ -231,7 +231,7 @@ let () =
             witness;
             requires = [];
             ensures = [];
-            failures = [];
+            operation_conditions = [];
             total = false;
             effects = fn.effects;
             effect_tail = None;

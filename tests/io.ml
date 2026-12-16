@@ -42,7 +42,7 @@ let compare ?(limits = Interpret.default_limits) (syntax : Syntax.program) entry
       parameters = [];
       requires = [];
       ensures = [];
-      failures = [];
+      operation_conditions = [];
       body = [ { Syntax.statement = Syntax.Return call; span = Diagnostic.nowhere } ];
     }
   in

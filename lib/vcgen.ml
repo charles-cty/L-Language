@@ -19,6 +19,9 @@ module Source = struct
     | Preservation of Cbpv.statement list
     | Postcondition
     | Failure_postcondition
+    | Operation_boundary of string
+    | Operation_request of string
+    | Operation_response of string
     | Assertion
     | Requirement of int
     | Proof_step of string

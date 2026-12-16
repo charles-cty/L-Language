@@ -222,7 +222,7 @@ let () =
        fill(a,7) end end end";
       "total fun main() do buffer b:Nat capacity 1 do borrow bufferView(b) as v do \
        viewWrite(v,0,7) end end end";
-      "total fun f[e:Fail[I64]]() => (r:I64) effects { e } fails x:I64 ensures true do return \
+      "total fun f[e:Fail[I64]]() => (r:I64) effects { e } on e.fail(x) ensures true do return \
        perform e.fail(9223372036854775807+1) end";
       "total fun main() do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i do let \
        a:Array[I64,1]=[7] let b=a[i+1] i:=i+1 end end";
@@ -243,7 +243,7 @@ let () =
       "total fun main() => (r:I64) do return sum([9223372036854775807,1,-1]) end";
       "total fun main() => (r:I64) do return foldr(add,0,[9223372036854775807,1,-1]) end";
       "total fun main() => (r:Bool) do return true or (1/0==0) end";
-      "total fun f[e:Fail[I64]]() => (r:I64) effects { e } ensures false fails x:I64 ensures x==1 \
+      "total fun f[e:Fail[I64]]() => (r:I64) effects { e } ensures false on e.fail(x) ensures x==1 \
        do return perform e.fail(1) end";
       "total fun main() do buffer b:Nat capacity 1 do bufferTruncate(b,0) end end";
       "total fun main() do buffer b:Nat capacity 1 do borrow splitMutChecked(b,0) as (a,c) do \

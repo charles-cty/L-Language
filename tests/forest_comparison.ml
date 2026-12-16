@@ -18,7 +18,7 @@ let interface (fn : Syntax.function_decl) =
     fn.witness,
     List.map L_language.Modules.expression_key fn.requires,
     List.map L_language.Modules.expression_key fn.ensures,
-    fn.failures )
+    fn.operation_conditions )
 
 let () =
   let syntax = List.map (fun path -> L_language.Modules.load ~file:path) paths in

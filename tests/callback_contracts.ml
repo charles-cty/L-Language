@@ -133,7 +133,7 @@ let state_domains () =
        main() => (r:Nat)ensures r==0 do let f:fn(Nat) -> Nat=fun(i:Nat)=>7 buffer b:Nat capacity 1 \
        do assert tryAppend(b,[3]) wipe(b,f) return bufferLength(b)end end";
       "fun wipe[e:Fail[Nat]](b:borrow Buffer[Nat],f:fn(Nat) -> Nat) => (r:Nat)effects {e} requires \
-       f(0)==7 requires bufferLength(b)==1 ensures false fails code:Nat ensures f(0)==7 and \
+       f(0)==7 requires bufferLength(b)==1 ensures false on e.fail(code) ensures f(0)==7 and \
        code==7 and bufferLength(b)==0 and old(bufferValues(b))[0]==old(bufferValues(b))[0]do \
        bufferTruncate(b,0)return perform e.fail(7)end fun main() => (r:Nat)ensures r==0 do let \
        f:fn(Nat) -> Nat=fun(i:Nat)=>7 buffer b:Nat capacity 1 do assert tryAppend(b,[3])let \

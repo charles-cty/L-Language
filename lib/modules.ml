@@ -189,6 +189,18 @@ and block resolve bound = function
       in
       { s with statement } :: block resolve next rest
 
+let map_operation resolve (op : effect_operation) =
+  let condition names = expression resolve (List.map (fun name -> (name, name)) names) in
+  {
+    op with
+    request = typ resolve [] op.request;
+    response = Option.map (typ resolve []) op.response;
+    request_condition =
+      Option.map (fun (a, claim) -> (a, condition [ a ] claim)) op.request_condition;
+    response_condition =
+      Option.map (fun (a, b, claim) -> (a, b, condition [ a; b ] claim)) op.response_condition;
+  }
+
 let function_decl resolve rename name (fn : function_decl) =
   let rename n = Option.value (List.assoc_opt n rename) ~default:n in
   let types = List.map rename fn.type_parameters in
@@ -270,21 +282,21 @@ let function_decl resolve rename name (fn : function_decl) =
     result_type = typ resolve post fn.result_type;
     requires = List.map (expression resolve env) fn.requires;
     ensures = List.map (expression resolve post) fn.ensures;
-    failures =
+    operation_conditions =
       List.map
-        (fun (name, t, (condition : expr)) ->
+        (fun (instance, operation, name, (condition : expr)) ->
           if List.mem_assoc name env || name = fn.result || Some name = fn.witness then
-            error condition.span "failure binder must be distinct from function header bindings";
+            error condition.span "operation payload binder must be distinct from function header bindings";
           let rec fresh index =
-            let candidate = "$failure$" ^ string_of_int index in
+            let candidate = "$payload$" ^ string_of_int index in
             if List.exists (fun (_, bound) -> bound = candidate) post then fresh (index + 1)
             else candidate
           in
           let binder =
             if List.exists (fun (_, bound) -> bound = name) post then fresh 0 else name
           in
-          (binder, typ resolve env t, expression resolve ((name, binder) :: env) condition))
-        fn.failures;
+          (rename instance, operation, binder, expression resolve ((name, binder) :: env) condition))
+        fn.operation_conditions;
     body = block resolve env fn.body;
     effects =
       List.map
@@ -414,21 +426,21 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
       definition with
       requires = inherited definition.requires signature.requires;
       ensures = inherited definition.ensures signature.ensures;
-      failures = inherited definition.failures signature.failures;
+      operation_conditions = inherited definition.operation_conditions signature.operation_conditions;
       total = signature.total || definition.total;
     }
   in
-  let failure_keys clauses =
+  let operation_keys clauses =
     List.map
-      (fun (name, typ, condition) ->
+      (fun (instance, operation, name, condition) ->
         let identity = { resolve with lookup_name = (fun _ n -> n) } in
-        (type_key typ, expression_key (expression identity [ (name, "$failure") ] condition)))
+        (instance, operation, expression_key (expression identity [ (name, "$payload") ] condition)))
       clauses
   in
   let same_contracts =
     List.map expression_key implementation.requires = List.map expression_key signature.requires
     && List.map expression_key implementation.ensures = List.map expression_key signature.ensures
-    && failure_keys implementation.failures = failure_keys signature.failures
+    && operation_keys implementation.operation_conditions = operation_keys signature.operation_conditions
     && implementation.total = signature.total
     && List.sort compare implementation.effects = List.sort compare signature.effects
   in
@@ -580,15 +592,7 @@ let map_member resolve = function
       Public_effect
         {
           effect with
-          operations =
-            List.map
-              (fun op ->
-                {
-                  op with
-                  request = typ resolve [] op.request;
-                  response = Option.map (typ resolve []) op.response;
-                })
-              effect.operations;
+          operations = List.map (map_operation resolve) effect.operations;
         }
   | Public_theorem lemma ->
       let resolve =
@@ -655,10 +659,11 @@ let rec member_key resolve item =
           result_type = type_key fn.result_type;
           requires = List.map expression_key fn.requires;
           ensures = List.map expression_key fn.ensures;
-          failures =
+          operation_conditions =
             List.map
-              (fun (name, field, goal) -> (name, type_key field, expression_key goal))
-              fn.failures;
+              (fun (instance, operation, name, goal) ->
+                (instance, operation, name, expression_key goal))
+              fn.operation_conditions;
           effects = List.sort compare fn.effects;
           body = [];
         }
@@ -702,7 +707,7 @@ let rec member_key resolve item =
           variants = fields (Option.map key) sum.variants;
         }
   | Public_effect effect ->
-      let rename, _, key = binders effect.parameters [] in
+      let rename, resolve, key = binders effect.parameters [] in
       Public_effect
         {
           effect with
@@ -712,7 +717,20 @@ let rec member_key resolve item =
           operations =
             List.map
               (fun op ->
-                { op with request = key op.request; response = Option.map key op.response })
+                let claim binders body = expression_key (expression resolve binders body) in
+                {
+                  op with
+                  request = key op.request;
+                  response = Option.map key op.response;
+                  request_condition =
+                    Option.map (fun (a, body) -> ("$request", claim [ (a, "$request") ] body))
+                      op.request_condition;
+                  response_condition =
+                    Option.map
+                      (fun (a, b, body) ->
+                        ("$request", "$response", claim [ (a, "$request"); (b, "$response") ] body))
+                      op.response_condition;
+                })
               effect.operations;
         }
   | Include _ -> assert false
@@ -895,7 +913,7 @@ let check_signature linked items =
     @ List.filter_map
         (fun (fn : function_decl) ->
           if external_member fn.name && List.mem fn.name linked.module_exports then
-            Some { fn with body = []; requires = []; ensures = []; failures = [] }
+            Some { fn with body = []; requires = []; ensures = []; operation_conditions = [] }
           else None)
         linked.functions
   in
@@ -1872,15 +1890,7 @@ let load_source ?(bindings = []) ?(imports = []) ?(separate = false) ?(on_interf
               {
                 d with
                 effect_name = qualify loaded d.effect_name;
-                operations =
-                  List.map
-                    (fun (op : effect_operation) ->
-                      {
-                        op with
-                        request = typ resolve [] op.request;
-                        response = Option.map (typ resolve []) op.response;
-                      })
-                    d.operations;
+                operations = List.map (map_operation resolve) d.operations;
               })
             loaded.unit.implementation.effect_declarations)
         (List.rev !order)

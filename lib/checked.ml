@@ -118,6 +118,8 @@ and proof_block = {
   bindings : binding list;
 }
 
+let at_span span (term : term) = { term with span }
+
 type function_decl = {
   symbol : function_id;
   source : Syntax.function_decl;
@@ -128,7 +130,7 @@ type function_decl = {
   witness : binding option;
   requires : term list;
   ensures : term list;
-  failures : (binding * term) list;
+  operation_conditions : (((binding * string) * binding) * term) list;
   body : statement list;
 }
 
@@ -161,10 +163,18 @@ type record_invariant = {
   clauses : term list;
 }
 
+type operation_contract = {
+  type_parameters : int list;
+  request_condition : (binding * term) option;
+  response_condition : (binding * binding * term) option;
+  footprint : Syntax.operation_footprint;
+}
+
 type t = {
   callback_contracts : (span * function_id) list;
   functions : function_decl array;
   syntax : Syntax.program;
+  operation_contracts : ((string * string) * operation_contract) list;
   guards : guard list;
   calls : call_obligation list;
   obligations : safety_obligation list;
@@ -179,6 +189,7 @@ type t = {
 }
 
 let functions p = Array.to_list p.functions
+let operation_contracts p = p.operation_contracts
 
 let location_of_function source functions (at : Diagnostic.span) =
   let closest =
@@ -783,6 +794,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let entry_condition = ref false in
   let public_specification = ref false in
   let specification_binders = ref [] in
+  let operation_entry = ref None in
   let in_specification ?(public = false) action =
     let previous = !specification in
     let previous_public = !public_specification in
@@ -1059,6 +1071,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     let operations =
       List.map
         (fun (op : Syntax.effect_operation) ->
+          (match (op.footprint, op.request) with
+          | Syntax.Request_storage, Syntax.Borrowed _ -> ()
+          | Syntax.Request_storage, _ -> error at "modifies {request} needs a borrowed request"
+          | _ -> ());
           let request =
             match op.request with
             | Syntax.Borrowed (family, scalar) ->
@@ -1237,7 +1253,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           require m.span
             (m.instances = [] && m.type_parameters = [] && m.dimensions = []
            && m.row_parameters = [] && m.effects = [] && m.effect_tail = None && m.bounds = []
-           && m.requires = [] && m.ensures = [] && m.failures = [] && m.witness = None)
+           && m.requires = [] && m.ensures = [] && m.operation_conditions = [] && m.witness = None)
             "dictionary methods require pure first-order signatures without contracts";
           ignore (method_type p (TypeParameter (-1, p.parameter)) m))
         p.methods)
@@ -1573,7 +1589,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             witness = None;
             requires = [];
             ensures = [];
-            failures = [];
+            operation_conditions = [];
             body = [];
             total = false;
             effects = [];
@@ -2446,9 +2462,12 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                    numeric index array"))
     | Syntax.Old x ->
         require e.span !specification "old is available only in specifications";
-        let _, dims, parameters, _, _ = find_function e.span caller in
         let entry_env =
-          List.map (fun b -> (b.name, b)) (!specification_binders @ parameters @ dims)
+          match !operation_entry with
+          | Some env -> env
+          | None ->
+              let _, dims, parameters, _, _ = find_function e.span caller in
+              List.map (fun b -> (b.name, b)) (!specification_binders @ parameters @ dims)
         in
         let x = elaborate_expr entry_env [] caller ?expected x in
         make x.typ (Old x)
@@ -2669,6 +2688,60 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     clause
                 | _ -> elaborate_expr clause_env context caller ?expected:clause_expected clause
               in
+              let footprint =
+                List.find_map
+                  (fun (d : Syntax.effect_decl) ->
+                    if d.effect_name <> kind then None
+                    else
+                      List.find_map
+                        (fun (op : Syntax.effect_operation) ->
+                          if op.operation = operation then Some op.footprint else None)
+                        d.operations)
+                  (Syntax.standard_effects () @ syntax.effect_declarations)
+                |> Option.value ~default:Syntax.Unspecified
+              in
+              if footprint <> Syntax.Unspecified then (
+                let protected_ids = List.map (fun (_, b) -> b.uid) env in
+                let protected_ids =
+                  if footprint = Syntax.Readonly then
+                    List.map (fun b -> b.uid) (Option.to_list argument) @ protected_ids
+                  else protected_ids
+                in
+                let protected (b : binding) =
+                  List.mem b.uid protected_ids
+                  ||
+                  match b.typ with
+                  | Storage (_, authority) -> List.mem (fst (Storage.address b.uid authority)) protected_ids
+                  | _ -> false
+                in
+                let passes_protected_resource args =
+                  List.exists
+                    (fun (arg : term) ->
+                      match arg.node with
+                      | Variable b when contains_permission b.typ -> protected b
+                      | _ -> false)
+                    args
+                in
+                let rec check_footprint (term : term) =
+                  (match term.node with
+                  | Perform _ -> error term.span "operation clause exceeds its declared resource footprint"
+                  | Block statements when List.exists protected (block_writes statements) ->
+                      error term.span "operation clause exceeds its declared resource footprint"
+                  | Call (callee, args)
+                    when passes_protected_resource args
+                         || not (Effect_row.is_empty (Hashtbl.find function_rows callee.spelling)) ->
+                      error term.span "operation clause exceeds its declared resource footprint"
+                  | Primitive (`Apply, { typ = Function (_, _, row); _ } :: args)
+                    when passes_protected_resource args || not (Effect_row.is_empty row) ->
+                      error term.span "operation clause exceeds its declared resource footprint"
+                  | Primitive (op, args) when passes_protected_resource args ->
+                      (match Container.find op with
+                      | Some { program = Storage.Return _; _ } -> ()
+                      | _ -> error term.span "operation clause exceeds its declared resource footprint")
+                  | _ -> ());
+                  List.iter check_footprint (children term)
+                in
+                check_footprint clause);
               Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
               if !result_type = Bottom then result_type := clause.typ;
               let clause =
@@ -4659,6 +4732,72 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           Some { record = record.record_name; fields; dimensions; clauses })
       syntax.records
   in
+  let operation_contracts =
+    List.concat_map
+      (fun (declaration : Syntax.effect_decl) ->
+        let parameters =
+          List.map (fun name -> (name, TypeParameter (fresh (), name))) declaration.parameters
+        in
+        let args = List.map snd parameters in
+        let ids = List.filter_map (function TypeParameter (id, _) -> Some id | _ -> None) args in
+        let typ = effect_type [] [] declaration.at declaration.effect_name args in
+        let check ~entry env source =
+          let rec validate (source : Syntax.expr) =
+            match source.node with
+            | Name name when List.mem_assoc name env -> ()
+            | Boolean _ | Number _ | StringLiteral _ -> ()
+            | Unary (_, x) | Projection (x, _) | Field (x, _) | Old x -> validate x
+            | Binary (_, a, b) | Index (a, b) -> validate a; validate b
+            | If (cond, yes, no) -> List.iter validate [ cond; yes; no ]
+            | Vector xs | Tuple xs -> List.iter validate xs
+            | Call ({ node = Name name; _ }, args)
+              when not (Hashtbl.mem symbols name)
+                && List.mem name [ "size"; "bufferLength"; "bufferCapacity"; "bufferValues";
+                                    "viewLength"; "values" ] ->
+                List.iter validate args
+            | _ -> error source.span "operation contracts require pure expressions over their binders"
+          in
+          validate source;
+          let condition =
+            operation_entry := Some entry;
+            Fun.protect ~finally:(fun () -> operation_entry := None) (fun () ->
+                in_specification (fun () ->
+                    elaborate_expr env [] declaration.effect_name ~expected:bool source))
+          in
+          compatible source.span bool condition.typ;
+          condition
+        in
+        List.filter_map
+          (fun (op : Syntax.effect_operation) ->
+            if op.request_condition = None && op.response_condition = None
+               && op.footprint = Syntax.Unspecified
+            then None
+            else
+              let request, response = Option.get (effect_signature typ op.operation) in
+              let request_condition =
+                Option.map
+                  (fun (name, source) ->
+                    let input = bind name request in
+                    let env = [ (name, input) ] in
+                    (input, check ~entry:env env source))
+                  op.request_condition
+              in
+              let response_condition =
+                Option.map
+                  (fun (input, output, (source : Syntax.expr)) ->
+                    unique source.Syntax.span [ input; output ];
+                    let response = match response with Once t -> t | Abort -> assert false in
+                    let a = bind input request and b = bind output response in
+                    let entry = [ (input, a) ] in
+                    (a, b, check ~entry ((output, b) :: entry) source))
+                  op.response_condition
+              in
+              Some ((declaration.effect_name, op.operation),
+                    { type_parameters = ids; request_condition; response_condition;
+                      footprint = op.footprint }))
+          declaration.operations)
+      (Syntax.standard_effects () @ syntax.effect_declarations)
+  in
   List.iter
     (fun (t : Syntax.theorem) ->
       let source, dims, parameters, _, _ = find_function t.span t.theorem_name in
@@ -4710,44 +4849,34 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                   t)
                 source.ensures)
         in
-        let failures =
+        let operation_conditions =
           List.map
-            (fun (name, annotation, (condition : Syntax.expr)) ->
-              require condition.Syntax.span
-                (not
-                   (List.mem_assoc name env || name = source.result || Some name = source.witness))
-                "failure binder must be distinct from function header bindings";
-              let payload = translate_local source.name env condition.span annotation in
+            (fun (instance, operation, name, (condition : Syntax.expr)) ->
               require condition.span
-                (List.exists
-                   (fun (instance : binding) ->
-                     match instance.typ with
-                     | typ ->
-                         List.exists
-                           (fun (_, request, response) ->
-                             response = Abort && same_failure_type payload request)
-                           (effect_operations typ))
-                   instances)
-                "fails requires an instance parameter with a matching abortive operation";
-              let failure = bind name payload in
-              let condition =
-                in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
-                    elaborate_expr ((name, failure) :: env) requires source.name ~expected:bool
-                      condition)
+                (not (List.mem_assoc name env || name = source.result || Some name = source.witness))
+                "operation payload binder must be distinct from function header bindings";
+              let instance =
+                match List.find_opt (fun (b : binding) -> b.name = instance) instances with
+                | Some instance -> instance
+                | None -> error condition.span "operation contract must name an instance parameter"
               in
-              compatible condition.span bool condition.typ;
-              (failure, condition))
-            source.failures
+              let payload, _ =
+                match effect_signature instance.typ operation with
+                | Some signature -> signature
+                | None -> error condition.span "unknown operation %s.%s" instance.name operation
+              in
+              let binder = bind name payload in
+              let checked =
+                in_specification ~public:(List.mem source.name syntax.module_exports) (fun () ->
+                    elaborate_expr ((name, binder) :: env) requires source.name ~expected:bool condition)
+              in
+              compatible condition.span bool checked.typ;
+              (((instance, operation), binder), checked))
+            source.operation_conditions
         in
-        List.iteri
-          (fun ordinal ((failure : binding), condition) ->
-            require condition.span
-              (not
-                 (List.exists
-                    (fun ((other : binding), _) -> same_failure_type failure.typ other.typ)
-                    (List.filteri (fun i _ -> i < ordinal) failures)))
-              "duplicate fails payload type")
-          failures;
+        unique source.span
+          (List.map (fun (((instance, operation), _), _) -> instance.name ^ "." ^ operation)
+             operation_conditions);
         let result_expected =
           match result.typ with
           | Array (s, _) when Option.is_some witness -> Array (s, [ Dynamic (fresh ()) ])
@@ -4779,7 +4908,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           witness;
           requires;
           ensures;
-          failures;
+          operation_conditions;
           body;
         })
       runtime_interfaces
@@ -5023,7 +5152,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           witness = Option.map binding f.witness;
           requires = List.map term f.requires;
           ensures = List.map term f.ensures;
-          failures = List.map (fun (b, t) -> (binding b, term t)) f.failures;
+          operation_conditions =
+            List.map
+              (fun (((instance, op), b), t) -> (((binding instance, op), binding b), term t))
+              f.operation_conditions;
           body = block f.body;
         })
       checked_functions
@@ -5040,6 +5172,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     callback_contracts = List.sort_uniq compare !callback_contracts;
     functions = Array.of_list functions;
     syntax;
+    operation_contracts;
     record_invariants;
     record_paths = !record_paths;
     constructions = List.rev !constructions;

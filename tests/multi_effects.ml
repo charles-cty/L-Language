@@ -31,8 +31,7 @@ end
 |},
       "(12,[7,7,19])" );
     ( "effect Exit[A] do numeric:A -> ! textual:String -> ! end fun choose[e:Exit[Nat]](flag:Bool) \
-       => (r:Nat) effects {e} ensures false fails number:Nat ensures number==19 fails text:String \
-       ensures text==\"bad\" do return if flag then perform e.numeric(19) else perform \
+       => (r:Nat) effects {e} ensures false on e.numeric(number) ensures number==19 on e.textual(text) ensures text==\"bad\" do return if flag then perform e.numeric(19) else perform \
        e.textual(\"bad\") end end fun main() => (r:(Nat,Nat)) do let a:Nat=handle e:Exit[Nat] in \
        choose[e](true) with return x=>0 textual(v)=>if v==\"bad\" then 23 else 0 end \
        numeric(v)=>v+7 end let b:Nat=handle e:Exit[Nat] in choose[e](false) with return x=>0 \
@@ -71,7 +70,7 @@ end
        =>resume(()) get() =>resume(19) end end",
       "38" );
     ( "effect Choice[A] do left:A -> ! right:A -> ! end fun choose[e:Choice[Nat]](x:Nat) => \
-       (r:Nat) effects {e} ensures false fails error:Nat ensures error==x do return if x>0 then \
+       (r:Nat) effects {e} ensures false on e.left(error) ensures error==x on e.right(error) ensures error==x do return if x>0 then \
        perform e.left(x) else perform e.right(x) end end fun main() => (r:(Nat,Nat)) do let \
        a:Nat=handle e:Choice[Nat] in choose[e](7) with return x=>0 right(v)=>v+200 left(v)=>v+100 \
        end let b:Nat=handle e:Choice[Nat] in choose[e](0) with return x=>0 left(v)=>v+100 \
@@ -89,7 +88,7 @@ end
       "10" );
     ( "effect Mixed[A] do get:() -> A stop:A -> ! end fun abort[e:Mixed[Nat]](b:borrow \
        Buffer[Nat],x:Nat) effects {e} requires bufferLength(b)<bufferCapacity(b) ensures false \
-       fails error:Nat ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do \
+       on e.stop(error) ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do \
        assert tryAppend(b,[x]) perform e.stop(x) end fun main() => (r:Bytes) do buffer b:Nat \
        capacity 1 do return handle e:Mixed[Nat] in abort[e](b,19) with return value=>[] get() \
        =>resume(7) stop(error)=>bufferValues(b) end end end",
@@ -200,11 +199,11 @@ let () =
        return handle s:Routes[Nat] in perform s.multiply(19) with return x=>x multiply(v) \
        =>resume(v*3) add(v) =>resume(v+7) end end";
       "effect Routes[A] do first:A -> ! second:A -> ! end fun abort[e:Routes[Nat]]() => (r:Nat) \
-       effects {e} ensures false fails error:Nat ensures error==19 do return perform e.second(19) \
+       effects {e} ensures false on e.first(error) ensures error==19 on e.second(error) ensures error==19 do return perform e.second(19) \
        end fun main() => (r:Nat) ensures r==26 do return handle s:Routes[Nat] in abort[s]() with \
        return x=>0 second(v)=>v+3 first(v)=>v+7 end end";
       "effect Routes[A] do first:A -> ! second:A -> ! end fun abort[e:Routes[Nat]]() => (r:Nat) \
-       effects {e} ensures false fails error:Nat ensures error==7 do return perform e.second(19) \
+       effects {e} ensures false on e.first(error) ensures error==7 on e.second(error) ensures error==7 do return perform e.second(19) \
        end";
     ];
   let model =
