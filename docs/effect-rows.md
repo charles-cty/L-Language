@@ -60,9 +60,9 @@ label. Local handling masks its fresh instance from the outward computation
 row. Effect capture in a returned function remains in that function's arrow
 row and cannot be erased to escape the installation.
 
-This uses L's explicit instance syntax. It does not add implicit effect-family
-dispatch or Koka's surface syntax. Row variables must be declared in function
-headers; this is not full Hindley–Milner inference for unannotated source types.
+Functions can also request [implicit instance evidence](implicit-evidence.md#effect-evidence)
+or exclude an instance or family with a lack constraint. Row variables must be
+declared in function headers. Each call solves its own row variables.
 Mutable-resource captures and escaping continuation values remain unsupported.
 Handler clauses can still access their enclosing live bindings and resources;
 the capture restriction applies to ordinary value closures.

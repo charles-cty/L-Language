@@ -26,7 +26,8 @@ An `A` value can be returned, passed to another generic function, captured in
 an immutable closure, or stored in an array, product, record, or sum. The body
 can index and reverse `Array[A,n]` because the array structure is known.
 It cannot add, compare, index, or take the size of an arbitrary `A` value.
-Such operations need a concrete type or an explicit typed callback.
+Declare [capability constraints](implicit-evidence.md) for overloaded operations,
+or supply an explicit typed callback.
 
 Each direct call gets fresh inference variables. The declared result context
 constrains them first. Arguments then constrain them in source order; each
@@ -79,7 +80,7 @@ aggregate-copy, frame-size, and stack-envelope limits remain enabled.
 
 Contracts are checked under the same rigid types as the body. Array dimensions
 can support contracts such as `ensures result==n` for a function that returns
-`size(values)`. Generic parameters do not grant numeric or equality operations.
+`size(values)`. An unconstrained parameter grants no numeric or equality operations.
 Call preconditions require proof before execution admission. Callee
 postconditions become available only after their obligations pass. Undefined
 specification expressions keep their domain obligations.
@@ -102,7 +103,7 @@ direct calls, named array callbacks, and CLI argument adapters.
 
 Proof reports use [the current rules](vcgen.md#proof-rules). Replay checks the source and rule version and
 reruns the trusted verifier. General higher-order behavioral contracts,
-type-class constraints, polymorphic local bindings, resource polymorphism,
+polymorphic local bindings, resource polymorphism,
 and general abstract type aliases remain open.
 
 Run [generic_functions.l](../examples/generic_functions.l) from the repository

@@ -366,6 +366,8 @@ infer each call from its result context and arguments, and share an erased
 implementation with instantiated shape guards. The
 [generic function example](examples/generic_functions.l) combines type and
 dimension parameters with records and Option values.
+[Implicit modules](docs/implicit-evidence.md) supply methods and effect
+instances for declared constraints.
 
 [Generic sums](docs/sums.md) support nominal type applications, nullary and
 payload constructors, exhaustive matches, module exports, and active-payload
