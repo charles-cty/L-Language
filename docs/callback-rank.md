@@ -64,11 +64,10 @@ reject admission in every CLI mode.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules), `trusted rank cell rules`, and
+Reports use [the current rules](vcgen.md#proof-rules), `trusted rank cell rules`, and
 `trusted pure callback rules`. Imported uses retain established module contract
 dependencies. Replay checks source and rule versions and reruns the trusted
-verifier. `certificate_checked` remains false. Lean/Rocq semantics remain
-deferred.
+verifier. `certificate_checked` remains false.
 
 [Tests](../tests/callback_rank.ml) compare row widths and asymmetric paired
 coordinates with separate host models. A second proof model checks empty and

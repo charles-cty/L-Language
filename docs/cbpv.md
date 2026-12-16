@@ -23,17 +23,19 @@ for termination and totality follows calls in forced literal thunks and
 non-escaping immutable local lambdas. Creating a closure alone does not
 force the body.
 
-Computations contain `Return`, `Bind`, boolean `Case`, Result and sum elimination,
+Computations contain `Return`, `Bind`, boolean `Case`, sum elimination,
 bounded quantification, value-producing blocks, entry snapshots, scoped handlers,
 `ResumeScope`, and atomic instructions. Instructions include mutable reads,
 allocation, arithmetic, array primitives, direct calls, affine `Resume`, and
-effect requests. Instruction arguments are values. High-level array primitive
-names remain available until native lowering.
+effect requests. Instruction arguments are values. The normalizer uses `Construct`
+for [derived array operations](derived-arrays.md), `Reduce` for
+[ordered reductions](derived-reductions.md) and `Access` for container
+operations. Source names remain available for logical observations.
 Rank instructions retain explicit cell ranks as static metadata. General array
 elements can themselves be arrays, so a callback parameter type cannot supply
 that metadata. No runtime array allocation is needed to retain it.
-String, vector, product, record, Result, and sum construction remain computations because
-they can fail during allocation. Source mutable bindings occur through `Read`.
+String, vector, product, record and sum construction can fail during
+allocation. [Result](sums.md) uses ordinary `Variant` and `MatchSum`.
 
 Scoped requests carry their operation ordinal, request type, and either
 `Abort` or `Once response`. Validation checks the descriptor against the
@@ -41,8 +43,8 @@ instance declaration, the payload, and the computation result. The interpreter
 and C lowering both use the checked ordinal. The runtime instance identifies
 the installation. Aborting unwinds to that installation. Tail resumption
 restores the suspended handlers after the response passes its shape checks.
-An external file request has a separate dispatch case. Continuations still
-cannot escape or resume more than once.
+Requests to the [default host instance](custom-effects.md#default-host-instance)
+use `External` dispatch. Continuations cannot escape or resume more than once.
 The source expression `resume(value)` resolves to an internal continuation
 binding in the nearest operation clause. These internal identities do not
 expose source continuation names. An abortive clause hides any outer binding.
@@ -51,8 +53,8 @@ Normalization sequences operand computations from left to right with `Bind`.
 It associates nested producer binds to the right. Each produced value is bound
 before the next operand executes. Numbers and immutable references can occur
 directly in operand positions. Boolean short-circuit operators become `Case`;
-the unselected branch has no runtime work or allocation. Result and sum elimination and
-bounded quantifiers also evaluate only the selected branch or required prefix.
+the unselected branch has no runtime work or allocation. Sum elimination and bounded
+quantifiers also evaluate only the selected branch or required prefix.
 
 A [value block](value-blocks.md) contains the same normalized statements as a
 function body. It has a local result continuation. The verifier carries the
@@ -106,11 +108,19 @@ backends pass these bindings separately from value arguments. Handler
 installation binds fresh runtime evidence, and requests select that evidence.
 See [effect instances](effect-instances.md) for cross-call failure cleanup.
 
-Structured buffer-view and nested-borrow scopes retain their checked bindings.
-Normalization visits their bodies and split bounds. View element reads and
-writes execute as guarded instructions; length observations retain the stable
-view descriptor. The native backend orders permission restoration and arena
-release through one scope-cleanup list. See [buffer views](buffer-views.md).
+A local mutable binding is a [storage location](../lib/storage.ml) with one
+initialized element. The initializer runs once. `Read` observes element zero
+and `Set` evaluates the right side before replacing it. A native slot can
+implement the location. The verifier tracks it by binding identity. `Loop`
+retains its condition, body, invariant and measure for [verification](vcgen.md).
+
+`Region` scopes storage and `Lend` suspends the parent's access until the
+borrow ends. [Buffer operations](buffers.md) use [container definitions](../lib/container.ml)
+over the initialized prefix, capacity and permissions. A split lends disjoint
+intervals, preserving their common owner. The native backend restores
+permissions before releasing the owning [region](regions.md) on normal and
+exceptional exits. See [buffer views](buffer-views.md) and
+[borrowed functions](borrowed-arrows.md).
 
 Domain checking walks the same computation forms. A bind checks its producer
 before its body. An atomic instruction checks the values of its operands at
@@ -128,5 +138,4 @@ Their structural checks do not establish semantic preservation. The tests
 compare both execution paths with explicit expected results for evaluation
 order, failure order, branch allocation, mutable reads, quantifier prefixes,
 dynamic shapes, and handler scope. Existing array models, recursion tests, and
-native sanitizers also exercise the normalized execution path. Lean/Rocq
-mechanization remains deferred.
+native sanitizers also exercise the normalized execution path.

@@ -15,6 +15,9 @@ For example, `foldl(sub,0,[1,2])` is `-3`, `foldr(sub,0,[1,2])` is `-1`,
 and `scanl(sub,0,[1,2])` is `[0,-1,-3]`. See
 [ordered_folds.l](../examples/ordered_folds.l).
 
+The seven standard scalar/prefix reductions share an [ordered fold definition](derived-reductions.md) across execution and intermediate-domain checking.
+The [standard definition theorems](../stdlib/reduction_laws.l) relate them to ordinary folds.
+
 ## Recurrence and loop invariants
 
 A literal callback retains its typed parameters and body. A named standard
@@ -86,12 +89,11 @@ searches remain unproved; no source trigger or fuel is required.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules) and identify `trusted ordered fold and scan rules`.
+Reports use [the current rules](vcgen.md#proof-rules) and identify `trusted ordered fold and scan rules`.
 Imported theorem applications retain their dependencies. Replay checks source
 and rule versions and reruns the trusted verifier. Reports retain
 `certificate_checked: false`. Callback substitution, recurrence, VC generation,
-scalar solving, and execution backends remain trusted. Lean/Rocq semantics
-remain deferred.
+scalar solving, and execution backends remain trusted.
 
 [ordered_folds.ml](../tests/ordered_folds.ml) checks operand direction,
 literal and symbolic folds, alpha-renamed callbacks and immutable captures,

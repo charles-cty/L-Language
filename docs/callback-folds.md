@@ -66,11 +66,10 @@ the existing backends. These rules add no fusion or check elimination.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules), `trusted pure callback rules`, and
+Reports use [the current rules](vcgen.md#proof-rules), `trusted pure callback rules`, and
 `trusted ordered fold and scan rules`. Imported uses retain established
 contract dependencies. Replay checks source and rule versions and reruns the
-trusted verifier. `certificate_checked` remains false. Lean/Rocq semantics
-remain deferred.
+trusted verifier. `certificate_checked` remains false.
 
 [Tests](../tests/callback_folds.ml) compare finite behavior tables with an
 independent asymmetric affine model for left folds, right folds, and scans.

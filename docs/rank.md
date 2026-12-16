@@ -37,7 +37,7 @@ The execution Core retains explicit cell ranks. This distinguishes a nested
 array element at cell rank zero from a positive-rank cell. See
 [value arrays](value-arrays.md) for structured elements and nested-array examples.
 
-[Structured result proofs](structured-rank.md) now connect literal record,
+[Structured result proofs](structured-rank.md) connect literal record,
 product, Result/sum, and structured-array callbacks with their cell/frame
 equations and complete source domains.
 
@@ -117,9 +117,8 @@ lengths require further type and execution rules. An array-valued result needs
 constant axes or stable Nat witnesses in the call's scope; a hidden dimension
 inside a returned closure cannot supply that interface witness.
 
-The dedicated row-sum Core/runtime path has been removed. `rank(sum,1)` uses
-the same cell extraction, callback application, shape checks, and result
-assembly as other callbacks.
+`rank(sum,1)` uses the same cell extraction, callback application, shape checks,
+and result assembly as other callbacks.
 
 ## Storage and failures
 
@@ -177,7 +176,7 @@ theorem from [multi_rank_laws.l](../stdlib/multi_rank_laws.l). Reversing operand
 order changes subtraction, so scalar replication on either side is tested
 separately. Three-argument callbacks use the same simultaneous substitution.
 
-[row_totals.l](../examples/row_totals.l) now proves its complete per-row
+[row_totals.l](../examples/row_totals.l) proves its complete per-row
 specification:
 
 ```text
@@ -201,8 +200,8 @@ Rank identity value laws remain supported. Cell-shape obligations
 remain separate from value simplification. A fixed cell width of 2 can use a
 proved outer `n==2`; without that condition, the specification remains
 unproved. Scalar identity over a rank-zero input produces a scalar and cannot
-be equated with the original array. Reports use [the current rules](implementation-status.md#proof-rules).
-[Callback rank proofs](callback-rank.md) now use bounded higher-order behavior
+be equated with the original array. Reports use [the current rules](vcgen.md#proof-rules).
+[Callback rank proofs](callback-rank.md) use bounded higher-order behavior
 contracts and structured cell results. Rank induction and general higher-order
 termination remain open. Unsupported callbacks retain explicit obligations. Reports include
 `trusted rank cell rules` across imported theorem and callee contracts.
