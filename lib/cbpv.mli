@@ -22,7 +22,7 @@ module Block : sig
 end
 
 type dispatch = private
-  | External_file of Operator.file
+  | External of Host.operation
   | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
 
 type value = private { site : Core.term; typ : Core.typ; form : value_form }
@@ -96,3 +96,4 @@ val format : Format.formatter -> computation -> unit
 val captures : ?types:Core.typ list -> Core.binding list -> computation -> (int * Core.typ) list
 val tail_response : computation -> computation option
 val tail_resumptions : computation list -> int list
+val protocol : Core.binding -> dispatch -> int * Core.typ * Core.resumption * Host.operation option

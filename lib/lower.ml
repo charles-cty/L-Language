@@ -164,7 +164,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     if entry = "" && Option.is_some owner then None
     else
       match List.find_opt (fun f -> f.source.name = entry) functions with
-      | Some f when f.parameters = [] && f.instances = [] -> Some f
+      | Some f when f.parameters = [] && f.source.instances = [] -> Some f
       | _ ->
           Diagnostic.error Diagnostic.nowhere "native entry must name a function with no parameters"
   in
@@ -809,33 +809,55 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         (before @ shape_check response argument @ after, result)
     | Read b -> value (id (binding_name b))
     | Text text -> value (call "l_string" [ ctx; !arena; Text text; int (String.length text) ])
-    | Perform (_, External_file operation, args) ->
-        let before, args = operands args in
-        let after, out =
-          value
-            (call
-               (match operation with
-               | `Read -> "l_read_file"
-               | `Write -> "l_write_file"
-               | `TryRead -> "l_try_read_file"
-               | `TryWrite -> "l_try_write_file")
-               (ctx :: !arena :: args))
-        in
-        (before @ after, out)
-    | Perform (instance, Scoped { ordinal; request; protocol }, args) -> (
-        let evidence = call "l_effect_operation" [ id (binding_name instance); int ordinal ] in
+    | Perform (instance, dispatch, args) -> (
+        let ordinal, request, protocol, adapter = Cbpv.protocol instance dispatch in
         let before, values = operands args in
-        let payload = match values with [] -> unit | [ value ] -> value | _ -> assert false in
-        match protocol with
-        | Once _ ->
-            let code, result = value (call "l_dispatch" [ ctx; !arena; evidence; payload ]) in
-            ( before @ shape_check request payload @ code @ propagate () @ shape_check t.typ result,
-              result )
-        | Abort ->
-            ( before @ shape_check request payload
-              @ [ Eval (call "l_effect_fail" [ ctx; evidence; payload ]) ]
-              @ propagate (),
-              unit ))
+        let target = if instance.uid < 0 then unit else id (binding_name instance) in
+        let evidence = call "l_effect_operation" [ target; int ordinal ] in
+        let pack, payload =
+          match (dispatch, request, values) with
+          | External _, Product _, xs ->
+              let allocation, out =
+                value (call "l_product" [ ctx; !arena; int (List.length xs) ])
+              in
+              (allocation @ List.mapi (fun i v -> Assign (item out (int i), v)) xs, out)
+          | _, _, [] -> ([], unit)
+          | _, _, [ v ] -> ([], v)
+          | _ -> assert false
+        in
+        let scoped, out =
+          match protocol with
+          | Once _ ->
+              let code, result = value (call "l_dispatch" [ ctx; !arena; evidence; payload ]) in
+              ( pack @ shape_check request payload @ code @ propagate () @ shape_check t.typ result,
+                result )
+          | Abort ->
+              ( pack @ shape_check request payload
+                @ [ Eval (call "l_effect_fail" [ ctx; evidence; payload ]) ]
+                @ propagate (),
+                unit )
+        in
+        match adapter with
+        | None -> (before @ scoped, out)
+        | Some op ->
+            let flat =
+              match (dispatch, request) with
+              | Scoped _, Product ts ->
+                  List.mapi (fun i _ -> call "l_project" [ payload; int i ]) ts
+              | _ -> values
+            in
+            let declaration, result = value unit in
+            let external_call =
+              Assign (result, call op.Host.native_symbol (ctx :: !arena :: flat))
+            in
+            ( before @ declaration
+              @ [
+                  If
+                    ( Binary (`Equal, Field (target, "tag"), id "L_UNIT"),
+                      [ external_call ],
+                      scoped @ [ Assign (result, out) ] );
+                ],
+              result ))
     | Vector xs ->
         let before, values = operands xs in
         let element = Option.get (Core.array_element t.typ) in
@@ -931,7 +953,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         List.iter (ensure_type t.span) (t.typ :: types);
         let before, xs = operands args in
         let checks = List.concat (List.map2 shape_check types xs) in
-        let evidence = List.map (fun (b : binding) -> id (binding_name b)) instances in
+        let evidence =
+          List.map (fun (b : binding) -> if b.uid < 0 then unit else id (binding_name b)) instances
+        in
         let after, out = value (call (native_name name) ((ctx :: !arena :: evidence) @ xs)) in
         (before @ checks @ after @ propagate () @ shape_check t.typ out, out)
   and primitive ?(ranks = []) t name args =
@@ -1600,7 +1624,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | Some fn -> (
         let target = native_name fn.symbol in
         match fn.requires with
-        | [] -> (target, [])
+        | [] when fn.instances = [] -> (target, [])
         | requirements ->
             let guards =
               List.concat_map
@@ -1619,7 +1643,13 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                     @ guards
                     @ [
                         Eval (call "l_arena_clear" [ !arena ]);
-                        Return (call target [ ctx; id "dst" ]);
+                        Declare
+                          ( "LValue",
+                            "entry_result",
+                            Some
+                              (call target
+                                 ([ ctx; id "dst" ] @ List.map (fun _ -> unit) fn.instances)) );
+                        Return (id "entry_result");
                       ];
                 };
               ] ))

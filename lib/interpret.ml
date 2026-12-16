@@ -294,9 +294,11 @@ let rec validate at dims typ value =
   | _ -> fail at ("value does not inhabit " ^ Core.type_name typ)
 
 let lookup env at b =
-  match IntMap.find_opt b.uid env with
-  | Some cell -> !cell
-  | None -> fail at ("uninitialized " ^ b.name)
+  if b.uid < 0 then Unit
+  else
+    match IntMap.find_opt b.uid env with
+    | Some cell -> !cell
+    | None -> fail at ("uninitialized " ^ b.name)
 
 let bind env b value = IntMap.add b.uid (ref value) env
 let snapshot env = IntMap.map (fun cell -> ref !cell) env
@@ -665,115 +667,127 @@ and execute state env (c : Cbpv.computation) instruction k =
           continuation.consumed <- true;
           continuation.invoke (value argument) (List.mem c.source state.tail_resumes) k
       | _ -> fail at "invalid affine continuation")
-  | Perform (_, External_file operation, args) -> (
+  | Perform (instance, dispatch, args) -> (
+      let ordinal, request, protocol, adapter = Cbpv.protocol instance dispatch in
       let args = values args in
-      let outcome = file_operation state at operation args in
-      let recoverable = Operator.recoverable operation in
-      match (outcome, recoverable) with
-      | Ok v, false -> k v
-      | Error (), false -> fail at "IoError"
-      | Ok v, true ->
-          allocate state at 1;
-          k (VariantValue ("Result", "Ok", Some v))
-      | Error (), true ->
-          allocate state at 7;
-          let error = Text "IoError" in
-          allocate state at 1;
-          k (VariantValue ("Result", "Err", Some error)))
-  | Perform (instance, Scoped { ordinal; request; protocol }, args) -> (
-      let args = values args in
-      let identity =
-        match lookup env at instance with
-        | Instance id -> id
-        | _ -> fail at "invalid effect instance"
-      in
-      let handler =
-        match List.find_opt (fun h -> h.instance = identity) state.handlers with
-        | Some h -> h
-        | None -> fail at "UnhandledEffect"
-      in
-      let suspended = state.handlers in
-      state.handlers <- handler.outer;
-      let name, handler_request, handler_response = List.nth handler.operations ordinal in
-      let _, argument, clause = List.find (fun (op, _, _) -> op = name) handler.clauses in
-      let payload = match args with [] -> Unit | [ v ] -> v | _ -> assert false in
-      validate_local env at request payload;
-      let clause_env =
-        match argument with None -> handler.env | Some b -> bind handler.env b payload
-      in
-      let run_clause finish =
-        validate_local handler.env at handler_request payload;
-        compute state clause_env handler.old clause finish
-      in
-      match (protocol, handler_response) with
-      | Once _, Once handler_response -> (
-          match Cbpv.tail_response clause with
-          | Some response ->
-              validate_local handler.env at handler_request payload;
-              compute state clause_env handler.old response (fun value ->
-                  validate_local handler.env at handler_response value;
-                  validate_local env at c.typ value;
-                  state.handlers <- suspended;
-                  k value)
-          | None ->
-              let binder, body =
-                match clause.operation with
-                | ResumeScope (binder, body) -> (binder, body)
-                | _ -> fail at "missing affine continuation scope"
-              in
-              let finish = handler.finish in
-              let captured_cleanups = state.cleanups in
-              let resumed = ref false in
-              let continuation =
-                Continuation
-                  {
-                    consumed = false;
-                    invoke =
-                      (fun response tail after ->
-                        resumed := true;
-                        validate_local handler.env at handler_response response;
-                        validate_local env at c.typ response;
-                        if tail then (
-                          unwind state captured_cleanups;
-                          state.handlers <- suspended;
-                          handler.finish <- finish;
-                          k response)
-                        else
-                          let clause_handlers = state.handlers in
-                          let rec prefix = function
-                            | xs when xs == captured_cleanups -> []
-                            | cleanup :: rest -> cleanup :: prefix rest
-                            | [] -> fail at "invalid continuation cleanup boundary"
-                          in
-                          let clause_cleanups = state.cleanups in
-                          let parked =
-                            { instance = handler.instance; owned = prefix clause_cleanups }
-                          in
-                          state.parked <- parked :: state.parked;
-                          state.cleanups <- captured_cleanups;
-                          handler.finish <-
-                            (fun result ->
-                              state.parked <- List.filter (fun p -> p != parked) state.parked;
-                              state.handlers <- clause_handlers;
-                              state.cleanups <- clause_cleanups;
+      match lookup env at instance with
+      | Unit -> (
+          let operation = Option.get adapter in
+          let args =
+            match (dispatch, request, args) with
+            | Scoped _, Product _, [ Tuple fields ] -> fields
+            | _ -> args
+          in
+          let outcome = file_operation state at operation.Host.implementation args in
+          let recoverable = Host.recoverable operation in
+          match (outcome, recoverable) with
+          | Ok v, false -> k v
+          | Error (), false -> fail at "IoError"
+          | Ok v, true ->
+              allocate state at 1;
+              k (VariantValue ("Result", "Ok", Some v))
+          | Error (), true ->
+              allocate state at 7;
+              let error = Text "IoError" in
+              allocate state at 1;
+              k (VariantValue ("Result", "Err", Some error)))
+      | Instance identity -> (
+          let args =
+            match (dispatch, request) with
+            | External _, Product _ ->
+                allocate state at (List.length args);
+                [ Tuple args ]
+            | _ -> args
+          in
+          let handler =
+            match List.find_opt (fun h -> h.instance = identity) state.handlers with
+            | Some h -> h
+            | None -> fail at "UnhandledEffect"
+          in
+          let suspended = state.handlers in
+          state.handlers <- handler.outer;
+          let name, handler_request, handler_response = List.nth handler.operations ordinal in
+          let _, argument, clause = List.find (fun (op, _, _) -> op = name) handler.clauses in
+          let payload = match args with [] -> Unit | [ v ] -> v | _ -> assert false in
+          validate_local env at request payload;
+          let clause_env =
+            match argument with None -> handler.env | Some b -> bind handler.env b payload
+          in
+          let run_clause finish =
+            validate_local handler.env at handler_request payload;
+            compute state clause_env handler.old clause finish
+          in
+          match (protocol, handler_response) with
+          | Once _, Once handler_response -> (
+              match Cbpv.tail_response clause with
+              | Some response ->
+                  validate_local handler.env at handler_request payload;
+                  compute state clause_env handler.old response (fun value ->
+                      validate_local handler.env at handler_response value;
+                      validate_local env at c.typ value;
+                      state.handlers <- suspended;
+                      k value)
+              | None ->
+                  let binder, body =
+                    match clause.operation with
+                    | ResumeScope (binder, body) -> (binder, body)
+                    | _ -> fail at "missing affine continuation scope"
+                  in
+                  let finish = handler.finish in
+                  let captured_cleanups = state.cleanups in
+                  let resumed = ref false in
+                  let continuation =
+                    Continuation
+                      {
+                        consumed = false;
+                        invoke =
+                          (fun response tail after ->
+                            resumed := true;
+                            validate_local handler.env at handler_response response;
+                            validate_local env at c.typ response;
+                            if tail then (
+                              unwind state captured_cleanups;
+                              state.handlers <- suspended;
                               handler.finish <- finish;
-                              after result);
-                          state.handlers <- suspended;
-                          k response);
-                  }
-              in
-              validate_local handler.env at handler_request payload;
-              compute state (bind clause_env binder continuation) handler.old body (fun result ->
-                  if not !resumed then abandon_parked state suspended handler.instance;
-                  unwind state handler.cleanups;
-                  state.handlers <- handler.outer;
-                  handler.finish <- finish;
-                  finish result))
-      | Abort, Abort ->
-          abandon_parked state suspended handler.instance;
-          unwind state handler.cleanups;
-          run_clause handler.finish
-      | _ -> fail at "effect resumption protocol mismatch")
+                              k response)
+                            else
+                              let clause_handlers = state.handlers in
+                              let rec prefix = function
+                                | xs when xs == captured_cleanups -> []
+                                | cleanup :: rest -> cleanup :: prefix rest
+                                | [] -> fail at "invalid continuation cleanup boundary"
+                              in
+                              let clause_cleanups = state.cleanups in
+                              let parked =
+                                { instance = handler.instance; owned = prefix clause_cleanups }
+                              in
+                              state.parked <- parked :: state.parked;
+                              state.cleanups <- captured_cleanups;
+                              handler.finish <-
+                                (fun result ->
+                                  state.parked <- List.filter (fun p -> p != parked) state.parked;
+                                  state.handlers <- clause_handlers;
+                                  state.cleanups <- clause_cleanups;
+                                  handler.finish <- finish;
+                                  after result);
+                              state.handlers <- suspended;
+                              k response);
+                      }
+                  in
+                  validate_local handler.env at handler_request payload;
+                  compute state (bind clause_env binder continuation) handler.old body
+                    (fun result ->
+                      if not !resumed then abandon_parked state suspended handler.instance;
+                      unwind state handler.cleanups;
+                      state.handlers <- handler.outer;
+                      handler.finish <- finish;
+                      finish result))
+          | Abort, Abort ->
+              abandon_parked state suspended handler.instance;
+              unwind state handler.cleanups;
+              run_clause handler.finish
+          | _ -> fail at "effect resumption protocol mismatch")
+      | _ -> fail at "invalid effect instance")
   | Unary (op, x) -> (
       let value = value x in
       let one = function
@@ -1532,6 +1546,10 @@ and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Core
     k =
   more at (fun () ->
       if List.length args <> List.length fn.parameters then fail at "entry argument count mismatch";
+      let instances =
+        if external_entry && fn.source.instances = [] then List.map (fun _ -> Unit) fn.instances
+        else instances
+      in
       if List.length instances <> List.length fn.instances then
         fail at "entry requires effect instances";
       let borrowed =

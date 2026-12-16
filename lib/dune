@@ -1,3 +1,10 @@
 (library
  (name l_language)
  (libraries zarith yojson unix))
+
+(rule
+ (target prelude_source.ml)
+ (deps ../stdlib/prelude.l)
+ (action
+  (with-stdout-to %{target}
+   (run %{exe:../support/embed_source.exe} %{dep:../stdlib/prelude.l}))))

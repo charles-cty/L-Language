@@ -62,18 +62,16 @@ type builtin =
 type primitive = [ builtin | `Apply | `RankValue | `RankCallback | `ViewAt ]
 type t = [ binary | unary | quantifier | primitive ]
 
-(** Everything the passes need to know about a builtin beyond its type. The table below is
-    the single place to add a primitive: the checker reads [arity] and [total], the source
-    boundary reads [spelling] and [callback]. Each backend still supplies its own rule,
-    because a type rule, an evaluation and a C call are genuinely different things. *)
 type descriptor = {
   spelling : string;
   arity : int;
-  callback : bool;
-      (** The name may stand in function position, as in [map(sum, xs)]. *)
-  total : bool;
-      (** Observed values and a bounded result, so a [map] callback may use it. *)
+  callback : bool;  (** The name may stand in function position, as in [map(sum, xs)]. *)
+  total : bool;  (** Observed values and a bounded result, so a [map] callback may use it. *)
 }
+(** Everything the passes need to know about a builtin beyond its type. The table below is the
+    single place to add a primitive: the checker reads [arity] and [total], the source boundary
+    reads [spelling] and [callback]. Each backend still supplies its own rule, because a type rule,
+    an evaluation and a C call are genuinely different things. *)
 
 let describe : builtin -> descriptor = function
   | `Add -> { spelling = "add"; arity = 2; callback = true; total = false }
@@ -175,15 +173,60 @@ let name : [< t ] -> string = function
 (* Every builtin reachable from source spelling. *)
 let builtins : builtin list =
   [
-    `Add; `All; `Ancestor; `AncestorAt; `Any; `BoolAnd;
-    `BoolNot; `BoolOr; `BufferCapacity; `BufferLength; `BufferReserve; `BufferTruncate;
-    `BufferValues; `Compress; `Concat; `Drop; `Eq; `Fill;
-    `Foldl; `Foldr; `Grade; `Independent; `Iota; `Map;
-    `Max; `Maximum; `Min; `Minimum; `Mul; `PermuteAxes;
-    `Product; `Rank; `RankOf; `Reshape; `Reverse; `Scanl;
-    `Scatter; `Select; `Shape; `Size; `Sort; `Sorted;
-    `Sub; `Sum; `Sums; `Tabulate; `Take; `ToInteger;
-    `Transpose; `TryAppend; `Update; `Values; `ViewLength; `ViewWrite;
+    `Add;
+    `All;
+    `Ancestor;
+    `AncestorAt;
+    `Any;
+    `BoolAnd;
+    `BoolNot;
+    `BoolOr;
+    `BufferCapacity;
+    `BufferLength;
+    `BufferReserve;
+    `BufferTruncate;
+    `BufferValues;
+    `Compress;
+    `Concat;
+    `Drop;
+    `Eq;
+    `Fill;
+    `Foldl;
+    `Foldr;
+    `Grade;
+    `Independent;
+    `Iota;
+    `Map;
+    `Max;
+    `Maximum;
+    `Min;
+    `Minimum;
+    `Mul;
+    `PermuteAxes;
+    `Product;
+    `Rank;
+    `RankOf;
+    `Reshape;
+    `Reverse;
+    `Scanl;
+    `Scatter;
+    `Select;
+    `Shape;
+    `Size;
+    `Sort;
+    `Sorted;
+    `Sub;
+    `Sum;
+    `Sums;
+    `Tabulate;
+    `Take;
+    `ToInteger;
+    `Transpose;
+    `TryAppend;
+    `Update;
+    `Values;
+    `ViewLength;
+    `ViewWrite;
   ]
 
 (* [length] is the historical spelling of [size] and the only alias. *)
@@ -197,20 +240,3 @@ let is_callback name =
 let total_primitive : primitive -> bool = function
   | #builtin as builtin -> (describe builtin).total
   | _ -> false
-
-type file = [ `Read | `Write | `TryRead | `TryWrite ]
-
-let file_of_name : string -> file option = function
-  | "read" -> Some `Read
-  | "write" -> Some `Write
-  | "tryRead" -> Some `TryRead
-  | "tryWrite" -> Some `TryWrite
-  | _ -> None
-
-let file_name : file -> string = function
-  | `Read -> "read"
-  | `Write -> "write"
-  | `TryRead -> "tryRead"
-  | `TryWrite -> "tryWrite"
-
-let recoverable : file -> bool = function `TryRead | `TryWrite -> true | `Read | `Write -> false

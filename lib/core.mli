@@ -16,9 +16,6 @@ type typ =
   | Buffer of Syntax.scalar
 
 and capability =
-  | Reader of typ
-  | Fail of typ
-  | FileSystem
   | RegionScope
   | Declared of {
       family : string;
@@ -29,7 +26,7 @@ and capability =
 and resumption = Abort | Once of typ
 
 type binding = private { uid : int; name : string; typ : typ; mutable_ : bool }
-type operation_ref = File of Operator.file | Scoped_operation of int
+type operation_ref = Host_operation of Host.operation | Scoped_operation of int
 type function_id = private { slot : int; spelling : string }
 
 type term = private { id : int; typ : typ; node : node; span : Diagnostic.span }

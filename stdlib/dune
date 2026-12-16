@@ -1,3 +1,3 @@
 (install
  (section share)
- (files rewrite.l sequence.l set.l map.l multiset.l))
+ (files prelude.l rewrite.l sequence.l set.l map.l multiset.l))

@@ -59,6 +59,20 @@ let () =
       reject
         (compile ~uses:[] "dup"
            "module Leaf do export record T do end end include Leaf include Leaf fun main() do end");
+      publish "Service" "signature S do fun fetch() => (r:Bytes) effects {files} end end";
+      run
+        (compile "fetch"
+           {|module Service fun fetch() => (r:Bytes) effects {files} do
+         return perform files.read("ignored") end|});
+      run
+        (compile "handle"
+           {|import Service as I fun main() => (r:Bytes) effects {} do
+         return handle files:FileSystem in I::fetch() with
+         return x=>x read(path)=>resume([13]) write(request)=>resume(())
+         tryRead(path)=>resume(Ok([7])) tryWrite(request)=>resume(Ok(()))
+         end end|});
+      run (link [ "fetch"; "handle" ]);
+      execute "[13]";
       let spec = "signature S do total fun ident(x:Nat) => (r:Nat) end end" in
       publish "Service" spec;
       let client =

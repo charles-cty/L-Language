@@ -42,7 +42,7 @@ let rec expression resolve bound (e : expr) =
         let add name = (name, name) :: bound in
         Handle
           ( instance,
-            (if kind = "Reader" || kind = "Fail" then kind else resolve.lookup_name e.span kind),
+            (if Syntax.is_standard_effect kind then kind else resolve.lookup_name e.span kind),
             List.map (typ resolve bound) arguments,
             expression resolve (add instance) body,
             result,
@@ -209,8 +209,14 @@ let function_decl resolve rename name (fn : function_decl) =
       (fun (n, t) ->
         let t =
           match t with
-          | Named ((("Reader" | "Fail") as kind), [ TypeArgument payload ]) ->
-              Named (kind, [ TypeArgument (typ resolve env payload) ])
+          | Named (kind, arguments) when Syntax.is_standard_effect kind ->
+              Named
+                ( kind,
+                  List.map
+                    (function
+                      | TypeArgument payload -> TypeArgument (typ resolve env payload)
+                      | DimensionArgument d -> DimensionArgument d)
+                    arguments )
           | _ -> typ resolve env t
         in
         (rename n, t))
@@ -1951,6 +1957,7 @@ let load_source ?(bindings = []) ?(imports = []) ?(separate = false) ?(on_interf
                   dependency.unit.implementation.sums)
             (aliases visible);
         source_files = List.map (fun loaded -> (loaded.file, loaded.digest)) (List.rev !order);
+        prelude_digest = Syntax.prelude_digest;
       }
     in
     List.iter

@@ -22,7 +22,7 @@ module Block = struct
 end
 
 type dispatch =
-  | External_file of Operator.file
+  | External of Host.operation
   | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
 
 type value = { site : Core.term; typ : Core.typ; form : value_form }
@@ -367,7 +367,11 @@ let validate root =
         | Perform (instance, dispatch, vs) -> (
             List.iter (value scope) vs;
             match dispatch with
-            | External_file _ -> require (instance.typ = Core.Capability Core.FileSystem)
+            | External operation ->
+                require
+                  (match instance.typ with
+                  | Core.Capability (Core.Declared d) -> d.family = operation.Host.family
+                  | _ -> false)
             | Scoped { ordinal; request; protocol } ->
                 require
                   (match List.nth_opt (Core.effect_operations instance.typ) ordinal with
@@ -470,7 +474,7 @@ let normalizer ~terms ~call =
           | Core.Perform (instance, op, args) ->
               let dispatch =
                 match op with
-                | Core.File operation -> External_file operation
+                | Core.Host_operation operation -> External operation
                 | Core.Scoped_operation ordinal ->
                     let _, request, protocol =
                       List.nth (Core.effect_operations instance.typ) ordinal
@@ -562,9 +566,29 @@ let normalize program =
 
 let find program (term : Core.term) = Hashtbl.find program.terms term.id
 
+(* External requests use a flat ABI to avoid tuple allocation on the host
+   path. Scoped requests already carry a single, typed payload. *)
+let protocol (instance : Core.binding) dispatch =
+  let ops = Core.effect_operations instance.typ in
+  match dispatch with
+  | External op ->
+      let ordinal = Option.get (List.find_index (fun (name, _, _) -> name = op.Host.name) ops) in
+      let _, request, response = List.nth ops ordinal in
+      (ordinal, request, response, Some op)
+  | Scoped { ordinal; request; protocol } ->
+      let name, _, _ = List.nth ops ordinal in
+      let adapter =
+        match instance.typ with
+        | Core.Capability (Declared d) -> Host.operation d.family name
+        | _ -> None
+      in
+      (ordinal, request, protocol, adapter)
+
 let captures ?(types = []) parameters body =
   let found = ref Temps.empty in
-  let add bound uid typ = if not (Temps.mem uid bound) then found := Temps.add uid typ !found in
+  let add bound uid typ =
+    if uid >= 0 && not (Temps.mem uid bound) then found := Temps.add uid typ !found
+  in
   let rec typ bound = function
     | Core.Array (element, ds) ->
         typ bound element;
@@ -783,7 +807,7 @@ and format fmt (c : computation) =
       | Perform (b, dispatch, vs) ->
           let op =
             match dispatch with
-            | External_file operation -> Operator.file_name operation
+            | External operation -> operation.Host.name
             | Scoped { ordinal; _ } ->
                 let name, _, _ = List.nth (Core.effect_operations b.typ) ordinal in
                 name

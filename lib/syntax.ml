@@ -188,6 +188,7 @@ type program = {
   module_refinements : (string * string) list;
   module_interfaces : module_interface list;
   source_files : (string * string) list;
+  prelude_digest : string;
 }
 
 type import = { path : string; alias : string; at : span; logical : bool }
@@ -222,6 +223,8 @@ type compilation_unit = {
   implementation : program;
 }
 
+let prelude_digest = Digest.to_hex (Digest.string Prelude_source.text)
+
 let program ?(effects = []) ?(records = []) ?(sums = []) functions theorems =
   {
     assumptions = [];
@@ -240,6 +243,7 @@ let program ?(effects = []) ?(records = []) ?(sums = []) functions theorems =
     module_refinements = [];
     module_interfaces = [];
     source_files = [];
+    prelude_digest;
   }
 
 let expr span node = { node; span }
@@ -1301,7 +1305,7 @@ let module_signature p =
   let members = items [] in
   { signature_name; members; location }
 
-let rec structure p ~file ~nested module_name constraint_ =
+let rec structure p ~standard_effects ~file ~nested module_name constraint_ =
   let children = ref [] and aliases = ref [] and includes = ref [] in
   let equations = ref [] and models = ref [] in
   let module_signatures = ref [] in
@@ -1311,20 +1315,38 @@ let rec structure p ~file ~nested module_name constraint_ =
   let effects = ref [] in
   let add_effect public_ =
     let declaration = effect_decl p public_ in
-    let standard_parameter () =
-      match declaration.parameters with
-      | [ parameter ] -> Named (parameter, [])
-      | _ -> error declaration.at "standard effect requires one type parameter"
-    in
     let standard =
-      match declaration.effect_name with
-      | "Reader" -> Some ("get", Scalar Unit, Some (standard_parameter ()))
-      | "Fail" -> Some ("fail", standard_parameter (), None)
-      | _ -> None
+      List.find_opt (fun d -> d.effect_name = declaration.effect_name) standard_effects
     in
     match standard with
-    | Some (operation, request, response) ->
-        if declaration.operations <> [ { operation; request; response } ] then
+    | Some standard ->
+        if List.length standard.parameters <> List.length declaration.parameters then
+          error declaration.at "standard effect has an invalid type parameter count";
+        let parameters = List.combine standard.parameters declaration.parameters in
+        let rec rename = function
+          | Named (n, []) when List.mem_assoc n parameters -> Named (List.assoc n parameters, [])
+          | Named (n, args) ->
+              Named
+                ( n,
+                  List.map
+                    (function
+                      | TypeArgument t -> TypeArgument (rename t)
+                      | DimensionArgument d -> DimensionArgument d)
+                    args )
+          | Array (t, ds) -> Array (rename t, ds)
+          | Product ts -> Product (List.map rename ts)
+          | Result (a, b) -> Result (rename a, rename b)
+          | Function (ps, r, row) -> Function (List.map rename ps, rename r, row)
+          | Ranked (t, rs) -> Ranked (rename t, rs)
+          | (Scalar _ | Bytes | Never | Borrowed _) as t -> t
+        in
+        let operations =
+          List.map
+            (fun op ->
+              { op with request = rename op.request; response = Option.map rename op.response })
+            standard.operations
+        in
+        if declaration.operations <> operations then
           error declaration.at "standard effect declaration has an invalid protocol"
     | None -> effects := declaration :: !effects
   in
@@ -1367,7 +1389,7 @@ let rec structure p ~file ~nested module_name constraint_ =
          else
            let constraint_ = if accept p ":" then Some (signature_ref p) else None in
            expect p "do";
-           let child = structure p ~file ~nested:true (Some name) constraint_ in
+           let child = structure p ~standard_effects ~file ~nested:true (Some name) constraint_ in
            children := (name, child) :: !children);
         declarations fs ts
     | "include" ->
@@ -1439,7 +1461,7 @@ let rec structure p ~file ~nested module_name constraint_ =
   in
   declarations [] []
 
-let parse_unit ~file source =
+let parse_unit_with ~standard_effects ~file source =
   let p = { tokens = Lexer.scan ~file source; position = 0 } in
   let name, constraint_ =
     if accept p "module" then
@@ -1451,7 +1473,29 @@ let parse_unit ~file source =
       else (Some name, constraint_)
     else (None, None)
   in
-  structure p ~file ~nested:false name constraint_
+  structure p ~standard_effects ~file ~nested:false name constraint_
+
+let prelude =
+  let unit = parse_unit_with ~standard_effects:[] ~file:"<prelude.l>" Prelude_source.text in
+  let source = unit.implementation in
+  if
+    unit.module_name <> None || unit.imports <> [] || unit.signatures <> []
+    || unit.module_signatures <> [] || unit.children <> [] || unit.aliases <> []
+    || unit.equations <> [] || unit.includes <> [] || source.records <> [] || source.functions <> []
+    || source.theorems <> []
+  then
+    error { nowhere with file = "<prelude.l>" } "the protocol prelude accepts only sums and effects";
+  {
+    source with
+    sums = List.map (fun (d : sum_decl) -> { d with public_ = true }) source.sums;
+    effect_declarations =
+      List.map (fun (d : effect_decl) -> { d with public_ = true }) source.effect_declarations;
+  }
+
+let standard_sums () = prelude.sums
+let standard_effects () = prelude.effect_declarations
+let is_standard_effect name = List.exists (fun d -> d.effect_name = name) (standard_effects ())
+let parse_unit ~file source = parse_unit_with ~standard_effects:(standard_effects ()) ~file source
 
 let parse ~file source =
   let unit = parse_unit ~file source in

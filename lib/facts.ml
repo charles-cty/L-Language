@@ -479,8 +479,9 @@ let project program =
             add "WriteValue" [ scope.owner; buffer ]
         | Primitive ((`BufferValues | `BufferLength | `BufferCapacity), _), [ buffer ] ->
             add "ReadValue" [ scope.owner; buffer ]
-        | Perform (_, File (`Read | `TryRead), _), _ -> read scope (-1)
-        | Perform (_, File (`Write | `TryWrite), _), _ -> write scope (-1)
+        | Perform (instance, Host_operation op, _), _ -> (
+            add "EffectRequest" [ scope.owner; instance.uid ];
+            match op.access with Host.Read -> read scope (-1) | Write -> write scope (-1))
         | Perform (instance, Scoped_operation _, _), _ ->
             add "EffectRequest" [ scope.owner; instance.uid ]
         | Projection _, [ x ] -> add "ValueFlow" [ term.id; x ]

@@ -5947,7 +5947,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             call ~request env context t symbol instances args values done_
         | Execute (Perform (instance, dispatch, arguments)) -> (
             match dispatch with
-            | External_file _ -> done_ (forget_buffers env) context (Unknown t.id)
+            | External _ -> done_ (forget_buffers env) context (Unknown t.id)
             | Scoped { ordinal; request = payload; _ } ->
                 let name, _, _ = List.nth (Core.effect_operations instance.typ) ordinal in
                 let values = List.map operand arguments in
@@ -7127,7 +7127,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-73"
+let rules_version = "l-rules-74"
 
 let sort_json (id, sort) =
   let dimension = function

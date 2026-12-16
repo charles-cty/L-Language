@@ -17,9 +17,6 @@ type typ =
   | Buffer of Syntax.scalar
 
 and capability =
-  | Reader of typ
-  | Fail of typ
-  | FileSystem
   | RegionScope
   | Declared of {
       family : string;
@@ -34,8 +31,7 @@ type binding = { uid : int; name : string; typ : typ; mutable_ : bool }
 (* The nominal family and ordered type arguments stay in the capability even
    when the operation types do not mention some arguments. *)
 let capability_types = function
-  | Reader t | Fail t -> [ t ]
-  | FileSystem | RegionScope -> []
+  | RegionScope -> []
   | Declared { arguments; operations; _ } ->
       arguments
       @ List.concat_map
@@ -43,9 +39,6 @@ let capability_types = function
           operations
 
 let map_capability f = function
-  | Reader t -> Reader (f t)
-  | Fail t -> Fail (f t)
-  | FileSystem -> FileSystem
   | RegionScope -> RegionScope
   | Declared { family; arguments; operations } ->
       let map_operation (name, request, protocol) =
@@ -55,11 +48,7 @@ let map_capability f = function
       Declared
         { family; arguments = List.map f arguments; operations = List.map map_operation operations }
 
-let effect_operations = function
-  | Capability (Reader payload) -> [ ("get", Scalar Syntax.Unit, Once payload) ]
-  | Capability (Fail payload) -> [ ("fail", payload, Abort) ]
-  | Capability (Declared { operations; _ }) -> operations
-  | _ -> []
+let effect_operations = function Capability (Declared { operations; _ }) -> operations | _ -> []
 
 let effect_signature typ operation =
   List.find_map
@@ -74,7 +63,7 @@ let abortive_effect typ =
 let resumable_effect typ =
   List.exists (fun (_, _, response) -> response <> Abort) (effect_operations typ)
 
-type operation_ref = File of Operator.file | Scoped_operation of int
+type operation_ref = Host_operation of Host.operation | Scoped_operation of int
 type function_id = { slot : int; spelling : string }
 
 type term = { id : int; typ : typ; node : node; span : span }
@@ -366,9 +355,6 @@ let rec type_name = function
   | Capability (Declared { family; arguments; _ }) ->
       family
       ^ if arguments = [] then "" else "[" ^ String.concat "," (List.map type_name arguments) ^ "]"
-  | Capability (Reader t) -> "Reader[" ^ type_name t ^ "]"
-  | Capability (Fail t) -> "Fail[" ^ type_name t ^ "]"
-  | Capability FileSystem -> "FileSystem"
   | Capability RegionScope -> "Region"
   | Bottom -> "!"
   | Buffer s -> "Buffer[" ^ scalar_name s ^ "]"
@@ -705,7 +691,7 @@ let check_affine continuation body =
   in
   ignore (count body)
 
-let check_program ~interface_only (syntax : Syntax.program) =
+let elaborate ~implicit ~interface_only (syntax : Syntax.program) =
   let next = ref 0 in
   let fresh () =
     let id = !next in
@@ -833,7 +819,9 @@ let check_program ~interface_only (syntax : Syntax.program) =
     let labels =
       List.map
         (fun name ->
-          if name = "files" then (-1, name)
+          if (not (List.mem_assoc name env)) && Option.is_some (Host.instance name) then
+            let uid, name, _ = Option.get (Host.instance name) in
+            (uid, name)
           else
             let b = lookup at env name in
             require at
@@ -916,7 +904,11 @@ let check_program ~interface_only (syntax : Syntax.program) =
                       declaration.fields ))
         | None ->
             let declaration =
-              match List.find_opt (fun (d : Syntax.sum_decl) -> d.sum_name = name) syntax.sums with
+              match
+                List.find_opt
+                  (fun (d : Syntax.sum_decl) -> d.sum_name = name)
+                  (syntax.sums @ Syntax.standard_sums ())
+              with
               | Some d -> d
               | None -> error at "unknown named type %s" name
             in
@@ -944,8 +936,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
     | Syntax.Never -> Bottom
     | Syntax.Product ts -> Product (List.map recurse ts)
     | Syntax.Result (a, b) ->
-        let a = recurse a and b = recurse b in
-        Sum ("Result", [ a; b ], [ ("Ok", Some a); ("Err", Some b) ])
+        recurse (Syntax.Named ("Result", [ Syntax.TypeArgument a; Syntax.TypeArgument b ]))
     | Syntax.Bytes -> Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
     | Syntax.Function (ps, r, row) ->
         Function (List.map recurse ps, recurse r, translate_row env at row)
@@ -986,37 +977,32 @@ let check_program ~interface_only (syntax : Syntax.program) =
     require at
       (List.for_all (fun argument -> not (contains_permission argument)) arguments)
       "effect type arguments cannot contain resource permissions";
-    if kind = "Reader" || kind = "Fail" then
-      match arguments with
-      | [ payload ] -> Capability (if kind = "Reader" then Reader payload else Fail payload)
-      | _ -> error at "standard effect requires one type argument"
-    else
-      let declaration =
-        match
-          List.find_opt
-            (fun (d : Syntax.effect_decl) -> d.effect_name = kind)
-            syntax.effect_declarations
-        with
-        | Some d -> d
-        | None -> error at "unknown effect family %s" kind
-      in
-      require at
-        (List.length arguments = List.length declaration.parameters)
-        "effect type argument count mismatch";
-      let parameters = List.combine declaration.parameters arguments @ parameters in
-      let operations =
-        List.map
-          (fun (op : Syntax.effect_operation) ->
-            let request = translate_type ~parameters env at op.request in
-            let response = Option.map (translate_type ~parameters env at) op.response in
-            require at
-              ((not (contains_permission request))
-              && List.for_all (fun t -> not (contains_permission t)) (Option.to_list response))
-              "effect types cannot contain resource permissions";
-            (op.operation, request, match response with None -> Abort | Some t -> Once t))
-          declaration.operations
-      in
-      Capability (Declared { family = kind; arguments; operations })
+    let declaration =
+      match
+        List.find_opt
+          (fun (d : Syntax.effect_decl) -> d.effect_name = kind)
+          (Syntax.standard_effects () @ syntax.effect_declarations)
+      with
+      | Some d -> d
+      | None -> error at "unknown effect family %s" kind
+    in
+    require at
+      (List.length arguments = List.length declaration.parameters)
+      "effect type argument count mismatch";
+    let parameters = List.combine declaration.parameters arguments @ parameters in
+    let operations =
+      List.map
+        (fun (op : Syntax.effect_operation) ->
+          let request = translate_type ~parameters env at op.request in
+          let response = Option.map (translate_type ~parameters env at) op.response in
+          require at
+            ((not (contains_permission request))
+            && List.for_all (fun t -> not (contains_permission t)) (Option.to_list response))
+            "effect types cannot contain resource permissions";
+          (op.operation, request, match response with None -> Abort | Some t -> Once t))
+        declaration.operations
+    in
+    Capability (Declared { family = kind; arguments; operations })
   in
   List.iter
     (fun (d : Syntax.effect_decl) ->
@@ -1114,9 +1100,21 @@ let check_program ~interface_only (syntax : Syntax.program) =
   let find_variant name =
     List.find_map
       (fun (d : Syntax.sum_decl) -> if List.mem_assoc name d.variants then Some d else None)
-      syntax.sums
+      (syntax.sums
+      @
+      if List.exists (fun (f : Syntax.function_decl) -> f.name = name) syntax.functions then []
+      else Syntax.standard_sums ())
   in
   let type_environments = Hashtbl.create 16 in
+  let defaults = Hashtbl.create 8 in
+  let host_binding at (uid, name, family) =
+    { uid; name; typ = effect_type [] [] at family []; mutable_ = false }
+  in
+  let resolve_default (env : (string * binding) list) at ((_, name, family) as host) =
+    match List.assoc_opt name env with
+    | Some ({ typ = Capability (Declared d); _ } as b) when d.family = family -> b
+    | _ -> host_binding at host
+  in
   let effect_environments = Hashtbl.create 16 in
   let record_resumptions at caller instances =
     if Hashtbl.length frozen <> 0 then
@@ -1137,7 +1135,7 @@ let check_program ~interface_only (syntax : Syntax.program) =
         List.iter
           (fun effect ->
             require source.span
-              (effect = "files" || List.mem_assoc effect source.instances)
+              (Option.is_some (Host.instance effect) || List.mem_assoc effect source.instances)
               "effect row must name an instance parameter or files")
           source.effects;
         unique source.span
@@ -1171,7 +1169,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         let instances =
           List.map
             (fun (name, ty) ->
-              require source.span (name <> "files") "files is a reserved external capability";
               match ty with
               | Syntax.Named (kind, arguments) ->
                   let arguments =
@@ -1186,6 +1183,15 @@ let check_program ~interface_only (syntax : Syntax.program) =
                   bind name (effect_type env type_parameters source.span kind arguments)
               | _ -> error source.span "instance parameter requires a declared effect family")
             source.instances
+        in
+        let instances =
+          instances
+          @ List.map
+              (fun host ->
+                let b = { (host_binding source.span host) with uid = fresh () } in
+                Hashtbl.add defaults b.uid ();
+                b)
+              (Option.value ~default:[] (List.assoc_opt source.name implicit))
         in
         Hashtbl.add effect_environments source.name instances;
         let env = List.map (fun b -> (b.name, b)) instances @ env in
@@ -1386,8 +1392,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
         compatible at r s;
         row_check at (fun () -> Effect_row.include_ actual row)
     | Ranked (rs, t), Ranked (ss, u) when rs = ss -> compatible at t u
-    | Capability (Reader payload), Capability (Reader value) -> compatible at payload value
-    | Capability (Fail payload), Capability (Fail value) -> compatible at value payload
     | Capability (Declared a), Capability (Declared b) when a.family = b.family ->
         List.iter2
           (fun expected actual ->
@@ -1822,61 +1826,54 @@ let check_program ~interface_only (syntax : Syntax.program) =
         make result (Resume (continuation, value))
     | Syntax.Perform (name, operation, args) -> (
         require e.span (not !specification) "effect operations cannot occur in a specification";
-        if name = "files" then (
-          use_row e.span caller (Effect_row.make [ (-1, "files") ]);
+        if
+          Option.is_some (Host.instance name)
+          &&
+          match List.assoc_opt name env with None -> true | Some b -> Hashtbl.mem defaults b.uid
+        then (
+          let host = Option.get (Host.instance name) in
+          let _, _, family = host in
+          let capability = resolve_default env e.span host in
+          let uid = capability.uid in
           let operation =
-            match Operator.file_of_name operation with
+            match Host.operation family operation with
             | Some op -> op
-            | None -> error e.span "unknown file operation %s" operation
+            | None -> error e.span "unknown host operation %s.%s" name operation
           in
-          let args =
-            match (operation, args) with
-            | (`Read | `TryRead), [ path ] ->
-                let path = recurse ~expected:(Scalar Syntax.String) path in
-                compatible path.span (Scalar Syntax.String) path.typ;
-                [ path ]
-            | (`Write | `TryWrite), [ path; bytes ] ->
-                let path = recurse ~expected:(Scalar Syntax.String) path in
-                compatible path.span (Scalar Syntax.String) path.typ;
-                let bytes =
-                  recurse ~expected:(Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])) bytes
-                in
-                (match bytes.typ with
-                | Array (Scalar Syntax.Nat, [ _ ]) -> ()
-                | _ -> error bytes.span "file write requires Bytes (Nat vector)");
-                [ path; bytes ]
-            | _ ->
-                error e.span "file operations are read/tryRead(path) and write/tryWrite(path,bytes)"
+          use_row e.span caller (Effect_row.make [ (uid, name) ]);
+          let types = List.map (translate_local caller env e.span) operation.parameters in
+          let prefix, args =
+            match (args, types) with
+            | [ request ], (_ :: _ :: _ as types) ->
+                let request = recurse ~expected:(Product types) request in
+                compatible request.span (Product types) request.typ;
+                let typ = if request.typ = Bottom then Product types else request.typ in
+                let binding = bind "$host_request" typ in
+                let subject = make typ (Variable binding) in
+                let actuals = match typ with Product ts -> ts | _ -> assert false in
+                ( [ { operation = Bind (binding, request); span = request.span } ],
+                  List.mapi (fun i typ -> make typ (Projection (subject, i))) actuals )
+            | args, types ->
+                require e.span
+                  (List.length args = List.length types)
+                  "host operation argument count mismatch";
+                ( [],
+                  List.map2
+                    (fun typ arg ->
+                      let arg = recurse ~expected:typ arg in
+                      compatible arg.span typ arg.typ;
+                      arg)
+                    types args )
           in
-          let capability =
-            { uid = -1; name = "files"; typ = Capability FileSystem; mutable_ = false }
-          in
-          guard e.span "file protocol, byte range, and allocation";
-          let value_type =
-            if operation = `Read || operation = `TryRead then
-              Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
-            else unit
-          in
-          let result_type =
-            if Operator.recoverable operation then
-              Sum
-                ( "Result",
-                  [ value_type; Scalar Syntax.String ],
-                  [ ("Ok", Some value_type); ("Err", Some (Scalar Syntax.String)) ] )
-            else value_type
-          in
-          make result_type (Perform (capability, File operation, args)))
+          guard e.span "host protocol, domain, and allocation";
+          let result = translate_local caller env e.span operation.result in
+          let call = make result (Perform (capability, Host_operation operation, args)) in
+          if prefix = [] then call
+          else make result (Block (prefix @ [ { operation = Return call; span = e.span } ])))
         else
           let instance = lookup e.span env name in
           use_row e.span caller (Effect_row.make [ (instance.uid, instance.name) ]);
           match (instance.typ, operation, args) with
-          | Capability (Reader payload), "get", [] ->
-              record_resumptions e.span caller [ instance ];
-              make payload (Perform (instance, Scoped_operation 0, []))
-          | Capability (Fail payload), "fail", [ argument ] ->
-              let argument = recurse ~expected:payload argument in
-              compatible e.span payload argument.typ;
-              make Bottom (Perform (instance, Scoped_operation 0, [ argument ]))
           | Capability (Declared _), _, arguments ->
               let ordinal, request, response =
                 match
@@ -1891,6 +1888,22 @@ let check_program ~interface_only (syntax : Syntax.program) =
               let arguments =
                 match (request, arguments) with
                 | Scalar Syntax.Unit, [] -> []
+                | Product types, arguments
+                  when List.length arguments > 1 && List.length types = List.length arguments ->
+                    let arguments =
+                      List.map2
+                        (fun typ arg ->
+                          let arg = recurse ~expected:typ arg in
+                          compatible arg.span typ arg.typ;
+                          arg)
+                        types arguments
+                    in
+                    guard e.span "effect request tuple allocation";
+                    [
+                      make
+                        (Product (List.map (fun (x : term) -> x.typ) arguments))
+                        (Tuple arguments);
+                    ]
                 | _, [ argument ] ->
                     let argument = recurse ~expected:request argument in
                     compatible e.span request argument.typ;
@@ -1908,7 +1921,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
           | _ -> error e.span "operation does not match its effect instance")
     | Syntax.Handle (name, kind, arguments, body, result, returned, clauses) ->
         require e.span (not !specification) "handlers cannot occur in a specification";
-        require e.span (name <> "files") "files is a reserved external capability";
         let arguments = List.map (translate_local caller env e.span) arguments in
         let typ = effect_type env (Hashtbl.find type_environments caller) e.span kind arguments in
         unique e.span (List.map (fun (op, _, _) -> op) clauses);
@@ -2108,24 +2120,6 @@ let check_program ~interface_only (syntax : Syntax.program) =
           (Function
              (List.map (fun (b : binding) -> b.typ) params, hide_local_dimensions body.typ, row))
           (Lambda (params, body))
-    | Syntax.Call ({ node = Syntax.Name (("Ok" | "Err") as constructor); _ }, [ payload ])
-      when (not (List.mem_assoc constructor env))
-           && not
-                (List.exists
-                   (fun (f, _, _, _, _) -> f.Syntax.name = constructor)
-                   runtime_interfaces) ->
-        let ok = constructor = "Ok" in
-        let a, b =
-          match expected with
-          | Some (Sum ("Result", [ a; b ], _)) -> (a, b)
-          | _ -> error e.span "Result constructor needs an expected Result type"
-        in
-        let payload = recurse ~expected:(if ok then a else b) payload in
-        compatible e.span (if ok then a else b) payload.typ;
-        guard e.span "Result construction allocation";
-        make
-          (resolve_type (Sum ("Result", [ a; b ], [ ("Ok", Some a); ("Err", Some b) ])))
-          (Variant (constructor, Some payload))
     | Syntax.Call
         ( { node = Syntax.Call ({ node = Syntax.Name "rank"; _ }, [ callback; ranks ]); _ },
           arguments )
@@ -2288,7 +2282,11 @@ let check_program ~interface_only (syntax : Syntax.program) =
             (fun (a : Syntax.expr) ->
               match a.node with
               | Syntax.Name name ->
-                  let b = lookup a.span env name in
+                  let b =
+                    match (Host.instance name, List.assoc_opt name env) with
+                    | Some host, None -> host_binding a.span host
+                    | _ -> lookup a.span env name
+                  in
                   require a.span
                     (match b.typ with Capability _ -> true | _ -> false)
                     "instance argument must name an effect instance";
@@ -2298,6 +2296,15 @@ let check_program ~interface_only (syntax : Syntax.program) =
       | _ -> assert false
     in
     let formal_instances = Hashtbl.find effect_environments name in
+    let supplied_instances =
+      supplied_instances
+      @ List.filter_map
+          (fun (b : binding) ->
+            if Hashtbl.mem defaults b.uid then
+              Some (resolve_default env e.span (Option.get (Host.instance b.name)))
+            else None)
+          formal_instances
+    in
     require e.span
       (List.length formal_instances = List.length supplied_instances)
       "function needs one explicit instance argument per instance parameter";
@@ -2326,6 +2333,11 @@ let check_program ~interface_only (syntax : Syntax.program) =
       List.map2
         (fun (formal : binding) (actual : binding) -> (formal.uid, (actual.uid, actual.name)))
         formal_instances supplied_instances
+      @ List.map
+          (fun ((uid, _, _) as host) ->
+            let actual = resolve_default env e.span host in
+            (uid, (actual.uid, actual.name)))
+          Host.instances
     in
     let instantiate_row row =
       Effect_row.map_labels
@@ -3758,7 +3770,8 @@ let check_program ~interface_only (syntax : Syntax.program) =
       runtime_interfaces
   in
   let rec reader_captures visiting (instance : binding) =
-    if List.mem instance.uid visiting then None
+    if instance.uid < 0 then Some []
+    else if List.mem instance.uid visiting then None
     else
       match Hashtbl.find_opt handler_clauses instance.uid with
       | None -> None
@@ -3929,6 +3942,28 @@ let check_program ~interface_only (syntax : Syntax.program) =
         !theorem_calls;
   }
 
+(* Solve default labels before elaborating dictionary arguments. The calling
+   convention depends only on the public row and latent rows, so a separately
+   compiled declaration and its implementation agree even for returned thunks. *)
+let check_program ~interface_only syntax =
+  let inferred = elaborate ~implicit:[] ~interface_only syntax in
+  let implicit =
+    List.filter_map
+      (fun (fn : function_decl) ->
+        let hosts =
+          List.filter
+            (fun (uid, name, _) ->
+              (not (List.mem_assoc name fn.source.instances))
+              && (List.mem name fn.source.effects
+                 || type_uses_instance uid fn.result.typ
+                 || List.exists (fun (p : binding) -> type_uses_instance uid p.typ) fn.parameters))
+            Host.instances
+        in
+        if hosts = [] then None else Some (fn.source.name, hosts))
+      (functions inferred)
+  in
+  if implicit = [] then inferred else elaborate ~implicit ~interface_only syntax
+
 let check syntax = check_program ~interface_only:false syntax
 let check_interface syntax = ignore (check_program ~interface_only:true syntax)
 
@@ -3968,7 +4003,7 @@ let rec print_term ~ids ~value fmt t =
   | Perform (b, op, args) ->
       let name =
         match op with
-        | File op -> Operator.file_name op
+        | Host_operation op -> op.Host.name
         | Scoped_operation ordinal ->
             let name, _, _ = List.nth (effect_operations b.typ) ordinal in
             name

@@ -9,6 +9,10 @@ let reader =
 
 let cases =
   [
+    ( "fun get[files:Reader[I64]]() => (r:I64) effects {files} do return perform files.get() end \
+       fun main() => (r:I64) do return handle files:Reader[I64] in get[files]() with return x=>x \
+       get()=>resume(7) end end",
+      Ok "7" );
     ( reader
       ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x get() \
          =>resume(7) end end",
@@ -154,7 +158,6 @@ let rejected =
     "fun get[c:Reader[I64]]() => (r:I64) effects {c,other} do return 0 end";
     "fun get[c:State[I64]]() => (r:I64) do return 0 end";
     "fun get[c:Reader[I64],c:Reader[I64]]() => (r:I64) do return 0 end";
-    "fun get[files:Reader[I64]]() => (r:I64) do return 0 end";
     reader ^ "fun main() => (r:I64) do return get() end";
     reader
     ^ "fun main() => (r:I64) do return handle c:Fail[I64] in get[c]() with return x=>x \
@@ -171,8 +174,6 @@ let rejected =
     "fun leak[c:Reader[I64]]() => (r:fn() -> I64) do return fun()=>perform c.get() end";
     "fun bad[c:Reader[I64]]() => (r:I64) effects {c} requires perform c.get()==7 do return 7 end";
     "fun bad[c:Reader[I64]]() => (r:I64) effects {c} ensures perform c.get()==7 do return 7 end";
-    "fun main() => (r:I64) do return handle files:Reader[I64] in perform files.get() with return \
-     x=>x get() =>resume(7) end end";
   ]
 
 let () =
