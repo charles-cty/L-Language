@@ -15,9 +15,10 @@ total fun forestRoots[n:Nat](parent:Array[Nat,n],depth:Array[Nat,n]) => (roots:A
 
 [jumps.l](jumps.l) doubles a uniform jump table. It has three invariants and a
 decreasing measure. [traversal.l](traversal.l) tabulates n parent steps at every
-node. Both depend on the trusted finite-forest bound and ancestry semantics.
-The traversal uses a trusted execution primitive, `ancestorAt`; its internal
-loop is part of the shared implementation cost. The annotation counts measure
+node. The [prelude](../../stdlib/prelude.l) defines `ancestorAt` and `ancestor`
+using bounded iteration. The [forest proofs](../../docs/parent-vectors.md)
+derive the finite bound in L. Traversal costs include validation of the
+parent table and the iteration itself. The annotation counts measure
 source proof work for these two implementations.
 
 Run from the repository root:
@@ -30,16 +31,7 @@ The harness checks complete parsed target signatures before collecting proof
 or execution measurements. It records the same fields as the
 [stable-selection comparison](../README.md), with `target_obligations` and
 `target_goals_without_reported_smt_dependency` for the selected function.
-Schema version 2 uses these names for both cases. Historical stable-selection
-results retain their original schema and rule version.
-
-| Recorded metric | Doubling jumps | Per-node traversal |
-|---|---:|---:|
-| User invariant clauses | 3 | 0 |
-| Target obligations | 26 | 10 |
-| Initial proof-pass SMT checks | 91 | 39 |
-| Residual obligations | 0 | 0 |
-| Minimum interpreter element budget | 288 | 161 |
+Schema version 2 uses these names for both cases.
 
 The SMT counts cover the complete benchmark program, including workload
 call admission. Target obligation counts cover only `forestRoots`.
@@ -72,13 +64,12 @@ as different proof obligations.
 
 ## Evidence limits
 
-[results.json](results.json) contains the recorded nine-sample run, tool
-versions, source fingerprints, proof/replay measurements, unrelated-edit
-checks, native timings, RSS readings, and element budgets. The 32-node workload
+The generated report includes tool versions, source fingerprints,
+proof and replay measurements, unrelated-edit checks, native timings,
+RSS readings and element budgets. The 32-node workload
 is small. Process startup and scheduling can dominate its native timings;
 these samples do not establish a general performance ranking.
 
 `certificate_checked` is false. Replay uses the trusted verifier. Numeric
-index models, vector tabulation, finite-forest rules, cvc5, code generation,
-and runtime implementations remain shared trusted dependencies. Comparisons
-with external verification tools and broader workloads remain open.
+index models, vector tabulation, bounded iteration equations, general
+induction rules, cvc5, code generation and the runtime remain trusted.

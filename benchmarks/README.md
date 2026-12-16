@@ -1,10 +1,8 @@
 # Controlled proof and execution comparisons
 
-These cases compare L implementations with identical complete result
-specifications for implementation-plan section 10.2. The first case is stable
-selection. The second is [forest roots](forest-roots/README.md), comparing a
-doubling jump table with per-node traversal. Comparisons with other verification
-tools remain planned work.
+Stable selection and [forest roots](forest-roots/README.md) each compare
+two L programs under identical complete result specifications. See the
+[evaluation criteria](../docs/language-implementation.md#102-研究评价).
 
 Run from the repository root on Linux/WSL with the normal compiler dependencies
 and GNU time:
@@ -14,24 +12,9 @@ dune exec benchmarks/compare.exe -- --trials 9 --output _build/stable-selection-
 ```
 
 `--time-tool` selects the GNU time executable. `--trials` must be positive.
-`--case forest-roots` selects the second case. The default is
+`--case forest-roots` selects the forest workload. The default is
 `--case stable-selection`. Current reports use schema version 2 and generic
 `target_obligations` / `target_goals_without_reported_smt_dependency` fields.
-The historical stable-selection record retains its original field names and
-rule version.
-The [recorded run](stable-selection/results.json) contains the measured values
-and environment metadata. Rerunning the command produces a separate report.
-
-| Recorded metric | Buffer loop | Array selection |
-|---|---:|---:|
-| User invariant clauses | 3 | 0 |
-| Target obligations | 33 | 3 |
-| Initial SMT checks | 24 | 0 |
-| Residual obligations | 0 | 0 |
-| Minimum interpreter element budget | 4672 | 1760 |
-
-The report contains nine native execution samples. The remaining sections
-define the measurements and their scope.
 
 ## Equal specifications and failure model
 
@@ -75,8 +58,8 @@ the verified target is `select` with the interface above.
 | `manual_claims` | Explicit `assert` and erased `have` statements in `select` |
 | `manual_theorems` | Source theorem declarations in the program |
 | `solver_specific_annotations` | Zero; the source contains no solver annotation construct |
-| `select_obligations` | Reported obligations belonging to `select`, including domains and totality |
-| `select_goals_without_reported_smt_dependency` | Goals whose evidence has no cvc5 dependency; dependency reporting is conservative |
+| `target_obligations` | Reported obligations belonging to `select`, including domains and totality |
+| `target_goals_without_reported_smt_dependency` | Goals whose evidence has no cvc5 dependency; dependency reporting is conservative |
 | `prove_smt_queries` | Actual `Smt.check` attempts during the initial proof pass |
 | `residual_obligations`, `residual_quantifiers` | Unproved goals and quantifier nodes remaining in their propositions |
 | `check_seconds`, `prove_seconds` | One initial checking and proof pass |
@@ -108,11 +91,11 @@ support a controlled observation about this case and this implementation.
 
 The loop has three user invariants and a decreasing measure. The array version
 uses its complete primitive specification. Both rely on the trusted selection
-semantics. The loop also uses the new selected/omitted prefix rules and scoped
+semantics. The loop also uses the selected/omitted prefix rules and scoped
 length bounds described in [stable selection](../docs/stable-selection.md).
 The compiler rules and their tests are shared proof-engineering work. The
 per-program annotation counts do not include their implementation cost.
 
 `certificate_checked` remains false. Replay reruns the trusted verifier. The
 compiler, VC rules, cvc5, primitive implementations, C backend, runtime, and
-platform remain declared dependencies. Lean/Rocq semantics are deferred.
+platform remain declared dependencies.
