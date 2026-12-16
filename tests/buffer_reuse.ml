@@ -80,7 +80,7 @@ let cases =
 
 let good =
   [
-    "total fun drain(b:borrow Buffer[Nat])ensures bufferLength(b)==0 ensures \
+    "fun drain(b:borrow Buffer[Nat])effects {} ensures bufferLength(b)==0 ensures \
      bufferCapacity(b)==old(bufferCapacity(b))do var remaining=bufferLength(b) while remaining>0 \
      invariant remaining==bufferLength(b) invariant bufferCapacity(b)==old(bufferCapacity(b)) \
      decreases remaining do bufferTruncate(b,remaining-1) remaining:=remaining-1 end end";

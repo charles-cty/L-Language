@@ -81,7 +81,7 @@ let compile ~name ~parameters ~dimensions ~dependencies formula =
             List.for_all consequence args
         | _ -> false)
     | Op (`Apply, V (id, _) :: args) ->
-        List.exists (fun (p : Core.binding) -> p.total_callback && p.uid = id) parameters
+        List.exists (fun (p : Core.binding) -> Core.total_arrow p.typ && p.uid = id) parameters
         && List.for_all consequence args
     | Op (op, args) -> value_head op && List.for_all consequence args
     | Gather (a, i) -> consequence a && consequence i
@@ -93,7 +93,7 @@ let compile ~name ~parameters ~dimensions ~dependencies formula =
         let ids = variables IntSet.empty lhs in
         let bound (b : Core.binding) =
           IntSet.mem b.uid ids
-          || (not b.total_callback)
+          || (not (Core.total_arrow b.typ))
              && (not (IntSet.mem b.uid (variables IntSet.empty rhs)))
              && List.exists
                   (function

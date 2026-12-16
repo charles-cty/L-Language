@@ -42,7 +42,7 @@ let publish ~bindings ~imports ~file ~output ~owner ~signature =
   let items, assumptions = interface ~bindings ~imports ~file ~owner ~signature source in
   save output
     [
-      ("format", `String "lmi-1");
+      ("format", `String "lmi-2");
       ("module", `String owner);
       ("signature", `String signature);
       ("dependencies", dependencies assumptions);
@@ -59,7 +59,7 @@ let bindings uses =
     in
     let owner = String.sub binding 0 index in
     let file = String.sub binding (index + 1) (String.length binding - index - 1) in
-    let data = read file "lmi-1" in
+    let data = read file "lmi-2" in
     if owner <> string_field "module" data then failwith ("wrong interface identity: " ^ owner);
     (owner, (file, data))
   in
@@ -101,7 +101,7 @@ let environment runtime =
       Sys.getenv_opt "CC" )
 
 let receipt ~environment path =
-  let data = read (path ^ ".lmv") "lmv-1" in
+  let data = read (path ^ ".lmv") "lmv-2" in
   if string_field "environment" data <> environment || string_field "object" data <> hash_file path
   then failwith ("stale verification receipt: " ^ path);
   data
@@ -140,7 +140,7 @@ let compile ~runtime ~output ~limits plan admitted =
   Emit_c.build ~owner:plan.owner ~runtime ~output ~limits admitted ~entry:plan.entry;
   save (output ^ ".lmv")
     [
-      ("format", `String "lmv-1");
+      ("format", `String "lmv-2");
       ("environment", `String plan.environment);
       ("key", `String plan.key);
       ("rules", `String Prove.rules_version);

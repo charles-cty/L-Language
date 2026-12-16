@@ -4,7 +4,7 @@ open Harness
 let cases =
   [
     ( "saved callback",
-      {|total fun main() => (r:Array[Nat,2]) do
+      {|fun main() => (r:Array[Nat,2]) effects {} do
          let xs:Array[Nat,2]=[1,2]
          let f=fun(x:Nat)=>x let g=f
          return map(g,xs)
@@ -14,7 +14,7 @@ let cases =
       {|fun main() => (r:Array[Nat,2]) do
          let xs:Array[Nat,2]=[1,2] return map(identity,xs)
        end
-       total fun identity(x:Nat) => (r:Nat) do return x end|},
+       fun identity(x:Nat) => (r:Nat) effects {} do return x end|},
       "[1,2]" );
     ( "stored callback projection",
       {|record Callbacks do f:fn(Nat)->Nat end
@@ -25,14 +25,14 @@ let cases =
        end|},
       "[1,2]" );
     ( "nested pure call",
-      {|total fun identity(x:Nat) => (r:Nat) do return x end
-       total fun another(x:Nat) => (r:Nat) do return identity(x) end
+      {|fun identity(x:Nat) => (r:Nat) effects {} do return x end
+       fun another(x:Nat) => (r:Nat) effects {} do return identity(x) end
        fun main() => (r:Array[Nat,2]) do
          let xs:Array[Nat,2]=[1,2] return map(another,xs)
        end|},
       "[1,2]" );
     ( "proved loop callback",
-      {|total fun keep(x:Nat) => (r:Nat) do
+      {|fun keep(x:Nat) => (r:Nat) effects {} do
           var i:Nat=0
           while i<2 invariant i<=2 decreases 2-i do i:=i+1 end
           return x
@@ -95,7 +95,7 @@ let cases =
        end|},
       "[7]" );
     ( "host product request evaluated once",
-      {|fun main() => (r:Nat) effects {files} do
+      {|fun main() => (r:Nat) effects {files,div,trap} do
           var count:Nat=0
           let result:Result[(),String]=handle request:Reader[(String,Bytes)] in
               perform files.tryWrite(perform request.get())
@@ -106,7 +106,7 @@ let cases =
         end|},
       "1" );
     ( "abortive host product request",
-      {|fun main() => (r:Nat) effects {files} do
+      {|fun main() => (r:Nat) effects {files,div,trap} do
           return handle stop:Fail[Nat] in perform files.tryWrite(perform stop.fail(7)) with
             return x=>0 fail(code)=>code
           end
@@ -124,9 +124,9 @@ let cases =
        end|},
       "()" );
     ( "explicit implicit-host relay",
-      {|fun fetch() => (r:Bytes) effects {files} do return perform files.read("ignored") end
-fun relay() => (r:Bytes) effects {files} do return fetch() end
-fun main() => (r:Bytes) effects {} do
+      {|fun fetch() => (r:Bytes) effects {files,div,trap} do return perform files.read("ignored") end
+fun relay() => (r:Bytes) effects {files,div,trap} do return fetch() end
+fun main() => (r:Bytes) effects {div,trap} do
  return handle files:FileSystem in relay() with
  return x=>x
  read(path)=>resume([7])
@@ -138,8 +138,8 @@ end
 |},
       "[7]" );
     ( "returned thunk keeps outer instance",
-      {|fun fetch() => (r:fn()->Bytes effects {files}) do return fun()=>perform files.read("ignored") end
-fun main() => (r:Bytes) effects {} do
+      {|fun fetch() => (r:fn()->Bytes effects {files,div,trap}) do return fun()=>perform files.read("ignored") end
+fun main() => (r:Bytes) effects {div,trap} do
  return handle files:FileSystem in do let f=fetch()
  return handle files:FileSystem in f() with
  return x=>x
@@ -158,8 +158,8 @@ end
 |},
       "[7]" );
     ( "product host request via implicit evidence",
-      {|fun put() effects {files} do perform files.write("ignored",[5]) end
-fun main() => (r:Nat) effects {} do
+      {|fun put() effects {files,div,trap} do perform files.write("ignored",[5]) end
+fun main() => (r:Nat) effects {div,trap} do
  return handle files:FileSystem in put() with return x=>0
  read(path)=>resume([7])
  write(request)=>request.1[0]
@@ -172,7 +172,7 @@ fun main() => (r:Nat) effects {} do
 let rejected =
   [
     ( "implicit request overlaps suspended storage",
-      {|fun fetch() => (r:Bytes) effects {files} do return perform files.read("ignored") end
+      {|fun fetch() => (r:Bytes) effects {files,div,trap} do return perform files.read("ignored") end
       fun main() => (r:Bytes) do
         buffer b:Nat capacity 1 do
          return handle files:FileSystem in do
@@ -187,29 +187,29 @@ let rejected =
       end|}
     );
     ( "implicit instance cannot escape",
-      {|fun fetch() => (r:fn()->Bytes effects {files}) do
+      {|fun fetch() => (r:fn()->Bytes effects {files,div,trap}) do
       return fun()=>perform files.read("ignored") end
-      fun main() => (r:fn()->Bytes effects {files}) do
+      fun main() => (r:fn()->Bytes effects {files,div,trap}) do
        return handle files:FileSystem in fetch() with
          return x=>x read(path)=>resume([7]) write(request)=>resume(())
          tryRead(path)=>resume(Ok([7])) tryWrite(request)=>resume(Ok(()))
        end end|}
     );
     ( "unchecked total assertion",
-      {|total fun bad(x:I64) => (r:I64) do return x+1 end
+      {|fun bad(x:I64) => (r:I64) effects {} do return x+1 end
        fun main() => (r:Array[I64,1]) do return map(bad,[0]) end|}
     );
     ( "transitive callback contract",
       {|fun unsafe(x:I64) => (r:I64) do return x+1 end
-        total fun wrapped(x:I64) => (r:I64) do return unsafe(x) end
+        fun wrapped(x:I64) => (r:I64) effects {} do return unsafe(x) end
         fun main() => (r:Array[I64,1]) do return map(wrapped,[0]) end|}
     );
     ( "recursive total assertion",
-      {|total fun bad(x:Nat) => (r:Nat) do return bad(x) end
+      {|fun bad(x:Nat) => (r:Nat) effects {} do return bad(x) end
        fun main() => (r:Array[Nat,1]) do let xs:Array[Nat,1]=[0] return map(bad,xs) end|}
     );
     ( "conditional callback precondition",
-      {|total fun restricted(x:Nat) => (r:Nat) requires x>0 do return x end
+      {|fun restricted(x:Nat) => (r:Nat) effects {} requires x>0 do return x end
        fun main() => (r:Array[Nat,1]) do let xs:Array[Nat,1]=[0] return map(restricted,xs) end|}
     );
     ( "mutated callback evidence",
@@ -284,7 +284,7 @@ let () =
   let rewriting =
     parse_and_check
       {|
-    total fun zero(x:Integer) => (r:Integer) do return x-x end
+    fun zero(x:Integer) => (r:Integer) effects {} do return x-x end
     rewrite theorem zero_def(x:Integer):zero(x)==0
       proof show zero(x)==0 by auto end
     fun use(x:Integer,y:Integer) ensures zero(x)*y==0 do end
@@ -294,7 +294,7 @@ let () =
   let conditional =
     parse_and_check
       {|
-    total fun partial(x:Nat) => (r:Nat) requires x>0 do return x end
+    fun partial(x:Nat) => (r:Nat) effects {} requires x>0 do return x end
     rewrite theorem unsafe(x:Nat):partial(x)==x
       proof show partial(x)==x by auto end
   |}

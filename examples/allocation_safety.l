@@ -75,15 +75,15 @@ fun rankCells() => (result:Array[I64,2,3]) do
     return rank(add,(1,0))(reshape([2,3],[3,7,11,13,17,19]),[2,5])
 end
 
-fun readFile(path:String) => (result:Result[Bytes,String]) effects {files} do
+fun readFile(path:String) => (result:Result[Bytes,String]) effects {files,div,trap} do
     return perform files.tryRead(path)
 end
 
-fun readTerminal(path:String) => (result:Bytes) effects {files} do
+fun readTerminal(path:String) => (result:Bytes) effects {files,div,trap} do
     return perform files.read(path)
 end
 
-fun writeFile(path:String) => (result:Result[(),String]) effects {files} do
+fun writeFile(path:String) => (result:Result[(),String]) effects {files,div,trap} do
     return perform files.tryWrite(path,[65,0,255,10])
 end
 

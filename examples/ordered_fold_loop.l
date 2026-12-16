@@ -1,5 +1,5 @@
-total fun subtractLoop[n:Nat](input:Array[Integer,n]) => (result:Integer)
-    ensures result==foldl(sub,toInteger(0),input)
+fun subtractLoop[n:Nat](input:Array[Integer,n]) => (result:Integer)
+    effects {} ensures result==foldl(sub,toInteger(0),input)
 do
     var index:Nat=0
     var accumulator:Integer=0

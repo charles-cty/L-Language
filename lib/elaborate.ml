@@ -11,7 +11,6 @@ let theorem_declaration (theorem : Syntax.theorem) =
     requires = [];
     ensures = [];
     operation_conditions = [];
-    total = false;
     effects = [];
     effect_tail = None;
     bounds = [];
@@ -41,7 +40,6 @@ let theorem_environment ?context ?(records = []) ?(sums = []) ?(theorems = [])
     {
       (theorem_declaration theorem) with
       Syntax.name = unused_name 0;
-      total = true;
       result_type = (if discard then Syntax.Scalar Syntax.Unit else result_type);
       body =
         ([

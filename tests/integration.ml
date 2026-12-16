@@ -72,7 +72,7 @@ let () =
   result "fun main() => (r:String) do return \"L语言\\n\" end" "\"L语言\\n\"";
   rejected "fun main() => (r:Bytes) effects {} do return perform files.read(\"input\") end";
   rejected
-    "fun read() => (r:Bytes) effects { files } do return perform files.read(\"input\") end fun \
+    "fun read() => (r:Bytes) effects {files,div,trap} do return perform files.read(\"input\") end fun \
      main() => (r:Bytes) effects {} do return read() end";
   result
     "fun main() => (r:Bool) do let a:Result[I64,I64]=Ok(7) let b:Result[I64,I64]=Err(7) return \
@@ -202,65 +202,65 @@ let () =
            report.goals)
         ("missing runtime check: " ^ text))
     [
-      "total fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end";
-      "total fun main() => (r:I64) do return minimum([]) end";
-      "total fun main() => (r:I64) do return foldl(add,0,[9223372036854775807,1,-1]) end";
-      "total fun main() do var a:Array[I64,2]=[1,2] a:=compress([true,false],a) end";
-      "fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end total fun main() => (r:I64) do \
+      "fun inc(x:I64) => (r:I64) effects {} ensures r>x do return x+1 end";
+      "fun main() => (r:I64) effects {} do return minimum([]) end";
+      "fun main() => (r:I64) effects {} do return foldl(add,0,[9223372036854775807,1,-1]) end";
+      "fun main() effects {} do var a:Array[I64,2]=[1,2] a:=compress([true,false],a) end";
+      "fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end fun main() => (r:I64) effects {} do \
        return inc(9223372036854775807) end";
-      "total fun main() => (r:I64) ensures r==7 do let a:Array[I64,1]=[7] let b=a[1] return 7 end";
-      "total fun main() do var n:Nat=0 n:=n-1 end";
-      "total fun main() => (r:I64) do return -9223372036854775808 / -1 end";
-      "total fun main() => (r:I64) do return 1/0 end";
-      "total fun main() => (r:I64) do return sum([-1,9223372036854775807,1]) end";
-      "total fun main() => (r:I64) do return product([0,9223372036854775807,2]) end";
-      "total fun main() => (r:Array[I64,3]) do return sums([9223372036854775807,1,-1]) end";
-      "total fun main() => (r:Array[I64,1]) do return [9223372036854775807]+1 end";
-      "total fun main() do let x:Array[I64,2]=take(1,[1,2]) end";
-      "total fun main() do buffer b:Nat capacity 1 do bufferTruncate(b,1) end end";
-      "total fun main() do buffer b:Nat capacity 1 do borrow splitMutChecked(b,1) as (a,c) do \
+      "fun main() => (r:I64) effects {} ensures r==7 do let a:Array[I64,1]=[7] let b=a[1] return 7 end";
+      "fun main() effects {} do var n:Nat=0 n:=n-1 end";
+      "fun main() => (r:I64) effects {} do return -9223372036854775808 / -1 end";
+      "fun main() => (r:I64) effects {} do return 1/0 end";
+      "fun main() => (r:I64) effects {} do return sum([-1,9223372036854775807,1]) end";
+      "fun main() => (r:I64) effects {} do return product([0,9223372036854775807,2]) end";
+      "fun main() => (r:Array[I64,3]) effects {} do return sums([9223372036854775807,1,-1]) end";
+      "fun main() => (r:Array[I64,1]) effects {} do return [9223372036854775807]+1 end";
+      "fun main() effects {} do let x:Array[I64,2]=take(1,[1,2]) end";
+      "fun main() effects {} do buffer b:Nat capacity 1 do bufferTruncate(b,1) end end";
+      "fun main() effects {} do buffer b:Nat capacity 1 do borrow splitMutChecked(b,1) as (a,c) do \
        fill(a,7) end end end";
-      "total fun main() do buffer b:Nat capacity 1 do borrow bufferView(b) as v do \
+      "fun main() effects {} do buffer b:Nat capacity 1 do borrow bufferView(b) as v do \
        viewWrite(v,0,7) end end end";
-      "total fun f[e:Fail[I64]]() => (r:I64) effects { e } on e.fail(x) ensures true do return \
+      "fun f[e:Fail[I64]]() => (r:I64) effects { e } on e.fail(x) ensures true do return \
        perform e.fail(9223372036854775807+1) end";
-      "total fun main() do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i do let \
+      "fun main() effects {} do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i do let \
        a:Array[I64,1]=[7] let b=a[i+1] i:=i+1 end end";
-      "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end total fun main() do \
+      "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end fun main() effects {} do \
        f(take(1,[1,2]),[1,2]) end";
-      "total fun main() do let a:Array[I64,1]=[7] let b=if false then 1 else a[1] end end";
-      "total fun main() => (r:I64) do return 9223372036854775807+1-1 end";
-      "total fun main() => (r:Array[I64,2]) do return compress([true,false],[1,2]) end";
+      "fun main() effects {} do let a:Array[I64,1]=[7] let b=if false then 1 else a[1] end end";
+      "fun main() => (r:I64) effects {} do return 9223372036854775807+1-1 end";
+      "fun main() => (r:Array[I64,2]) effects {} do return compress([true,false],[1,2]) end";
     ];
   List.iter
     (fun text -> check (Prove.success (Prove.run (source text))) ("unproved: " ^ text))
     [
       "fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end";
-      "total fun inc(x:I64) => (r:I64) requires x<9223372036854775807 ensures r>x do return x+1 end";
-      "total fun f[n:Nat](a:Array[I64,n],i:Nat) => (r:I64) do if i<n then return a[i] else return \
+      "fun inc(x:I64) => (r:I64) effects {} requires x<9223372036854775807 ensures r>x do return x+1 end";
+      "fun f[n:Nat](a:Array[I64,n],i:Nat) => (r:I64) effects {} do if i<n then return a[i] else return \
        0 end end";
-      "total fun f(x:I64,y:I64) => (r:I64) requires y!=0 requires y!=-1 do return x/y end";
-      "total fun main() => (r:I64) do return sum([9223372036854775807,1,-1]) end";
-      "total fun main() => (r:I64) do return foldr(add,0,[9223372036854775807,1,-1]) end";
-      "total fun main() => (r:Bool) do return true or (1/0==0) end";
-      "total fun f[e:Fail[I64]]() => (r:I64) effects { e } ensures false on e.fail(x) ensures x==1 \
+      "fun f(x:I64,y:I64) => (r:I64) effects {} requires y!=0 requires y!=-1 do return x/y end";
+      "fun main() => (r:I64) effects {} do return sum([9223372036854775807,1,-1]) end";
+      "fun main() => (r:I64) effects {} do return foldr(add,0,[9223372036854775807,1,-1]) end";
+      "fun main() => (r:Bool) effects {} do return true or (1/0==0) end";
+      "fun f[e:Fail[I64]]() => (r:I64) effects { e } ensures false on e.fail(x) ensures x==1 \
        do return perform e.fail(1) end";
-      "total fun main() do buffer b:Nat capacity 1 do bufferTruncate(b,0) end end";
-      "total fun main() do buffer b:Nat capacity 1 do borrow splitMutChecked(b,0) as (a,c) do \
+      "fun main() effects {} do buffer b:Nat capacity 1 do bufferTruncate(b,0) end end";
+      "fun main() effects {} do buffer b:Nat capacity 1 do borrow splitMutChecked(b,0) as (a,c) do \
        fill(a,7) end end end";
-      "total fun main() do let x:Array[I64,1]=take(1,[1,2]) end";
-      "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end total fun main() do \
+      "fun main() effects {} do let x:Array[I64,1]=take(1,[1,2]) end";
+      "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end fun main() effects {} do \
        f(take(2,[1,2]),[1,2]) end";
     ];
   let counted =
     source
-      "total fun count(n:Nat) => (r:Nat) ensures r==n do var i:Nat=0 while i<n invariant i<=n \
+      "fun count(n:Nat) => (r:Nat) effects {} ensures r==n do var i:Nat=0 while i<n invariant i<=n \
        decreases n-i do i:=i+1 end return i end"
   in
   check (Prove.success (Prove.run counted)) "counted loop proof failed";
   let wrong_loop =
     source
-      "total fun count(n:Nat) => (r:Nat) ensures r==n do var i:Nat=0 while i<n invariant i<=n \
+      "fun count(n:Nat) => (r:Nat) effects {} ensures r==n do var i:Nat=0 while i<n invariant i<=n \
        decreases n-i do i:=i+2 end return i end"
   in
   check (not (Prove.success (Prove.run wrong_loop))) "wrong loop invariant was proved";

@@ -38,7 +38,7 @@ let () =
       "signature A do type T end signature B do include A type T end";
       "module Bad : S with type T = Nat signature S do type T end";
       "module Bad : S with type T = Base::T signature S do type T[A] end";
-      "signature S do total fun both[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]) => (r:Nat) end \
+      "signature S do fun both[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n]) => (r:Nat) effects {} end \
        theorem bad[n:Nat,m:Nat](xs:Array[Nat,n],ys:Array[Nat,m]):both(xs,ys)==0 end end";
       "signature S do type T fun read(value:T) => (r:Nat) ensures r==value.data end end";
       "module Bad : S signature S do type T end";
@@ -81,8 +81,8 @@ let () =
         | _ -> failwith ("hidden member available: " ^ text)
       in
       let signature =
-        "signature S do type T total fun read(item:T) => (r:Nat) end total fun make(value:Nat) => \
-         (item:T) ensures read(item)==value end end"
+        "signature S do type T fun read(item:T) => (r:Nat) effects {} end fun make(value:Nat) => \
+         (item:T) effects {} ensures read(item)==value end end"
       in
       ignore (put "api.li" signature);
       let implementation name =
@@ -171,8 +171,8 @@ let () =
         {|module Library : S
           signature S do
             type T
-            total fun make(x:Nat) => (t:T) ensures true end
-            total fun read(t:T) => (r:Nat) end
+            fun make(x:Nat) => (t:T) effects {} ensures true end
+            fun read(t:T) => (r:Nat) effects {} end
             theorem law(x:Nat):read(make(x))==x end
           end
           record T do data:Nat end
@@ -209,12 +209,12 @@ let () =
         (run (client "fun main() => (r:Nat) do return L::count(L::make([1,2])) end") = "2")
         "abstract dimensions";
       library
-        "module Library : S signature S do type Box[A,n:Nat] total fun \
-         contents[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) end total fun \
-         make[n:Nat](xs:Array[Nat,n]) => (r:Box[Nat,n]) ensures contents(r)==xs end end record \
+        "module Library : S signature S do type Box[A,n:Nat] fun \
+         contents[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) effects {} end fun \
+         make[n:Nat](xs:Array[Nat,n]) => (r:Box[Nat,n]) effects {} ensures contents(r)==xs end end record \
          Box[A,n:Nat] do data:Array[A,n] invariant size(data)==n end fun \
          make[n:Nat](xs:Array[Nat,n]) => (r:Box[Nat,n]) do return Box{data=xs} end fun \
-         contents[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) do return box.data end";
+         contents[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) effects {} do return box.data end";
       ensure
         (run
            (client

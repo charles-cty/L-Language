@@ -3,7 +3,7 @@ open Harness
 
 let checked = parse_and_check ~file:"generic-functions.l"
 let describe = function Ok value -> value | Error failure -> failure
-let identity = "total fun identity[A](x:A) => (r:A) do return x end "
+let identity = "fun identity[A](x:A) => (r:A) effects {} do return x end "
 let apply = "fun apply[A,B](f:fn(A)->B,x:A) => (r:B) do return f(x) end "
 
 let cases =
@@ -75,7 +75,7 @@ let cases =
         end|},
       Ok "2" );
     ( identity
-      ^ {|fun call[A](f:total fn(A)->A,x:A) => (r:A) do return f(x) end
+      ^ {|fun call[A](f:fn(A)->A effects {},x:A) => (r:A) do return f(x) end
         fun main() => (r:Nat) do return call(identity,3) end|},
       Ok "3" );
     ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:Array[Nat,2]) do return \

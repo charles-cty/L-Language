@@ -22,6 +22,7 @@ module Source = struct
     | Operation_boundary of string
     | Operation_request of string
     | Operation_response of string
+    | Closure_safety
     | Assertion
     | Requirement of int
     | Proof_step of string
@@ -462,7 +463,7 @@ let resolve_thunk locals (callback : Cbpv.value) =
 
 (* Creating a thunk does not evaluate its body. Follow latent calls only
    when forced, using the same edges for WP reachability and termination. *)
-let for_all_calls ~program ~unknown ~call body =
+let for_all_calls ~program ~unknown ?(allows_div = Effect_row.excludes Effect_row.div) ~call body =
   (* Termination depends on immutable value identity, not whether a closure
      escapes a local direct-call optimization. Retain aliases and projections. *)
   let definitions = Hashtbl.create 16 in
@@ -502,7 +503,8 @@ let for_all_calls ~program ~unknown ~call body =
         let callee = Core.function_by_id program name in
         call c.source name
         && List.for_all2
-             (fun (p : Core.binding) arg -> (not p.total_callback) || finite_callback arg)
+             (fun (p : Core.binding) (arg : Cbpv.value) ->
+               (not (Core.finite_arrow p.typ || Core.finite_arrow arg.typ)) || finite_callback arg)
              callee.parameters args
     | Execute
         ( Rank (_, f, _)
@@ -510,14 +512,15 @@ let for_all_calls ~program ~unknown ~call body =
         | Primitive ((`Rank | `Map | `Foldl | `Foldr | `Scanl), f :: _)
         | Primitive (`Tabulate, [ _; f ]) ) ->
         finite_callback f
+    | Execute (Perform (_, External _, _)) -> unknown
     | _ -> List.for_all finite_term (Cbpv.children c)
   and finite_callback (f : Cbpv.value) =
     match f.form with
     | Thunk (_, body) -> finite_term body
     | _ -> (
         match resolve IntSet.empty [] f with
-        | Some { form = Variable b; _ } when b.total_callback -> true
         | Some { form = Thunk (_, body); _ } -> finite_term body
-        | _ -> unknown)
+        | _ -> (
+            unknown || match f.typ with Core.Function (_, _, row) -> allows_div row | _ -> false))
   in
   for_all_roots ~bind:(fun _ _ -> ()) finite_term body

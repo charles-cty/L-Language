@@ -3,7 +3,7 @@ open Harness
 
 let acc =
   {|
-total fun steps(n:Nat,a:Nat) => (r:Nat) do
+fun steps(n:Nat,a:Nat) => (r:Nat) effects {} do
  if n<2 then return a+n else return steps(n-2,a+2) end
 end
 |}
@@ -16,7 +16,7 @@ proof induct by auto end
 theorem neutral(n:Nat):steps(n,0)==n proof induct by auto end
 theorem compound(n:Nat,a:Nat):steps(n,a+1)==(a+1)+n
 proof show steps(n,a+1)==(a+1)+n by auto end
-total fun zeros(n:Nat) => (r:Nat) do
+fun zeros(n:Nat) => (r:Nat) effects {} do
  if n<2 then return 0 else return max(zeros(n-1),zeros(n-2)) end
 end
 theorem none(n:Nat):zeros(n)==0
@@ -92,12 +92,12 @@ let () =
        auto end case successor do show a==a by induction(true) end end end";
     ];
   reject
-    "total fun diverge(n:Nat) => (r:Nat) do return diverge(n) end theorem bad(n:Nat):diverge(n)==0 \
+    "fun diverge(n:Nat) => (r:Nat) effects {} do return diverge(n) end theorem bad(n:Nat):diverge(n)==0 \
      proof induct by auto end";
   with_file ".l" (fun library ->
       with_file ".l" (fun client ->
           write library
-            ("module Counter signature total fun steps(n:Nat,a:Nat) => (r:Nat) end " ^ acc);
+            ("module Counter signature fun steps(n:Nat,a:Nat) => (r:Nat) effects {} end " ^ acc);
           write client
             (Printf.sprintf
                {|import %S as C

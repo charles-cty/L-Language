@@ -16,7 +16,7 @@ let cases =
        var xs:Array[Nat,2]=[3,7] let snapshot=xs borrow splitMut(xs,0) as (left,right) do \
        write(right) end assert snapshot==[3,7] return xs end",
       Ok "[11,11]" );
-    ( "fun read[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c} do return \
+    ( "fun read[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c,trap} do return \
        view[0]+perform c.get() end fun main() => (r:Nat) do buffer b:Nat capacity 2 do assert \
        tryAppend(b,[3,7]) borrow splitMutChecked(b,1) as (left,right) do return handle \
        c:Reader[Nat] in read[c](left) with return x=>x get() =>resume(right[0]) end end end end",
@@ -79,13 +79,13 @@ let cases =
        e:Fail[Nat] in stop[e](b) with return x=>x fail(code)=>code end assert tryAppend(b,[code]) \
        return bufferValues(b) end end",
       Ok "[17,17,7]" );
-    ( "fun stop[e:Fail[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {e} do borrow \
+    ( "fun stop[e:Fail[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {e,trap} do borrow \
        splitMutChecked(view,1) as (left,right) do fill(left,17) return perform e.fail(7) end end \
        fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11]) \
        borrow bufferView(b) as view do let code=handle e:Fail[Nat] in stop[e](view) with return \
        x=>x fail(code)=>code end viewWrite(view,1,code) end return bufferValues(b) end end",
       Ok "[17,7,11]" );
-    ( "fun read[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c} do return \
+    ( "fun read[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c,trap} do return \
        view[0]+perform c.get() end fun main() => (r:Nat) do buffer b:Nat capacity 1 do assert \
        tryAppend(b,[3]) borrow bufferView(b) as view do return handle c:Reader[Nat] in \
        read[c](view) with return x=>x get() =>resume(7) end end end end",

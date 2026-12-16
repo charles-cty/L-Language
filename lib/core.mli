@@ -24,14 +24,7 @@ and capability =
 
 and resumption = Abort | Once of typ
 
-type binding = private {
-  uid : int;
-  name : string;
-  typ : typ;
-  mutable_ : bool;
-  total_callback : bool;
-}
-
+type binding = private { uid : int; name : string; typ : typ; mutable_ : bool }
 type operation_ref = Host_operation of Host.operation | Scoped_operation of int
 type function_id = private { slot : int; spelling : string }
 
@@ -91,6 +84,7 @@ and proof_block = private {
 type function_decl = private {
   symbol : function_id;
   source : Syntax.function_decl;
+  row : Effect_row.t;
   instances : binding list;
   parameters : binding list;
   dimensions : binding list;
@@ -132,6 +126,7 @@ type record_invariant = private {
 }
 
 val record_invariants : t -> record_invariant list
+
 type operation_contract = private {
   type_parameters : int list;
   request_condition : (binding * term) option;
@@ -151,6 +146,8 @@ val array_element : typ -> typ option
 val source_type : Diagnostic.span -> typ -> Syntax.typ
 val check : Syntax.program -> t
 val check_interface : Syntax.program -> unit
+val total_arrow : typ -> bool
+val finite_arrow : typ -> bool
 val observes_storage : function_decl -> bool
 val functions : t -> function_decl list
 val function_at : t -> Diagnostic.span -> string
@@ -161,6 +158,9 @@ val guards : t -> guard list
 val calls : t -> call_obligation list
 val callback_contracts : t -> (Diagnostic.span * function_id) list
 val call_types : t -> term -> typ list
+val call_effects : t -> int -> Effect_row.t
+val checks_closure : t -> int -> bool
+val has_checked_closures : t -> bool
 val call_substitution : t -> term -> typ -> typ
 val call_instances : t -> term -> binding list
 val proof_application : t -> term -> binding list * binding list * term list * term
@@ -291,6 +291,7 @@ module Normal : sig
   type function_decl = private {
     symbol : function_id;
     source : Syntax.function_decl;
+    row : Effect_row.t;
     instances : binding list;
     parameters : binding list;
     dimensions : binding list;

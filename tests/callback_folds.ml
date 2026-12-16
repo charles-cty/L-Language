@@ -52,7 +52,7 @@ let good =
 
 let bad =
   [
-    "total fun unknown(f:fn(Nat,Nat)->Nat) => (r:Nat)requires f(0,3)==7 requires f(7,11)==19 \
+    "fun unknown(f:fn(Nat,Nat)->Nat) => (r:Nat)effects {} requires f(0,3)==7 requires f(7,11)==19 \
      ensures r==19 do return foldl(f,0,[3,11])end";
     "fun main()do let rows=[take(1,iota(2)),take(2,iota(2))] let f=fun(x:Array[Array[Nat,2],2])=>size(x) \
      have f(rows)==2 by arithmetic end";

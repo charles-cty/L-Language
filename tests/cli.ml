@@ -227,7 +227,7 @@ let () =
   with_file ".l" (fun source ->
       with_file ".out" (fun output ->
           write source
-            {|total fun main() => (r:I64) ensures r==7 do
+            {|fun main() => (r:I64) effects {} ensures r==7 do
     let a:Array[I64,1]=[7]
     let unused=a[1]
     return 7
@@ -265,8 +265,8 @@ end|};
             ];
           let status, _, errors = lc [ "run"; source; "--development" ] in
           ensure
-            (status = Unix.WEXITED 2 && contains errors "W2001" && contains errors "BoundsError")
-            "deferred bounds proof retains the runtime guard";
+            (status = Unix.WEXITED 1 && contains errors "E2501")
+            "development cannot defer a declared trap exclusion";
           write source "fun main() => (r:I64) ensures r==2 do return 1 end";
           let status, _, _ = lc [ "prove"; source ] in
           ensure (status = Unix.WEXITED 1) "false contract should remain unproved";
@@ -388,7 +388,7 @@ end|};
                   let budget = String.length input in
                   write source
                     (Printf.sprintf
-                       "fun main() => (r:Bytes) effects { files } do return perform \
+                       "fun main() => (r:Bytes) effects {files,div,trap} do return perform \
                         files.read(%s) end"
                        (argument input));
                   let status, _, _ = lc [ "run"; source; "--elements"; string_of_int budget ] in
@@ -419,7 +419,7 @@ end|};
                     "file close and arena cleanup after allocation failure";
                   write source
                     (Printf.sprintf
-                       "fun main() effects { files } do perform files.write(%s,[256]) end"
+                       "fun main() effects {files,div,trap} do perform files.write(%s,[256]) end"
                        (argument copy));
                   write copy "preserved";
                   let status, _, _ = lc [ "run"; source ] in

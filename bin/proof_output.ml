@@ -24,6 +24,7 @@ let describe (goal : Prove.evidence) =
         | Assertion -> "assert"
         | Requirement _ -> "requires"
         | Evaluation -> "runtime check"
+        | Closure_safety -> "runtime check in a closure"
         | Proof_step "proof closes the theorem" -> "proof"
         | Proof_step label -> label
       in

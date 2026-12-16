@@ -83,7 +83,7 @@ let bad =
      arithmetic end";
     "fun main() => (r:Array[Nat,3])ensures r==iota(3)+7 do var f:fn(Nat)->Nat=fun(x:Nat)=>x+7 have \
      rank(f,0)(iota(3))==iota(3)+7 by arithmetic f:=fun(x:Nat)=>x+11 return rank(f,0)(iota(3))end";
-    "total fun unknown(f:fn(Nat)->Nat) => (r:Array[Nat,2])requires forall i in iota(2).f(i)==7 ensures \
+    "fun unknown(f:fn(Nat)->Nat) => (r:Array[Nat,2])effects {} requires forall i in iota(2).f(i)==7 ensures \
      r==[7,7]do return rank(f,0)(iota(2))end";
     "fun main()do let fs=[fun(x:Nat)=>7]have size(rank(fs[1],0)(iota(0)))==0 by arithmetic end";
     "fun main()do let f:fn(Nat)->Array[Nat,0]=fun(x:Nat)=>take(0,iota(1)/0) have size(rank(f,0)(iota(2)))==0 \

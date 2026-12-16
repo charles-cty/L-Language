@@ -184,7 +184,7 @@ let () =
             requires = [];
             ensures = [];
             operation_conditions = [];
-            total = false;
+            effects = List.sort_uniq compare (fn.effects @ Syntax.unspecified_row.labels);
             body = [ { Syntax.statement = Syntax.Eval call; span = fn.span } ];
           }
         in
@@ -232,8 +232,7 @@ let () =
             requires = [];
             ensures = [];
             operation_conditions = [];
-            total = false;
-            effects = fn.effects;
+            effects = List.sort_uniq compare (fn.effects @ Syntax.unspecified_row.labels);
             effect_tail = None;
             bounds = [];
             provider = None;

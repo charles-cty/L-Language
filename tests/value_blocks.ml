@@ -10,8 +10,8 @@ let run source value =
 let () =
   run
     {|type Choice = Empty | Selected(Nat)
-      total fun pick(choice:Choice) => (r:Nat)
-          ensures r==(match choice with Empty=>0 Selected(n)=>n+2 end)
+      fun pick(choice:Choice) => (r:Nat)
+          effects {} ensures r==(match choice with Empty=>0 Selected(n)=>n+2 end)
       do
           match choice with
               Empty => do let noop=do end 0 end
@@ -21,15 +21,15 @@ let () =
               end
           end
       end
-      total fun main() => (r:Nat) ensures r==9 do
+      fun main() => (r:Nat) effects {} ensures r==9 do
           let v=pick(Selected(7))
           if v>0 then v else pick(Empty) end
       end|}
     "9";
 
   run
-    {|total fun pair(a:Nat,b:Nat) => (r:Nat) ensures r==10*a+b do 10*a+b end
-      total fun main() => (r:(Nat,Nat)) ensures r==(13,3) do
+    {|fun pair(a:Nat,b:Nat) => (r:Nat) effects {} ensures r==10*a+b do 10*a+b end
+      fun main() => (r:(Nat,Nat)) effects {} ensures r==(13,3) do
           var x:Nat=0
           let p=pair(do x:=x+1 x end,do x:=x+2 x end)
           let ignored=if false then do x:=100 end end
@@ -39,7 +39,7 @@ let () =
     "(13,3)";
 
   run
-    {|total fun main() => (r:Nat) ensures r==10 do
+    {|fun main() => (r:Nat) effects {} ensures r==10 do
           var outer:Nat=0
           let x:Nat=do
               let inner:Nat=do return 3 end
@@ -53,7 +53,7 @@ let () =
     "10";
 
   run
-    {|total fun main() => (r:Nat) ensures r==4 do
+    {|fun main() => (r:Nat) effects {} ensures r==4 do
           var count:Nat=0
           let ignored=while count<4 invariant count<=4 decreases 4-count do
               let step=do count:=count+1 end
@@ -63,7 +63,7 @@ let () =
     "4";
 
   run
-    {|total fun main() => (r:Array[Nat,2]) ensures r==[7,2] do
+    {|fun main() => (r:Array[Nat,2]) effects {} ensures r==[7,2] do
           let result:Array[Nat,2]=do
               region scratch do
                   return [7,2]
@@ -74,7 +74,7 @@ let () =
     "[7,2]";
 
   run
-    {|total fun main() => (r:(Array[Nat,2],Nat)) ensures r==([9,5],12) do
+    {|fun main() => (r:(Array[Nat,2],Nat)) effects {} ensures r==([9,5],12) do
           var xs:Array[Nat,2]=[3,5]
           let answer:Nat=handle stop:Fail[Nat] in
               borrow splitMut(xs,1) as (a,b) do
@@ -90,7 +90,7 @@ let () =
     "([9,5],12)";
 
   run
-    {|total fun main() => (r:(Array[Nat,2],Nat)) ensures r==([9,5],9) do
+    {|fun main() => (r:(Array[Nat,2],Nat)) effects {} ensures r==([9,5],9) do
           var xs:Array[Nat,2]=[3,5]
           let answer:Nat=borrow splitMut(xs,1) as (a,b) do
               viewWrite(a,0,9)
@@ -101,7 +101,7 @@ let () =
     "([9,5],9)";
 
   run
-    {|total fun main() => (r:(Array[Nat,2],Nat)) ensures r==([9,5],12) do
+    {|fun main() => (r:(Array[Nat,2],Nat)) effects {} ensures r==([9,5],12) do
           var xs:Array[Nat,2]=[3,5]
           let answer:Nat=handle stop:Fail[Nat] in
               handle reader:Reader[Nat] in
@@ -130,7 +130,7 @@ let () =
     "15";
 
   run
-    {|total fun main() => (r:Nat) ensures r==15 do
+    {|fun main() => (r:Nat) effects {} ensures r==15 do
           do
               let increment=fun(x:Nat)=>x+7
               increment(8)
@@ -139,8 +139,8 @@ let () =
     "15";
 
   run
-    {|total fun positive(n:Nat) => (r:Nat) requires n>0 ensures r==n do n end
-      total fun main() => (r:Nat) ensures r==5 do
+    {|fun positive(n:Nat) => (r:Nat) effects {} requires n>0 ensures r==n do n end
+      fun main() => (r:Nat) effects {} ensures r==5 do
           if true then do
               positive(5)
           end else do
@@ -151,8 +151,8 @@ let () =
     "5";
 
   run
-    {|total fun main() => (r:Nat)
-          requires do let n:Nat=1 n>0 end
+    {|fun main() => (r:Nat)
+          effects {} requires do let n:Nat=1 n>0 end
           ensures r==(do let n:Nat=2 if n==2 then n+3 else 0 end end)
       do 5 end|}
     "5";
@@ -167,27 +167,27 @@ let () =
 
   run
     {|signature SERVICE do
-          total fun next(n:Nat) => (r:Nat)
-              ensures r==(do let local=n+1 local end)
+          fun next(n:Nat) => (r:Nat)
+              effects {} ensures r==(do let local=n+1 local end)
           end
       end
       module Service : SERVICE do
-          total fun next(input:Nat) => (result:Nat) do
+          fun next(input:Nat) => (result:Nat) effects {} do
               do let local=input+1 local end
           end
       end
-      total fun main() => (r:Nat) ensures r==9 do Service::next(8) end|}
+      fun main() => (r:Nat) effects {} ensures r==9 do Service::next(8) end|}
     "9";
 
   run
-    {|total fun read(cut:Nat) => (r:Nat) ensures r==(if cut<2 then cut else 0 end) do
+    {|fun read(cut:Nat) => (r:Nat) effects {} ensures r==(if cut<2 then cut else 0 end) do
           var xs:Array[Nat,2]=[0,0]
           if cut<2 then do
               let result=borrow splitMut(xs,cut) as (a,b) do viewLength(a) end
               result
           end else 0 end
       end
-      total fun main() => (r:Nat) ensures r==1 do read(1) end|}
+      fun main() => (r:Nat) effects {} ensures r==1 do read(1) end|}
     "1";
 
   List.iter
@@ -223,12 +223,12 @@ let () =
           next(do cut:=3 end,borrow splitMut(xs,cut) as (a,b) do viewLength(a) end)
       end|};
   let bad_domain =
-    parse_and_check "total fun main() => (r:Nat) ensures r==(do let unused:Nat=1/0 2 end) do 2 end"
+    parse_and_check "fun main() => (r:Nat) effects {} ensures r==(do let unused:Nat=1/0 2 end) do 2 end"
   in
   ensure (not (Prove.success (Prove.run bad_domain))) "discarded binding still needs its domain";
   let proof =
     parse_and_check
-      "total fun main() => (r:Nat) ensures r==(do let n:Nat=3 n+1 end) do do let n:Nat=2 n+2 end \
+      "fun main() => (r:Nat) effects {} ensures r==(do let n:Nat=3 n+1 end) do do let n:Nat=2 n+2 end \
        end"
   in
   ensure (Prove.replay proof (Prove.json proof (Prove.run proof))) "replay block proof";

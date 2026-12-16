@@ -10,7 +10,6 @@ let vector values = Interpret.Vector (Array.map nat values)
 let interface (fn : Syntax.function_decl) =
   ( fn.type_parameters,
     fn.dimensions,
-    fn.total,
     fn.effects,
     fn.instances,
     List.map (fun (name, typ) -> (name, L_language.Modules.type_key typ)) fn.parameters,

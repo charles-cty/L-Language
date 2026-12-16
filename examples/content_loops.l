@@ -1,5 +1,5 @@
-total fun sequence(n:Nat) => exists k:Nat. (result:Array[Nat,k])
-    ensures k==n
+fun sequence(n:Nat) => exists k:Nat. (result:Array[Nat,k])
+    effects {} ensures k==n
     ensures result==iota(n)
 do
     buffer output:Nat capacity n do
@@ -16,8 +16,8 @@ do
     end
 end
 
-total fun copy[n:Nat](input:Array[I64,n]) => (result:Array[I64,n])
-    ensures result==input
+fun copy[n:Nat](input:Array[I64,n]) => (result:Array[I64,n])
+    effects {} ensures result==input
 do
     buffer output:I64 capacity n do
         var i:Nat=0

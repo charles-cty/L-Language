@@ -103,7 +103,6 @@ and typ resolve bound = function
                    (expression resolve bound (Syntax.dimension_expression Diagnostic.nowhere arg))
              | TypeArgument t -> TypeArgument (typ resolve bound t))
            ds)
-  | TotalArrow t -> TotalArrow (typ resolve bound t)
   | Borrowed (family, t) -> Borrowed (family, typ resolve bound t)
   | (Scalar _ | Bytes | Never) as t -> t
 
@@ -261,7 +260,9 @@ let function_decl resolve rename name (fn : function_decl) =
                   Named
                     ( (if
                          List.mem b.subject fn.row_parameters
-                         && not (List.mem_assoc n fn.instances || Syntax.is_standard_effect n)
+                         && not
+                              (List.mem_assoc n fn.instances || Syntax.is_standard_effect n
+                              || Option.is_some (Effect_row.intrinsic_name n))
                        then resolve.lookup_name fn.span n
                        else rename n),
                       List.map
@@ -286,7 +287,8 @@ let function_decl resolve rename name (fn : function_decl) =
       List.map
         (fun (instance, operation, name, (condition : expr)) ->
           if List.mem_assoc name env || name = fn.result || Some name = fn.witness then
-            error condition.span "operation payload binder must be distinct from function header bindings";
+            error condition.span
+              "operation payload binder must be distinct from function header bindings";
           let rec fresh index =
             let candidate = "$payload$" ^ string_of_int index in
             if List.exists (fun (_, bound) -> bound = candidate) post then fresh (index + 1)
@@ -353,7 +355,6 @@ and block_key body =
     body
 
 and type_key = function
-  | TotalArrow t -> TotalArrow (type_key t)
   | Borrowed (family, t) -> Borrowed (family, type_key t)
   | (Scalar _ | Bytes | Never) as t -> t
   | Named (name, ds) ->
@@ -414,7 +415,9 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
     || List.map (fun b -> { b with label = type_key b.label }) signature.bounds
        <> List.map (fun b -> { b with label = type_key b.label }) definition.bounds
     || (definition.effects_explicit && definition.effect_tail <> signature.effect_tail)
-    || not (row_subset definition.effects signature.effects)
+    || not
+         (row_subset definition.effects
+            (if signature.effects_explicit then signature.effects else Syntax.unspecified_row.labels))
   then
     error definition.span "implementation of %s does not match its signature types or effects"
       definition.name;
@@ -426,8 +429,12 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
       definition with
       requires = inherited definition.requires signature.requires;
       ensures = inherited definition.ensures signature.ensures;
-      operation_conditions = inherited definition.operation_conditions signature.operation_conditions;
-      total = signature.total || definition.total;
+      operation_conditions =
+        inherited definition.operation_conditions signature.operation_conditions;
+      effects = (if definition.effects_explicit then definition.effects else signature.effects);
+      effect_tail =
+        (if definition.effects_explicit then definition.effect_tail else signature.effect_tail);
+      effects_explicit = definition.effects_explicit || signature.effects_explicit;
     }
   in
   let operation_keys clauses =
@@ -440,9 +447,10 @@ let interface resolve (signature : function_decl) (definition : function_decl) =
   let same_contracts =
     List.map expression_key implementation.requires = List.map expression_key signature.requires
     && List.map expression_key implementation.ensures = List.map expression_key signature.ensures
-    && operation_keys implementation.operation_conditions = operation_keys signature.operation_conditions
-    && implementation.total = signature.total
+    && operation_keys implementation.operation_conditions
+       = operation_keys signature.operation_conditions
     && List.sort compare implementation.effects = List.sort compare signature.effects
+    && implementation.effects_explicit = signature.effects_explicit
   in
   if same_contracts then [ implementation ]
   else
@@ -589,11 +597,7 @@ let map_member resolve = function
               if List.mem name effect.parameters then name else resolve.lookup_name at name);
         }
       in
-      Public_effect
-        {
-          effect with
-          operations = List.map (map_operation resolve) effect.operations;
-        }
+      Public_effect { effect with operations = List.map (map_operation resolve) effect.operations }
   | Public_theorem lemma ->
       let resolve =
         {
@@ -662,8 +666,14 @@ let rec member_key resolve item =
           operation_conditions =
             List.map
               (fun (instance, operation, name, goal) ->
-                (instance, operation, name, expression_key goal))
-              fn.operation_conditions;
+                let payload = "$payload" in
+                let identity = { resolve with lookup_name = (fun _ n -> n) } in
+                ( instance,
+                  operation,
+                  payload,
+                  expression_key (expression identity [ (name, payload) ] goal) ))
+              fn.operation_conditions
+            |> List.sort compare;
           effects = List.sort compare fn.effects;
           body = [];
         }
@@ -723,7 +733,8 @@ let rec member_key resolve item =
                   request = key op.request;
                   response = Option.map key op.response;
                   request_condition =
-                    Option.map (fun (a, body) -> ("$request", claim [ (a, "$request") ] body))
+                    Option.map
+                      (fun (a, body) -> ("$request", claim [ (a, "$request") ] body))
                       op.request_condition;
                   response_condition =
                     Option.map

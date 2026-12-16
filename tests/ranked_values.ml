@@ -141,7 +141,7 @@ let rejected =
     "fun main() => (r:I64) do let f:Ranked[fn(I64) -> I64,1]=rank(fun(x:I64)=>x,1) return 1 end";
     "fun main() => (r:I64) do let f=rank(sum,1) return 1 end";
     "fun main() => (r:I64) do var n:I64=3 let f=rank(fun(x:I64)=>x-n,0) return 1 end";
-    "fun read(x:I64) => (r:I64) effects { files } do let bytes=perform files.read(\"unused\") \
+    "fun read(x:I64) => (r:I64) effects {files,div,trap} do let bytes=perform files.read(\"unused\") \
      return x end fun main() => (r:I64) do let f=rank(read,0) return 1 end";
     "fun main() => (r:Array[Nat,2,3]) do let f=rank(fun(n:Nat)=>iota(n),0) return f([2,3]) end";
     "fun main() => (r:Array[I64,2]) do let f=rank(fun(x:I64)=>x,0) return f([1,2],[3,4]) end";
@@ -274,7 +274,7 @@ let () =
     "stored identity hid callback construction failure";
   let unknown =
     checked
-      "total fun apply(f:Ranked[fn(I64) -> I64,0],x:Array[I64,2]) => (r:Array[I64,2]) do return \
+      "fun apply(f:Ranked[fn(I64) -> I64,0],x:Array[I64,2]) => (r:Array[I64,2]) effects {} do return \
        f(x) end"
   in
   ensure (not (Prove.success (Prove.run unknown))) "unknown ranked callback certified total";

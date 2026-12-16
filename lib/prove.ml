@@ -1,4 +1,5 @@
 open Core
+module StringSet = Set.Make (String)
 include Logic_term
 include Vcgen.Source
 
@@ -15,9 +16,12 @@ type evidence = {
 
 type symbolic_handler = {
   protocol : Core.resumption;
+  instance : Core.binding option;
   opaque_exit : Vcgen.env -> Vcgen.context -> unit;
   dispatch :
     ((int * string) * symbolic_handler) list ->
+    Diagnostic.span ->
+    summary:bool ->
     Vcgen.env ->
     Vcgen.context ->
     expression list ->
@@ -41,6 +45,7 @@ let goal_kind evidence =
       | Operation_boundary _ -> "operation_boundary"
       | Operation_request _ -> "operation_request"
       | Operation_response _ -> "operation_response"
+      | Closure_safety -> "runtime_check"
       | Entry | Preservation _ -> "invariant"
       | Proof_step _ -> "proof")
 
@@ -463,6 +468,11 @@ let source_sorts normalized program =
     sorts := IntMap.add t.id (source_sort t) !sorts;
     List.iter collect (Core.children t)
   in
+  List.iter
+    (fun (_, (contract : Core.operation_contract)) ->
+      Option.iter (fun (_, goal) -> collect goal) contract.request_condition;
+      Option.iter (fun (_, _, goal) -> collect goal) contract.response_condition)
+    (Core.operation_contracts program);
   List.iter
     (fun fn ->
       List.iter collect (fn.requires @ fn.ensures @ List.map snd fn.operation_conditions);
@@ -2404,7 +2414,8 @@ let instantiate_rule (rule : Rewrite.rule) matched application =
         | Some previous -> previous = actual)
     | Array (a, ds), Array (b, es) -> List.length ds = List.length es && header_type a b
     | Function (xs, r, a), Function (ys, s, b) ->
-        Effect_row.is_empty a && Effect_row.is_empty b && header_types (r :: xs) (s :: ys)
+        Effect_row.has_no_requests a && Effect_row.has_no_requests b
+        && header_types (r :: xs) (s :: ys)
     | Storage (a, Owner), Storage (b, Owner) | Storage (a, Interval _), Storage (b, Interval _) ->
         header_type a b
     | Product xs, Product ys -> header_types xs ys
@@ -2479,7 +2490,7 @@ let instantiate_rule (rule : Rewrite.rule) matched application =
             true
         | _ -> false)
     | Storage _, (Op ((`BufferState | `ViewValue), _) | V (_, Storage _)) -> true
-    | (Function _ as expected), _ when b.total_callback ->
+    | (Function _ as expected), _ when Core.total_arrow b.typ ->
         Option.fold ~none:false ~some:(header_type expected) (expression_type value)
     | expected, _ -> Option.fold ~none:false ~some:(element expected) (expression_type value)
   in
@@ -3040,7 +3051,8 @@ let call_substitution p call =
   (callee, env)
 
 let observer_header ?(unconditional = true) fn =
-  fn.source.total && fn.source.effects = [] && fn.source.effect_tail = None && fn.instances = []
+  Syntax.promises_safe_termination fn.source
+  && fn.source.effects = [] && fn.source.effect_tail = None && fn.instances = []
   && ((not unconditional) || fn.requires = [])
   && (not (stores_callable fn.result.typ))
   && List.for_all
@@ -3048,7 +3060,7 @@ let observer_header ?(unconditional = true) fn =
          match parameter.typ with
          | Storage _ -> Core.observes_storage fn
          | Capability _ -> false
-         | _ -> parameter.total_callback || not (stores_callable parameter.typ))
+         | _ -> Core.total_arrow parameter.typ || not (stores_callable parameter.typ))
        fn.parameters
 
 let observations ?normalized p =
@@ -3141,7 +3153,10 @@ let inline_calls ?only ?normalized ?(allow = fun _ -> false) p ~caller subject =
         let args = List.map (expand path) args in
         let fn = Core.function_by_id p name in
         let residual = Op (`Call (name, site, types), args) in
-        if fn.source.effects <> [] || fn.source.effect_tail <> None then Unknown site
+        if
+          fn.source.effect_tail <> None
+          || List.exists (fun label -> Effect_row.intrinsic_name label = None) fn.source.effects
+        then Unknown site
         else if
           List.mem name path
           || (fn.requires <> [] && not (allow residual))
@@ -3612,7 +3627,7 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
         | Primitive ((`RankValue | `RankCallback), [ _ ]) -> []
         | Force (callback, arguments) ->
             callback_domain_goals
-              ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
+              ~total:(match callback.form with Variable b -> Core.total_arrow b.typ | _ -> false)
               ~entry_translate env context
               (substitute env (expression callback))
               (List.map
@@ -3881,7 +3896,9 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                     let callback_domains =
                       callback_domain_goals
                         ~total:
-                          (match callback.form with Variable b -> b.total_callback | _ -> false)
+                          (match callback.form with
+                          | Variable b -> Core.total_arrow b.typ
+                          | _ -> false)
                         ~entry_translate env (assumptions @ context)
                         (substitute env (expression callback))
                         (List.combine actuals contents) result
@@ -4007,7 +4024,10 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                 List.map
                   (bind_coordinates `Forall indices extents)
                   (callback_domain_goals
-                     ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
+                     ~total:
+                       (match callback.form with
+                       | Variable b -> Core.total_arrow b.typ
+                       | _ -> false)
                      ~entry_translate env (assumptions @ context)
                      (substitute env (expression callback))
                      [ (coordinate_type (List.length extents), coordinate) ]
@@ -4025,7 +4045,8 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                 if operation = `Foldr then [ item; accumulator ] else [ accumulator; item ]
               in
               ( callback_domain_goals
-                  ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
+                  ~total:
+                    (match callback.form with Variable b -> Core.total_arrow b.typ | _ -> false)
                   ~entry_translate env context callback_value arguments seed.typ,
                 Op (`Apply, callback_value :: List.map snd arguments) )
             in
@@ -4071,7 +4092,8 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
             List.map
               (fun goal -> Op (`Forall, [ index; Op (`Iota, [ length ]); goal ]))
               (callback_domain_goals
-                 ~total:(match callback.form with Variable b -> b.total_callback | _ -> false)
+                 ~total:
+                   (match callback.form with Variable b -> Core.total_arrow b.typ | _ -> false)
                  ~entry_translate env
                  (range_condition index length :: context)
                  (substitute env (expression callback))
@@ -4147,7 +4169,8 @@ let observer_instance context (fn : Core.function_decl) call =
                 true)
         | Array (a, ds), Array (b, es) -> List.length ds = List.length es && match_type a b
         | Function (xs, r, a), Function (ys, s, b) ->
-            Effect_row.is_empty a && Effect_row.is_empty b && match_types (r :: xs) (s :: ys)
+            Effect_row.has_no_requests a && Effect_row.has_no_requests b
+            && match_types (r :: xs) (s :: ys)
         | Storage (a, Owner), Storage (b, Owner) | Storage (a, Interval _), Storage (b, Interval _)
           ->
             match_type a b
@@ -5408,11 +5431,12 @@ let theorem_goals p ~contracts ~observed ~establish ~established (theorem : Synt
        of the same call can supply the evidence. *)
      List.iter
        (fun (b : binding) ->
-         if b.total_callback then
+         if Core.total_arrow b.typ then
            match rule.lhs with
            | Op (`Call (symbol, -1, _), args)
              when List.exists2
-                    (fun (formal : binding) arg -> formal.total_callback && arg = V (b.uid, b.typ))
+                    (fun (formal : binding) arg ->
+                      Core.total_arrow formal.typ && arg = V (b.uid, b.typ))
                     (Core.function_by_id p symbol).parameters args ->
                ()
            | _ ->
@@ -5621,14 +5645,18 @@ let solve_vc establish (vc : Vcgen.sequent) =
   (solved, Smt.timeout_count () > before)
 
 let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fun _ _ -> ())
-    ?(observed = []) ?(total = false) ?(contracts = []) ?(on_call = fun _ _ -> ())
-    ?(on_proof = fun _ _ -> ()) ?(theorems = []) p (fn : Core.function_decl) =
-  let mode = if fn.source.total || total then Vcgen.WP else WLP in
-  let total = mode = Vcgen.WP in
+    ?(observed = []) ?(termination = false) ?(checks = false) ?(contracts = [])
+    ?(on_call = fun _ _ -> ()) ?(on_proof = fun _ _ -> ()) ?(theorems = []) p
+    (fn : Core.function_decl) =
+  let mode = if termination then Vcgen.WP else WLP in
+  let allowed_trap = Effect_row.remove (fst Effect_row.trap) fn.row in
+  let permits_trap row = Effect_row.permits_static Effect_row.trap ~allowed:allowed_trap row in
   let computation_body = Cbpv.body normalized fn.symbol in
   let direct = Vcgen.local_thunks computation_body in
   let goals = ref [] and fresh = ref (-1) in
   let proof_results = ref [] and call_results = ref [] in
+  let detached = ref false in
+  let checking_closure = ref false in
   let loop_checks = Hashtbl.create 8 in
   let induction_dependencies context =
     List.filter_map
@@ -5816,10 +5844,11 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     ignore (discharge (Vcgen.sequent ?origin fn.source.name label context proposition))
   in
   let runtime_check t context =
-    emit ~origin:(obligation ~domain:true Evaluation t) ("domain of " ^ Core.term_string t) context
+    let site = if !checking_closure then Closure_safety else Evaluation in
+    emit ~origin:(obligation ~domain:true site t) ("domain of " ^ Core.term_string t) context
   in
   let check_shape env context expected (actual : term) value =
-    if total then
+    if checks then
       List.iter (runtime_check actual context) (value_shape_goals env expected actual.typ value)
   in
   let emit_term ?(prefix = "") ?(site = Postcondition) ?(on_failure = fun _ -> ()) env context goal
@@ -5872,7 +5901,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         else writes_arguments args
     | Execute (Perform _) -> None
     | Execute (Force ({ typ = Function (_, _, row); _ }, args)) ->
-        if not (Effect_row.is_empty row) then None else writes_arguments args
+        if not (Effect_row.has_no_requests row) then None else writes_arguments args
     | Execute (Access (definition, args)) when Storage.writes field definition.program ->
         writes_arguments args
     | Snapshot _ -> no_writes
@@ -6003,9 +6032,9 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               Core.map_type_parameters (fun id name ->
                   Option.value (List.assoc_opt id substitution) ~default:(TypeParameter (id, name)))
             in
-            ( Option.map (fun (a, claim) -> (a, Core.map_term_types apply claim))
-                c.request_condition,
-              Option.map (fun (a, b, claim) -> (a, b, Core.map_term_types apply claim))
+            ( Option.map (fun (a, claim) -> (a, Core.map_term_types apply claim)) c.request_condition,
+              Option.map
+                (fun (a, b, claim) -> (a, b, Core.map_term_types apply claim))
                 c.response_condition,
               c.footprint ))
           (List.assoc_opt (family, operation) (Core.operation_contracts p))
@@ -6055,7 +6084,11 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
       env callee.dimensions
   in
   let operation_name (instance : binding) operation = instance.name ^ "." ^ operation in
-  let payload = function [] -> Op (`Tuple, []) | [ value ] -> value | values -> Op (`Tuple, values) in
+  let payload = function
+    | [] -> Op (`Tuple, [])
+    | [ value ] -> value
+    | values -> Op (`Tuple, values)
+  in
   let operation_exit env context (instance : binding) operation response arguments =
     List.iter
       (fun ((((target : binding), name), binder), condition) ->
@@ -6065,8 +6098,10 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             | Abort -> Failure_postcondition
             | Once _ -> Operation_boundary (operation_name instance operation)
           in
-          emit_term ~site ~prefix:("on " ^ operation_name instance operation ^ ": ")
-            (IntMap.add binder.uid (payload arguments) env) context condition)
+          emit_term ~site
+            ~prefix:("on " ^ operation_name instance operation ^ ": ")
+            (IntMap.add binder.uid (payload arguments) env)
+            context condition)
       fn.operation_conditions
   in
   let request_snapshot env value =
@@ -6091,8 +6126,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     Option.iter
       (fun site ->
         let origin = Core.at_span at goal in
-        Vcgen.clause ~subject:fn.source.name ~site ~bindings:env
-          ~label:(Core.term_string goal) ~domain_label:("domain of " ^ Core.term_string goal)
+        Vcgen.clause ~subject:fn.source.name ~site ~bindings:env ~label:(Core.term_string goal)
+          ~domain_label:("domain of " ^ Core.term_string goal)
           ~domains ~condition:origin context value
         |> List.iter (fun vc -> ignore (discharge vc)))
       site;
@@ -6123,7 +6158,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
       (Hashtbl.find_opt split_sites site)
   in
   let check_split context (cut : Cbpv.computation) condition =
-    if total then runtime_check (Cbpv.origin cut) context condition;
+    if checks then runtime_check (Cbpv.origin cut) context condition;
     split_proof context cut.source (fun () ->
         Smt.with_purpose "splitMut boundary" (fun () ->
             Option.is_some (establish context condition)))
@@ -6188,6 +6223,12 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
       else map_expression_types (Core.call_substitution p t) value
     in
     let name = symbol.spelling in
+    if
+      (checks || !checking_closure)
+      && (not (permits_trap (Core.call_effects p t.id)))
+      && (!checking_closure || callee.source.effects_explicit || callee.source.effect_tail <> None
+         || List.mem callee.source.name (Core.syntax p).externals)
+    then runtime_check t context (Unknown t.id);
     (* Resource observations occur after all operands have completed. *)
     let input_values = List.map2 (snapshot env) arguments values in
     let before = instantiate callee input_values in
@@ -6208,7 +6249,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     let requires = List.for_all Fun.id results in
     record_call t (if preconditions = [] then [] else context) requires;
     let induction =
-      if total && symbol = fn.symbol then (
+      if termination && symbol = fn.symbol then (
         let descent = Vcgen.recursive_decrease fn.parameters values in
         let proved =
           discharge
@@ -6231,8 +6272,24 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         (fun (instance : binding) -> instance.name = name && Core.abortive_effect instance.typ)
         callee.instances
     in
+    let preserves_frame name =
+      abortive_effect name
+      || Option.is_some (Effect_row.intrinsic_name name)
+      ||
+      match List.find_opt (fun (b : binding) -> b.name = name) callee.instances with
+      | Some instance ->
+          List.for_all
+            (fun (op, _, response) ->
+              response = Abort
+              ||
+              match operation_contract instance op with
+              | Some (_, _, Syntax.Readonly) -> true
+              | _ -> false)
+            (Core.effect_operations instance.typ)
+      | None -> false
+    in
     let after =
-      if callee.source.effect_tail = None && List.for_all abortive_effect callee.source.effects then
+      if callee.source.effect_tail = None && List.for_all preserves_frame callee.source.effects then
         env
       else forget_effect_state env
     in
@@ -6243,7 +6300,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     let result =
       if
         (has_resources && not readonly) || callee.source.effect_tail <> None
-        || callee.source.effects <> []
+        || List.exists (fun label -> Effect_row.intrinsic_name label = None) callee.source.effects
         || (contract && callee.ensures <> [] && not (List.mem symbol observed))
       then if t.typ = Scalar Syntax.Unit then Op (`Tuple, []) else fresh_value t.typ
       else
@@ -6338,13 +6395,16 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               in
               let resolve = resolve_post conditions in
               let context =
-                List.map resolve (conditions @ facts) @ context
+                List.map resolve (conditions @ facts)
+                @ context
                 @ if contract then [ dependency ] else []
               in
               if not (List.exists (fun condition -> normalize condition = B false) context) then
                 request ~summary:true (IntMap.map resolve after) context actual operation
                   [ resolve payload ]
-                  (match response with Abort -> (fun _ _ _ -> assert false) | Once _ -> (fun _ _ _ -> ())))
+                  (match response with
+                  | Abort -> fun _ _ _ -> assert false
+                  | Once _ -> fun _ _ _ -> ()))
             (Core.effect_operations formal.typ))
       callee.instances instances
   in
@@ -6395,6 +6455,41 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     let operand v = logical_raw env (Vcgen.value temps v) in
     let compute ?(handlers = handlers) c = wp_compute ~verify ~handlers temps c in
     let context = match c.operation with Bind _ -> context | _ -> buffer_facts env @ context in
+    let rec contractual (body : Cbpv.computation) =
+      (match body.operation with
+      | Execute (Perform (instance, Scoped { ordinal; _ }, _)) ->
+          let op, _, _ = List.nth (Core.effect_operations instance.typ) ordinal in
+          Option.is_some (operation_contract instance op)
+      | Handle (instance, _, _, _, clauses) ->
+          List.exists (fun (op, _, _) -> Option.is_some (operation_contract instance op)) clauses
+      | _ -> false)
+      || List.exists contractual (Cbpv.children body)
+    in
+    let verify_closure (value : Cbpv.value) =
+      match value.form with
+      | Thunk (parameters, body) when Core.checks_closure p value.id || contractual body ->
+          let env =
+            List.fold_left
+              (fun env (b : binding) -> IntMap.add b.uid (fresh_value b.typ) env)
+              env parameters
+          in
+          let previous = !detached in
+          let previous_safety = !checking_closure in
+          let verify = Core.checks_closure p value.id in
+          detached := true;
+          checking_closure := verify;
+          Fun.protect
+            ~finally:(fun () ->
+              detached := previous;
+              checking_closure := previous_safety)
+            (fun () -> wp_compute ~verify ~handlers:[] temps body (fun _ _ _ -> ()) env context)
+      | _ -> ()
+    in
+    (match c.operation with
+    | Return value -> verify_closure value
+    | Execute (Force _) -> ()
+    | Execute instruction -> List.iter verify_closure (Cbpv.operands instruction)
+    | _ -> ());
     let done_ env context value =
       (match c.operation with
       | Execute (Record (name, _)) ->
@@ -6421,7 +6516,9 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     let request ~summary env context (instance : binding) operation arguments finish =
       let name = operation_name instance operation in
       let input, output, footprint =
-        Option.value (operation_contract instance operation) ~default:(None, None, Syntax.Unspecified)
+        Option.value
+          (operation_contract instance operation)
+          ~default:(None, None, Syntax.Unspecified)
       in
       let context =
         match input with
@@ -6431,12 +6528,14 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
             request_conditions ?site ~at:t.span env context arguments condition @ context
       in
       match List.assoc_opt (instance.uid, operation) handlers with
-      | Some handler -> handler.dispatch handlers env context arguments finish
+      | Some handler -> handler.dispatch handlers t.span ~summary env context arguments finish
       | None -> (
           match Core.effect_signature instance.typ operation with
-          | Some (_, Abort) -> operation_exit env context instance operation Abort arguments
+          | Some (_, Abort) ->
+              if not !detached then operation_exit env context instance operation Abort arguments
           | Some (_, Once response) ->
-              operation_exit env context instance operation (Once response) arguments;
+              if not !detached then
+                operation_exit env context instance operation (Once response) arguments;
               let after =
                 match (footprint, payload arguments) with
                 | Syntax.Readonly, _ -> env
@@ -6455,10 +6554,25 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                 match output with
                 | None -> context
                 | Some condition ->
-                    response_conditions ~at:t.span env after context arguments value condition @ context
+                    response_conditions ~at:t.span env after context arguments value condition
+                    @ context
               in
               finish after context value
           | _ -> finish (forget_buffers env) context (Unknown t.id))
+    in
+    let opaque_request env context operation handler =
+      match handler.instance with
+      | Some instance when Option.is_some (operation_contract instance operation) -> (
+          let request_type, _ = Option.get (Core.effect_signature instance.typ operation) in
+          match request_type with
+          | Storage _ ->
+              emit
+                ~origin:(obligation (Operation_request (operation_name instance operation)) t)
+                "borrowed request requires a concrete resource" context (B false)
+          | _ ->
+              let args = if request_type = Core.unit then [] else [ fresh_value request_type ] in
+              request ~summary:true env context instance operation args (fun _ _ _ -> ()))
+      | _ -> handler.opaque_exit env context
     in
     let branch (arm : Cbpv.computation) post env context =
       compute arm
@@ -6478,7 +6592,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                        parameters))
                  ||
                  match callback.typ with
-                 | Function (_, _, row) -> Effect_row.is_empty row
+                 | Function (_, _, row) -> Effect_row.has_no_requests row
                  | _ -> false ->
               `Force (parameters, body, args)
           | _ -> `Compute c.operation)
@@ -6615,9 +6729,11 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               (fun (formal : binding) (actual : binding) ->
                 if List.mem formal.name callee.source.effects then
                   List.iter
-                    (fun ((uid, _), handler) ->
-                      if uid = actual.uid && handler.protocol <> Abort then
-                        handler.opaque_exit (forget_effect_state env) context)
+                    (fun ((uid, op), handler) ->
+                      if
+                        uid = actual.uid && handler.protocol <> Abort
+                        && Option.is_none (operation_contract actual op)
+                      then handler.opaque_exit (forget_effect_state env) context)
                     handlers)
               callee.instances instances;
             if callee.source.effect_tail <> None then (
@@ -6634,14 +6750,17 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                        arg.typ))
                 args;
               List.iter
-                (fun ((uid, _), handler) ->
+                (fun ((uid, operation), handler) ->
                   if !open_ || List.mem uid !labels then
-                    handler.opaque_exit (forget_effect_state env) context)
+                    opaque_request (forget_effect_state env) context operation handler)
                 handlers);
             call ~request env context t symbol instances args values done_
         | Execute (Perform (instance, dispatch, arguments)) -> (
             match dispatch with
-            | External _ -> done_ (forget_buffers env) context (Unknown t.id)
+            | External operation ->
+                if verify && not (Host.recoverable operation) then
+                  runtime_check t context (Unknown t.id);
+                done_ (forget_buffers env) context (Unknown t.id)
             | Scoped { ordinal; request = payload; _ } ->
                 let name, _, _ = List.nth (Core.effect_operations instance.typ) ordinal in
                 let values =
@@ -6657,7 +6776,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         | ResumeScope (_, body) -> compute body done_ env context
         | Execute (Resume (binder, value)) -> (
             match List.assoc_opt (binder.uid, "$resume") handlers with
-            | Some handler -> handler.dispatch handlers env context [ operand value ] done_
+            | Some handler ->
+                handler.dispatch handlers t.span ~summary:false env context [ operand value ] done_
             | None -> done_ (forget_buffers env) context (Unknown t.id))
         | Handle (instance, body, result, returned, clauses) ->
             let boundary = ref done_ in
@@ -6665,10 +6785,11 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               List.map
                 (fun (operation, argument, (clause : Cbpv.computation)) ->
                   let protocol = snd (Option.get (Core.effect_signature instance.typ operation)) in
-                  let dispatch active env context arguments resume =
+                  let dispatch active _ ~summary env context arguments resume =
                     let before = env in
                     let response =
-                      Option.bind (operation_contract instance operation) (fun (_, response, _) -> response)
+                      Option.bind (operation_contract instance operation) (fun (_, response, _) ->
+                          response)
                     in
                     let resume_checked at env context value =
                       let context =
@@ -6676,7 +6797,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                         | None -> context
                         | Some condition ->
                             let site = Operation_response (operation_name instance operation) in
-                            response_conditions ~site ~at before env context arguments value condition
+                            response_conditions ~site ~at before env context arguments value
+                              condition
                             @ context
                       in
                       resume env context value
@@ -6685,17 +6807,17 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                       match (argument, arguments) with
                       | Some ({ typ = Storage _; _ } as binder : binding), [ V (id, Storage _) ]
                         when IntMap.mem id env ->
-                          let restore env context result =
+                          let restore at env context result =
                             let state = IntMap.find binder.uid env in
-                            (fun env context result -> resume_checked clause.span env context result)
+                            resume_checked at
                               (IntMap.add id state (IntMap.remove binder.uid env))
                               context result
                           in
                           (IntMap.add binder.uid (IntMap.find id env) env, restore)
                       | Some ({ typ = Storage _; _ } as binder : binding), [ payload ] ->
                           ( IntMap.add binder.uid payload (forget_buffers env),
-                            fun env context result ->
-                              resume_checked clause.span (forget_buffers env) context result )
+                            fun at env context result ->
+                              resume_checked at (forget_buffers env) context result )
                       | _ ->
                           ( (match (argument, arguments) with
                             | Some binder, [ payload ] -> IntMap.add binder.uid payload env
@@ -6706,7 +6828,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                                    = Core.unit ->
                                 env
                             | _ -> assert false),
-                            resume_checked clause.span )
+                            resume_checked )
                     in
                     let enclosing =
                       match protocol with
@@ -6724,7 +6846,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                         compute ~handlers:enclosing clause
                           (fun env context value ->
                             check_shape env context response (Cbpv.origin clause) value;
-                            resume env context value)
+                            resume (Cbpv.origin clause).span env context value)
                           env context
                     | Abort, _ ->
                         compute ~handlers:enclosing clause
@@ -6739,17 +6861,20 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                           | _ -> assert false
                         in
                         let outer = !boundary in
-                        let dispatch _ env context arguments after =
+                        let dispatch _ at ~summary:_ env context arguments after =
                           let value = List.hd arguments in
                           check_shape env context response (Cbpv.origin body) value;
                           let previous = !boundary in
                           boundary := after;
                           Fun.protect
                             ~finally:(fun () -> boundary := previous)
-                            (fun () -> resume env context value)
+                            (fun () ->
+                              resume at env context value;
+                              if summary then
+                                after (forget_effect_state env) context (fresh_value t.typ))
                         in
                         let resume_handler =
-                          { protocol; dispatch; opaque_exit = (fun _ _ -> ()) }
+                          { protocol; instance = None; dispatch; opaque_exit = (fun _ _ -> ()) }
                         in
                         compute
                           ~handlers:(((binder.uid, "$resume"), resume_handler) :: enclosing)
@@ -6762,7 +6887,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                     | Some _ -> ()
                     | None -> !boundary env context (fresh_value t.typ)
                   in
-                  ((instance.uid, operation), { protocol; dispatch; opaque_exit }))
+                  ( (instance.uid, operation),
+                    { protocol; instance = Some instance; dispatch; opaque_exit } ))
                 clauses
             in
             compute ~handlers:(installed @ handlers) body
@@ -6850,25 +6976,31 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               (fun env facts -> finish env facts (Op (`Tuple, [])))
               env context
         | Snapshot body -> compute body (fun _ _ v -> done_ env context v) initial_env context
-        | Execute (Force ({ typ = Function (_, _, row); _ }, _)) when not (Effect_row.is_empty row)
-          ->
-            if verify && fn.operation_conditions <> [] then runtime_check t context (Unknown t.id);
+        | Execute (Force ({ typ = Function (_, _, row); _ }, _))
+          when not (Effect_row.has_no_requests row) ->
+            if (verify && not (permits_trap row)) || fn.operation_conditions <> [] then
+              runtime_check t context (Unknown t.id);
             let row = Effect_row.normalize row in
             let env = forget_effect_state env in
             List.iter
-              (fun ((uid, _), handler) ->
+              (fun ((uid, operation), handler) ->
                 if row.tail <> None || List.exists (fun (label, _) -> label = uid) row.labels then
-                  handler.opaque_exit env context)
+                  opaque_request env context operation handler)
               handlers;
             done_ env context (fresh_value (Cbpv.result_type c))
-        | Execute (Force ({ typ = Function (parameters, _, _); _ }, args))
+        | Execute (Force ({ typ = Function (parameters, _, row); _ }, args))
           when List.exists (function Storage _ -> true | _ -> false) parameters ->
             (* A borrowed arrow specifies access, not a state postcondition.
                Forget resource facts even when its effect row is empty. *)
-            if verify && (total || fn.operation_conditions <> []) then runtime_check t context (Unknown t.id);
+            if verify && not (permits_trap row) then runtime_check t context (Unknown t.id);
             let after, facts = havoc_resources env args in
             done_ after (facts @ context) (fresh_value (Cbpv.result_type c))
         | (Quantify _ | Execute _) as operation ->
+            (match operation with
+            | Execute (Force ({ typ = Function (_, _, row); _ }, _))
+              when verify && not (permits_trap row) ->
+                runtime_check t context (Unknown t.id)
+            | _ -> ());
             let replacements =
               match operation with
               | Execute ins ->
@@ -6935,9 +7067,9 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
           (fun (key, handler) ->
             match handler.protocol with
             | Abort ->
-                let dispatch active env context values resume =
+                let dispatch active at ~summary env context values resume =
                   let env, context = leave env context in
-                  handler.dispatch active env context values resume
+                  handler.dispatch active at ~summary env context values resume
                 in
                 (key, { handler with dispatch })
             | Once _ -> (key, handler))
@@ -7058,7 +7190,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         evaluate env context x (fun env context value ->
             check_shape env context b.typ (Cbpv.origin x) value;
             (match (s.operation, b.typ) with
-            | Set _, Array (_, [ Dynamic _ ]) when total ->
+            | Set _, Array (_, [ Dynamic _ ]) when checks ->
                 let previous = logical env (V (b.uid, b.typ)) in
                 runtime_check (Cbpv.origin x) context (Op (`SameShape, [ previous; value ]))
             | _ -> ());
@@ -7232,7 +7364,8 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     check_shape env context fn.result.typ source value;
     List.iter (emit_term env context) fn.ensures
   in
-  wp_block ~verify:total ~handlers:[] ~exit computation_body fallthrough initial_env initial_context;
+  wp_block ~verify:checks ~handlers:[] ~exit computation_body fallthrough initial_env
+    initial_context;
   List.iter
     (fun (claim, dependencies, valid) -> on_proof claim (path_result dependencies valid))
     !proof_results;
@@ -7240,6 +7373,13 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     (fun (term, dependencies, valid) -> on_call term (path_result dependencies valid))
     !call_results;
   List.rev !goals
+  |> List.map (fun goal ->
+         match goal.origin with
+         | Some { site = Operation_request _ | Operation_response _ | Closure_safety; _ }
+           when proved goal
+                && Option.is_some (failed_induction [] (induction_dependencies goal.assumptions)) ->
+             { goal with rule = None; outcome = Diagnostic.Blocked }
+         | _ -> goal)
 
 (* The installed library is ordinary L source. Its rules are verified in
    isolation, without the client's assumptions or the library itself. Cache
@@ -7417,18 +7557,23 @@ end = struct
     let verify_functions observed certified theorems targets =
       let calls = ref [] and proofs = ref [] in
       let solver = solver observed certified theorems in
-      let total_dependencies = Hashtbl.create 16 in
-      let rec mark_total name =
-        if not (Hashtbl.mem total_dependencies name) then (
-          Hashtbl.add total_dependencies name ();
-          ignore
-            (Vcgen.for_all_calls ~program:p ~unknown:true
-               ~call:(fun _ callee ->
-                 mark_total callee;
-                 true)
-               (Cbpv.body normalized name)))
+      let dependencies label =
+        let required = Hashtbl.create 16 in
+        let rec mark name =
+          if not (Hashtbl.mem required name) then (
+            Hashtbl.add required name ();
+            ignore
+              (Vcgen.for_all_calls ~program:p ~unknown:true
+                 ~call:(fun _ callee ->
+                   mark callee;
+                   true)
+                 (Cbpv.body normalized name)))
+        in
+        List.iter (fun fn -> if Syntax.requires_check label fn.source then mark fn.symbol) functions;
+        required
       in
-      List.iter (fun fn -> if fn.source.total then mark_total fn.symbol) functions;
+      let terminating_dependencies = dependencies "div" in
+      let safe_dependencies = dependencies "trap" in
       let descents = Hashtbl.create 8 in
       let record_descent id valid =
         let previous = Option.value ~default:true (Hashtbl.find_opt descents id) in
@@ -7436,20 +7581,32 @@ end = struct
       in
       let rec terminating path name =
         let fn = Core.function_by_id p name in
-        let abortive_effect name =
+        let allowed = Effect_row.remove (fst Effect_row.div) fn.row in
+        let allows_div row = Effect_row.permits_static Effect_row.div ~allowed row in
+        let may_block =
           List.exists
-            (fun (instance : binding) -> instance.name = name && Core.abortive_effect instance.typ)
+            (fun (b : binding) ->
+              b.name = "files" && List.mem b.name fn.source.effects
+              && not (List.mem_assoc b.name fn.source.instances))
             fn.instances
         in
-        (not (List.mem name path))
-        && ((not (List.mem fn.source.name (Core.syntax p).externals)) || fn.source.total)
-        && fn.source.effect_tail = None
-        && List.for_all abortive_effect fn.source.effects
-        && Vcgen.for_all_calls ~program:p ~unknown:false
-             ~call:(fun site callee ->
-               if name = callee then Hashtbl.find_opt descents site = Some true
-               else terminating (name :: path) callee)
-             (Cbpv.body normalized name)
+        if List.mem fn.source.name (Core.syntax p).externals then
+          Syntax.requires_check "div" fn.source
+        else
+          (not (List.mem name path))
+          && (not may_block)
+          && ((not fn.source.effects_explicit) || not (List.mem "div" fn.source.effects))
+          && Vcgen.for_all_calls ~program:p ~unknown:false ~allows_div
+               ~call:(fun site callee ->
+                 if name = callee then Hashtbl.find_opt descents site = Some true
+                 else
+                   let target = Core.function_by_id p callee in
+                   ((not target.source.effects_explicit)
+                    && target.source.effect_tail = None
+                    && not (List.mem target.source.name (Core.syntax p).externals)
+                   || allows_div (Core.call_effects p site))
+                   && terminating (name :: path) callee)
+               (Cbpv.body normalized name)
       in
       let checked = Hashtbl.create 16 and visiting = Hashtbl.create 16 in
       let external_fn fn = List.mem fn.source.name (Core.syntax p).externals in
@@ -7467,9 +7624,10 @@ end = struct
                 if edge.caller = fn.symbol then verify (Core.function_by_id p edge.callee) else [])
               (Core.calls p)
           in
-          let total = Hashtbl.mem total_dependencies fn.symbol in
+          let termination = Hashtbl.mem terminating_dependencies fn.symbol in
+          let checks = Hashtbl.mem safe_dependencies fn.symbol in
           let recursive =
-            total
+            termination
             && List.exists
                  (fun (edge : Core.call_obligation) ->
                    edge.caller = fn.symbol && edge.callee = fn.symbol)
@@ -7479,8 +7637,8 @@ end = struct
             let local_calls = ref [] and local_proofs = ref [] in
             let goals =
               Smt.with_purpose fn.source.name (fun () ->
-                  prove_function ~normalized ~observed ~establish:(solver fn.source.name) ~total
-                    ~recursion ~on_descent:record_descent
+                  prove_function ~normalized ~observed ~establish:(solver fn.source.name)
+                    ~termination ~checks ~recursion ~on_descent:record_descent
                     ~on_call:(fun (term : term) valid ->
                       local_calls := (term.id, valid) :: !local_calls)
                     ~on_proof:(fun (claim : term) valid ->
@@ -7488,7 +7646,7 @@ end = struct
                     ~theorems ~contracts:!contracts p fn)
             in
             let goals =
-              if fn.source.total then
+              if Syntax.requires_check "div" fn.source then
                 let finite = terminating [] fn.symbol in
                 let vc = Vcgen.sequent fn.source.name "call graph termination" [] (B finite) in
                 goals @ [ make_evidence vc (if finite then Some Proof_rule.Termination else None) ]
@@ -7671,6 +7829,7 @@ let proof_diagnostic outcome { condition; site; domain; bindings } =
     | Operation_boundary op -> ("outgoing request of " ^ op, "", [])
     | Operation_request op -> ("request of " ^ op, "", [])
     | Operation_response op -> ("response of " ^ op, "", [])
+    | Closure_safety -> ("runtime check in a closure", "", [])
     | Assertion -> ("assertion", "", [])
     | Evaluation -> ("runtime check", "", [])
     | Requirement _ -> ("precondition", "", [])
@@ -7706,7 +7865,7 @@ let proof_diagnostic outcome { condition; site; domain; bindings } =
     | Entry | Preservation _ -> "E2201"
     | Assertion -> "E2301"
     | Proof_step _ -> "E2401"
-    | Evaluation -> "E2501"
+    | Evaluation | Closure_safety -> "E2501"
     | Postcondition | Failure_postcondition | Operation_boundary _ -> "E2101"
     | Operation_request _ | Operation_response _ -> "E2701"
   in
@@ -7793,7 +7952,7 @@ end = struct
   let executable admitted = require_closed (normalized admitted)
   let closed admitted = Cbpv.readback (executable admitted)
 
-  let verify_normalized ?(on_reject = fun _ -> ()) normalized =
+  let verify_normalized ?(on_reject = fun _ -> ()) ?(executable = false) normalized =
     let p = Cbpv.readback normalized in
     let reject (diagnostic : Diagnostic.t) =
       on_reject diagnostic;
@@ -7922,16 +8081,44 @@ end = struct
     in
     let (), requests =
       Smt.trace (fun () ->
-          if Core.operation_contracts p <> [] then (
-            let report, _, _, _ = Lazy.force verification in
-            List.iter
-              (fun goal ->
-                match goal.origin with
-                | Some ({ site = (Operation_request _ | Operation_response _); _ } as origin)
-                  when not (proved goal) ->
-                    reject (proof_diagnostic goal.outcome origin)
-                | _ -> ())
-              report.goals);
+          (if executable then
+             let required label =
+               List.fold_left
+                 (fun required fn ->
+                   if Syntax.requires_check label fn.source then
+                     Core.reachable p ~entry:fn.source.name
+                     |> List.fold_left
+                          (fun required dep -> StringSet.add dep.source.name required)
+                          required
+                   else required)
+                 StringSet.empty (Core.functions p)
+             in
+             let termination = required "div" and safety = required "trap" in
+             if not (StringSet.is_empty termination && StringSet.is_empty safety) then
+               let report, _, _, _ = Lazy.force verification in
+               let relevant goal =
+                 match goal_kind goal with
+                 | "runtime_check" -> StringSet.mem goal.subject safety
+                 | "termination" -> StringSet.mem goal.subject termination
+                 | _ -> false
+               in
+               match
+                 proof_diagnostics p { report with goals = List.filter relevant report.goals }
+               with
+               | first :: _ -> reject first
+               | [] -> ());
+          (if Core.operation_contracts p <> [] || Core.has_checked_closures p then
+             let report, _, _, _ = Lazy.force verification in
+             List.iter
+               (fun goal ->
+                 match goal.origin with
+                 | Some
+                     ({ site = Operation_request _ | Operation_response _ | Closure_safety; _ } as
+                      origin)
+                   when not (proved goal) ->
+                     reject (proof_diagnostic goal.outcome origin)
+                 | _ -> ())
+               report.goals);
           List.iter
             (fun (at, symbol) ->
               let report, _, _, _ = Lazy.force verification in
@@ -7972,7 +8159,10 @@ end = struct
          report) )
 
   let verify_open ?on_reject p = verify_normalized ?on_reject (Cbpv.normalize p)
-  let check_normalized ?on_reject p = verify_normalized ?on_reject (require_closed p)
+
+  let check_normalized ?on_reject p =
+    verify_normalized ?on_reject ~executable:true (require_closed p)
+
   let check ?on_reject p = check_normalized ?on_reject (Cbpv.normalize p)
 end
 
@@ -8047,7 +8237,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-85"
+let rules_version = "l-rules-86"
 
 let sort_json (id, sort) =
   let dimension = function
@@ -8186,12 +8376,31 @@ let admitted_json admitted report =
                      `List
                        (List.map
                           (fun (op : Syntax.effect_operation) ->
+                            let contract =
+                              List.assoc_opt (d.effect_name, op.operation)
+                                (Core.operation_contracts p)
+                            in
+                            let predicate term = expression_json (expression term) in
                             `Assoc
                               [
                                 ("operation", `String op.operation);
                                 ( "protocol",
                                   `String (if Option.is_none op.response then "never" else "once")
                                 );
+                                ( "request_condition",
+                                  Option.fold ~none:`Null ~some:predicate
+                                    (Option.bind contract (fun c ->
+                                         Option.map snd c.request_condition)) );
+                                ( "response_condition",
+                                  Option.fold ~none:`Null ~some:predicate
+                                    (Option.bind contract (fun c ->
+                                         Option.map (fun (_, _, goal) -> goal) c.response_condition))
+                                );
+                                ( "modifies",
+                                  match op.footprint with
+                                  | Syntax.Unspecified -> `Null
+                                  | Syntax.Readonly -> `List []
+                                  | Syntax.Request_storage -> `List [ `String "request" ] );
                               ])
                           d.operations) );
                  ])

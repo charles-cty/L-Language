@@ -157,7 +157,7 @@ let () =
          0 end"
         "implementation of main does not match";
       reject
-        "module Main signature fun main() => (r:I64) end fun main() => (r:I64) effects {files} do \
+        "module Main signature fun main() => (r:I64) end fun main() => (r:I64) effects {files,div,trap} do \
          return 0 end"
         "implementation of main does not match";
       reject ~call:"main$implementation"
@@ -171,7 +171,7 @@ let () =
       ensure (not (Prove.success (Prove.run (load ())))) "false implementation contract accepted";
       ignore
         (put "main.l"
-           "module Main signature fun main() => (r:I64) end total fun main() => (r:I64) do return \
+           "module Main signature fun main() => (r:I64) end fun main() => (r:I64) effects {} do return \
             0 end");
       ensure (Prove.success (Prove.run (load ()))) "total implementation of partial interface";
       reject
@@ -326,15 +326,15 @@ let () =
             "imported closure capture lifetime");
       ignore
         (put "numbers.l"
-           "module Numbers signature fun write(path:String) effects {files} end fun \
-            write(destination:String) effects {files} do perform \
+           "module Numbers signature fun write(path:String) effects {files,div,trap} end fun \
+            write(destination:String) effects {files,div,trap} do perform \
             files.write(destination,[65,0,66]) end");
       reject "import \"numbers.l\" as N fun main() effects {} do N::write(\"output\") end"
         "effect is not permitted";
       with_file ".bytes" (fun output ->
           ignore
             (put "main.l"
-               "import \"numbers.l\" as N fun copy(path:String) effects {files} do N::write(path) \
+               "import \"numbers.l\" as N fun copy(path:String) effects {files,div,trap} do N::write(path) \
                 end");
           let status, _, errors =
             lc [ "run"; main; "--entry"; "copy"; "--arg"; Yojson.Basic.to_string (`String output) ]

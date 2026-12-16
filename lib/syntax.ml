@@ -4,6 +4,7 @@ type scalar = Bool | Nat | I64 | Integer | Unit | String
 type effect_row = { labels : string list; tail : string option }
 
 let empty_row = { labels = []; tail = None }
+let unspecified_row = { labels = [ "div"; "trap" ]; tail = None }
 
 type expr = { node : expr_node; span : span }
 
@@ -43,7 +44,6 @@ and typ =
   | Function of typ list * typ * effect_row
   | Ranked of typ * expr list
   | Named of string * type_argument list
-  | TotalArrow of typ
   | Borrowed of string * typ
 
 and type_argument = TypeArgument of typ | DimensionArgument of expr
@@ -121,13 +121,25 @@ type function_decl = {
   ensures : expr list;
   operation_conditions : (string * string * string * expr) list;
   body : stmt list;
-  total : bool;
   effects : string list;
   effect_tail : string option;
   row_parameters : string list;
   effects_explicit : bool;
   span : span;
 }
+
+let requires_check label fn =
+  (fn.effects_explicit || fn.effect_tail <> None) && not (List.mem label fn.effects)
+
+let excludes label fn =
+  requires_check label fn
+  &&
+  match fn.effect_tail with
+  | None -> true
+  | Some tail ->
+      List.exists (fun b -> b.subject = tail && b.lacks && b.label = Named (label, [])) fn.bounds
+
+let promises_safe_termination fn = excludes "div" fn && excludes "trap" fn
 
 type theorem = {
   theorem_name : string;
@@ -441,7 +453,6 @@ let identifier p =
         "else";
         "true";
         "false";
-        "total";
         "theorem";
         "proof";
         "calc";
@@ -729,16 +740,12 @@ and suffix ?(fields = true) p minimum left =
     | _ -> left
 
 and parse_type p =
-  if accept p "total" then
-    match parse_type p with
-    | Function _ as t -> TotalArrow t
-    | _ -> error (current p).at "expected a function type after total"
-  else if accept p "fn" then (
+  if accept p "fn" then (
     expect p "(";
     let parameters = separated p ")" parse_type in
     expect p "->";
     let result = parse_type p in
-    let row = if accept p "effects" then effect_row p else empty_row in
+    let row = if accept p "effects" then effect_row p else unspecified_row in
     Function (parameters, result, row))
   else if accept p "borrow" then (
     let family = identifier p in
@@ -1101,7 +1108,7 @@ let generic_parameters ?(constraints = []) p =
     List.filter_map (function n, `Row -> Some n | _ -> None) binders,
     List.rev !bounds )
 
-let function_decl ?(constraints = []) ?(signature = false) p total =
+let function_decl ?(constraints = []) ?(signature = false) ?(model = false) p =
   let span = (current p).at in
   expect p "fun";
   let name = identifier p in
@@ -1195,10 +1202,9 @@ let function_decl ?(constraints = []) ?(signature = false) p total =
     ensures;
     operation_conditions = List.rev !operation_conditions;
     body;
-    total;
     effects = !effects;
     effect_tail = !effect_tail;
-    effects_explicit = signature || !effects_explicit;
+    effects_explicit = model || !effects_explicit;
     bounds = List.rev !bounds;
     provider = None;
     row_parameters;
@@ -1401,7 +1407,7 @@ let module_signature ~constraints p =
             Public_module (name, signature_ref p)
         | "model" ->
             ignore (take p);
-            Public_model (function_decl ~signature:true p true)
+            Public_model (function_decl ~signature:true ~model:true p)
         | "effect" -> Public_effect (effect_decl p true)
         | "type" ->
             let start = p.position in
@@ -1416,9 +1422,7 @@ let module_signature ~constraints p =
               Public_sum (sum_decl p true))
             else Abstract_type (name, types, dimensions, at)
         | "theorem" | "rewrite" -> Public_theorem (theorem ~signature:true p true)
-        | "fun" | "total" ->
-            let total = accept p "total" in
-            Public_function (function_decl ~constraints ~signature:true p total)
+        | "fun" -> Public_function (function_decl ~constraints ~signature:true p)
         | _ -> error (current p).at "unsupported signature member %s" (peek p)
       in
       items (item :: acc)
@@ -1459,7 +1463,6 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
           | Result (a, b) -> Result (rename a, rename b)
           | Function (ps, r, row) -> Function (List.map rename ps, rename r, row)
           | Ranked (t, rs) -> Ranked (rename t, rs)
-          | TotalArrow t -> TotalArrow (rename t)
           | Borrowed (family, t) -> Borrowed (family, rename t)
           | (Scalar _ | Bytes | Never) as t -> t
         in
@@ -1536,7 +1539,7 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
           let rec methods acc =
             if accept p "end" then List.rev acc
             else
-              let fn = function_decl ~signature:true p false in
+              let fn = function_decl ~signature:true p in
               methods (fn :: acc)
           in
           let methods = methods [] in
@@ -1562,7 +1565,7 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
               if acc = [] then error at "empty implicit module";
               declarations (acc @ fs) ts)
             else
-              let fn = function_decl ~constraints p false in
+              let fn = function_decl ~constraints p in
               if fn.type_parameters <> [] || fn.dimensions <> [] || fn.bounds <> [] then
                 error at "method parameters belong on the implicit module";
               let provider = Some { module_id; protocol; target; method_name = fn.name } in
@@ -1602,7 +1605,7 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
         declarations fs ts
     | "model" ->
         ignore (take p);
-        let fn = function_decl p true in
+        let fn = function_decl ~model:true p in
         models := fn.name :: !models;
         declarations (fn :: fs) ts
     | "record" ->
@@ -1639,18 +1642,13 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
         declarations fs ts
     | "signature" ->
         ignore (take p);
-        if peek p = "fun" || peek p = "total" then
-          let total = accept p "total" in
-          let fn = function_decl ~constraints ~signature:true p total in
+        if peek p = "fun" then
+          let fn = function_decl ~constraints ~signature:true p in
           signatures := fn :: !signatures
         else module_signatures := module_signature ~constraints p :: !module_signatures;
         declarations fs ts
     | "fun" ->
-        let f = function_decl ~constraints p false in
-        declarations (f :: fs) ts
-    | "total" ->
-        ignore (take p);
-        let f = function_decl ~constraints p true in
+        let f = function_decl ~constraints p in
         declarations (f :: fs) ts
     | "theorem" | "rewrite" ->
         let t = theorem p false in
@@ -1706,7 +1704,6 @@ let forwarders =
       if
         f.requires <> [] || f.ensures <> [] || f.instances <> [] || f.operation_conditions <> []
         || f.effects <> [] || f.type_parameters <> [] || f.row_parameters <> [] || f.witness <> None
-        || f.total
       then reject ();
       match f.body with
       | [ { statement = Return { node = Call ({ node = Name op; _ }, args); _ }; _ } ] ->

@@ -102,6 +102,7 @@ type statement = computation Block.statement
 type function_decl = {
   symbol : Core.function_id;
   source : Syntax.function_decl;
+  row : Effect_row.t;
   instances : Core.binding list;
   parameters : Core.binding list;
   dimensions : Core.binding list;
@@ -126,11 +127,18 @@ let rec representation = function
 let value_type (v : value) = classify v.typ
 let result_type { ctype = F t; _ } = representation t
 
+type operation_contract = {
+  type_parameters : int list;
+  request_condition : (Core.binding * computation) option;
+  response_condition : (Core.binding * Core.binding * computation) option;
+  footprint : Syntax.operation_footprint;
+}
+
 type t = {
   terms : (int, computation) Hashtbl.t;
   declarations : function_decl array;
   syntax : Syntax.program;
-  operation_contracts : ((string * string) * Core.operation_contract) list;
+  operation_contracts : ((string * string) * operation_contract) list;
   guards : Core.guard list;
   calls :
     (int
@@ -150,6 +158,8 @@ type t = {
   callbacks : (Diagnostic.span * Core.function_id) list;
   substitutions : (int * ((int * Core.typ) list * (int * Core.dim) list)) list;
   call_types : (int * Core.typ list) list;
+  call_effects : (int * Effect_row.t) list;
+  checked_closures : int list;
   call_instances : (int * Core.binding list) list;
 }
 
@@ -228,7 +238,7 @@ let rec has_effects c =
   | Execute (Force (callback, _))
     when match callback.typ with
          | Core.Function (parameters, _, row) ->
-             (not (Effect_row.is_empty row))
+             (not (Effect_row.has_no_requests row))
              || List.exists (function Core.Storage _ -> true | _ -> false) parameters
          | _ -> false ->
       true
@@ -302,7 +312,7 @@ let rec same_representation a b =
              | _ -> false)
            vs us
   | Core.Function (ps, r, row), Core.Function (qs, s, actual) ->
-      row = actual
+      Effect_row.requests row = Effect_row.requests actual
       && List.length ps = List.length qs
       && List.for_all2 same_representation ps qs
       && same_representation r s
@@ -737,6 +747,18 @@ let validate_program p =
         | Have _ | HaveBlock _ | Eval _ | Unpack _ -> ())
       body
   in
+  List.iter
+    (fun (_, contract) ->
+      List.iter
+        (fun condition ->
+          validate condition;
+          require (compatible Core.bool (result_type condition)))
+        (List.filter_map Fun.id
+           [
+             Option.map snd contract.request_condition;
+             Option.map (fun (_, _, condition) -> condition) contract.response_condition;
+           ]))
+    p.operation_contracts;
   Array.iteri
     (fun slot fn ->
       require (fn.symbol.slot = slot);
@@ -758,6 +780,7 @@ let normalize (program : Core.t) =
     {
       symbol = f.symbol;
       source = f.source;
+      row = f.row;
       instances = f.instances;
       parameters = f.parameters;
       dimensions = f.dimensions;
@@ -800,8 +823,22 @@ let normalize (program : Core.t) =
       paths = program.record_paths;
       constructions = program.constructions;
       callbacks = program.callback_contracts;
-      operation_contracts = program.operation_contracts;
+      operation_contracts =
+        List.map
+          (fun (key, (contract : Core.operation_contract)) ->
+            ( key,
+              {
+                type_parameters = contract.type_parameters;
+                request_condition =
+                  Option.map (fun (a, x) -> (a, term x)) contract.request_condition;
+                response_condition =
+                  Option.map (fun (a, b, x) -> (a, b, term x)) contract.response_condition;
+                footprint = contract.footprint;
+              } ))
+          program.operation_contracts;
       call_types = program.call_types;
+      call_effects = program.call_effects;
+      checked_closures = program.checked_closures;
       call_instances = program.call_instances;
     }
   in
@@ -909,6 +946,7 @@ let readback p : Core.t =
     {
       symbol = f.symbol;
       source = f.source;
+      row = f.row;
       instances = f.instances;
       parameters = f.parameters;
       dimensions = f.dimensions;
@@ -923,7 +961,19 @@ let readback p : Core.t =
   {
     functions = Array.map declaration p.declarations;
     syntax = p.syntax;
-    operation_contracts = p.operation_contracts;
+    operation_contracts =
+      List.map
+        (fun (key, contract) ->
+          ( key,
+            {
+              Core.type_parameters = contract.type_parameters;
+              request_condition =
+                Option.map (fun (a, x) -> (a, origin x)) contract.request_condition;
+              response_condition =
+                Option.map (fun (a, b, x) -> (a, b, origin x)) contract.response_condition;
+              footprint = contract.footprint;
+            } ))
+        p.operation_contracts;
     guards = p.guards;
     calls =
       List.map
@@ -948,6 +998,8 @@ let readback p : Core.t =
     constructions = p.constructions;
     callback_contracts = p.callbacks;
     call_types = p.call_types;
+    call_effects = p.call_effects;
+    checked_closures = p.checked_closures;
     call_instances = p.call_instances;
   }
 

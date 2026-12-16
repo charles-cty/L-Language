@@ -5,11 +5,11 @@ export type Error = ReadError(String) | ParseError(C::Error)
                   | OutputLimit(Nat) | WriteError(String)
 
 signature fun normalize(source:String,destination:String,limit:Nat)
-    => (result:Result[Nat,Error]) effects {files}
+    => (result:Result[Nat,Error]) effects {files,div,trap}
 end
 
 fun normalize(source:String,destination:String,limit:Nat)
-    => (result:Result[Nat,Error]) effects {files}
+    => (result:Result[Nat,Error]) effects {files,div,trap}
 do
     return match perform files.tryRead(source) with
         Err(reason)=>Err(ReadError(reason))

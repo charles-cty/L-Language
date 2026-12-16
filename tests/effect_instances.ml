@@ -9,7 +9,7 @@ let reader =
 
 let cases =
   [
-    ( "fun get[files:Reader[I64]]() => (r:I64) effects {files} do return perform files.get() end \
+    ( "fun get[files:Reader[I64]]() => (r:I64) effects {files,div,trap} do return perform files.get() end \
        fun main() => (r:I64) do return handle files:Reader[I64] in get[files]() with return x=>x \
        get()=>resume(7) end end",
       Ok "7" );
@@ -17,7 +17,7 @@ let cases =
       ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x get() \
          =>resume(7) end end",
       Ok "7" );
-    ( "fun stop[e:Fail[Array[Nat,2]]]() => (r:Nat) effects {e} do return perform \
+    ( "fun stop[e:Fail[Array[Nat,2]]]() => (r:Nat) effects {e,trap} do return perform \
        e.fail(compress([true,false],[3,7])) end fun main() => (r:Nat) do return handle \
        e:Fail[Bytes] in stop[e]() with return x=>x fail(xs)=>size(xs) end end",
       Error "ShapeMismatch" );
@@ -26,16 +26,16 @@ let cases =
        return x=>x get() =>resume([3,7]) end end",
       Ok "[3,7]" );
     ( reader
-      ^ "fun twice[c:Reader[I64]]() => (r:I64) effects {c} do return get[c]()+get[c]() end fun \
+      ^ "fun twice[c:Reader[I64]]() => (r:I64) effects {c,trap} do return get[c]()+get[c]() end fun \
          main() => (r:I64) do return handle c:Reader[I64] in twice[c]() with return x=>x get() \
          =>resume(7) end end",
       Ok "14" );
-    ( "fun diff[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b} do return perform \
+    ( "fun diff[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b,trap} do return perform \
        a.get()-perform b.get() end fun main() => (r:I64) do return handle a:Reader[I64] in handle \
        b:Reader[I64] in diff[a,b]() with return x=>x get() =>resume(11) end with return x=>x get() \
        =>resume(3) end end",
       Ok "-8" );
-    ( "fun diff[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b} do return perform \
+    ( "fun diff[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b,trap} do return perform \
        a.get()-perform b.get() end fun main() => (r:I64) do return handle a:Reader[I64] in \
        diff[a,a]() with return x=>x get() =>resume(11) end end",
       Ok "0" );
@@ -44,7 +44,7 @@ let cases =
          get[config]() with return x=>x get() =>resume(perform config.get()+1) end with return \
          x=>x get() =>resume(7) end end",
       Ok "8" );
-    ( "fun walk[outer:Reader[I64]](n:Nat) => (r:I64) effects {outer} do return handle \
+    ( "fun walk[outer:Reader[I64]](n:Nat) => (r:I64) effects {outer,trap} do return handle \
        local:Reader[I64] in if n==0 then perform outer.get() else walk[local](n-1) end with return \
        x=>x get() =>resume(perform outer.get()+1) end end fun main() => (r:I64) do return handle \
        seed:Reader[I64] in walk[seed](3) with return x=>x get() =>resume(10) end end",
@@ -214,7 +214,7 @@ let () =
   done;
   let model =
     checked
-      "fun difference[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b} do return perform \
+      "fun difference[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b,trap} do return perform \
        a.get()-perform b.get() end fun failAt[e:Fail[I64]](n:Nat,value:I64) => (r:I64) effects {e} \
        do if n==0 then return perform e.fail(value) else return failAt[e](n-1,value) end end fun \
        requests(x:I64,y:I64) => (r:I64) do return handle a:Reader[I64] in handle b:Reader[I64] in \
@@ -367,10 +367,10 @@ let () =
             (status = Unix.WEXITED 0 && String.trim output = "[3,7]" && errors = "")
             ("effect module CLI: " ^ errors);
           write library
-            "module Configuration signature fun copy(files:Nat) => (r:Nat) effects {files} end fun \
-             copy(input:Nat) => (r:Nat) effects {files} do return input end";
+            "module Configuration signature fun copy(files:Nat) => (r:Nat) effects {files,div,trap} end fun \
+             copy(input:Nat) => (r:Nat) effects {files,div,trap} do return input end";
           write application
-            "import \"configuration.l\" as C fun main() => (r:Nat) effects {files} do return \
+            "import \"configuration.l\" as C fun main() => (r:Nat) effects {files,div,trap} do return \
              C::copy(7) end";
           let program = load () |> Prove.admit in
           ensure

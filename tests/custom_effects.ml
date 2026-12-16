@@ -21,26 +21,80 @@ let () =
     |}
   in
   let main response =
-    protocol ^ {|fun main() => (r:Nat) do
-      return handle e:Input in
+    protocol
+    ^ {|fun main() => (r:Nat) do
+      return handle e:Input in do
         let bytes=readOne[e]()
         bytes[0]
-      with return value=>value read(count)=>|} ^ response ^ " end end"
+      end
+      with return value=>value read(count)=>|}
+    ^ response ^ " end end"
   in
   let source = main "resume([7])" in
   let program = checked source in
   ensure (Prove.success (Prove.run program)) "operation contract proof";
   let admitted = Prove.admit program in
   ensure (interpreted admitted = "7" && native admitted = "7") "operation contract execution";
-  ensure (rejects (fun () -> Prove.admit (checked (main "resume([])"))))
+  ensure
+    (rejects (fun () -> Prove.admit (checked (main "resume([])"))))
     "an invalid response was admitted";
   ensure
     (rejects (fun () ->
          Prove.admit
-           (checked (protocol ^ "fun invalid[e:Input]() => (r:Bytes) effects {e} do return perform e.read(0) end"))))
+           (checked
+              (protocol
+             ^ "fun invalid[e:Input]() => (r:Bytes) effects {e} do return perform e.read(0) end"))))
     "an invalid request was admitted";
   let discarded = checked (main "9") |> Prove.admit in
-  ensure (interpreted discarded = "9") "a discarded continuation required a response"
+  ensure (interpreted discarded = "9") "a discarded continuation required a response";
+  let non_tail =
+    protocol
+    ^ {|fun main() => (r:Nat) ensures r==1 do
+      return handle e:Input in readOne[e]() with
+        return value=>size(value) read(count)=>resume([7])+1
+      end
+    end|}
+  in
+  ensure
+    (not (Prove.success (Prove.run (checked non_tail))))
+    "an abstract non-tail resume lost the handler's subsequent computation";
+  let latent =
+    protocol
+    ^ {|fun main() => (r:Nat) do
+      return handle e:Input in do
+        let unused = fun()=>perform e.read(0)
+        7
+      end with return value=>value read(count)=>resume([7]) end
+    end|}
+  in
+  ensure
+    (rejects (fun () -> Prove.admit (checked latent)))
+    "a latent request bypassed its operation contract";
+  let borrowed =
+    {|effect Edit do
+        clear: borrow Buffer[Nat] -> ()
+          requires (b) bufferLength(b)>0
+          resumes (b, result) bufferLength(b)==0 and bufferCapacity(b)==old(bufferCapacity(b))
+          modifies {request}
+      end
+      fun main() => (out:Nat) effects {} ensures out==8 do
+        buffer b:Nat capacity 1 do
+          buffer other:Nat capacity 1 do
+            assert tryAppend(b,[7])
+            assert tryAppend(other,[8])
+            handle e:Edit in perform e.clear(b) with
+              return value=>value clear(view)=>resume(bufferTruncate(view,0))
+            end
+            assert bufferLength(b)==0
+            return bufferValues(other)[0]
+          end
+        end
+      end|}
+  in
+  let program = checked borrowed in
+  ensure (Prove.success (Prove.run program)) "borrowed response and frame proof";
+  let admitted = Prove.admit program in
+  ensure (interpreted admitted = "8" && native admitted = "8") "borrowed response and frame"
 
 let good =
   [
@@ -82,7 +136,8 @@ let good =
        stop(error)=>error end end",
       "19" );
     ( "effect Stop[E] do stop:E -> ! end fun abort[e:Stop[Nat]](b:borrow Buffer[Nat],x:Nat) \
-       effects {e} requires bufferLength(b)<bufferCapacity(b) ensures false on e.stop(error) ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do assert \
+       effects {e} requires bufferLength(b)<bufferCapacity(b) ensures false on e.stop(error) \
+       ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do assert \
        tryAppend(b,[x]) perform e.stop(x) end fun main() => (r:Bytes) do buffer b:Nat capacity 1 \
        do return handle e:Stop[Nat] in abort[e](b,19) with return value=>[] \
        stop(error)=>bufferValues(b) end end end",

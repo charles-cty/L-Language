@@ -161,7 +161,7 @@ let () =
           let f=fun(x:borrow Buffer[Nat])=>bufferTruncate(x,0) f(b) end|};
       {|fun test(f:fn(borrow MutSlice[Nat])->(),v:borrow MutSlice[Nat])
           requires values(v)==[7] ensures values(v)==[7] do f(v) end|};
-      {|total fun test(f:fn(borrow Buffer[Nat])->(),b:borrow Buffer[Nat]) do f(b) end|};
+      {|fun test(f:fn(borrow Buffer[Nat])->(),b:borrow Buffer[Nat]) effects {} do f(b) end|};
     ];
   List.iter
     (fun source ->
@@ -183,7 +183,7 @@ let () =
       {|fun test(f:fn(borrow MutSlice[Nat])->(),b:borrow Buffer[Nat])
           requires bufferValues(b)==[3,7] ensures bufferValues(b)[1]==7 do
           borrow splitMutChecked(b,1) as (left,right) do f(left) end end|};
-      {|total fun test(b:borrow Buffer[Nat]) requires bufferLength(b)==1 ensures bufferLength(b)==0 do
+      {|fun test(b:borrow Buffer[Nat]) effects {} requires bufferLength(b)==1 ensures bufferLength(b)==0 do
           let f=fun(x:borrow Buffer[Nat])=>bufferTruncate(x,0) f(b) end|};
     ];
   with_file ".facts" (fun directory ->

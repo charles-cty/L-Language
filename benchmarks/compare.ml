@@ -150,7 +150,6 @@ and block_json body =
 
 and type_json (ty : Syntax.typ) =
   match ty with
-  | TotalArrow t -> `List [ `String "total"; type_json t ]
   | Borrowed (family, scalar) -> `List [ `String "borrowed"; `String family; type_json scalar ]
   | Named (name, ds) ->
       `List
@@ -193,7 +192,6 @@ let signature (fn : Syntax.function_decl) =
       ("result", `String fn.result);
       ("result_type", type_json fn.result_type);
       ("witness", match fn.witness with None -> `Null | Some name -> `String name);
-      ("total", `Bool fn.total);
       ("effects", json_strings fn.effects);
       ("requires", `List (List.map expression_json fn.requires));
       ("ensures", `List (List.map expression_json fn.ensures));

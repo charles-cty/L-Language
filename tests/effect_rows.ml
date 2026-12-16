@@ -5,13 +5,74 @@ let apply =
   "fun apply[r:Effect](f:fn() -> Nat effects {|r}) => (out:Nat) effects {|r} do return f() end "
 
 let closed =
-  {|fun run[e:Reader[Nat]](f:fn()->Nat effects {e}) => (out:Nat) effects {e} do
+  {|fun run[e:Reader[Nat]](f:fn()->Nat effects {e,div,trap}) => (out:Nat) effects {e,div,trap} do
       return f()
     end |}
 
 let both =
   {|fun both[r:Effect](f:fn()->Nat effects {|r},g:fn()->Nat effects {|r})
         => (out:Nat) effects {|r} do return f()+g() end |}
+
+let () =
+  let apply =
+    {|fun apply[r:Effect](f:fn(Nat)->Nat effects {|r}, x:Nat)
+          => (out:Nat) effects {|r} where r: !div
+      do return f(x) end
+    |}
+  in
+  let good =
+    apply
+    ^ {|fun stop[e:Fail[Nat]](x:Nat) => (out:Nat) effects {e}
+        do return perform e.fail(x) end
+        fun main() => (out:Nat) effects {} do
+          return handle e:Fail[Nat] in apply(fun(x:Nat)=>stop[e](x),7)
+            with return value=>value fail(code)=>code end
+        end|}
+  in
+  let checked source = parse_and_check ~file:"static-effects.l" source in
+  let program = checked good in
+  ensure (Prove.success (Prove.run program)) "effectful callback excludes div";
+  let admitted = Prove.admit program in
+  ensure (interpreted admitted = Ok "7" && native admitted = Ok "7") "effectful callback execution";
+  let fail_check tail =
+    ensure (rejects (fun () -> checked (apply ^ tail))) "callback with possible div was accepted"
+  in
+  fail_check
+    {|fun forever(x:Nat) => (out:Nat) effects {div} do return forever(x) end
+      fun main() => (out:Nat) do return apply(forever,0) end|};
+  fail_check
+    {|fun forward[s:Effect](f:fn(Nat)->Nat effects {|s}) => (out:Nat) effects {|s}
+      do return apply(f,0) end|};
+  let proof source = Prove.success (Prove.run (checked source)) in
+  ensure
+    (proof "fun f() => (out:Nat) effects {trap} do return 1/0 end")
+    "a terminating calculation may declare trap";
+  ensure
+    (not (proof "fun f() => (out:Nat) effects {} do return 1/0 end"))
+    "a trap was hidden from a closed effect row";
+  ensure
+    (not (proof "fun f[s:Effect](x:Nat) => (out:Nat) effects {|s} do return f(x) end"))
+    "an open row hid unconditional recursion";
+  ensure
+    (proof
+       {|fun identity(x:Nat) => (out:Nat) effects {} do return x end
+         fun make() => (f:fn(Nat)->Nat effects {}) effects {} do return identity end
+         fun main() => (out:Nat) effects {} do let f=make() return f(7) end|})
+    "returned arrow lost its termination and safety guarantees";
+  ensure
+    (proof
+       {|fun make() => (f:fn(Nat)->Nat effects {}) do
+           return fun(x:Nat)=>if x==0 then 0 else 7/x end
+         end|})
+    "validated a safe returned closure over its entire domain";
+  ensure
+    (rejects (fun () ->
+         checked {|fun make() => (f:fn(Nat)->Nat effects {}) do return fun(x:Nat)=>7/x end|}
+         |> Prove.admit))
+    "an uncalled returned closure hid its trap";
+  ensure
+    (proof {|fun forever(x:Nat) => (out:Nat) effects {div} do return forever(x) end|})
+    "a safe computation can declare divergence"
 
 let cases =
   [
@@ -75,7 +136,7 @@ let cases =
       "21" );
     ( "eta adapter for fixed pure parameter",
       closed
-      ^ {|fun adapt[e:Reader[Nat]](f:fn()->Nat) => (n:Nat) effects {e} do
+      ^ {|fun adapt[e:Reader[Nat]](f:fn()->Nat) => (n:Nat) effects {e,div,trap} do
           return run[e](fun()=>f())
         end
         fun main() => (n:Nat) do
@@ -308,7 +369,10 @@ let () =
           (Core.functions checked)
       in
       ensure
-        (main.source.effects = [] && main.source.effect_tail = None)
+        (List.for_all
+           (fun label -> Option.is_some (Effect_row.intrinsic_name label))
+           main.source.effects
+        && main.source.effect_tail = None)
         (name ^ " outward effect row");
       let admitted = Prove.admit checked in
       expect ~label:(name ^ " interpreter") (fun () -> interpreted admitted) (Ok expected);

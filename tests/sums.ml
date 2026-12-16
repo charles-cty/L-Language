@@ -207,8 +207,8 @@ let () =
   let proof =
     checked
       "type Option[A] = None | Some(A) fun seven() => (r:Option[I64]) ensures match r with \
-       None=>false Some(value)=>value==7 end do return Some(7) end total fun unwrap(x:Option[I64]) \
-       => (r:I64) do return match x with None=>0 Some(value)=>value end end"
+       None=>false Some(value)=>value==7 end do return Some(7) end fun unwrap(x:Option[I64]) \
+       => (r:I64) effects {} do return match x with None=>0 Some(value)=>value end end"
   in
   ensure (Prove.success (Prove.run proof)) "sum constructor, match, and termination proofs";
   let report = Prove.json proof (Prove.run proof) in

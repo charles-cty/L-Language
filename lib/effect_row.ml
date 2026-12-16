@@ -3,18 +3,35 @@
 type label = int * string
 
 type t = { labels : label list; tail : variable option }
-and variable = { id : int; name : string; rigid : bool; mutable link : t option }
+
+and variable = {
+  id : int;
+  name : string;
+  rigid : bool;
+  mutable link : t option;
+  mutable absent : label list;
+}
 
 exception Mismatch of string
 
 let counter = ref 0
 let empty = { labels = []; tail = None }
+let div = (-2, "div")
+let trap = (-3, "trap")
+let static_labels = [ div; trap ]
+let intrinsic_name name = List.find_opt (fun (_, label) -> name = label) static_labels
+let is_static label = List.mem label static_labels
+let is_host (uid, _) = List.exists (fun (host, _, _) -> host = uid) Host.instances
 
-let fresh ?(rigid = false) name =
+let fresh ?(rigid = false) ?(absent = []) name =
   incr counter;
-  { labels = []; tail = Some { id = !counter; name; rigid; link = None } }
+  { labels = []; tail = Some { id = !counter; name; rigid; link = None; absent } }
 
-let make ?tail labels = { labels = List.sort compare labels; tail }
+let make ?tail labels =
+  let static, instances = List.partition is_static labels in
+  { labels = List.sort compare (List.sort_uniq compare static @ instances); tail }
+
+let unknown = make static_labels
 
 let rec normalize row =
   match row.tail with
@@ -25,12 +42,49 @@ let rec normalize row =
 
 let occurs id row = match (normalize row).tail with Some v -> v.id = id | None -> false
 
+let exclude label row =
+  let row = normalize row in
+  if List.mem label row.labels then raise (Mismatch ("effect row cannot contain " ^ snd label));
+  match row.tail with
+  | None -> ()
+  | Some v when List.mem label v.absent -> ()
+  | Some v when v.rigid ->
+      raise (Mismatch ("cannot establish that " ^ v.name ^ " excludes " ^ snd label))
+  | Some v -> v.absent <- label :: v.absent
+
+let assume_absent label row = Option.iter (fun v -> v.absent <- label :: v.absent) row.tail
+
+let excludes label row =
+  let row = normalize row in
+  (not (List.mem label row.labels))
+  && Option.fold ~none:true ~some:(fun v -> List.mem label v.absent) row.tail
+
+let permits_static label ~allowed actual =
+  let allowed = normalize allowed and actual = normalize actual in
+  List.mem label allowed.labels || excludes label actual
+  || (not (List.mem label actual.labels))
+     && match (allowed.tail, actual.tail) with Some a, Some b -> a.id = b.id | _ -> false
+
+let requests row =
+  let row = normalize row in
+  { row with labels = List.filter (fun l -> not (is_static l)) row.labels }
+
+let has_no_requests row =
+  let row = requests row in
+  row.labels = [] && row.tail = None
+
+let include_host_effects row =
+  let row = normalize row in
+  if List.exists is_host row.labels then make ?tail:row.tail (static_labels @ row.labels) else row
+
 let bind v row =
   let row = normalize row in
   if row.labels = [] && match row.tail with Some w -> w.id = v.id | None -> false then ()
   else if v.rigid then raise (Mismatch ("cannot specialize effect-row parameter " ^ v.name))
   else if occurs v.id row then raise (Mismatch "infinite effect row")
-  else v.link <- Some row
+  else (
+    List.iter (fun label -> exclude label row) v.absent;
+    v.link <- Some row)
 
 let difference left right =
   let rec take label before = function
@@ -46,8 +100,13 @@ let difference left right =
 let same_tail a b =
   match (a, b) with None, None -> true | Some a, Some b -> a.id = b.id | _ -> false
 
-let unify a b =
+let unify ?(allow_static_widening = false) a b =
   let a = normalize a and b = normalize b in
+  let a =
+    if allow_static_widening && b.tail = None then
+      make ?tail:a.tail (a.labels @ List.filter is_static b.labels)
+    else a
+  in
   let left, right = difference a.labels b.labels in
   if left = [] && right = [] && same_tail a.tail b.tail then ()
   else

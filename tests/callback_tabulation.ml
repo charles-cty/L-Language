@@ -74,7 +74,7 @@ let bad =
     "fun main() => (r:Array[Nat,2])ensures r==[7,8]do var f:fn(Nat)->Nat=fun(i:Nat)=>i+7 have \
      tabulate([2],f)==[7,8]by arithmetic f:=fun(i:Nat)=>i+11 return tabulate([2],f)end";
     "fun order(f:fn((Nat,Nat))->Nat,a:Nat,b:Nat)requires f((a,b))==7 ensures f((b,a))==7 do end";
-    "total fun unknown(f:fn(Nat)->Nat) => (r:Array[Nat,2])requires forall i in iota(2).f(i)==7 ensures \
+    "fun unknown(f:fn(Nat)->Nat) => (r:Array[Nat,2])effects {} requires forall i in iota(2).f(i)==7 ensures \
      r==[7,7]do return tabulate([2],f)end";
   ]
 

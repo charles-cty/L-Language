@@ -1,5 +1,5 @@
 fun tryCopy(source:String,destination:String) => (r:Result[Nat,String])
-    effects { files }
+    effects {files,div,trap}
 do
     let attempt = perform files.tryRead(source)
     return match attempt with

@@ -186,8 +186,8 @@ let () =
       "fun main() => (r:Array[I64,2]) do return rank(sub,(0,0))([1,2],[1,2,3]) end";
       "fun main() => (r:Array[I64,2]) do var captured:I64=1 return \
        rank(fun(x:I64)=>captured+x,0)([1,2]) end";
-      "fun external(x:I64) => (r:I64) effects {files} do perform files.write(\"output\",[1]) \
-       return x end fun main() => (r:Array[I64,2]) effects {files} do return rank(external,0)([1,2]) \
+      "fun external(x:I64) => (r:I64) effects {files,div,trap} do perform files.write(\"output\",[1]) \
+       return x end fun main() => (r:Array[I64,2]) effects {files,div,trap} do return rank(external,0)([1,2]) \
        end";
       "fun main() => (r:Array[I64,2]) do return rank(fun(x:I64)=>Ok(x),0)([1,2]) end";
     ];

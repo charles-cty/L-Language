@@ -217,7 +217,7 @@ let () =
   let admitted = Prove.admit program in
   let natural =
     good_program
-      "total fun sumLoop[n:Nat](xs:Array[Nat,n],seed:Nat) => (r:Nat)ensures r==foldl(add,seed,xs)do \
+      "fun sumLoop[n:Nat](xs:Array[Nat,n],seed:Nat) => (r:Nat)effects {} ensures r==foldl(add,seed,xs)do \
        var i:Nat=0 var acc=seed while i<n invariant i<=n invariant acc==foldl(add,seed,take(i,xs)) \
        decreases n-i do acc:=acc+xs[i]i:=i+1 end return acc end fun main() => (r:Nat)do return \
        sumLoop([3,7,11],2)end"

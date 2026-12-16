@@ -3,8 +3,8 @@ import "../stdlib/set.l" as S
 import "../stdlib/map.l" as M
 import "../stdlib/multiset.l" as Bag
 
-total fun main() => (r:Nat)
-    ensures r==3
+fun main() => (r:Nat)
+    effects {} ensures r==3
 do
     let xs:Array[Nat,2]=[1,2]
     let three:Nat=3
@@ -25,9 +25,9 @@ do
 end
 
 // The generic contracts retain the key and position bounds across updates.
-total fun replaceThenRead[A,n:Nat](xs:Array[A,n],m:Array[M::Entry[A],n],i:Nat,x:A)
+fun replaceThenRead[A,n:Nat](xs:Array[A,n],m:Array[M::Entry[A],n],i:Nat,x:A)
     => (r:(A,M::Entry[A]))
-    requires i<n
+    effects {} requires i<n
 do
     let ys=Seq::replace(xs,i,x)
     let updated=M::put(m,i,x)

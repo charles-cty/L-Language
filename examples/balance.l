@@ -16,9 +16,9 @@ proof
         iff balance>=-minimum(concat([0],sums(changes))) by arithmetic
 end
 
-total fun applyChanges[n:Nat](changes:Array[Integer,n],opening:Integer)
+fun applyChanges[n:Nat](changes:Array[Integer,n],opening:Integer)
     => (balance:Integer)
-    requires all(opening+concat([0],sums(changes))>=0)
+    effects {} requires all(opening+concat([0],sums(changes))>=0)
     ensures balance==opening+sum(changes)
     ensures balance>=0
 do

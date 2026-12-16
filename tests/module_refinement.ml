@@ -77,8 +77,8 @@ let good =
       "import \"library.l\" as R fun main() => (r:Nat) do return handle c:Reader[Nat] in \
        R::id[c](19) with return value=>value get() =>resume(23) end end",
       "19" );
-    ( "module R signature fun constant() => (r:Nat) ensures r>0 end total fun constant() \
-       => (r:Nat) ensures r==19 do return 19 end",
+    ( "module R signature fun constant() => (r:Nat) ensures r>0 end fun constant() \
+       => (r:Nat) effects {} ensures r==19 do return 19 end",
       "import \"library.l\" as R fun main() => (r:Nat) ensures r>0 do return R::constant() end",
       "19" );
     ( "module R signature fun copy[n:Nat](x:Array[Nat,n]) => exists k:Nat.(r:Array[Nat,k]) requires n>0 \
@@ -152,7 +152,7 @@ let () =
            => (out:Nat) ensures out>=v do return v end";
           "module R signature fun id(x:Nat) => (r:Nat) ensures r==x end fun id(v:Nat) \
            => (out:Nat) ensures out==v do return v+1 end";
-          "module R signature total fun id(x:Nat) => (r:Nat) requires x>0 end fun id(v:Nat) \
+          "module R signature fun id(x:Nat) => (r:Nat) effects {} requires x>0 end fun id(v:Nat) \
            => (out:Nat) requires true do var n=v while n>0 do n:=n-1 end return 0 end";
           "module R signature fun id[n:Nat](xs:Array[Nat,n]) => (r:Nat) requires n==0 ensures r==0 \
            end fun id[m:Nat](values:Array[Nat,m]) => (out:Nat) requires m==0 ensures out==values[0] \

@@ -141,15 +141,15 @@ let () =
            (returns projection owner))
         "writes to outer locations inside a borrow must update their versions");
   analyze
-    "fun read() => (r:Bytes) effects { files } do return perform files.read(\"input\") end fun \
-     caller() => (r:Bytes) effects { files } do return read() end" (fun projection derived ->
+    "fun read() => (r:Bytes) effects {files,div,trap} do return perform files.read(\"input\") end fun \
+     caller() => (r:Bytes) effects {files,div,trap} do return read() end" (fun projection derived ->
       let caller = symbol projection "function" "caller" in
       ensure
         (List.mem [ caller; -1 ] (derived "MayRead"))
         "the external file capability must retain its shared identity across calls");
   analyze
-    "fun read() => (r:Result[Bytes,String]) effects { files } do return perform \
-     files.tryRead(\"input\") end fun write() => (r:Result[(),String]) effects { files } do \
+    "fun read() => (r:Result[Bytes,String]) effects {files,div,trap} do return perform \
+     files.tryRead(\"input\") end fun write() => (r:Result[(),String]) effects {files,div,trap} do \
      return perform files.tryWrite(\"output\",[1]) end" (fun projection derived ->
       let reader = symbol projection "function" "read" in
       let writer = symbol projection "function" "write" in

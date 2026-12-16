@@ -6,7 +6,7 @@ let checked = parse_and_check ~file:"failure-contracts.l"
 let good =
   [
     "fun dimension[errors:Fail[Array[Nat,2]],n:Nat](xs:Array[Nat,n]) effects {errors} on errors.fail(error) ensures error==[n,n] do perform errors.fail([n,n]) end";
-    "fun partial[e:Fail[Nat]](n:Nat) effects {e} on e.fail(error) ensures true do perform \
+    "fun partial[e:Fail[Nat]](n:Nat) effects {e,trap} on e.fail(error) ensures true do perform \
      e.fail(n/0) end";
     "fun nested[e:Fail[Nat]](n:Nat) effects {e} on e.fail(error) ensures error==n do perform \
      e.fail(perform e.fail(n)) end";
@@ -20,7 +20,7 @@ let good =
      return perform e.fail(value) end";
     "fun never[e:Fail[Nat]](n:Nat) => (r:Nat) effects {e} ensures r==n on e.fail(error) ensures \
      false do return n end";
-    "total fun fail[e:Fail[Nat]](n:Nat) => (r:Nat) effects {e} ensures false on e.fail(error) ensures error==n do return perform e.fail(n) end";
+    "fun fail[e:Fail[Nat]](n:Nat) => (r:Nat) effects {e} ensures false on e.fail(error) ensures error==n do return perform e.fail(n) end";
     "fun branch[e:Fail[Nat]](n:Nat) => (r:Nat) effects {e} ensures r==n on e.fail(error) ensures n==0 and error==9 do if n==0 then return perform e.fail(9) else return n end end";
     "fun scoped[e:Fail[Nat]](n:Nat) => (r:Nat) effects {e} on e.fail(error) ensures error==n do \
      let error:Nat=n return perform e.fail(error) end";

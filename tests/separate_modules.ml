@@ -59,21 +59,95 @@ let () =
       reject
         (compile ~uses:[] "dup"
            "module Leaf do export record T do end end include Leaf include Leaf fun main() do end");
-      publish "Service" "signature S do fun fetch() => (r:Bytes) effects {files} end end";
+      publish "Service" "signature S do fun fetch() => (r:Bytes) effects {files,div,trap} end end";
       run
         (compile "fetch"
-           {|module Service fun fetch() => (r:Bytes) effects {files} do
+           {|module Service fun fetch() => (r:Bytes) effects {files,div,trap} do
          return perform files.read("ignored") end|});
       run
         (compile "handle"
-           {|import Service as I fun main() => (r:Bytes) effects {} do
+           {|import Service as I fun main() => (r:Bytes) effects {div,trap} do
          return handle files:FileSystem in I::fetch() with
          return x=>x read(path)=>resume([13]) write(request)=>resume(())
          tryRead(path)=>resume(Ok([7])) tryWrite(request)=>resume(Ok(()))
          end end|});
       run (link [ "fetch"; "handle" ]);
       execute "[13]";
-      let spec = "signature S do total fun ident(x:Nat) => (r:Nat) end end" in
+      let protocol =
+        {|effect Input do
+          read: Nat -> Bytes requires (n) n > 0 resumes (n, data) size(data)==n modifies {}
+          stop: Nat -> ! modifies {}
+        end|}
+      in
+      let load_header =
+        {|fun load[e:Input](out:borrow Buffer[Nat], bad:Bool) => (data:Bytes) effects {e}
+          requires bufferLength(out)==0 and bufferCapacity(out)>0
+          ensures not bad and size(data)==1
+          on e.read(n) ensures n==1 and not bad
+          on e.stop(code) ensures code==7 and bad and bufferValues(out)==[7]|}
+      in
+      publish "Transport" ("signature S do " ^ protocol ^ " " ^ load_header ^ " end end");
+      reject
+        (compile ~uses:[ "Transport" ] "invalid-transport"
+           ("module Transport " ^ protocol ^ " " ^ load_header
+          ^ {| do
+              if bad then return perform e.stop(9)
+              else return perform e.read(1) end
+            end|}
+           ));
+      run
+        (compile ~uses:[ "Transport" ] "transport"
+           ("module Transport " ^ protocol ^ " " ^ load_header
+          ^ {| do
+              if bad then
+                assert tryAppend(out,[7])
+                return perform e.stop(7)
+              else return perform e.read(1) end
+            end|}
+           ));
+      let handler_header = "fun get(bad:Bool) => (out:Nat) effects {} ensures out==7 end" in
+      publish "Handler" ("signature S do " ^ handler_header ^ " end");
+      let handler bytes =
+        {|module Handler import Transport as T
+          fun get(bad:Bool) => (out:Nat) effects {} ensures out==7 do
+            buffer b:Nat capacity 1 do
+              return handle e:T::Input in T::load[e](b,bad)
+                with return data=>6+size(data)
+                  read(n)=>resume(|}
+        ^ bytes ^ {|) stop(code)=>bufferValues(b)[0] end
+            end
+          end|}
+      in
+      let both = [ "Transport"; "Handler" ] in
+      reject (compile ~uses:both "bad-handler" (handler "[]"));
+      run (compile ~uses:both "handler" (handler "[0]"));
+      run
+        (compile ~uses:both "protocol-client"
+           {|import Handler as H
+             fun main() => (out:Nat) effects {} ensures out==14 do
+               return H::get(false)+H::get(true)
+             end|});
+      run (link [ "protocol-client"; "handler"; "transport" ]);
+      execute "14";
+      let apply_header =
+        {|fun apply[r:Effect](f:fn(Nat)->Nat effects {|r}, x:Nat)
+            => (out:Nat) effects {|r} where r: !div|}
+      in
+      publish "Apply" ("signature S do " ^ apply_header ^ " end end");
+      run
+        (compile ~uses:[ "Apply" ] "apply" ("module Apply " ^ apply_header ^ " do return f(x) end"));
+      run
+        (compile ~uses:[ "Apply" ] "apply-client"
+           {|import Apply as A
+              fun stop[e:Fail[Nat]](x:Nat) => (out:Nat) effects {e}
+                do return perform e.fail(x) end
+              fun main() => (out:Nat) effects {} do
+                return handle e:Fail[Nat] in A::apply(fun(x:Nat)=>stop[e](x),7)
+                  with return value=>value fail(code)=>code end
+              end|});
+      run (link [ "apply-client"; "apply" ]);
+      execute "7";
+      let spec = "signature S do fun ident(x:Nat) => (r:Nat) effects {} end end" in
       publish "Service" spec;
       let client =
         "import Service as I fun main() => (r:Bool) ensures r do\n\
@@ -109,7 +183,7 @@ let () =
       reject (compile "invalid.lmo" (provider "return ident(x)"));
       reject (compile "invalid.lmo" (provider "return x/0"));
       reject (link [ "client.lmo"; "implementation.lmo"; "implementation.lmo" ]);
-      publish "Service" "signature S do total fun ident(x:Nat) => (r:Nat) ensures r==x end end";
+      publish "Service" "signature S do fun ident(x:Nat) => (r:Nat) effects {} ensures r==x end end";
       reject (compile "implementation.lmo" (provider "return x+1"));
       run (compile "implementation.lmo" (provider "return x"));
       reject (link [ "client.lmo"; "implementation.lmo" ]);
@@ -163,8 +237,8 @@ let () =
       reject (compile ~uses "stale" "import User as U fun main() do end");
       let nested =
         "signature Inner do type T model fun value(x:T) => (r:Nat) end\n\
-        \      total fun make(x:Nat) => (r:T) ensures value(r)==x end\n\
-        \      total fun read(x:T) => (r:Nat) ensures r==value(x) end end\n\
+        \      fun make(x:Nat) => (r:T) effects {} ensures value(r)==x end\n\
+        \      fun read(x:T) => (r:Nat) effects {} ensures r==value(x) end end\n\
         \      signature S do module Inner : Inner fun seed() => (r:Inner::T) ensures \
          Inner::value(r)==7 end end"
       in

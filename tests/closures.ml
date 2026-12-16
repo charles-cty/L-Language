@@ -229,10 +229,10 @@ let () =
         (not (Prove.success (Prove.run program)))
         "unknown or recursive callback received a termination proof")
     [
-      "total fun invoke(f:fn(I64) -> I64,x:I64) => (r:I64) do return f(x) end";
-      "total fun lifted(f:fn(I64) -> I64,x:Array[I64,3]) => (r:Array[I64,3]) do return \
+      "fun invoke(f:fn(I64) -> I64,x:I64) => (r:I64) effects {} do return f(x) end";
+      "fun lifted(f:fn(I64) -> I64,x:Array[I64,3]) => (r:Array[I64,3]) effects {} do return \
        rank(f,0)(x) end";
-      "fun loop(x:I64) => (r:I64) do return loop(x) end total fun invoke() => (r:I64) do return \
+      "fun loop(x:I64) => (r:I64) do return loop(x) end fun invoke() => (r:I64) effects {} do return \
        (fun(x:I64)=>loop(x))(1) end";
     ];
   List.iter
@@ -242,8 +242,8 @@ let () =
         (Prove.success (Prove.run program))
         "finite literal application or closure creation lost termination")
     [
-      "total fun invoke() => (r:I64) do return (fun(x:I64)=>x+1)(2) end";
-      "fun loop(x:I64) => (r:I64) do return loop(x) end total fun make() => (r:fn(I64) -> I64) do \
+      "fun invoke() => (r:I64) effects {} do return (fun(x:I64)=>x+1)(2) end";
+      "fun loop(x:I64) => (r:I64) do return loop(x) end fun make() => (r:fn(I64) -> I64) effects {} do \
        return fun(x:I64)=>loop(x) end";
     ];
   Printf.printf

@@ -56,7 +56,7 @@ let bad =
     "fun wrong(f:fn(Nat,Nat) -> Nat)requires f(2,7)==13 ensures f(7,2)==13 do end";
     "fun outside(f:fn(Nat) -> Nat,n:Nat)requires forall i in iota(n). f(i)==7 ensures f(n)==7 do end";
     "fun unknown(f:fn(Nat) -> Nat) => (r:Nat)ensures r==7 do return f(0)end";
-    "total fun unknown(f:fn(Nat) -> Nat) => (r:Nat)requires f(0)==7 ensures r==7 do return f(0)end";
+    "fun unknown(f:fn(Nat) -> Nat) => (r:Nat)effects {} requires f(0)==7 ensures r==7 do return f(0)end";
     "fun later(f:fn(Nat) -> Nat)requires exists i in iota(2). f(i)==7 ensures f(1)==f(1)do end";
     "fun stale() => (r:Nat)ensures r==7 do var f:fn(Nat) -> Nat=fun(i:Nat)=>i+7 have f(0)==7 by \
      arithmetic f:=fun(i:Nat)=>i+11 return f(0)end";
