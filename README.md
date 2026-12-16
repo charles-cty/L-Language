@@ -72,6 +72,11 @@ anonymous function with `fun(x:T) => expression`. Write its type as
 `fn(T) -> U`. The unit type and its value are both written `()`. Use `!` for
 a result that cannot return normally.
 
+A [generic function name](docs/generic-functions.md#named-functions-as-values)
+can serve as a callback or a stored function value. For a function
+`identity[A]` returning its input, `let f:fn(Nat)->Nat=identity` selects
+the `Nat` instance.
+
 Use a [block expression](docs/value-blocks.md) `do … end` to sequence bindings,
 state changes or effects and produce a value. Its last expression supplies the
 result. A function with a non-unit result can also supply it with a final expression.

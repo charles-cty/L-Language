@@ -30,9 +30,9 @@ Declare [capability constraints](implicit-evidence.md) for overloaded operations
 or supply an explicit typed callback.
 
 Each direct call gets fresh inference variables. The declared result context
-constrains them first. Arguments then constrain them in source order; each
-argument is unified before the next argument is checked. This lets a callback
-parameter determine the numeric type of later literal arguments:
+constrains them first. Arguments then contribute type information in source
+order. A callback parameter can determine the numeric type of later literal
+arguments.
 
 ```text
 fun apply[A,B](f:fn(A) -> B,value:A) => (result:B) do
@@ -53,9 +53,45 @@ Unconstrained numeric literals use I64. An annotation supplies another type
 when no argument or result context determines it. Generic record and sum
 constructors still need their expected nominal type. Local bindings do not
 generalize value-type parameters. Inferred lambdas can generalize their
-[outer effect row](effect-rows.md#unifying-callback-rows). Named array callbacks
-such as `rank(identity,0)` instantiate the function at the cell types. An
-explicit lambda can adapt a generic name to another higher-order argument.
+[outer effect row](effect-rows.md#unifying-callback-rows).
+
+## Named functions as values
+
+A function name can appear wherever an arrow type is expected, including a
+local annotation, callback argument, record field or return expression.
+
+```text
+total fun identity[A](x:A) => (r:A) do return x end
+
+fun apply[A,B](f:fn(A)->B,x:A) => (r:B) do return f(x) end
+
+fun main() => (r:(Nat,Bool,Array[Nat,2])) do
+    let f:fn(Nat)->Nat=identity
+    let b=apply(identity,true)
+    let xs:Array[Nat,2]=[3,7]
+    return (apply(identity,42),b,map(f,xs))
+end
+```
+
+The result is `(42,true,[3,7])`. In each call to `apply`, the signature of
+`identity` equates the input and output types before the checker reaches
+the second argument. The result context selects `Nat` for `42`. In the other
+call, `true` selects `Bool`. If a named callback needs implicit methods, the
+checker can finish selecting them after later arguments determine the target
+type. Runtime argument evaluation stays left to right.
+
+Each occurrence selects one instance. The binding `f` above accepts only
+`Nat`. Writing `let f=identity` leaves the type argument unknown and is
+rejected. A monomorphic name with a complete signature needs no annotation.
+A local binding shadows an unqualified function name.
+
+The checker builds a closure whose body calls the declaration with fresh
+parameters. Creating the closure does not execute the function. The call
+still needs evidence for its preconditions, and `map` still requires a
+[total callback](closures.md#application-and-shapes). Array combinators
+such as `rank(identity,0)` supply cell types. To pass explicit instance
+arguments or adapt an exact effect row, write a lambda such as
+`fun(x:Nat)=>query[service](x)`.
 
 ## Execution and safety
 
@@ -100,7 +136,7 @@ end
 
 Binder counts and instantiated interface structure must agree. Public types
 must remain visible through the interface. Imported generic names support
-direct calls, named array callbacks, and CLI argument adapters.
+direct calls, contextual function values, array callbacks and CLI argument adapters.
 
 Proof reports use [the current rules](vcgen.md#proof-rules). Replay checks the source and rule version and
 reruns the trusted verifier. General higher-order behavioral contracts,

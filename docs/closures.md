@@ -12,7 +12,10 @@ Anonymous functions use `fun(x:T) => expression`. A local function type can
 supply the parameter type, as in `let f:fn(Nat)->Nat=fun(x)=>x`. Array
 combinators can also supply it from their input types. Borrowed parameters
 still require annotations. Without a known parameter type, write it explicitly.
-Later uses of a binding never determine its type.
+Later uses of a binding never determine its type. For a [named generic
+function](generic-functions.md#named-functions-as-values), supply an arrow
+context such as `let f:fn(Nat)->Nat=identity`. The checker uses the same
+closure and direct-call checks as for a forwarding lambda.
 
 Checking is bidirectional. An unannotated binding synthesizes its type from
 the initializer. An annotation or declared result checks the expression
