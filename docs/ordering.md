@@ -43,7 +43,7 @@ stable selection preserves order. This also works when the input order follows f
 precondition. Nested stable selections preserve order. Source mask/data shape
 conditions remain separate obligations.
 
-[positive_sorted.l](../examples/positive_sorted.l) now states both `sorted(r)`
+[positive_sorted.l](../examples/positive_sorted.l) states both `sorted(r)`
 and the explicit pairwise relation over its returned length. Grade/gather and
 selection establish these clauses without a user loop invariant. Its result
 equality still specifies exact values and multiplicities.
@@ -63,7 +63,7 @@ Index domains and shape checks remain mandatory. A source function named
 
 ## Reports and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules). Ordering evidence records bounded comparison premises
+Reports use [the current rules](vcgen.md#proof-rules). Ordering evidence records bounded comparison premises
 when available and declares `trusted finite ordering rules`, primitive
 contracts, the VC encoder, and cvc5. Dependencies survive imported theorem
 applications. Replay rejects older versions and reruns the trusted verifier;

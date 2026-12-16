@@ -75,12 +75,11 @@ modes use the same call and erased-claim admission rules.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules). They retain the original premise, fresh position,
+Reports use [the current rules](vcgen.md#proof-rules). They retain the original premise, fresh position,
 membership bounds, and instantiated predicate in their logical assumptions.
 The dependency `trusted bounded existential elimination` identifies this
 rule. Replay checks the source and rule versions and reruns the trusted
-verifier. Reports retain `certificate_checked: false`; Lean/Rocq semantics
-remain deferred.
+verifier. Reports retain `certificate_checked: false`.
 
 [existential_proofs.ml](../tests/existential_proofs.ml) covers nested and
 separate witnesses, range and literal domains, Bool and structured values,

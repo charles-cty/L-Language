@@ -123,12 +123,12 @@ statements can use public module declarations; their proofs can use private
 helpers. Qualified theorem names are resolved separately from executable
 function names. Proof commands have no runtime allocation or external effect.
 
-Reports use [the current rules](implementation-status.md#proof-rules). They retain instantiated claims, premise contexts,
+Reports use [the current rules](vcgen.md#proof-rules). They retain instantiated claims, premise contexts,
 `theorem:name` dependencies, and transitive trusted dependencies. Source,
 module, or rule changes invalidate replay. Replay reruns the trusted verifier;
 reports retain `certificate_checked: false`. Parsing, elaboration,
 substitution, rule implementation, domain translation, and the scalar solver
-remain in the trusted base. Lean/Rocq semantics remain deferred.
+remain in the trusted base.
 
 [Nat induction, Boolean cases, and explicit existential witnesses](inductive-proofs.md)
 extend these commands with local proof branches. General array/datatype

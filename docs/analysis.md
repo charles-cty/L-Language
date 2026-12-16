@@ -29,23 +29,24 @@ capability. These IDs have no runtime meaning.
 | `ValueFlow(out,input)` | Possible value origin, including branch/loop joins |
 | `Grade`, `Sort`, `Gather`, `Filter`, `Map` | Resolved array combinators and value operands |
 
-Node kinds 0–19 are number, string, Bool, variable, vector, product, unary,
+Node kinds 0–16 are number, string, Bool, variable, vector, product, unary,
 binary, primitive, direct call, index, conditional, lambda, quantifier, old,
-perform, handle, constructor, projection, and Result match. Kind 20 is a
-statement. Kind 21 is a named record constructor. Its ordered children follow
-source field order. Record fields contribute conservative value flow, and
+perform, and handle. Kind 18 is a projection. Kind 20 is a statement.
+Kinds 17 and 19 are unused. Kind 21 is a named record constructor. Its
+ordered children follow source field order. Record fields contribute conservative value flow, and
 contained types contribute captured dimension witnesses. Core binding
 resolution determines primitive identity.
 
-Kinds 22 and 23 are sum construction and matching. Constructors retain payload
+Kinds 22 and 23 are sum construction and matching, including `Result`. Constructors retain payload
 flow. Each match binder receives conservative flow from its scrutinee, and
 each arm contributes result flow. Sum type arguments and payload types retain
 captured dimension dependencies.
-Kind 24 is rank lifting. It retains callback and argument child edges and the
-same indirect-call facts as the earlier rank primitive. Array element types
-contribute captured dimension dependencies recursively.
+Kind 24 is rank lifting. It retains callback and argument child edges
+and records indirect calls. Array element types contribute captured dimension
+dependencies recursively.
 Kind 25 is a value block. Its children are the block's statements, and its
-result flow includes the values yielded by its local exits.
+result flow includes the values yielded by its local exits. Kinds 26 and 27
+represent `Resume` and `ResumeScope`.
 
 Initialization and assignment create distinct versions. An immutable alias
 retains its value after a later write. Borrow exit creates a new parent version

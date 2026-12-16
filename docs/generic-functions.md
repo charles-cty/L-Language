@@ -100,11 +100,10 @@ Binder counts and instantiated interface structure must agree. Public types
 must remain visible through the interface. Imported generic names support
 direct calls, named array callbacks, and CLI argument adapters.
 
-Proof reports use [the current rules](implementation-status.md#proof-rules). Replay checks the source and rule version and
+Proof reports use [the current rules](vcgen.md#proof-rules). Replay checks the source and rule version and
 reruns the trusted verifier. General higher-order behavioral contracts,
 type-class constraints, polymorphic local bindings, resource polymorphism,
-and general abstract type aliases remain open. Lean/Rocq mechanization remains
-deferred.
+and general abstract type aliases remain open.
 
 Run [generic_functions.l](../examples/generic_functions.l) from the repository
 root:

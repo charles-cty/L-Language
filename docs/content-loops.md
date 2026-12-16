@@ -100,12 +100,11 @@ and higher-order mutation protocols require further work.
 
 ## Evidence and tests
 
-Reports use [the current rules](implementation-status.md#proof-rules). Array-equality consequences report
+Reports use [the current rules](vcgen.md#proof-rules). Array-equality consequences report
 `trusted array equality rules`; prefix extension also reports its scalar
 solver dependencies. Replay rejects older rule records and reruns the trusted
 verifier. The frontend, equality substitution, pointwise consequences, loop
-rules, solver, primitives, and backends remain trusted. Lean/Rocq mechanization
-remains deferred.
+rules, solver, primitives, and backends remain trusted.
 
 ```sh
 dune exec lc -- prove examples/content_loops.l --json _build/content-loops.json

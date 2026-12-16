@@ -9,7 +9,7 @@
 
 语言名称为 **L**。含数学符号的核心判断、推理规则及公式均为元语言。APL 是 L 的数组语义、代数和编程方法论来源；文中提及 APL 时指该语言或其传统，L 的具体语义由本文定义。
 
-**阅读指引**：§1–3 是设计的基础原理(rationale)；§4–8 是语言核心；§9–10 是验证核心；§11–13 是通用软件能力、保证与决策记录；§14 是研究索引。
+**阅读指引**：§1–3 是设计的基础原理(rationale)；§4–8 是语言核心；§9–10 是验证核心；§11–13 是通用软件能力、保证与语义摘要；§14 是研究索引。
 
 ## 1. 目标
 
@@ -530,10 +530,20 @@ executable are distinct judgments.
 |---|---|---|
 | 记录、枚举、模式匹配、Option/Result | 产品与和类型 | 穷尽检查，资源使用一致 |
 | 局部变量、赋值、while | 区域状态、bind、递归 | 权限及不变量、必要时终止度量 |
-| 错误处理、清理、Reader | 代数效应与处理器 | 协议、恢复等级、顺序语义 |
+| 错误处理、清理、Reader | 代数效应与处理器 | 协议、恢复次数、顺序语义 |
 | 泛型集合、排序、表格、树 | 参数多态与数组/索引关系 | 逻辑模型、索引有效性与表示不变量 |
 | 模块、接口、抽象数据类型 | 静态封装与行为契约 | 模块化验证、表示独立性 |
 | 文件 | 能力效应、资源协议 | 环境假设 |
+
+### 11.1 核心与派生能力的划分
+
+核心提供值与计算的组合、类型和形状抽象、效应实例与控制、区域与存储权限、数组构造与迭代，以及检查逻辑证据的规则。引入一个源构造时，先说明它能否用这些机制定义。语法糖给出展开规则，派生操作给出通用定义，确需原语支持的观察或外部操作则明确其定义域、协议和可信依赖。领域定理和用户定理遵守相同的证明规则。
+
+效应行（effect row）描述计算可以请求哪些操作。访问权限和捕获约束分别决定可读写的存储及其生命周期。例如，接受独占借用的函数即使声明 `effects {}` 也可以修改实参。处理器最多恢复一次仍可能在恢复前访问被挂起的资源，因此还要检查子句和续延的访问是否冲突。详见[借用与效应](borrowed-arrows.md#calls-and-effects)。
+
+编译器可以保留便于证明或优化的高层结构。其展开和特化都要保持操作数求值次数、失败次序、中间溢出、权限恢复和外部轨迹。若分配量或步数会决定程序能否成功，还要说明预算如何计费。具体分层见[实现设计](language-implementation.md#31-原语与派生定义)。
+
+### 11.2 数组表示与领域定理
 
 借鉴 Co-dfns/BQN 的数组化数据表示：树采用 parent/depth vector，表采用等长列。索引安全与身份安全不同：压缩或重排之后旧下标可能失效。允许普通 ADT，不强制所有算法物化为密集数组。
 
@@ -553,9 +563,9 @@ The compiler, primitive implementations, allocator, cleanup machinery, and
 target platform form part of the trusted computing base. Generating C adds
 obligations for pointer provenance, alignment, arithmetic, and C object lifetimes.
 
-## 13. 决策记录与范围冻结
+## 13. 语义摘要
 
-| 决策 | 结论 |
+| 方面 | 语义 |
 |---|---|
 | 名称 | L；APL 指数组语义、演算与编程方法论的来源 |
 | 表面语法 | 唯一英文 ASCII 规范语法；`let`、`var`、`:=`、显式产品参数调用、前置接口契约、结构化证明；UTF-8 字符串和注释 |
@@ -565,7 +575,7 @@ obligations for pointer provenance, alignment, arithmetic, and C object lifetime
 | 数组模型 | 值语义、规则数组、静态形状约束与有限秩多态 |
 | 资源模型 | SCI、词法区域、独占写 |
 | Memory safety | Mandatory for every executable program; SCI, regions, contracts, proofs, and runtime guards share one safety argument (§6.4, §8.1–8.3, §10.3, §12.1) |
-| Handler | 深处理器；abortive/tail-linear 初始核心 |
+| Handler | 深处理器，操作可中止或仿射恢复（affine resumption），最多恢复一次 |
 | 验证 | Specification Logic + 演算式证明；后端无关 |
 | 自动化 | 性质传播、正规化、结构归纳优先；无用户级 solver tuning |
 | 存储 | 结构化生命周期；arena、布局不属于源语义 |

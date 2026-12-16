@@ -115,13 +115,13 @@ The encoder bounds each row end by the number of fields and each field
 end by the data length. Its field helper requires a valid field index.
 These bounds preserve the offsets of parser-produced tables and let the
 verifier check indexing without assuming a global layout invariant.
-Reports use [the current rules](implementation-status.md#proof-rules). The scalar VC encoder treats each dynamic vector
+Reports use [the current rules](vcgen.md#proof-rules). The scalar VC encoder treats each dynamic vector
 length as a distinct nonnegative symbol, including projections from records.
 It retains dimension-binder substitution where an explicit witness exists.
 The CSV grammar, offset monotonicity, and parse/encode inverse are checked by
 the integration models; they are not claimed as universally proved source
 contracts. Bounds, initialization, allocation, arithmetic, and cleanup guards
-remain enabled in both backends. Lean/Rocq mechanization remains deferred.
+remain enabled in both backends.
 
 [csv.ml](../tests/csv.ml) compares the scanner with an independently structured
 recursive field parser. It exhausts inputs up to length four over a quote,

@@ -26,8 +26,6 @@ both integrations and compiles native programs. I/O cleanup tests use Linux
 `/proc/self/fd`, `/dev/full`, and `prlimit` from util-linux. `CC`, `L_CVC5`, `L_SOUFFLE`, and
 `L_TEMP_DIR` select the compiler, tools, and temporary directory.
 
-The compiler has no Lean or Rocq dependency. Semantic mechanization is deferred.
-
 To install the command and its data files for the current user, run
 
 ```sh
@@ -145,13 +143,12 @@ the runtime header and Souffle rules.
 | External operations | Explicit `effects { files }`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
 | Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, generic sums, Result, immutable closures and dynamic calls, explicit control machine, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
 
-See [affine effects and effect rows](docs/effect-rows.md) for non-tail `resume`,
-row-polymorphic callbacks, and the [executable example](examples/affine_effects.l).
-Only `resume(value)` is accepted; continuation names and operation resumption
-grades have been removed. Effects use explicit instances and declared row
-parameters. Tail-call and constructor-call elimination cover supported patterns;
-full HM inference and a language-wide tail-call-modulo-constructors guarantee
-are not implemented.
+Standard sum and effect declarations live in [prelude.l](stdlib/prelude.l),
+parsed by the ordinary frontend. Effects support explicit instances and
+declared row parameters. The expression `resume(value)` targets the nearest
+operation clause. See [effect rows](docs/effect-rows.md) for non-tail
+resumption, row-polymorphic callbacks and the limits of tail-call elimination.
+[affine_effects.l](examples/affine_effects.l) shows these features in use.
 
 `Integer` is executable in the interpreter. The native backend rejects it.
 Multidimensional and rank-zero arrays execute in both backends, including empty
@@ -167,18 +164,16 @@ includes a platform/runtime reserve. Deep value
 copies check a 32-level nesting bound. See [closures](docs/closures.md) for
 capture lifetime, dynamic shape checks, and the native resource policy.
 
-The implementation is a staged subset of the
-[implementation plan](docs/language-implementation.md). The interpreter, C backend
-and [hybrid VC generator](docs/vcgen.md) share the [CBPV core](docs/cbpv.md).
+The [compiler architecture](docs/language-implementation.md) uses a shared
+[CBPV core](docs/cbpv.md) for the interpreter, C backend and
+[hybrid VC generator](docs/vcgen.md). It gives [derived array operations](docs/derived-arrays.md)
+a common definition across execution and domain checking.
 The verifier composes WP for total computations and WLP for partial ones.
 It shares compatible branch exits and checks direct recursive descent on
-Nat arguments in declaration order. General higher-order resource contracts,
-general handler contracts, resource pools,
-network capabilities, and resource-capturing closures
-remain open. Quantified rank binders, dynamic cell ranks, arbitrary broadcasts,
-independent certificates for L array rules, and semantic mechanization also
-remain open. Unsupported source constructs are rejected; unresolved proof
-goals stay unproved.
+Nat arguments in declaration order. The compiler rejects unsupported source
+constructs, including escaping resource captures, dynamic cell ranks and
+quantified rank binders. General higher-order resource and handler contracts
+exceed the verifier's scope. Unresolved proof goals stay unproved.
 
 [Borrowed state contracts](docs/borrowed-contracts.md) specify buffer and slice
 entry snapshots with `old(...)`, check calls against current resource states,
@@ -197,6 +192,12 @@ domain and intermediate overflow obligations.
 [Finite mathematical models](docs/math-models.md) provide sequences, sets,
 partial maps and multisets as verified L source. The [example](examples/math_models.l)
 imports all four modules and checks their public contracts.
+
+The [proof rules](docs/vcgen.md#proof-rules) govern admission and replay.
+[Proof search](docs/inductive-proofs.md#induction-from-definitions) can
+derive induction schemes and strengthen a recursive invariant.
+[Library observation contracts](docs/library-observers.md) let checked
+conditional, looping and recursive functions supply rewrite laws.
 
 [Conditional rewriting](docs/rewriting.md) uses proved `rewrite theorem`
 declarations before residual arithmetic. The verifier checks premises in
@@ -241,6 +242,9 @@ bounds in theorem proofs and local proof blocks. `induct (left,right)`
 generalizes vectors of proved-equal lengths together and can derive sum
 ordering from a pointwise relation.
 
+[Borrowed arrows](docs/borrowed-arrows.md) allow ordinary function values to accept
+exclusive buffer/slice parameters, with shared alias, handler and state checks.
+
 [Buffer reuse](docs/buffer-reuse.md) uses `bufferTruncate(b,n)` to keep an
 initialized prefix and reuse its remaining capacity. It preserves snapshots
 and checks SCI permissions and runtime boundaries.
@@ -248,6 +252,9 @@ and checks SCI permissions and runtime boundaries.
 [Ordered fold proofs](docs/ordered-folds.md) retain left/right direction,
 scan prefixes, and every callback domain. Explicit loops can use fold-prefix
 invariants; I64 proofs retain intermediate overflow obligations.
+The seven standard scalar/prefix reductions share an [ordered fold definition](docs/derived-reductions.md)
+across both execution backends and intermediate-domain checking, with checked
+source definition theorems in the standard library.
 
 [Structured folds](docs/structured-folds.md) check recursive shapes at each
 executed callback and support record summary proofs by vector induction.
@@ -369,8 +376,9 @@ products, closures, and nested arrays. Element shapes remain checked, including
 at higher-order calls. [value_arrays.l](examples/value_arrays.l) shows structured
 tabulation and mapping across a region exit.
 
-The host binds `files` for functions that declare `effects { files }`. A caller
-must declare its callee's external effects. `perform files.read(path)` returns
+Calls using `effects { files }` receive the lexical `FileSystem` instance,
+falling back to the host. A [file handler](docs/custom-effects.md#default-host-instance)
+can supply it across module boundaries. `perform files.read(path)` returns
 `Bytes`, an immutable Nat vector whose values are in 0..255. Reads accept a
 seekable regular file using the size observed after opening. Concurrent external
 changes remain an environment condition. `perform files.write(path,bytes)`
@@ -395,8 +403,6 @@ syntax, capacity, and I/O errors.
 
 [Stable selection](docs/stable-selection.md) verifies a buffer loop and an
 array implementation against the same exact subsequence specification.
-[Controlled comparisons](benchmarks/README.md) record proof effort, actual
-solver checks, replay, execution, and memory for those implementations.
 
 [User-defined effects](docs/custom-effects.md) support typed request/response
 operations with mixed affine and abortive clauses and explicit instance

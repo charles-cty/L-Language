@@ -88,10 +88,9 @@ proofs. Established imported results can support function-body erased claims.
 An unproved or cyclic exported theorem supplies no evidence. The backend
 continues to erase theorem bodies; runtime guards remain enabled.
 
-Reports use [the current rules](implementation-status.md#proof-rules). They retain guarded hypotheses, specialized premises,
+Reports use [the current rules](vcgen.md#proof-rules). They retain guarded hypotheses, specialized premises,
 case completion, contradictions, and trusted rule/solver dependencies. Replay
-rejects earlier records and reruns the trusted verifier. Certificate checking
-and Lean/Rocq mechanization remain deferred. The frontend, generalization,
+rejects earlier records and reruns the trusted verifier. The frontend, generalization,
 substitution, domain rules, arithmetic rules, and solver remain trusted.
 
 ```sh

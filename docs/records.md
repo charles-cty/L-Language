@@ -92,7 +92,7 @@ Use `export record Point do x:I64,y:I64 end` inside a module to publish a
 concrete record definition. Clients use `Alias::Point` in types and constructors.
 An exported function signature or record cannot expose a private record.
 Imported nominal identities include their declaring module. Abstract record
-exports remain open. [Generic records](generic-records.md) now support type
+exports remain open. [Generic records](generic-records.md) support type
 arguments and mixed dimension parameters. Records can
 contain instantiated [generic sums](sums.md).
 
@@ -108,11 +108,10 @@ and for shape checks, even when a later projection selects one field.
 Function postconditions describe successful execution; runtime failures keep
 their checked execution paths.
 
-Reports use [the current rules](implementation-status.md#proof-rules). Replay checks the source artifact and reruns the trusted
+Reports use [the current rules](vcgen.md#proof-rules). Replay checks the source artifact and reruns the trusted
 verifier. Record declarations participate in source fingerprints. Recursive
-record storage remains open. [Arrays of records](value-arrays.md) now execute
+record storage remains open. [Arrays of records](value-arrays.md) execute
 with recursive shape checks and value promotion.
-Lean/Rocq semantic mechanization remains deferred.
 
 [records.l](../examples/records.l) runs and builds from the repository root:
 

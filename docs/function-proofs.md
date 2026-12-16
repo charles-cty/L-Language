@@ -177,12 +177,12 @@ requires `export theorem`. The theorem must pass its proof obligations before
 the function can use it. Updating a library proof invalidates replay and can
 reject a caller's previously established `have`.
 
-Reports use [the current rules](implementation-status.md#proof-rules). They include each erased claim in static admission
+Reports use [the current rules](vcgen.md#proof-rules). They include each erased claim in static admission
 obligations, its source function, instantiated proposition, and transitive
 theorem/rule/solver dependencies. Replay reruns the trusted verifier; reports
 retain `certificate_checked: false`. Frontend checking, symbolic state,
 substitution, proof rules, scalar solver, and execution backends remain
-trusted. Lean/Rocq semantics remain deferred.
+trusted.
 
 ```sh
 dune exec lc -- prove examples/function_proofs.l --json _build/function-proofs.json
@@ -205,6 +205,6 @@ modes, replay, and native execution with ASan/UBSan. Budget comparisons check
 that blocks allocate no logical arrays and consume no execution steps.
 Independent host loops check prefix sums and membership boundaries.
 
-[Vector-family induction](array-induction.md) now supports empty/append
+[Vector-family induction](array-induction.md) supports empty/append
 proofs in local blocks. General dependent type-family induction requires
-further rules. Lean/Rocq semantics remain deferred.
+further rules.

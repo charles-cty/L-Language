@@ -51,7 +51,7 @@ let values=map(fun(point:Point)=>point.y,points)
 let changed=update(points,0,Point{x=17,y=19})
 ```
 
-The checked Core now has `Array` of an element type and dimensions. It has no
+The checked Core has `Array` of an element type and dimensions. It has no
 separate scalar-array type. Both backends use this representation. Generic sum
 substitution, module interfaces, CLI adapters, and captured type dimensions
 recurse through array elements.
@@ -103,7 +103,7 @@ the outer slots plus allocations from each element expression.
 SCI rejects permissions stored in arrays. Split borrows and scoped buffers
 currently accept scalar-element arrays; general resource containers still need
 their ownership rules. Recursive ADTs remain open. [Coordinate scatter](scatter.md)
-now accepts unit, Nat, and product-coordinate collections of arbitrary fixed rank.
+accepts unit, Nat, and product-coordinate collections of arbitrary fixed rank.
 
 ## Proofs and tests
 
@@ -114,13 +114,12 @@ element's length; the vector-gather length rule requires an array index. Rank
 identity rules retain explicit cell ranks, so lifting an array-valued element
 cannot silently equate nested and flattened arrays.
 
-[Value-array extensionality](value-array-proofs.md) now checks outer shapes
+[Value-array extensionality](value-array-proofs.md) checks outer shapes
 and recursively proves comparable record, product, Result/sum, and nested array
 elements equal. Record-map laws and field observations use these finite rules.
 
-Reports use [the current rules](implementation-status.md#proof-rules). Replay reruns the trusted verifier and checks the source
-artifact and rule version. General ADT-array induction remains open. Lean/Rocq
-semantic mechanization remains deferred.
+Reports use [the current rules](vcgen.md#proof-rules). Replay reruns the trusted verifier and checks the source
+artifact and rule version. General ADT-array induction remains open.
 
 Run [value_arrays.l](../examples/value_arrays.l) from the repository root:
 

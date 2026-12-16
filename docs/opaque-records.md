@@ -99,11 +99,10 @@ resolver records theorem origins. Proof elaboration preserves those origins
 when it creates temporary checking functions. A client theorem receives its
 own module scope and cannot inherit the library's field permissions.
 
-Reports use [the current rules](implementation-status.md#proof-rules) and list `opaque_records`. Source fingerprints include
+Reports use [the current rules](vcgen.md#proof-rules) and list `opaque_records`. Source fingerprints include
 the declarations and module origins. Replay rejects earlier rule versions and
 reruns the trusted verifier. Representation hiding, type checking, proof
-translation, execution, and cleanup remain trusted compiler work. Independent
-certificates and Lean/Rocq mechanization remain deferred.
+translation, execution, and cleanup remain trusted compiler work.
 
 ```sh
 dune exec lc -- prove examples/modules/opaque_main.l --json _build/opaque.json

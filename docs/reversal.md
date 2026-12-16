@@ -5,7 +5,7 @@ the element type and length. Elements can be scalars or structured values,
 including nested arrays. Reverse applies to one-dimensional arrays; use rank
 lifting to reverse each vector cell of a matrix.
 
-The verifier now supports these rules:
+The verifier supports these rules:
 
 - `size(reverse(xs)) == size(xs)` and the corresponding shape identity.
 - `reverse(reverse(xs)) == xs`.
@@ -55,11 +55,11 @@ _build/reversal
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules) and name `trusted vector reversal rules`. Source and
+Reports use [the current rules](vcgen.md#proof-rules) and name `trusted vector reversal rules`. Source and
 rule-version changes invalidate replay. L array normalization, the index rule,
 and VC generation remain trusted. Optional SMT certificates check the residual
 arithmetic queries and replay them without cvc5. The whole L proof report keeps
-`certificate_checked: false`. Lean/Rocq remain deferred.
+`certificate_checked: false`.
 
 [reversal.ml](../tests/reversal.ml) checks inverse/shape/index laws, both prefix
 directions, nested and record elements, Boolean values, gathers, rank cells,

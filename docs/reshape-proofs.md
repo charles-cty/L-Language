@@ -50,7 +50,7 @@ for a two-by-three matrix. [reshape_proofs.l](../examples/reshape_proofs.l)
 imports that theorem, verifies an I64 matrix constructor, and transposes its
 result in a native entry point.
 
-Reports use [the current rules](implementation-status.md#proof-rules) and declare `trusted row-major reshape rules`, including
+Reports use [the current rules](vcgen.md#proof-rules) and declare `trusted row-major reshape rules`, including
 source equations that normalize to identities. Imported theorems retain their
 dependencies. Replay checks source and rule identity and reruns the trusted
 verifier. `certificate_checked` remains false.

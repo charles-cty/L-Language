@@ -146,12 +146,11 @@ induction need further rules.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules). They record empty/append completion, the generalized
+Reports use [the current rules](vcgen.md#proof-rules). They record empty/append completion, the generalized
 predicate, its local premises, and `trusted vector induction` dependencies.
 Imported theorem applications retain this dependency. Replay reruns the
 trusted verifier and rejects changed sources or earlier rule versions.
-Reports retain `certificate_checked: false`; Lean/Rocq semantics remain
-deferred.
+Reports retain `certificate_checked: false`.
 
 [array_induction.ml](../tests/array_induction.ml) checks lower and upper sum
 bounds, dynamic vectors, structured and generic values, nested induction,

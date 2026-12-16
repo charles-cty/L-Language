@@ -1,7 +1,7 @@
 # Native allocation and cleanup fault tests
 
-The implementation plan requires failures between acquisition, construction,
-publication, and release to exercise the cleanup paths. Logical element-budget
+Tests inject failures between acquisition, construction, publication, and
+release to exercise the cleanup paths. Logical element-budget
 tests cover source allocation policy. Physical allocation tests also cover
 allocation records, backing storage, shape metadata, and uncharged copies into
 the caller's result arena.

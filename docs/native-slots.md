@@ -44,7 +44,7 @@ of many simultaneously live values, descriptors, or ABI temporaries.
 
 This pass is trusted compiler code. It is independent of the Souffle source
 resource projection. The allocation supplies no permission to reuse source
-buffers or remove a guard. Lean/Rocq semantic preservation remains deferred.
+buffers or remove a guard.
 
 [native_slots.ml](../tests/native_slots.ml) compares allocated and unallocated
 native statement programs with separate numeric models. Cases distinguish

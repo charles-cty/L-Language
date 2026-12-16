@@ -43,17 +43,17 @@ are therefore checked only for nonempty inputs. The initial value and input
 expressions still evaluate and retain their domains.
 
 Every callback result must match the initial value's type before it becomes
-the next accumulator. Native inline `scanl` now performs this check before
+the next accumulator. Native inline `scanl` performs this check before
 publishing each result, as the interpreter and stored-callback path do. A later
 valid result cannot hide an earlier shape failure. The runtime retains bounds,
 allocation, arithmetic, and shape guards.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules) and retain `trusted ordered fold and scan rules`.
+Reports use [the current rules](vcgen.md#proof-rules) and retain `trusted ordered fold and scan rules`.
 Imported summary proofs also record vector induction and theorem dependencies.
 Replay rejects older rule versions and reruns the trusted verifier.
-`certificate_checked` remains `false`; Lean/Rocq semantics remain deferred.
+`certificate_checked` remains `false`.
 
 [Tests](../tests/structured_folds.ml) compare shape admission with all 64
 three-element width combinations in the range zero through three. A separate

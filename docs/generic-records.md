@@ -89,18 +89,17 @@ public argument, including an unused argument of `Marker[A]`.
 
 CLI adapters recover record return types from explicit Core arguments. They
 preserve nested generic arguments, dimension instances, and unused parameters.
-The earlier field-based dimension reconstruction is no longer needed.
 
 ## Verification and current limits
 
 Existing record field and equality rules apply after instantiation. Contract
 expressions retain field evaluation and shape obligations. Structured proof
-records include argument-aware type names. Reports use [the current rules](implementation-status.md#proof-rules), and
+records include argument-aware type names. Reports use [the current rules](vcgen.md#proof-rules), and
 replay rejects earlier rule versions and changed declarations.
 
 Recursive value storage, abstract exported representations,
 and general generic behavioral contracts remain open. Runtime guards remain
-enabled. Lean/Rocq semantic mechanization remains deferred.
+enabled.
 
 Run [generic_records.l](../examples/generic_records.l) from the repository root:
 

@@ -41,7 +41,7 @@ execution; optimization would require separate evidence for those conditions.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules) and declare `trusted finite axis permutation rules`.
+Reports use [the current rules](vcgen.md#proof-rules) and declare `trusted finite axis permutation rules`.
 The marker follows source formulas and executable bodies, including identity
 equations normalized before report construction. Imported theorem applications
 retain transitive dependencies. Replay checks source/rule identity and reruns

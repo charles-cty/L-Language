@@ -1,7 +1,7 @@
 # Structured tabulation proofs
 
 `tabulate(shape,callback)` can construct products, records, Result and sum
-values, and nested arrays. Literal callbacks now use the same coordinate and
+values, and nested arrays. Literal callbacks use the same coordinate and
 domain proof rules as scalar tabulation. Observing an element substitutes its
 coordinate into the callback body. Field projection, product projection,
 payload matching, and nested array observations then use the existing rules.
@@ -46,7 +46,7 @@ be checked whenever the outer callback executes.
 
 ## Recursive element shapes
 
-Aggregate constructors now extract recursive shape obligations when their
+Aggregate constructors extract recursive shape obligations when their
 declared field or payload type differs from an operand's checked shape:
 
 - An array checks each fixed or symbolic axis. Dynamic axes accept the actual
@@ -66,7 +66,7 @@ These rules keep all existing runtime checks and allocations. They add no
 fusion, mutable alias, or result-storage optimization. Unknown aggregate
 operations, nonliteral callbacks without adequate evidence, and general
 higher-order termination remain conservative.
-[Value-array extensionality](value-array-proofs.md) now proves complete
+[Value-array extensionality](value-array-proofs.md) proves complete
 aggregate array equations through shape and recursive element checks.
 
 [Callback tabulation](callback-tabulation.md) extends this path to stored
@@ -74,7 +74,7 @@ closures and function parameters with complete bounded coordinate contracts.
 
 ## Evidence and validation
 
-Reports use [the current rules](implementation-status.md#proof-rules) and retain `trusted fixed-rank tabulation rules` and
+Reports use [the current rules](vcgen.md#proof-rules) and retain `trusted fixed-rank tabulation rules` and
 the applicable constructor, proof, and solver dependencies. Module calls retain
 their established public contracts. Replay reruns the trusted verifier and
 rejects earlier rule versions; `certificate_checked` remains false.

@@ -54,7 +54,7 @@ entry. Its intentional contradiction makes the audit command return 1.
 domain-obligation counts, abstraction counts, and trusted dependencies. This
 diagnostic report uses a separate schema from proof replay. Its
 `certificate_checked` field is false. The frontend, expression-domain rules,
-VC encoder, and cvc5 remain trusted. Lean/Rocq are deferred.
+VC encoder, and cvc5 remain trusted.
 
 The tests compare bounded scalar/Boolean constraints with an independent
 finite model. They also cover Nat/I64 domain boundaries, short circuiting,

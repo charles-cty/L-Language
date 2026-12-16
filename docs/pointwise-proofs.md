@@ -137,11 +137,11 @@ describe a mutated slice and support a caller's snapshot proof. Unsupported
 effectful quantifiers still invalidate state conservatively. Pure quantifier
 observations preserve tracked resource state.
 
-Reports use [the current rules](implementation-status.md#proof-rules) and retain `certificate_checked: false`. Bounded and
+Reports use [the current rules](vcgen.md#proof-rules) and retain `certificate_checked: false`. Bounded and
 extensional rules report their rule, primitive, VC encoder, and scalar solver
 dependencies. Replay checks source and rule versions and reruns the trusted
 verifier. The frontend, domain translation, rewrites, solver, runtime,
-lowering, and cleanup remain trusted. Lean/Rocq semantics remain deferred.
+lowering, and cleanup remain trusted.
 
 Run [pointwise_proofs.l](../examples/pointwise_proofs.l):
 

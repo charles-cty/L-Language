@@ -1,11 +1,9 @@
 # L Language Examples
 
-**Status:** Concrete examples for language design. The syntax and interfaces in
-this document are explicit choices that can be revised as L develops.
-
-Read with the [language design](language-design.md) and
-[implementation plan](language-implementation.md). These examples show the
-intended source language. Compiler support follows the implementation stages.
+These examples illustrate the [language design](language-design.md).
+Some use syntax or contracts beyond the implemented subset. See
+[examples/](../examples/) for executable programs and the
+[README](../README.md#implemented-scope) for compiler support.
 
 ## Reading conventions
 
@@ -567,10 +565,7 @@ the corresponding implementation binders, so `value/result` can become
 `input/output`. The executable [module example](../examples/modules/main.l)
 uses checked I64 and includes the overflow precondition needed by its interface.
 
-## Checks for an implementation
-
-These examples are candidates for source-level integration tests as the
-implementation grows. Check both accepted programs and rejected variants.
+## Expected behavior
 
 | Example | Distinguishing check |
 |---|---|
@@ -588,10 +583,3 @@ implementation grows. Check both accepted programs and rejected variants.
 | Region | Preserve promoted outer values and borrowed updates; reclaim repeated temporary allocations; release nested regions on early return and failure. |
 | Module | Reject private members and signature mismatches; establish exports before client proofs; invalidate evidence when an imported source changes. |
 | Shared evidence | Use the split and frame facts for the sum contract; reject attempts to use an unproved contract or a stale view to authorize access. |
-
-Executable counterparts for a supported subset now live in
-[examples/](../examples/). The [README](../README.md) records actual compiler,
-interpreter, verifier, and backend coverage. This document also includes broader
-design examples whose full syntax or contracts are not implemented yet. The
-prototype reports trusted proof dependencies and has no independent certificate
-or Lean/Rocq proof status.

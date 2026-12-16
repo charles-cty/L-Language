@@ -69,12 +69,12 @@ dune exec lc -- build examples/generic_theorems.l --sanitize -o _build/generic-t
 _build/generic-theorems
 ```
 
-Reports use [the current rules](implementation-status.md#proof-rules) and include `theorem_interfaces` with type and dimension
+Reports use [the current rules](vcgen.md#proof-rules) and include `theorem_interfaces` with type and dimension
 binders. Source fingerprints and imported digests invalidate changed statements
 or proofs. Reports from earlier rule versions fail replay. The complete report
 keeps `certificate_checked: false`. Optional SMT bundles independently check
 the residual SMT queries, including solver-free replay. Type substitution, L
-proof rules, and VC generation remain trusted. Lean/Rocq remain deferred.
+proof rules, and VC generation remain trusted.
 
 [generic_theorems.ml](../tests/generic_theorems.ml) checks positive and negative
 source programs, explicit/implicit instances, repeated-type disagreements,

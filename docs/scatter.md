@@ -96,9 +96,8 @@ have coordinate-domain checks. Shape rules do not make an invalid scatter
 defined. General quantified scatter induction and arbitrary symbolic
 collections remain open.
 
-Reports use [the current rules](implementation-status.md#proof-rules). Replay checks the source artifact and rule version,
-then reruns the trusted verifier. Runtime checks remain enabled. Lean/Rocq
-semantic mechanization remains deferred.
+Reports use [the current rules](vcgen.md#proof-rules). Replay checks the source artifact and rule version,
+then reruns the trusted verifier. Runtime checks remain enabled.
 
 Run [scatter.l](../examples/scatter.l) from the repository root:
 

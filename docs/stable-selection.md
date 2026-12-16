@@ -55,8 +55,7 @@ the input arrays and capacity. Only the buffer contents need a fresh value.
 The verifier preserves source domains and required runtime guards. It reports
 `trusted stable selection rules` as a dependency when a proved goal or its
 context uses selection. The rules and VC translation remain trusted compiler
-code. Independent test models cover finite cases; Lean/Rocq mechanization
-remains deferred.
+code. Independent test models cover finite cases.
 
 ## Result shape inference
 
@@ -68,7 +67,7 @@ the ordinary return guard checks the actual output extent.
 
 ## Evidence and execution
 
-Reports use [the current rules](implementation-status.md#proof-rules). Replay rejects older rule versions and reruns the
+Reports use [the current rules](vcgen.md#proof-rules). Replay rejects older rule versions and reruns the
 trusted verifier.
 
 ```sh
