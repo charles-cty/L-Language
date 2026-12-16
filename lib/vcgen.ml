@@ -366,6 +366,7 @@ and reify temps (c : Cbpv.computation) =
           | Storage.Return Separate -> B true
           | Return _ -> Op ((definition.source :> Proof_symbol.t), List.map v args)
           | _ -> Unknown c.source)
+      | Construct (definition, args) -> Op ((definition.source :> Proof_symbol.t), List.map v args)
       | Reduce (definition, array) ->
           (* Retain the named observation for library rewrite matching. Its
              ordered scalar definition is shared with execution in Reduction. *)

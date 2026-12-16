@@ -71,6 +71,7 @@ and instruction =
   | Index of value * value
   | Primitive of Operator.primitive * value list
   | Access of Container.definition * value list
+  | Construct of Array_plan.definition * value list
   | Reduce of Reduction.definition * value
   | Rank of int list * value * value list
   | Call of Core.function_id * Core.binding list * Core.typ list * value list
@@ -91,6 +92,7 @@ let operands = function
   | Vector vs
   | Tuple vs
   | Primitive (_, vs)
+  | Construct (_, vs)
   | Access (_, vs)
   | Call (_, _, _, vs)
   | Perform (_, _, vs) ->
@@ -399,7 +401,7 @@ let validate root =
                   | _ -> List.mem scalar [ Syntax.Nat; I64; Integer ])
             | Core.Bottom -> ()
             | _ -> require false)
-        | Access (_, vs) | Primitive (_, vs) -> List.iter (value scope) vs
+        | Construct (_, vs) | Access (_, vs) | Primitive (_, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
             value scope v;
             require (compatible c.typ v.typ)
@@ -484,7 +486,10 @@ let normalizer ~terms ~call =
                   | _ -> (
                       match Container.find name with
                       | Some definition -> execute (Access (definition, vs))
-                      | None -> execute (Primitive (name, vs))))
+                      | None -> (
+                          match Array_plan.find name with
+                          | Some definition -> execute (Construct (definition, vs))
+                          | None -> execute (Primitive (name, vs)))))
           | Core.Rank (ranks, f, args) ->
               operands (f :: args) (function
                 | f :: args -> execute (Rank (ranks, f, args))
@@ -688,7 +693,8 @@ let captures ?(types = []) parameters body =
             List.iter (binding bound) instances;
             List.iter (typ bound) types;
             List.iter (value bound) vs
-        | Vector vs | Tuple vs | Primitive (_, vs) | Access (_, vs) -> List.iter (value bound) vs
+        | Vector vs | Tuple vs | Primitive (_, vs) | Construct (_, vs) | Access (_, vs) ->
+            List.iter (value bound) vs
         | Rank (_, f, args) -> List.iter (value bound) (f :: args)
         | Record (_, fields) -> List.iter (fun (_, v) -> value bound v) fields
         | Perform (b, _, vs) ->
@@ -822,6 +828,9 @@ and format fmt (c : computation) =
             (match definition.fold.direction with Reduction.Left -> "left" | Right -> "right")
             (Operator.name definition.fold.combine)
             format_value array
+      | Construct (definition, vs) ->
+          fprintf fmt "construct[%s,%s](%a)" (Array_plan.name definition)
+            (Operator.name definition.source) values vs
       | Access (definition, vs) ->
           fprintf fmt "storage[%s](%a)" (Operator.name definition.source) values vs
       | Primitive (name, vs) -> fprintf fmt "%s(%a)" (Operator.name name) values vs

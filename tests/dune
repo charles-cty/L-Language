@@ -5,6 +5,7 @@
   storage_protocols
   observer_contracts
   derived_reductions
+  array_plans
   property
   cli
   analysis

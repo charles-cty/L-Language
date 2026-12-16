@@ -72,6 +72,7 @@ and instruction = private
   | Index of value * value
   | Primitive of Operator.primitive * value list
   | Access of Container.definition * value list
+  | Construct of Array_plan.definition * value list
   | Reduce of Reduction.definition * value
   | Rank of int list * value * value list
   | Call of Core.function_id * Core.binding list * Core.typ list * value list

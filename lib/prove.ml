@@ -3760,15 +3760,6 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                       [ product dimensions; Op (`Size, [ substitute env (expression input) ]) ] );
                 ]
             | _ -> unresolved ())
-        | Primitive ((`Take | `Drop), [ k; x ]) ->
-            [
-              Op (`Ge, [ substitute env (expression k); N Z.zero ]);
-              Op
-                ( `Le,
-                  [ substitute env (expression k); Op (`Size, [ substitute env (expression x) ]) ]
-                );
-            ]
-        | Primitive (`Compress, [ mask; x ]) -> shape_domains mask x
         | Primitive ((`RankOf | `Shape), [ _ ]) -> []
         | Rank ([ rank ], callback, [ x ])
           when match rank_callback (substitute env (expression callback)) with
@@ -3888,89 +3879,115 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                     shape_domains
                     @ List.map (bind_coordinates `Forall indices frame) callback_domains)
             | _ -> unresolved ())
-        | Primitive (`Update, [ x; i; v ]) -> (
-            value_shape_goals env
-              (Option.get (Core.array_element x.typ))
-              v.typ
-              (substitute env (expression v))
-            @
-            match (x.typ, i.typ) with
-            | Array (_, [ _ ]), Scalar _ ->
-                [
-                  Op (`Ge, [ substitute env (expression i); N Z.zero ]);
-                  Op
-                    ( `Lt,
-                      [
-                        substitute env (expression i); Op (`Size, [ substitute env (expression x) ]);
-                      ] );
-                ]
-            | _ -> unresolved ())
-        | Primitive (`Scatter, [ x; indices; replacements ]) ->
-            let rank = List.length (Core.dimensions_of x.typ) in
-            let shape =
-              List.mapi
-                (fun axis d ->
-                  match d with
-                  | Known n -> N n
-                  | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
-                  | Dynamic _ ->
-                      Op
-                        ( `Index,
-                          [ Op (`Shape, [ substitute env (expression x) ]); N (Z.of_int axis) ] ))
-                (Core.dimensions_of x.typ)
-            in
-            let shape_goal =
-              if Core.dimensions_of indices.typ = Core.dimensions_of replacements.typ then []
-              else
-                [
-                  Op
-                    ( `SameShape,
-                      [
-                        substitute env (expression indices);
-                        substitute env (expression replacements);
-                      ] );
-                ]
-            in
-            let element_goal =
-              if
-                needs_shape_check
+        | Construct (definition, operands) -> (
+            match Array_plan.bind definition operands with
+            | Overlay (Singleton, x, i, v) -> (
+                value_shape_goals env
                   (Option.get (Core.array_element x.typ))
-                  (Option.get (Core.array_element replacements.typ))
-              then unresolved ()
-              else []
-            in
-            let coordinate_goals =
-              match explicit_elements (normalize (substitute env (expression indices))) with
-              | None -> [ Op (`ScatterCoordinates, [ value ]) ]
-              | Some coordinates ->
-                  let bounds =
-                    List.concat_map
-                      (fun coordinate ->
-                        match coordinate_components rank coordinate with
-                        | Some xs ->
-                            List.concat
-                              (List.map2
-                                 (fun x extent ->
-                                   [ Op (`Ge, [ x; N Z.zero ]); Op (`Lt, [ x; extent ]) ])
-                                 xs shape)
-                        | None -> [ Op (`ScatterCoordinate, [ coordinate ]) ])
-                      coordinates
-                  in
-                  let rec distinct = function
-                    | [] -> []
-                    | a :: rest ->
-                        List.map
-                          (fun b ->
-                            Option.value (coordinate_separation rank a b)
-                              ~default:(Op (`ScatterDistinct, [ a; b ])))
-                          rest
-                        @ distinct rest
-                  in
-                  bounds @ distinct coordinates
-            in
-            shape_goal @ element_goal @ coordinate_goals
-        | Primitive (`Select, [ mask; yes; no ]) ->
-            shape_domains yes no @ shape_domains mask yes @ shape_domains mask no
+                  v.typ
+                  (substitute env (expression v))
+                @
+                match (x.typ, i.typ) with
+                | Array (_, [ _ ]), Scalar _ ->
+                    [
+                      Op (`Ge, [ substitute env (expression i); N Z.zero ]);
+                      Op
+                        ( `Lt,
+                          [
+                            substitute env (expression i);
+                            Op (`Size, [ substitute env (expression x) ]);
+                          ] );
+                    ]
+                | _ -> unresolved ())
+            | Overlay (Batch, x, indices, replacements) ->
+                let rank = List.length (Core.dimensions_of x.typ) in
+                let shape =
+                  List.mapi
+                    (fun axis d ->
+                      match d with
+                      | Known n -> N n
+                      | Symbol (uid, _) -> substitute env (V (uid, Scalar Syntax.Nat))
+                      | Dynamic _ ->
+                          Op
+                            ( `Index,
+                              [ Op (`Shape, [ substitute env (expression x) ]); N (Z.of_int axis) ]
+                            ))
+                    (Core.dimensions_of x.typ)
+                in
+                let shape_goal =
+                  if Core.dimensions_of indices.typ = Core.dimensions_of replacements.typ then []
+                  else
+                    [
+                      Op
+                        ( `SameShape,
+                          [
+                            substitute env (expression indices);
+                            substitute env (expression replacements);
+                          ] );
+                    ]
+                in
+                let element_goal =
+                  if
+                    needs_shape_check
+                      (Option.get (Core.array_element x.typ))
+                      (Option.get (Core.array_element replacements.typ))
+                  then unresolved ()
+                  else []
+                in
+                let coordinate_goals =
+                  match explicit_elements (normalize (substitute env (expression indices))) with
+                  | None -> [ Op (`ScatterCoordinates, [ value ]) ]
+                  | Some coordinates ->
+                      let bounds =
+                        List.concat_map
+                          (fun coordinate ->
+                            match coordinate_components rank coordinate with
+                            | Some xs ->
+                                List.concat
+                                  (List.map2
+                                     (fun x extent ->
+                                       [ Op (`Ge, [ x; N Z.zero ]); Op (`Lt, [ x; extent ]) ])
+                                     xs shape)
+                            | None -> [ Op (`ScatterCoordinate, [ coordinate ]) ])
+                          coordinates
+                      in
+                      let rec distinct = function
+                        | [] -> []
+                        | a :: rest ->
+                            List.map
+                              (fun b ->
+                                Option.value (coordinate_separation rank a b)
+                                  ~default:(Op (`ScatterDistinct, [ a; b ])))
+                              rest
+                            @ distinct rest
+                      in
+                      bounds @ distinct coordinates
+                in
+                shape_goal @ element_goal @ coordinate_goals
+            | Choose (mask, yes, no) ->
+                shape_domains yes no @ shape_domains mask yes @ shape_domains mask no
+            | Filter (mask, x) -> shape_domains mask x
+            | Axes _ | Adjacent _ | Stable _ -> []
+            | Spans pieces ->
+                let bound x = function
+                  | Array_plan.Cut k ->
+                      let index = substitute env (expression k) in
+                      [
+                        Op (`Ge, [ index; N Z.zero ]);
+                        Op (`Le, [ index; Op (`Size, [ substitute env (expression x) ]) ]);
+                      ]
+                  | Start | End -> []
+                in
+                let element (v : Cbpv.value) = Option.get (Core.array_element v.typ) in
+                List.concat_map
+                  (fun (piece : Cbpv.value Array_plan.span) ->
+                    let x = piece.input in
+                    bound x piece.lo @ bound x piece.hi
+                    @
+                    if needs_shape_check (element (List.hd pieces).input) (element x) then
+                      unresolved ()
+                    else [])
+                  pieces)
         | Primitive (`Tabulate, [ shape; callback ]) -> (
             match substitute env (expression shape) with
             | Op (`Vector, extents) ->
@@ -4050,20 +4067,9 @@ and computation_domains ~executing ~translate ~entry_translate env context (c : 
                  (substitute env (expression callback))
                  [ (Option.get (Core.array_element array.typ), element) ]
                  (Option.get (Core.array_element t.typ)))
-        | Primitive (`Concat, [ a; b ]) ->
-            if
-              needs_shape_check
-                (Option.get (Core.array_element a.typ))
-                (Option.get (Core.array_element b.typ))
-            then unresolved ()
-            else []
         | Primitive ((`Max | `Min | `Eq | `BoolAnd | `BoolOr), [ a; b ]) -> shape_domains a b
         | Primitive ((`Add | `Sub | `Mul), [ a; b ]) -> shape_domains a b @ arithmetic ()
-        | Primitive
-            ( ( `Size | `All | `Any | `BoolNot | `Sort | `Grade | `Reverse | `Sorted | `ToInteger
-              | `Transpose | `PermuteAxes ),
-              _ ) ->
-            []
+        | Primitive ((`Size | `All | `Any | `BoolNot | `ToInteger), _) -> []
         | Call _ -> [ Op (`Defined, [ value ]) ]
         | Resume _ | Primitive _ | Perform _ -> unresolved ())
 
@@ -7913,7 +7919,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-83"
+let rules_version = "l-rules-84"
 
 let sort_json (id, sort) =
   let dimension = function

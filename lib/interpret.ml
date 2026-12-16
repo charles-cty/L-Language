@@ -959,6 +959,8 @@ and execute state env (c : Cbpv.computation) instruction k =
         allocate state at (Array.length xs);
         k (Vector (Array.init (Array.length xs) (fun index -> reduce (index + 1)))))
       else k (reduce (Array.length xs))
+  | Construct (definition, args) ->
+      construct state env at c.typ (Array_plan.bind definition (values args)) k
   | Primitive (name, args) -> primitive state env at c.typ name (values args) k
   | Call (name, instances, types, args) ->
       let args = values args in
@@ -985,12 +987,13 @@ and compute_tail ?tail state env old (c : Cbpv.computation) k =
                 Bind
                   ( piece,
                     { operation = Execute (Vector values); _ },
-                    { operation = Execute (Primitive (`Concat, [ left; right ])); _ } );
+                    { operation = Execute (Construct (definition, [ left; right ])); _ } );
               _;
             } )
-        when (match (left.form, right.form) with
-             | Temporary a, Temporary b -> a = id && b = piece
-             | _ -> false)
+        when Array_plan.append definition
+             && (match (left.form, right.form) with
+                | Temporary a, Temporary b -> a = id && b = piece
+                | _ -> false)
              && List.for_all
                   (fun (v : Cbpv.value) ->
                     match v.form with
@@ -1003,8 +1006,10 @@ and compute_tail ?tail state env old (c : Cbpv.computation) k =
             (c.span, DeferredConcatBuild (part, true), tail.tail_checks) :: tail.tail_builds;
           tail.tail_checks <- [];
           compute_tail ~tail state env old producer finish
-      | Bind (id, producer, { operation = Execute (Primitive (`Concat, [ left; right ])); _ })
-        when match (left.form, right.form) with
+      | Bind (id, producer, { operation = Execute (Construct (definition, [ left; right ])); _ })
+        when Array_plan.append definition
+             &&
+             match (left.form, right.form) with
              | Temporary a, Temporary b -> a = id <> (b = id)
              | Temporary n, _ | _, Temporary n -> n = id
              | _ -> false ->
@@ -1172,58 +1177,71 @@ and rank_apply state env at ranks parameters result_type callback arguments k =
   in
   loop 0
 
-and primitive state env at typ name args k =
-  let array_result xs =
-    allocate state at (Array.length xs);
-    k (Vector xs)
-  in
-  (* A callback applied once per element of a result of known size. *)
-  let collect callback size argument finish =
-    allocate state at size;
-    let output = Array.make size Unit in
-    let rec loop i =
-      more at (fun () ->
-          if i = size then k (finish output)
-          else
-            apply state at callback
-              [ argument i ]
-              (fun value ->
-                validate_local env at (Option.get (Core.array_element typ)) value;
-                output.(i) <- value;
-                loop (i + 1)))
-    in
-    loop 0
-  in
-  match (name, args) with
-  | `RankOf, [ x ] ->
-      let shape, _ = array_parts at x in
-      k (Num (Syntax.Nat, Z.of_int (List.length shape)))
-  | `Update, [ x; index; value ] ->
-      validate_local env at (Option.get (Core.array_element typ)) value;
+and construct state env at typ (plan : value Array_plan.plan) k =
+  let charge = allocate state at in
+  let compare a b = Z.compare (number at a) (number at b) in
+  match plan with
+  | Spans pieces ->
+      let cut value n =
+        let i = number at value in
+        if Z.sign i < 0 || Z.gt i (Z.of_int n) then fail at "BoundsError";
+        Z.to_int i
+      in
+      k
+        (Vector
+           (Array_plan.spans ~vector:(vector at) ~cut ~limit:state.limits.elements
+              ~overflow:(fun () -> fail at "ResourceExhausted: concat size")
+              ~allocate:charge ~empty:Unit pieces))
+  | Overlay (kind, original, indices, values) ->
+      let shape, data = array_parts at original in
+      let validate = validate_local env at (Option.get (Core.array_element typ)) in
+      let indices, values =
+        match kind with
+        | Singleton ->
+            validate values;
+            ([| indices |], [| values |])
+        | Batch ->
+            let is, indices = array_parts at indices and vs, values = array_parts at values in
+            Array.iter validate values;
+            if is <> vs then fail at "ShapeMismatch";
+            (indices, values)
+      in
+      k
+        (array_value shape
+           (Array_plan.overlay ~offset:(index_offset at shape)
+              ~duplicate:(fun () -> fail at "DomainError: duplicate scatter index")
+              ~allocate:charge ~batch:(kind = Batch) data indices values))
+  | Axes (order, x) ->
       let shape, elements = array_parts at x in
-      let offset = index_offset at shape index in
-      allocate state at (Array.length elements);
-      let output = Array.copy elements in
-      output.(offset) <- value;
+      let order =
+        match order with
+        | None -> List.rev (List.init (List.length shape) Fun.id)
+        | Some axes ->
+            Array.to_list (Array.map (fun axis -> count at (number at axis)) (vector at axes))
+      in
+      let shape, output =
+        Array_plan.reindex
+          ~invalid:(fun () -> fail at "ShapeMismatch")
+          ~allocate:charge shape elements order
+      in
       k (array_value shape output)
-  | `Scatter, [ original; coordinates; replacements ] ->
-      let shape, xs = array_parts at original in
-      let index_shape, indices = array_parts at coordinates in
-      let value_shape, values = array_parts at replacements in
-      Array.iter (validate_local env at (Option.get (Core.array_element typ))) values;
-      if index_shape <> value_shape then fail at "ShapeMismatch";
-      let seen = Hashtbl.create (Array.length indices) in
-      let offsets = Array.map (index_offset at shape) indices in
-      Array.iter
-        (fun n ->
-          if Hashtbl.mem seen n then fail at "DomainError: duplicate scatter index";
-          Hashtbl.add seen n ())
-        offsets;
-      allocate state at (Array.length xs);
-      let output = Array.copy xs in
-      Array.iteri (fun i offset -> output.(offset) <- values.(i)) offsets;
-      k (array_value shape output)
-  | `Select, [ mask; yes; no ] -> (
+  | Stable (projection, x) ->
+      let xs = vector at x in
+      charge (Array.length xs);
+      k
+        (Vector
+           (Array_plan.stable ~compare
+              ~position:(fun i -> Num (Syntax.Nat, Z.of_int i))
+              projection xs))
+  | Adjacent x -> k (Bool (Array_plan.adjacent ~compare (vector at x)))
+  | Filter (mask, x) ->
+      let mask = vector at mask and xs = vector at x in
+      if Array.length mask <> Array.length xs then fail at "ShapeMismatch";
+      let selected = ref [] in
+      Array.iteri (fun i m -> if boolean at m then selected := xs.(i) :: !selected) mask;
+      charge (List.length !selected);
+      k (Vector (Array.of_list (List.rev !selected)))
+  | Choose (mask, yes, no) -> (
       let shape =
         List.fold_left
           (fun shape value ->
@@ -1252,6 +1270,33 @@ and primitive state env at typ name args k =
             (array_value shape
                (Array.init (Array.length elements) (fun i ->
                     if boolean at (get mask i) then get yes i else get no i))))
+
+and primitive state env at typ name args k =
+  let array_result xs =
+    allocate state at (Array.length xs);
+    k (Vector xs)
+  in
+  (* A callback applied once per element of a result of known size. *)
+  let collect callback size argument finish =
+    allocate state at size;
+    let output = Array.make size Unit in
+    let rec loop i =
+      more at (fun () ->
+          if i = size then k (finish output)
+          else
+            apply state at callback
+              [ argument i ]
+              (fun value ->
+                validate_local env at (Option.get (Core.array_element typ)) value;
+                output.(i) <- value;
+                loop (i + 1)))
+    in
+    loop 0
+  in
+  match (name, args) with
+  | `RankOf, [ x ] ->
+      let shape, _ = array_parts at x in
+      k (Num (Syntax.Nat, Z.of_int (List.length shape)))
   | `Tabulate, [ Vector dimensions; callback ] ->
       let shape = Array.to_list (Array.map (fun n -> count at (number at n)) dimensions) in
       let size = count at (List.fold_left (fun n d -> Z.mul n (Z.of_int d)) Z.one shape) in
@@ -1274,13 +1319,6 @@ and primitive state env at typ name args k =
             Tuple xs
       in
       collect callback size coordinate (fun output -> array_value shape output)
-  | `Transpose, [ value ] ->
-      let shape, _ = array_parts at value in
-      let order = List.rev (List.init (List.length shape) Fun.id) in
-      permute_array state at value order k
-  | `PermuteAxes, [ Vector axes; value ] ->
-      let order = Array.to_list (Array.map (fun axis -> count at (number at axis)) axes) in
-      permute_array state at value order k
   | `Reshape, [ Vector dimensions; value ] ->
       let xs = vector at value in
       let shape = Array.to_list (Array.map (fun n -> count at (number at n)) dimensions) in
@@ -1322,17 +1360,6 @@ and primitive state env at typ name args k =
           k (Matrix (shape, Array.map (fun x -> Bool (not (boolean at x))) xs))
       | Vector xs -> array_result (Array.map (fun x -> Bool (not (boolean at x))) xs)
       | _ -> k (Bool (not (boolean at x))))
-  | `Reverse, [ Vector xs ] ->
-      array_result (Array.init (Array.length xs) (fun i -> xs.(Array.length xs - 1 - i)))
-  | (`Grade | `Sort), [ Vector xs ] ->
-      allocate state at (Array.length xs);
-      let pairs = Array.mapi (fun i x -> (i, x)) xs in
-      Array.stable_sort (fun (_, a) (_, b) -> Z.compare (number at a) (number at b)) pairs;
-      k
-        (Vector
-           (Array.map
-              (fun (i, x) -> if name = `Grade then Num (Syntax.Nat, Z.of_int i) else x)
-              pairs))
   | (`OrbitAt | `VisitsWithin), Vector table :: Num (_, start) :: Num (_, arg) :: bounds ->
       let length = Array.length table in
       let target, limit =
@@ -1349,26 +1376,6 @@ and primitive state env at typ name args k =
         ~start ~limit ~target
         ~finish:(fun i found ->
           k (if Option.is_some target then Bool found else Num (Syntax.Nat, i)))
-  | `Sorted, [ Vector xs ] ->
-      let good = ref true in
-      for i = 1 to Array.length xs - 1 do
-        if Z.gt (number at xs.(i - 1)) (number at xs.(i)) then good := false
-      done;
-      k (Bool !good)
-  | `Compress, [ Vector mask; Vector xs ] ->
-      if Array.length mask <> Array.length xs then fail at "ShapeMismatch";
-      let selected = ref [] in
-      Array.iteri (fun i m -> if boolean at m then selected := xs.(i) :: !selected) mask;
-      array_result (Array.of_list (List.rev !selected))
-  | (`Take | `Drop), [ Num (_, n); Vector xs ] ->
-      if Z.sign n < 0 || Z.gt n (Z.of_int (Array.length xs)) then fail at "BoundsError";
-      let n = Z.to_int n in
-      array_result (if name = `Take then Array.sub xs 0 n else Array.sub xs n (Array.length xs - n))
-  | `Concat, [ Vector xs; Vector ys ] ->
-      if Array.length xs > state.limits.elements - Array.length ys then
-        fail at "ResourceExhausted: concat size";
-      allocate state at (Array.length xs + Array.length ys);
-      k (Vector (Array.append xs ys))
   | `Map, [ fn; Vector xs ] ->
       collect fn (Array.length xs) (fun i -> xs.(i)) (fun output -> Vector output)
   | (`Foldl | `Foldr | `Scanl), [ fn; seed; Vector xs ] ->
@@ -1389,29 +1396,6 @@ and primitive state env at typ name args k =
       in
       loop 0 seed
   | _ -> fail at ("unsupported runtime primitive " ^ Operator.name name)
-
-and permute_array state at value order k =
-  let shape, elements = array_parts at value in
-  let rank = List.length shape in
-  if List.sort compare order <> List.init rank Fun.id then fail at "ShapeMismatch";
-  let source_shape = Array.of_list shape in
-  let output_shape = List.map (List.nth shape) order in
-  let axes = Array.of_list order and dimensions = Array.of_list output_shape in
-  allocate state at (Array.length elements);
-  let output =
-    Array.init (Array.length elements) (fun index ->
-        let remaining = ref index and coordinates = Array.make rank 0 in
-        for axis = rank - 1 downto 0 do
-          coordinates.(axes.(axis)) <- !remaining mod dimensions.(axis);
-          remaining := !remaining / dimensions.(axis)
-        done;
-        let offset = ref 0 in
-        for axis = 0 to rank - 1 do
-          offset := (!offset * source_shape.(axis)) + coordinates.(axis)
-        done;
-        elements.(!offset))
-  in
-  k (array_value output_shape output)
 
 and block ?tail state env old at stmts k finish =
   let rec executable (xs : Cbpv.statement list) =

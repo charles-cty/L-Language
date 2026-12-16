@@ -1052,6 +1052,62 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           else value (call "l_ordered_reduce" (args @ [ length array ]))
         in
         (before @ after, result)
+    | Construct (definition, args) -> (
+        let before, xs = operands args in
+        let allocated ?(checks = []) helper values =
+          let after, out = value (call helper (ctx :: !arena :: values)) in
+          (before @ checks @ after, out)
+        in
+        let bool b = id (if b then "true" else "false") in
+        match Array_plan.bind definition xs with
+        | Spans _ when Array_plan.append definition -> allocated "l_concat" xs
+        | Spans [ piece ] ->
+            let bound = function
+              | Array_plan.Start -> int 0
+              | End -> length piece.input
+              | Cut x -> Field (x, "number")
+            in
+            allocated "l_span" [ piece.input; bound piece.lo; bound piece.hi; bool piece.backwards ]
+        | Spans _ -> invalid_arg "unsupported span schedule"
+        | Overlay (kind, input, indices, replacements) ->
+            let element = Option.get (Core.array_element (List.hd args).typ) in
+            let typ =
+              match kind with
+              | Singleton -> element
+              | Batch -> Core.Array (element, Core.dimensions_of (List.nth args 2).typ)
+            in
+            allocated ~checks:(shape_check typ replacements) "l_overlay"
+              [ input; indices; replacements; bool (kind = Batch) ]
+        | Choose (m, x, y) -> allocated "l_select" [ m; x; y ]
+        | Filter (m, x) -> allocated "l_compress" [ m; x ]
+        | Stable (projection, x) -> allocated "l_order" [ x; bool (projection = Position) ]
+        | Axes (order, x) -> allocated "l_reindex" [ Option.value ~default:unit order; x ]
+        | Adjacent x ->
+            let decl, out = value (call "l_bool" [ int 1 ]) in
+            let index = temporary "i" in
+            let i = id index in
+            let previous = Binary (`Minus, i, int 1) in
+            ( before @ decl
+              @ [
+                  For
+                    ( index,
+                      length x,
+                      [
+                        If
+                          ( Binary (`Gt, i, int 0),
+                            [
+                              If
+                                ( Binary
+                                    ( `Gt,
+                                      Field (item x previous, "number"),
+                                      Field (item x i, "number") ),
+                                  [ Assign (out, call "l_bool" [ int 0 ]); Break ],
+                                  [] );
+                            ],
+                            [] );
+                      ] );
+                ],
+              out ))
     | Primitive (name, args) -> primitive t name args
     | Rank (ranks, f, args) -> primitive ~ranks t `Rank (f :: args)
     | Call (name, instances, types, args) ->
@@ -1205,21 +1261,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, x = operand x in
         let after, result = value (call "l_number" [ id "L_NAT"; call "l_rank" [ x ] ]) in
         (before @ after, result)
-    | `Update, [ input; index; replacement ] ->
-        let before, vs = operands [ input; index; replacement ] in
-        let element = Option.get (Core.array_element input.typ) in
-        let checks = shape_check element (List.nth vs 2) in
-        let allocation, out = value (call "l_update" (ctx :: !arena :: vs)) in
-        (before @ checks @ allocation, out)
-    | `Scatter, [ input; indices; replacements ] ->
-        let before, vs = operands [ input; indices; replacements ] in
-        let typ =
-          Core.Array (Option.get (Core.array_element input.typ), Core.dimensions_of replacements.typ)
-        in
-        let checks = shape_check typ (List.nth vs 2) in
-        let allocation, out = value (call "l_scatter" (ctx :: !arena :: vs)) in
-        (before @ checks @ allocation, out)
-    | `Select, _ -> allocated "l_select" args
     | `Tabulate, [ shape; { Cbpv.form = Thunk ([ parameter ], body); _ } ] ->
         let before, shape = operand shape in
         let alloc, result = value (call "l_tabulate_array" [ ctx; !arena; shape ]) in
@@ -1258,8 +1299,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                   @ [ Assign (item result (id index), element) ] );
             ],
           result )
-    | `Transpose, _ -> allocated "l_transpose" args
-    | `PermuteAxes, _ -> allocated "l_permute_axes" args
     | `Reshape, _ -> allocated "l_reshape" args
     | `Shape, _ -> allocated "l_shape" args
     | `Apply, callback :: arguments ->
@@ -1281,24 +1320,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, x = operand x in
         let after, out = value (call "l_number" [ id "L_NAT"; length x ]) in
         (before @ after, out)
-    | `Compress, _ -> allocated "l_compress" args
-    | `Concat, _ -> allocated "l_concat" args
-    | `Take, _ | `Drop, _ ->
-        let before, xs = operands args in
-        let after, out =
-          value
-            (call "l_slice"
-               ((ctx :: !arena :: xs) @ [ id (if name = `Drop then "true" else "false") ]))
-        in
-        (before @ after, out)
-    | `Grade, _ | `Sort, _ ->
-        let before, xs = operands args in
-        let after, out =
-          value
-            (call "l_order"
-               ((ctx :: !arena :: xs) @ [ id (if name = `Grade then "true" else "false") ]))
-        in
-        (before @ after, out)
     | (`OrbitAt | `VisitsWithin), _ ->
         let before, xs = operands args in
         let number x = Field (x, "number") in
@@ -1311,31 +1332,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         in
         let after, out = value (call "l_walk" [ ctx; table; number start; limit; target ]) in
         (before @ after, out)
-    | `Sorted, [ x ] ->
-        let before, x = operand x in
-        let decl, out = value (call "l_bool" [ int 1 ]) in
-        let index = temporary "i" in
-        let i = id index in
-        let previous = Binary (`Minus, i, int 1) in
-        ( before @ decl
-          @ [
-              For
-                ( index,
-                  length x,
-                  [
-                    If
-                      ( Binary (`Gt, i, int 0),
-                        [
-                          If
-                            ( Binary
-                                (`Gt, Field (item x previous, "number"), Field (item x i, "number")),
-                              [ Assign (out, call "l_bool" [ int 0 ]); Break ],
-                              [] );
-                        ],
-                        [] );
-                  ] );
-            ],
-          out )
     | `Iota, [ n ] ->
         let before, n = operand n in
         let alloc, out = value (call "l_array" [ ctx; !arena; Field (n, "number"); id "true" ]) in
@@ -1343,22 +1339,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         ( before @ alloc
           @ [
               For (i, length out, [ Assign (item out (id i), call "l_number" [ id "L_NAT"; id i ]) ]);
-            ],
-          out )
-    | `Reverse, [ x ] ->
-        let before, x = operand x in
-        let alloc, out = value (call "l_array" [ ctx; !arena; length x; id "true" ]) in
-        let i = temporary "i" in
-        ( before @ alloc
-          @ [
-              For
-                ( i,
-                  length out,
-                  [
-                    Assign
-                      ( item out (id i),
-                        item x (Binary (`Minus, Binary (`Minus, length x, int 1), id i)) );
-                  ] );
             ],
           out )
     | `BoolNot, args -> allocated "l_bool_not" args

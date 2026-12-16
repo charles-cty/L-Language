@@ -748,31 +748,24 @@ static size_t l_update_offset(LValue values, LValue index) {
   }
   return offset;
 }
-static LValue l_update(LContext *ctx, LArena *arena, LValue values, LValue index, LValue replacement) {
-  size_t offset=l_update_offset(values,index);
-  LValue result=l_array(ctx,arena,values.length,true);
-  for (size_t i=0;i<values.length;i++) result.items[i]=values.items[i];
-  result.tag=values.tag;result.rank=values.rank;result.shape=values.shape;
-  result.items[offset]=replacement;
-  return result;
-}
-static LValue l_scatter(LContext *ctx, LArena *arena, LValue values, LValue indices, LValue replacements) {
-  if (!l_same_shape(indices,replacements)) l_fail("ShapeMismatch");
-  for (size_t i=0;i<indices.length;i++) {
-    l_tick(ctx);
-    (void)l_update_offset(values,indices.items[i]);
+static LValue l_overlay(LContext *ctx, LArena *arena, LValue values, LValue indices, LValue replacements, bool batch) {
+  if (batch && !l_same_shape(indices,replacements)) l_fail("ShapeMismatch");
+  const size_t count=batch ? indices.length : 1;
+  const LValue *keys=batch ? indices.items : &indices;
+  const LValue *items=batch ? replacements.items : &replacements;
+  for (size_t i=0;i<count;i++) {
+    if (batch) l_tick(ctx);
+    (void)l_update_offset(values,keys[i]);
   }
-  for (size_t i=0;i<indices.length;i++) for (size_t j=0;j<i;j++) {
+  for (size_t i=0;i<count;i++) for (size_t j=0;j<i;j++) {
     l_tick(ctx);
-    if (l_update_offset(values,indices.items[i])==l_update_offset(values,indices.items[j]))
+    if (l_update_offset(values,keys[i])==l_update_offset(values,keys[j]))
       l_fail("DomainError: duplicate scatter index");
   }
   LValue result=l_array(ctx,arena,values.length,true);
   for (size_t i=0;i<values.length;i++) result.items[i]=values.items[i];
-  result.tag=values.tag;
-  result.rank=values.rank;
-  result.shape=values.shape;
-  for (size_t i=0;i<indices.length;i++) result.items[l_update_offset(values,indices.items[i])]=replacements.items[i];
+  result.tag=values.tag; result.rank=values.rank; result.shape=values.shape;
+  for (size_t i=0;i<count;i++) result.items[l_update_offset(values,keys[i])]=items[i];
   return result;
 }
 static LValue l_select(LContext *ctx, LArena *arena, LValue mask, LValue yes, LValue no) {
@@ -830,8 +823,12 @@ static LValue l_reshape(LContext *ctx, LArena *arena, LValue shape, LValue value
   if(shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
   return result;
 }
-static LValue l_permute_axes(LContext *ctx, LArena *arena, LValue order, LValue values) {
+static LValue l_reindex(LContext *ctx, LArena *arena, LValue order, LValue values) {
   size_t rank=l_rank(values);
+  if (order.tag==L_UNIT) {
+    order=l_array(ctx,arena,rank,false);
+    for(size_t axis=0;axis<rank;axis++) order.items[axis]=l_number(L_NAT,(int64_t)(rank-1-axis));
+  }
   if(order.length!=rank) l_fail("ShapeMismatch");
   LValue seen=l_array(ctx,arena,rank,false);
   LValue shape=l_array(ctx,arena,rank,false);
@@ -858,12 +855,6 @@ static LValue l_permute_axes(LContext *ctx, LArena *arena, LValue order, LValue 
   if(rank!=1) {result.tag=L_MATRIX;result.rank=rank;result.shape=shape.items;}
   return result;
 }
-static LValue l_transpose(LContext *ctx, LArena *arena, LValue values) {
-  size_t rank=l_rank(values);
-  LValue order=l_array(ctx,arena,rank,false);
-  for(size_t axis=0;axis<rank;axis++) order.items[axis]=l_number(L_NAT,(int64_t)(rank-1-axis));
-  return l_permute_axes(ctx,arena,order,values);
-}
 static LValue l_compress(LContext *ctx, LArena *arena, LValue mask, LValue xs) {
   if (mask.length != xs.length) l_fail("ShapeMismatch");
   size_t count=0;
@@ -873,19 +864,26 @@ static LValue l_compress(LContext *ctx, LArena *arena, LValue mask, LValue xs) {
   for (size_t i=0;i<mask.length;i++) if (l_truth(mask.items[i])) result.items[j++]=xs.items[i];
   return result;
 }
-static LValue l_slice(LContext *ctx, LArena *arena, LValue k, LValue xs, bool drop) {
-  if (k.number<0 || (uint64_t)k.number>xs.length) l_fail("BoundsError");
-  size_t start=drop ? (size_t)k.number : 0;
-  size_t count=drop ? xs.length-(size_t)k.number : (size_t)k.number;
-  LValue result=l_array(ctx,arena,count,true);
-  for (size_t i=0;i<count;i++) result.items[i]=xs.items[start+i];
+static void l_copy_span(LContext *ctx, LValue result, size_t base,
+                        LValue input, size_t lo, size_t hi, bool backwards) {
+  for (size_t i=0;i<hi-lo;i++) {
+    if (backwards) l_tick(ctx);
+    result.items[base+i]=input.items[backwards ? hi-1-i : lo+i];
+  }
+}
+static LValue l_span(LContext *ctx, LArena *arena, LValue xs, size_t lo, size_t hi, bool backwards) {
+  if (lo>hi || hi>xs.length) l_fail("BoundsError");
+  LValue result=l_array(ctx,arena,hi-lo,true);
+  l_copy_span(ctx,result,0,xs,lo,hi,backwards);
   return result;
 }
+// Two full spans also occur in the tail builder. Charge the combined
+// allocation once, even if one or both operands are empty.
 static LValue l_concat(LContext *ctx, LArena *arena, LValue a, LValue b) {
   if (a.length>SIZE_MAX-b.length) l_fail("ResourceExhausted: concat size");
   LValue result=l_array(ctx,arena,a.length+b.length,true);
-  for (size_t i=0;i<a.length;i++) result.items[i]=a.items[i];
-  for (size_t i=0;i<b.length;i++) result.items[a.length+i]=b.items[i];
+  l_copy_span(ctx,result,0,a,0,a.length,false);
+  l_copy_span(ctx,result,a.length,b,0,b.length,false);
   return result;
 }
 static LValue l_order(LContext *ctx, LArena *arena, LValue xs, bool grade) {
