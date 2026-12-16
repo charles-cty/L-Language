@@ -93,6 +93,11 @@ A nested call can leave an unconstrained result tail open for the enclosing
 call. Evidence obligations and borrowed access require their rows to be
 settled before those checks.
 
+For example, `let f=fun()=>7` keeps the outer effect row open at each use,
+but the unconstrained literal fixes the result type to `I64`. A callback
+expecting `Nat` can use `let n:Nat=7` followed by `let f=fun()=>n`. This
+supplies a numeric type while leaving the inferred effect row open.
+
 If `f` above is declared as `let f:fn()->Nat=fun()=>n`, both `f` and its
 alias have the closed row `{}`. The second call then fails. Prefer an open
 callback interface when the effect should vary. To adapt a fixed callback

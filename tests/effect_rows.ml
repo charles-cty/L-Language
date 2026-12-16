@@ -15,6 +15,14 @@ let both =
 
 let cases =
   [
+    ( "saving a lambda keeps the inferred row open",
+      {|fun use[e:Reader[I64]](f:fn()->I64 effects {e}) => (r:I64) effects {e} do return f() end
+        fun main() => (r:(I64,I64)) do
+          let f=fun()=>7
+          return handle e:Reader[I64] in (use[e](fun()=>7),use[e](f))
+          with return x=>x get()=>resume(0) end
+        end|},
+      "(7,7)" );
     ( "returned callback row",
       "fun id[r:Effect](f:fn() -> Nat effects {|r}) => (out:fn() -> Nat effects {|r}) do return f \
        end fun main() => (r:Nat) do return handle e:Reader[Nat] in id(fun()=>perform e.get())() \
