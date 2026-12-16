@@ -59,7 +59,7 @@ type builtin =
   | `ViewLength
   | `ViewWrite ]
 
-type primitive = [ builtin | `Apply | `RankValue | `RankCallback | `ViewAt ]
+type primitive = [ builtin | `CheckedNat | `Apply | `RankValue | `RankCallback | `ViewAt ]
 type t = [ binary | unary | quantifier | primitive ]
 
 type descriptor = {
@@ -165,6 +165,7 @@ let name : [< t ] -> string = function
   | `Not -> "not"
   | `Exists -> "exists"
   | `Forall -> "forall"
+  | `CheckedNat -> "$nat"
   | `Apply -> "apply"
   | `RankValue -> "rankValue"
   | `RankCallback -> "rankCallback"
