@@ -216,7 +216,60 @@ let bad =
      ask()=>resume(7) end end";
   ]
 
+(* Compare both judgments against counts for two scoped labels with up to
+   two layers each. Distinct rigid tails cannot be specialized to each other. *)
+let check_equations () =
+  let open Effect_row in
+  let pairs xs = List.concat_map (fun x -> List.map (fun y -> (x, y)) xs) xs in
+  let shapes = pairs [ 0; 1; 2 ] in
+  let modes = [ `Closed; `Flexible; `Rigid ] in
+  let labels (a, b) = List.init a (fun _ -> (1, "a")) @ List.init b (fun _ -> (2, "b")) in
+  let row mode shape =
+    let tail =
+      match mode with
+      | `Closed -> None
+      | `Flexible -> (fresh "x").tail
+      | `Rigid -> (fresh ~rigid:true "r").tail
+    in
+    make ?tail (labels shape)
+  in
+  let subset (a, b) (c, d) = a <= c && b <= d in
+  let accepts f x y =
+    try
+      f x y;
+      true
+    with Mismatch _ -> false
+  in
+  List.iter
+    (fun (a, b) ->
+      let x = row `Flexible a in
+      let y = make ?tail:x.tail (labels b) in
+      ensure (accepts unify x y = (a = b)) "shared tail cannot absorb an extra layer";
+      List.iter
+        (fun (l, r) ->
+          let x = row l a and y = row r b in
+          let possible =
+            match (l, r) with
+            | `Closed, `Closed -> a = b
+            | `Flexible, `Flexible -> true
+            | `Flexible, _ -> subset a b
+            | _, `Flexible -> subset b a
+            | _ -> false
+          in
+          let description = to_string x ^ " versus " ^ to_string y in
+          let permitted = accepts check_allowed x y in
+          ensure
+            (permitted = (l = `Closed && subset a b)
+            && normalize x = x
+            && normalize y = y
+            && accepts unify x y = possible
+            && ((not possible) || (normalize x = normalize y && accepts unify y x)))
+            ("permission check or unification failed for " ^ description))
+        (pairs modes))
+    (pairs shapes)
+
 let () =
+  check_equations ();
   List.iter
     (fun (label, src) ->
       match parse_and_check src with
