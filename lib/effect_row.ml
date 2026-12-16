@@ -66,24 +66,20 @@ let unify a b =
     | Some v, Some w when right = [] && not w.rigid -> bind w (make ~tail:v left)
     | _ -> raise (Mismatch "effect row is missing a required effect")
 
-let include_ actual expected =
-  let actual = normalize actual and expected = normalize expected in
-  let extra, _ = difference actual.labels expected.labels in
-  (match (extra, expected.tail) with
-  | [], _ -> ()
-  | _, Some v when not v.rigid -> bind v (make ?tail:(fresh "row").tail extra)
-  | _ -> raise (Mismatch "effect is not permitted by the declared row"));
-  let expected = normalize expected in
-  match actual.tail with
-  | None -> ()
-  | Some _ when same_tail actual.tail expected.tail -> ()
-  | Some v ->
-      let _, remaining = difference actual.labels expected.labels in
-      if v.rigid then
-        match expected.tail with
-        | Some w when not w.rigid -> bind w (make ~tail:v [])
-        | _ -> raise (Mismatch "open effect row is not permitted here")
-      else bind v (make ?tail:expected.tail remaining)
+(* Introduce a fresh remainder only for an inferred lambda or a use of
+   its local scheme. Preserve any tail inherited from the environment. *)
+let open_inferred row =
+  let row = normalize row in
+  match row.tail with None -> { row with tail = (fresh "effect").tail } | Some _ -> row
+
+(* A computation can leave permissions unused. This check is read-only and
+   cannot solve a row variable or coerce one function type to another. *)
+let check_allowed actual allowed =
+  let actual = normalize actual and allowed = normalize allowed in
+  let extra, _ = difference actual.labels allowed.labels in
+  if extra <> [] then raise (Mismatch "effect is not permitted by the declared row");
+  if actual.tail <> None && not (same_tail actual.tail allowed.tail) then
+    raise (Mismatch "open effect row is not permitted here")
 
 let union a b =
   let a = normalize a and b = normalize b in
@@ -142,7 +138,10 @@ let instantiate variables row =
       make ?tail:replacement.tail (row.labels @ replacement.labels)
   | _ -> row
 
-let close row = match (normalize row).tail with Some v when not v.rigid -> bind v empty | _ -> ()
+let flexible_tail row =
+  match (normalize row).tail with Some v when not v.rigid -> Some v | _ -> None
+
+let close row = Option.iter (fun v -> bind v empty) (flexible_tail row)
 
 let to_string row =
   let row = normalize row in

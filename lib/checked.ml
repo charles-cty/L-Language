@@ -893,7 +893,16 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let row_check at action =
     try action () with Effect_row.Mismatch message -> error at "%s" message
   in
+  let unify_rows at expected actual =
+    try Effect_row.unify actual expected
+    with Effect_row.Mismatch message ->
+      error at "%s (expected effects %s, found %s)" message (Effect_row.to_string expected)
+        (Effect_row.to_string actual)
+  in
   let use_row at caller row =
+    (* Only a computation being executed needs its minimal effect here. A
+       returned arrow may still share an unsolved tail with its consumer. *)
+    Effect_row.close row;
     let actual =
       List.fold_left
         (fun row uid -> Effect_row.remove uid row)
@@ -905,7 +914,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         let allowed =
           if !specification then Effect_row.empty else Hashtbl.find function_rows caller
         in
-        row_check at (fun () -> Effect_row.include_ actual allowed)
+        row_check at (fun () -> Effect_row.check_allowed actual allowed)
   in
   let borrowed_type at root family scalar =
     require at
@@ -1630,6 +1639,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         ignore
           (map_effect_rows
              (fun row ->
+               if resources <> [] then Effect_row.close row;
                let row = Effect_row.normalize row in
                require at
                  (resources = [] || row.tail = None)
@@ -1655,7 +1665,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         | _ -> TypeParameter (uid, name))
       typ
   in
-  let rec compatible at expected actual =
+  let rec unify_type ?(expression = false) at expected actual =
     let expected = resolve_type expected and actual = resolve_type actual in
     let infer_type uid t =
       let occurs = ref false in
@@ -1677,9 +1687,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         infer_type uid t
     | t, TypeParameter (uid, _) when Hashtbl.mem inference uid && expected <> actual ->
         infer_type uid t
-    | _, Bottom -> ()
+    | _, Bottom when expression -> ()
     | Array (s, ds), Array (t, es) when List.length ds = List.length es ->
-        compatible at s t;
+        unify_type at s t;
         List.iter2
           (fun d e ->
             match (d, e) with
@@ -1688,37 +1698,65 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           ds es;
         if not (List.for_all2 dims_match ds es) then guard at "shape equality"
     | Product ts, Product us when List.length ts = List.length us ->
-        List.iter2 (compatible at) ts us
+        List.iter2 (unify_type at) ts us
     | Record (name, args, ds, fields), Record (other, others, es, values)
       when name = other && List.map fst fields = List.map fst values ->
-        List.iter2 (compatible at) args others;
-        compatible at (Array (unit, ds)) (Array (unit, es));
-        List.iter2 (fun (_, t) (_, u) -> compatible at t u) fields values
+        List.iter2 (unify_type at) args others;
+        unify_type at (Array (unit, ds)) (Array (unit, es));
+        List.iter2 (fun (_, t) (_, u) -> unify_type at t u) fields values
     | Sum (n, args, variants), Sum (m, others, branches)
       when n = m && List.length args = List.length others ->
-        List.iter2 (compatible at) args others;
+        List.iter2 (unify_type at) args others;
         List.iter2
           (fun (_, a) (_, b) ->
             match (a, b) with
-            | Some a, Some b -> compatible at a b
+            | Some a, Some b -> unify_type at a b
             | None, None -> ()
             | _ -> assert false)
           variants branches
     | Function (ps, r, row), Function (qs, s, actual) when List.length ps = List.length qs ->
-        List.iter2 (compatible at) qs ps;
-        compatible at r s;
-        row_check at (fun () -> Effect_row.include_ actual row)
-    | Ranked (rs, t), Ranked (ss, u) when rs = ss -> compatible at t u
+        List.iter2 (unify_type at) ps qs;
+        unify_type at r s;
+        unify_rows at row actual
+    | Ranked (rs, t), Ranked (ss, u) when rs = ss -> unify_type at t u
     | Capability (Declared a), Capability (Declared b) when a.family = b.family ->
-        List.iter2
-          (fun expected actual ->
-            compatible at expected actual;
-            compatible at actual expected)
-          a.arguments b.arguments
+        List.iter2 (unify_type at) a.arguments b.arguments
     | Storage (s, Owner), Storage (t, Owner) | Storage (s, Interval _), Storage (t, Interval _) ->
-        compatible at s t
+        unify_type at s t
     | _ when expected = actual -> ()
     | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
+  in
+  (* An aborting expression never supplies a value. This elimination rule
+     does not propagate through arrows or other type constructors. *)
+  let compatible = unify_type ~expression:true in
+  let result_at expected actual =
+    match (actual, expected) with
+    | Bottom, Some (TypeParameter (id, _)) when Hashtbl.mem inference id -> Bottom
+    | Bottom, Some typ -> typ
+    | _ -> actual
+  in
+  let close_rows typ =
+    map_effect_rows
+      (fun row ->
+        Effect_row.close row;
+        Effect_row.normalize row)
+      (resolve_type typ)
+  in
+  (* Store the minimal row in Core. Only the fresh outer tail of an
+     immutable lambda (or its alias) is quantified, never a captured
+     instance, an argument/result row, or a type from the environment. *)
+  let row_schemes = Hashtbl.create 16 in
+  let generalizable (x : term) =
+    match (x.node, x.typ) with
+    | Lambda _, Function (_, _, row) -> Option.is_some (Effect_row.flexible_tail row)
+    | Variable b, _ -> Hashtbl.mem row_schemes b.uid
+    | _ -> false
+  in
+  let local_instance (b : binding) =
+    match b.typ with
+    | Function (ps, r, row) when Hashtbl.mem row_schemes b.uid ->
+        { b with typ = Function (ps, r, Effect_row.open_inferred row) }
+    | _ -> b
   in
   let lifted at a b =
     match (a, b) with
@@ -2129,6 +2167,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         (match b.typ with
         | Capability _ -> error e.span "effect instances are used only as operation qualifiers"
         | _ -> ());
+        let b = local_instance b in
         make b.typ (Variable b)
     | Syntax.Vector xs ->
         let expected_element = match expected with Some (Array (s, _)) -> Some s | _ -> None in
@@ -2168,16 +2207,17 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         make (resolve_type (Array (s, [ Known (Z.of_int (List.length xs)) ]))) (Vector xs)
     | Syntax.Tuple [] -> make unit (Tuple [])
     | Syntax.Tuple xs ->
-        let xs =
+        let hints =
           match expected with
-          | Some (Product ts) when List.length ts = List.length xs ->
-              List.map2 (fun typ x -> recurse ~expected:typ x) ts xs
-          | _ -> List.map (recurse ?expected:None) xs
+          | Some (Product ts) when List.length ts = List.length xs -> List.map Option.some ts
+          | _ -> List.map (fun _ -> None) xs
         in
+        let xs = List.map2 (fun expected x -> recurse ?expected x) hints xs in
         require e.span
           (not (List.exists (fun x -> contains_permission x.typ) xs))
           "resource permissions cannot be stored in a product";
-        make (Product (List.map (fun x -> x.typ) xs)) (Tuple xs)
+        let types = List.map2 (fun t x -> result_at t x.typ) hints xs in
+        make (Product types) (Tuple xs)
     | Syntax.Unary (`Minus, ({ node = Syntax.Number n; _ } as x)) ->
         let negative = { x with Syntax.node = Syntax.Number (Z.neg n) } in
         recurse ?expected negative
@@ -2556,7 +2596,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     in
                     List.iter
                       (fun row ->
-                        row_check clause.span (fun () -> Effect_row.include_ row Effect_row.empty))
+                        row_check clause.span (fun () ->
+                            Effect_row.check_allowed row Effect_row.empty))
                       !effects;
                     let outer (b : binding) =
                       contains_permission b.typ && List.exists (fun (_, x) -> x.uid = b.uid) env
@@ -2794,9 +2835,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           | Ranked (rs, t) -> Ranked (rs, hide_local_dimensions t)
           | t -> t
         in
+        let result = result_at result_context body.typ in
+        let row = if Option.is_some loan then row else Effect_row.open_inferred row in
         make
-          (Function
-             (List.map (fun (b : binding) -> b.typ) params, hide_local_dimensions body.typ, row))
+          (Function (List.map (fun (b : binding) -> b.typ) params, hide_local_dimensions result, row))
           (Lambda (params, body))
     | Syntax.Call
         ( { node = Syntax.Call ({ node = Syntax.Name "rank"; _ }, [ callback; ranks ]); _ },
@@ -3184,10 +3226,13 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           Host.instances
     in
     let instantiate_row row =
+      (* Only the declared labels are formal. The tail supplied by the
+         caller already contains actual identities, even in a recursive call. *)
       Effect_row.map_labels
         (fun ((uid, _) as label) ->
           Option.value (List.assoc_opt uid instance_labels) ~default:label)
-        (Effect_row.instantiate row_variables row)
+        row
+      |> Effect_row.instantiate row_variables
     in
     let instantiate_types typ =
       map_effect_rows instantiate_row
@@ -3227,7 +3272,6 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             (List.combine parameters formal_types)
             args
     in
-    List.iter (fun (_, row) -> Effect_row.close row) row_variables;
     let binding_for uid =
       match
         List.find_opt (fun (b : binding) -> b.uid = uid) (supplied_instances @ List.map snd env)
@@ -3249,6 +3293,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     let constraints id = Option.value ~default:[] (Hashtbl.find_opt effect_bounds id) in
     List.iter
       (fun (id, row) ->
+        (* Evidence must hold for the final row. Unconstrained tails can
+           still be unified by an enclosing application, in either order. *)
+        if constraints id <> [] then Effect_row.close row;
         let row = Effect_row.normalize row in
         let inherited = match row.tail with None -> [] | Some tail -> constraints tail.id in
         let excluded = List.filter_map (fun (l, neg) -> if neg then Some l else None) inherited in
@@ -3436,7 +3483,13 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         [] cells_and_frames
     in
     let parameter_types = List.map fst cells_and_frames in
-    let parameters = match callback.typ with Function (ps, _, _) -> ps | _ -> assert false in
+    let parameters =
+      match callback.typ with
+      | Function (ps, _, row) ->
+          unify_rows e.span Effect_row.empty row;
+          ps
+      | _ -> assert false
+    in
     require e.span
       (not (List.exists contains_permission parameters))
       "rank callbacks require value parameters, not resource permissions";
@@ -3543,8 +3596,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               | _ -> infer_arg callback_source)
         in
         (match callback.typ with
-        | Function (parameters, _, _) when List.length parameters = List.length ranks && ranks <> []
-          ->
+        | Function (parameters, _, row)
+          when List.length parameters = List.length ranks && ranks <> [] ->
+            unify_rows e.span Effect_row.empty row;
             List.iter2
               (fun rank parameter ->
                 require e.span
@@ -4078,7 +4132,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         let expected = Option.map (fun r -> Function (parameters, r, Effect_row.empty)) result in
         let f = elaborate_expr env context caller ~parameters ?expected e in
         match f.typ with
-        | Function (ps, _, _) when List.length ps = List.length parameters ->
+        | Function (ps, _, row) when List.length ps = List.length parameters ->
+            unify_rows at Effect_row.empty row;
             List.iter2 (compatible at) ps parameters;
             f
         | _ -> error at "function argument has incompatible type")
@@ -4120,7 +4175,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 require s.span
                   (not (contains_permission x.typ))
                   "borrowed permissions cannot be copied into a value";
-                let b = bind ~mutable_ name (Option.value expected ~default:x.typ) in
+                let generalize = (not mutable_) && annotation = None && generalizable x in
+                let b = bind ~mutable_ name (close_rows (Option.value expected ~default:x.typ)) in
+                if generalize then Hashtbl.add row_schemes b.uid ();
                 if not mutable_ then Hashtbl.replace immutable_values b.uid x;
                 let context =
                   if term_has_effects x then requires
@@ -4843,8 +4900,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         "expected a pure total callback with established domain, shape and termination")
     !total_callbacks;
   let checked_type typ =
-    let typ = map_effect_rows Effect_row.normalize typ in
-    let typ = resolve_type typ in
+    let typ = close_rows typ in
     ignore
       (map_type_parameters
          (fun uid name ->

@@ -269,39 +269,47 @@ module Temps = Map.Make (Int)
 
 (* Shape equality can be guarded in checked Core. Normalization preserves those
    guards and must accept the same representation on both sides of a branch. *)
-let rec compatible a b =
-  a = Core.Bottom || b = Core.Bottom || Core.same_type a b
+let rec same_representation a b =
+  Core.same_type a b
   ||
   match (a, b) with
   | Core.Array (s, ds), Core.Array (t, es) ->
-      compatible s t
+      same_representation s t
       && List.length ds = List.length es
       && List.for_all2
            (fun d e -> match (d, e) with Core.Known x, Core.Known y -> Z.equal x y | _ -> true)
            ds es
   | Core.Product ts, Core.Product us ->
-      List.length ts = List.length us && List.for_all2 compatible ts us
+      List.length ts = List.length us && List.for_all2 same_representation ts us
   | Core.Record (n, args, ds, fields), Core.Record (m, others, es, values) ->
       n = m
-      && List.for_all2 compatible args others
-      && compatible (Core.Array (Core.unit, ds)) (Core.Array (Core.unit, es))
+      && List.for_all2 same_representation args others
+      && same_representation (Core.Array (Core.unit, ds)) (Core.Array (Core.unit, es))
       && List.map fst fields = List.map fst values
-      && List.for_all2 (fun (_, t) (_, u) -> compatible t u) fields values
+      && List.for_all2 (fun (_, t) (_, u) -> same_representation t u) fields values
   | Core.Sum (n, args, vs), Core.Sum (m, others, us) ->
       n = m
       && List.length args = List.length others
-      && List.for_all2 compatible args others
+      && List.for_all2 same_representation args others
       && List.for_all2
            (fun (n, t) (m, u) ->
              n = m
              &&
-             match (t, u) with Some t, Some u -> compatible t u | None, None -> true | _ -> false)
+             match (t, u) with
+             | Some t, Some u -> same_representation t u
+             | None, None -> true
+             | _ -> false)
            vs us
-  | Core.Function (ps, r, _), Core.Function (qs, s, _) ->
-      List.length ps = List.length qs && List.for_all2 compatible ps qs && compatible r s
-  | Core.Ranked (rs, t), Core.Ranked (ss, u) -> rs = ss && compatible t u
+  | Core.Function (ps, r, row), Core.Function (qs, s, actual) ->
+      row = actual
+      && List.length ps = List.length qs
+      && List.for_all2 same_representation ps qs
+      && same_representation r s
+  | Core.Ranked (rs, t), Core.Ranked (ss, u) -> rs = ss && same_representation t u
   | Core.Storage (s, Interval (_, _)), Core.Storage (t, Interval (_, _)) -> s = t
   | _ -> false
+
+let compatible a b = a = Core.Bottom || b = Core.Bottom || same_representation a b
 
 (* Source bindings have already passed Core's scope and resource checks. Check
    the new administrative scope and the value/computation boundary here. *)
@@ -432,9 +440,13 @@ let validate root =
                 require (Z.equal n (Z.of_int (List.length vs)));
                 List.iter (fun (v : value) -> require (compatible v.typ s)) vs
             | _ -> require false)
-        | Tuple vs ->
+        | Tuple vs -> (
             List.iter (value scope) vs;
-            require (result_type c = Core.Product (List.map (fun (v : value) -> v.typ) vs))
+            match result_type c with
+            | Core.Product ts ->
+                require (List.length ts = List.length vs);
+                List.iter2 (fun t (v : value) -> require (v.typ = Core.Bottom || t = v.typ)) ts vs
+            | _ -> require false)
         | Record (name, fields) -> (
             List.iter (fun (_, v) -> value scope v) fields;
             match result_type c with

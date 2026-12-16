@@ -4,6 +4,15 @@ open Harness
 let apply =
   "fun apply[r:Effect](f:fn() -> Nat effects {|r}) => (out:Nat) effects {|r} do return f() end "
 
+let closed =
+  {|fun run[e:Reader[Nat]](f:fn()->Nat effects {e}) => (out:Nat) effects {e} do
+      return f()
+    end |}
+
+let both =
+  {|fun both[r:Effect](f:fn()->Nat effects {|r},g:fn()->Nat effects {|r})
+        => (out:Nat) effects {|r} do return f()+g() end |}
+
 let cases =
   [
     ( "returned callback row",
@@ -12,10 +21,10 @@ let cases =
        with return x=>x get()=>resume(7)+1 end end",
       "8" );
     ( "two instances shared row",
-      "fun both[r:Effect](f:fn() -> Nat effects {|r},g:fn() -> Nat effects {|r}) => (out:Nat) \
-       effects {|r} do return f()+g() end fun main() => (r:Nat) do return handle a:Reader[Nat] in \
-       handle b:Reader[Nat] in both(fun()=>perform a.get(),fun()=>perform b.get()) with return \
-       x=>x get()=>resume(7)+1 end with return x=>x get()=>resume(3)+2 end end",
+      both
+      ^ "fun main() => (r:Nat) do return handle a:Reader[Nat] in handle b:Reader[Nat] in \
+         both(fun()=>perform a.get(),fun()=>perform b.get()) with return x=>x get()=>resume(7)+1 \
+         end with return x=>x get()=>resume(3)+2 end end",
       "13" );
     ("closed pure", apply ^ "fun main() => (r:Nat) do return apply(fun()=>7) end", "7");
     ( "open row",
@@ -28,12 +37,94 @@ let cases =
       ^ "fun main() => (r:Nat) do return handle e:Ask in apply(fun()=>7)+apply(fun()=>perform \
          e.ask()) with return x=>x ask()=>resume(5)+1 end end",
       "13" );
-    ( "shared row widening",
-      "effect Ask do ask:() -> Nat end fun both[r:Effect](f:fn() -> Nat effects {|r},g:fn() -> Nat \
-       effects {|r}) => (out:Nat) effects {|r} do return f()+g() end fun main() => (r:Nat) do \
-       return handle e:Ask in both(fun()=>7,fun()=>perform e.ask()) with return x=>x \
-       ask()=>resume(5)+1 end end",
+    ( "shared row unification",
+      "effect Ask do ask:() -> Nat end " ^ both
+      ^ "fun main() => (r:Nat) do return handle e:Ask in both(fun()=>7,fun()=>perform e.ask()) \
+         with return x=>x ask()=>resume(5)+1 end end",
       "13" );
+    ( "local lambda and alias instantiate independently",
+      closed ^ apply
+      ^ {|fun main() => (out:Nat) do
+          let n:Nat=4
+          let f=fun()=>n
+          let g=f
+          return handle a:Reader[Nat] in
+            handle b:Reader[Nat] in run[a](g)+run[b](g)+apply(g)+f()
+            with return y=>y get()=>resume(8) end
+          with return x=>x get()=>resume(9) end
+        end|},
+      "16" );
+    ( "shared row retains captures in either order",
+      both ^ closed
+      ^ {|fun main() => (out:Nat) do
+          return handle a:Reader[Nat] in handle b:Reader[Nat] in do
+            let f=fun()=>perform a.get()
+            let g=fun()=>perform b.get()
+            return both(f,g)+both(g,f)+run[a](f)+run[b](g)
+          end with return y=>y get()=>resume(5) end
+          with return x=>x get()=>resume(2) end
+        end|},
+      "21" );
+    ( "eta adapter for fixed pure parameter",
+      closed
+      ^ {|fun adapt[e:Reader[Nat]](f:fn()->Nat) => (n:Nat) effects {e} do
+          return run[e](fun()=>f())
+        end
+        fun main() => (n:Nat) do
+          return handle a:Reader[Nat] in adapt[a](fun()=>9)
+          with return x=>x get()=>resume(5) end
+        end|},
+      "9" );
+    ( "closed and inferred rows can unify",
+      both
+      ^ {|fun main() => (out:Nat) do
+          return handle a:Reader[Nat] in do
+            let f:fn()->Nat effects {a}=fun()=>perform a.get()
+            let n:Nat=3
+            let g=fun()=>n
+            return both(f,g)+both(g,f)
+          end with return y=>y get()=>resume(4) end
+        end|},
+      "14" );
+    ( "open row forwards rigid caller tail",
+      both
+      ^ {|fun forward[s:Effect](g:fn()->Nat effects {|s}) => (n:Nat) effects {|s} do
+          let x:Nat=4
+          let f=fun()=>x
+          return both(f,g)
+        end
+        fun main() => (n:Nat) do
+          return handle a:Reader[Nat] in forward(fun()=>perform a.get())
+          with return x=>x get()=>resume(8) end
+        end|},
+      "12" );
+    ( "nested callback result participates in shared row in either order",
+      both
+      ^ {|fun same[r:Effect](f:fn()->Nat effects {|r}) => (g:fn()->Nat effects {|r}) do
+          return f
+        end
+        fun main() => (n:Nat) do
+          return handle a:Reader[Nat] in do
+            let f=fun()=>perform a.get()
+            return both(same(fun()=>3),f)+both(f,same(fun()=>3))
+          end with return x=>x get()=>resume(5) end
+        end|},
+      "16" );
+    ( "generic callback has minimal footprint at borrow boundary",
+      {|fun keep[A](f:A,b:borrow Buffer[Nat]) => (n:Nat) do return bufferLength(b) end
+        fun main() => (n:Nat) do
+          buffer b:Nat capacity 1 do return keep(fun(x:Nat)=>x,b) end
+        end|},
+      "0" );
+    ( "abort in tuple and contextual callback",
+      {|fun main() => (n:Nat) do
+          return handle stop:Fail[Nat] in do
+            let f:fn()->Nat effects {stop}=fun()=>perform stop.fail(7)
+            let p:(Nat,Nat)=(perform stop.fail(4),f())
+            return p.0
+          end with return x=>x fail(v)=>v end
+        end|},
+      "4" );
     ( "declared forward call",
       "effect Ask do ask:() -> Nat end fun first[e:Ask]() => (r:Nat) effects {e} do return \
        second[e]() end fun second[service:Ask]() => (r:Nat) effects {service} do return perform \
@@ -47,8 +138,67 @@ let cases =
       "8" );
   ]
 
+(* Require a type error, so broken syntax cannot make a negative case pass. *)
+let incompatible =
+  [
+    ( "closed parameter",
+      closed
+      ^ {|fun test[e:Reader[Nat]](g:fn()->Nat) => (n:Nat) effects {e} do
+                   return run[e](g) end|}
+    );
+    ( "closed return",
+      {|fun test[e:Reader[Nat]](g:fn()->Nat) => (n:fn()->Nat effects {e}) do return g end|} );
+    ( "nested arrow",
+      {|fun test[e:Reader[Nat]](g:fn(fn()->Nat effects {e})->Nat)
+         => (n:fn(fn()->Nat)->Nat) do return g end|}
+    );
+    ( "annotated alias",
+      closed
+      ^ {|fun test[e:Reader[Nat]]() => (n:Nat) effects {e} do
+                   let f:fn()->Nat effects {}=fun()=>3 let g=f return run[e](g) end|}
+    );
+    ( "mutable binding",
+      closed
+      ^ {|fun test[e:Reader[Nat]](x:Nat) => (n:Nat) effects {e} do
+                   var f=fun()=>x return run[e](f) end|}
+    );
+    ( "computed binding",
+      closed
+      ^ {|fun make() => (r:fn()->Nat) do return fun()=>1 end
+                fun test[e:Reader[Nat]]() => (n:Nat) effects {e} do
+                   let f=make() return run[e](f) end|}
+    );
+    ( "inconsistent shared closed rows",
+      both
+      ^ {|fun test[e:Reader[Nat]](f:fn()->Nat,g:fn()->Nat effects {e})
+                 => (n:Nat) effects {e} do return both(f,g) end|}
+    );
+    ( "inconsistent shared closed rows reversed",
+      both
+      ^ {|fun test[e:Reader[Nat]](f:fn()->Nat,g:fn()->Nat effects {e})
+                 => (n:Nat) effects {e} do return both(g,f) end|}
+    );
+  ]
+
 let bad =
   [
+    (* The recursive call aliases the formal instances, but the actual tail
+       still mentions b. Remapping that tail to a would hide the effect. *)
+    {|fun loop[a:Reader[Nat],b:Reader[Nat],r:Effect](n:Nat,f:fn()->Nat effects {|r})
+         => (v:Nat) effects {a|r} do
+         return if n==0 then f() else loop[a,a](n-1,fun()=>perform b.get()) end
+       end|};
+    closed
+    ^ {|fun test[e:Reader[Nat],other:Reader[Nat]]() => (n:Nat) effects {e,other} do
+                   let f=fun()=>perform other.get() return run[e](f) end|};
+    {|fun test[r:Effect](f:fn()->Nat effects {|r}) => (n:fn()->Nat) do
+        let g=fun()=>f() return g end|};
+    {|fun test[e:Reader[Nat]](f:fn()->Nat effects {e}) => (n:Array[Nat,1]) effects {e} do
+        return tabulate([1],fun(i:Nat)=>f()) end|};
+    {|fun test[e:Reader[Nat]](f:fn()->Nat effects {e}) => (n:Array[Nat,1]) effects {e} do
+        let g=fun(x:Nat)=>f() return rank(g,0)([1]) end|};
+    {|fun test(f:fn()->!) => (n:fn()->Nat) do return f end|};
+    {|fun test(f:fn(Nat)->Nat) => (n:fn(!)->Nat) do return f end|};
     "effect Ask do ask:() -> Nat end fun erase[A](x:A) => (r:A) do return x end fun main() => \
      (r:fn() -> Nat) do return handle e:Ask in erase(fun()=>perform e.ask()) with return x=>x \
      ask()=>resume(7) end end";
@@ -67,6 +217,15 @@ let bad =
   ]
 
 let () =
+  List.iter
+    (fun (label, src) ->
+      match parse_and_check src with
+      | exception Diagnostic.Error (_, msg)
+        when String.starts_with ~prefix:"different closed effect rows" msg ->
+          incr checks
+      | exception Diagnostic.Error (at, msg) -> failwith (label ^ ": " ^ Diagnostic.render (at, msg))
+      | _ -> failwith (label ^ " accepted mismatched closed rows"))
+    incompatible;
   let row = Effect_row.make [ (1, "e"); (1, "e") ] in
   ensure (List.length (Effect_row.remove 1 row).labels = 1) "handler removes one row layer";
   let r = Effect_row.fresh "r" in
