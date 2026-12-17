@@ -69,8 +69,9 @@ When a call is summarized, the verifier instantiates the published contract
 with actual argument values and actual instance identities. A scoped handler
 then sees the established payload and state facts for that request. The
 verifier checks each possible operation and conservatively summarizes unknown
-requests and responses. Current summaries describe each request in isolation.
-Order and counts across multiple requests require stronger protocols.
+requests and responses. Each boundary clause applies to every matching request, including vacuously
+when none occurs. [Stateful protocols and handler answers](handler-contracts.md)
+can relate successive requests and constrain non-tail resumptions.
 [Separate verification](separate-modules.md#artifacts-and-reuse)
 
 ## Termination and source-level safety

@@ -13,7 +13,9 @@ An operation declares its request and result types, such as `ask: A -> A` or
 `stop: E -> !`. Resumption annotations on operation declarations are rejected.
 The result type `!` means the operation cannot return normally; any other
 result type specifies the value supplied when resuming. Continuation usage is uniformly affine (at most once). Operation predicates
-can constrain request payloads and resumption values. [Operation contracts](failure-contracts.md)
+can constrain request payloads and resumption values. A family may also
+declare a scalar state shared by its operations. See [operation contracts](failure-contracts.md)
+and [stateful handlers](handler-contracts.md).
 
 ```text
 effect Ask[A] do

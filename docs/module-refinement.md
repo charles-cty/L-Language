@@ -74,8 +74,10 @@ the implementation entry observes the same state. Established normal or
 exceptional resource contracts describe the private call's exit state. The
 public verifier then checks that state against its own clauses.
 
-Failure payload binders can have different names. The existing payload-type
-matching and explicit Fail routing apply. Omitting a public failure condition
+Request payload binders can have different names. The forwarded instance and
+operation identify the clause, even when payload types coincide. Effect
+interfaces also compare protocol state types, predicates and footprints
+up to renaming of binders. Omitting a public failure condition
 leaves that outcome unconstrained; adding a private condition is permitted.
 An implementation failure condition that is too weak cannot establish a
 stronger public condition. Runtime failure cleanup and borrow restoration use

@@ -129,15 +129,48 @@ erased proof evidence without the provisional contract. A call site needs
 descent on every visited path. Termination follows the same CBPV calls as
 WP reachability, including directly forced lambdas.
 
-Mutual recursion, alternative recursive measures, unknown callback termination,
-arbitrary handler protocols and automatic invariant discovery remain open.
+Mutual recursion, alternative recursive measures, termination of arbitrary
+unknown callbacks and automatic invariant discovery remain open.
+Delayed finite closures cannot use a cycle through their factory as termination
+evidence. Such cycles are conservatively rejected until a delayed-call descent
+rule is available.
 The VC generator, primitive rules and translation to arithmetic are trusted.
 [SMT certificates](smt-certificates.md) check the captured arithmetic queries.
+
+## Requests, delayed computations and handler contracts
+
+The generator traverses thunk operands and returned thunks separately from
+immediate execution. Checked closure guarantees and operation contracts create
+obligations for their delayed bodies, including nested thunks. A partial closure
+retains its declared `trap` and `div` permissions. Generated array adapters keep
+the domain checks associated with their actual calls.
+
+Abstract calls route requests from concrete row labels and instantiated row
+tails through the enclosing handlers or function `on` clauses. A rigid tail
+also contributes every compatible known request. Labels retain their
+multiplicity. Operations without predicates still require clause safety and
+the routing of any requests made by the clause. A per-visit coverage ledger
+records each request and scheduled delayed body. Each check consumes one
+matching entry. Unconsumed entries produce a mandatory verification failure.
+
+[Stateful protocols](handler-contracts.md) use versioned scalar state for each
+instance. A response forgets possible aliases before constraining the responding
+instance's new state. Calls and loops forget private cells they may modify,
+even when a resource footprint preserves enclosing buffers. `old` in a response
+predicate refers to the dispatch state.
+
+A handler proves its invariant initially, before each resumption and on every
+answer path. Normal returns, discarded continuations and non-tail resumption
+suffixes all establish its answer predicate. At an abstract continuation cut,
+the verifier assumes these established predicates over a fresh answer and
+mutable state. A verified local single-request forwarder can expose its exact
+continuation. Separate modules export only their public contracts, which do
+not imply request occurrence or order.
 
 ## Proof rules
 
 The report format identifies the rule set by `rules_version` in
-[Prove](../lib/prove.ml). The current version is `l-rules-86`. Replay checks
+[Prove](../lib/prove.ml). The current version is `l-rules-87`. Replay checks
 the program fingerprint and rule version, then reruns the trusted verifier.
 Regenerate reports and SMT bundles when the rule version changes.
 
@@ -148,7 +181,10 @@ Both backends require an admission token for the checked program.
 node ID. Every visited path must pass. A call without a symbolic path needs
 a proof from the lexical premises or a trivial domain. Call requirements,
 static split boundaries and the evidence required for [total callbacks](closures.md)
-remain mandatory in development mode. The host entry checks its own requirements.
+remain mandatory in development mode. Request and response protocols, handler
+invariants and answers, checked closure safety and termination, and coverage
+evidence are also mandatory. Failed loop induction blocks dependent safety
+evidence. The host entry checks its own requirements.
 A generated L adapter for CLI arguments must prove the target's preconditions.
 
 A callee exports its contract only after its obligations pass. The verifier

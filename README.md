@@ -149,11 +149,15 @@ the runtime header and Souffle rules.
 Standard sum and effect declarations live in [prelude.l](stdlib/prelude.l),
 parsed by the ordinary frontend. Effects support explicit instances and
 declared row parameters. Callback types use [row unification](docs/effect-rows.md#unifying-callback-rows).
-Closed rows must match exactly. Unannotated immutable lambdas and their
+Scoped instance identities and label multiplicities must match. A closed
+interface may widen static `div` and `trap` permissions. Unannotated immutable lambdas and their
 direct aliases can instantiate an inferred outer row per use. The expression `resume(value)` targets the nearest
 operation clause. See [effect rows](docs/effect-rows.md) for non-tail
 resumption, row-polymorphic callbacks and the limits of tail-call elimination.
 [affine_effects.l](examples/affine_effects.l) shows these features in use.
+[Handler contracts](docs/handler-contracts.md) specify per-instance state
+transitions, invariants and answers. [Store](examples/protocol_state.l)
+proves that a read following a write returns the value written.
 
 `Integer` is executable in the interpreter. The native backend rejects it.
 Multidimensional and rank-zero arrays execute in both backends, including empty
@@ -177,8 +181,10 @@ The verifier composes WP for total computations and WLP for partial ones.
 It shares compatible branch exits and checks direct recursive descent on
 Nat arguments in declaration order. The compiler rejects unsupported source
 constructs, including escaping resource captures, dynamic cell ranks and
-quantified rank binders. General higher-order resource and handler contracts
-exceed the verifier's scope. Unresolved proof goals stay unproved.
+quantified rank binders. Handler contracts support scalar protocol state,
+invariants and answer predicates. General higher-order resource contracts,
+trace and liveness specifications remain outside the verifier's scope.
+Unresolved proof goals stay unproved.
 
 [Borrowed state contracts](docs/borrowed-contracts.md) specify buffer and slice
 entry snapshots with `old(...)`, check calls against current resource states,

@@ -3,7 +3,8 @@
 L separates an operation's response type from continuation usage. `-> !`
 provides no continuation. Every other response type permits zero or one resume;
 it never permits copying or reusing the continuation. Operation declarations
-contain only request and response types.
+can add request and response predicates and a resource footprint. A family
+may declare [per-instance protocol state](handler-contracts.md).
 The only resumption expression is `resume(value)`, bound to the lexically nearest
 operation clause. An operation returning `!` masks any outer continuation.
 
