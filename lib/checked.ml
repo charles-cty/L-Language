@@ -175,8 +175,15 @@ type record_invariant = {
   clauses : term list;
 }
 
+type 'a handler_contract = {
+  private_state : binding option;
+  handler_invariants : 'a list;
+  answer_condition : (binding * 'a) option;
+}
+
 type operation_contract = {
   type_parameters : int list;
+  state_parameter : binding option;
   request_condition : (binding * term) option;
   response_condition : (binding * binding * term) option;
   footprint : Syntax.operation_footprint;
@@ -186,6 +193,7 @@ type t = {
   callback_contracts : (span * function_id) list;
   functions : function_decl array;
   syntax : Syntax.program;
+  handler_contracts : (int * term handler_contract) list;
   operation_contracts : ((string * string) * operation_contract) list;
   guards : guard list;
   calls : call_obligation list;
@@ -203,6 +211,7 @@ type t = {
 }
 
 let functions p = Array.to_list p.functions
+let handler_contracts p = p.handler_contracts
 let operation_contracts p = p.operation_contracts
 
 let location_of_function source functions (at : Diagnostic.span) =
@@ -794,6 +803,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let typed_calls = ref [] in
   let call_effects = ref [] in
   let checked_closures = ref [] in
+  let handler_contracts = ref [] in
   let call_substitutions = ref [] in
   let theorem_calls = ref [] in
   let instance_calls = ref [] in
@@ -1753,9 +1763,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       require at (not (contains_permission t)) "type argument cannot contain resource permissions";
       Hashtbl.replace inference uid (Some t)
     in
-    let dims_match a b =
-      a = b || match (a, b) with Dynamic _, _ | _, Dynamic _ -> true | _ -> false
-    in
+    let dims_match a b = a = b || match a with Dynamic _ -> true | _ -> false in
     match (expected, actual) with
     | TypeParameter (uid, _), t when Hashtbl.mem inference uid && expected <> actual ->
         infer_type uid t
@@ -2641,7 +2649,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               in
               make result (Perform (instance, Scoped_operation ordinal, arguments))
           | _ -> error e.span "operation does not match its effect instance")
-    | Syntax.Handle (name, kind, arguments, body, result, returned, clauses) ->
+    | Syntax.Handle (name, kind, arguments, spec, body, result, returned, clauses) -> (
         require e.span (not !specification) "handlers cannot occur in a specification";
         require e.span
           (Effect_row.intrinsic_name name = None)
@@ -2654,6 +2662,23 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           = List.sort compare (List.map (fun (op, _, _) -> op) (effect_operations typ)))
           "handler must cover each operation exactly once";
         let instance = bind name typ in
+        (* State is a fresh, private cell. The handled body does not see
+           the binding, so only the handler can implement its transitions. *)
+        let declaration =
+          List.find
+            (fun (d : Syntax.effect_decl) -> d.effect_name = kind)
+            (Syntax.standard_effects () @ syntax.effect_declarations)
+        in
+        let state =
+          match (declaration.protocol_state, spec.initial_state) with
+          | None, None -> None
+          | Some (_, scalar), Some (cell, init) ->
+              let value = check_expr env context caller (Scalar scalar) init in
+              Some (bind ~mutable_:true cell (Scalar scalar), value)
+          | Some _, None -> error e.span "handler needs an initial protocol state"
+          | None, Some _ -> error e.span "this effect declares no protocol state"
+        in
+        let local = match state with None -> env | Some (b, _) -> (b.name, b) :: env in
         let body_expected =
           match returned.node with Syntax.Name name when name = result -> expected | _ -> None
         in
@@ -2667,7 +2692,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         in
         let result = bind result body.typ in
         let returned =
-          elaborate_expr ((result.name, result) :: env) context caller ?expected returned
+          elaborate_expr ((result.name, result) :: local) context caller ?expected returned
         in
         let result_type = ref returned.typ in
         let clauses =
@@ -2682,7 +2707,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                  abortive clauses: they must not expose an outer continuation. *)
               let clause_env =
                 List.map (fun b -> (b.name, b)) (Option.to_list argument)
-                @ List.remove_assoc "$resume" env
+                @ List.remove_assoc "$resume" local
               in
               let continuation =
                 match response with
@@ -2723,6 +2748,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                         row_check clause.span (fun () ->
                             Effect_row.check_allowed (Effect_row.requests row) Effect_row.empty))
                       !effects;
+                    (* Borrowing masks no static effect of executing the clause. *)
+                    Option.iter (fun sink -> sink := !effects @ !sink) saved_sink;
                     let outer (b : binding) =
                       contains_permission b.typ && List.exists (fun (_, x) -> x.uid = b.uid) env
                     in
@@ -2821,7 +2848,45 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         require e.span
           (not (type_uses_instance instance.uid !result_type))
           "handled effect instance escapes in the result type";
-        make !result_type (Handle (instance, body, result, returned, clauses))
+        let private_state = Option.map fst state in
+        let predicate bindings source =
+          let goal = in_specification (fun () -> check_expr bindings [] caller bool source) in
+          let rec stable (t : term) =
+            match t.node with
+            | Variable b ->
+                ((not b.mutable_) || Some b = private_state) && not (contains_permission b.typ)
+            | Number _ | StringLiteral _ | Boolean _ -> true
+            | Binary _ | Unary _ | Conditional _ | Index _ | Projection _ | Tuple _ | Vector _
+            | Primitive ((`Size | `Shape | `RankOf), _) ->
+                List.for_all stable (children t)
+            | _ -> false
+          in
+          require goal.span (stable goal)
+            "handler contracts may observe only immutable data and private state";
+          goal
+        in
+        let handler_invariants = List.map (predicate local) spec.handler_invariants in
+        let answer_condition =
+          Option.map
+            (fun (name, goal) ->
+              let answer = bind name !result_type in
+              (answer, predicate ((name, answer) :: local) goal))
+            spec.answer_condition
+        in
+        if state <> None || handler_invariants <> [] || answer_condition <> None then
+          handler_contracts :=
+            (instance.uid, { private_state; handler_invariants; answer_condition })
+            :: !handler_contracts;
+        let handler = make !result_type (Handle (instance, body, result, returned, clauses)) in
+        match state with
+        | None -> handler
+        | Some (cell, init) ->
+            make !result_type
+              (Block
+                 [
+                   { operation = Bind (cell, init); span = init.span };
+                   { operation = Return handler; span = e.span };
+                 ]))
     | Syntax.Quantify (q, name, domain, body) ->
         let domain = recurse domain in
         let s =
@@ -4454,6 +4519,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 let b = lookup s.span env name in
                 require s.span b.mutable_ "assignment requires a mutable location";
                 let x = check_expr env context caller b.typ x in
+                (match b.typ with
+                | Array (_, [ Dynamic _ ]) -> guard s.span "assignment preserves vector length"
+                | _ -> ());
                 (Set (b, x), env, requires)
             | Syntax.Return x ->
                 let expected = return_type () in
@@ -4831,6 +4899,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         let args = List.map snd parameters in
         let ids = List.filter_map (function TypeParameter (id, _) -> Some id | _ -> None) args in
         let typ = effect_type [] [] declaration.at declaration.effect_name args in
+        let state_parameter =
+          Option.map (fun (name, sort) -> bind name (Scalar sort)) declaration.protocol_state
+        in
+        let state = List.map (fun b -> (b.name, b)) (Option.to_list state_parameter) in
         let check ~entry env source =
           let rec validate (source : Syntax.expr) =
             match source.node with
@@ -4872,7 +4944,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         List.filter_map
           (fun (op : Syntax.effect_operation) ->
             if
-              op.request_condition = None && op.response_condition = None
+              state_parameter = None && op.request_condition = None && op.response_condition = None
               && op.footprint = Syntax.Unspecified
             then None
             else
@@ -4881,17 +4953,18 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 Option.map
                   (fun (name, source) ->
                     let input = bind name request in
-                    let env = [ (name, input) ] in
+                    unique declaration.at (name :: List.map fst state);
+                    let env = (name, input) :: state in
                     (input, check ~entry:env env source))
                   op.request_condition
               in
               let response_condition =
                 Option.map
                   (fun (input, output, (source : Syntax.expr)) ->
-                    unique source.Syntax.span [ input; output ];
+                    unique source.Syntax.span (input :: output :: List.map fst state);
                     let response = match response with Once t -> t | Abort -> assert false in
                     let a = bind input request and b = bind output response in
-                    let entry = [ (input, a) ] in
+                    let entry = (input, a) :: state in
                     (a, b, check ~entry ((output, b) :: entry) source))
                   op.response_condition
               in
@@ -4899,6 +4972,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 ( (declaration.effect_name, op.operation),
                   {
                     type_parameters = ids;
+                    state_parameter;
                     request_condition;
                     response_condition;
                     footprint = op.footprint;
@@ -5287,6 +5361,16 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   {
     callback_contracts = List.sort_uniq compare !callback_contracts;
     functions = Array.of_list functions;
+    handler_contracts =
+      List.map
+        (fun (id, h) ->
+          ( id,
+            {
+              private_state = Option.map binding h.private_state;
+              handler_invariants = List.map term h.handler_invariants;
+              answer_condition = Option.map (fun (b, g) -> (binding b, term g)) h.answer_condition;
+            } ))
+        !handler_contracts;
     checked_closures = !checked_closures;
     syntax;
     operation_contracts;

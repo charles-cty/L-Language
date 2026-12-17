@@ -127,13 +127,21 @@ type record_invariant = private {
 
 val record_invariants : t -> record_invariant list
 
+type 'a handler_contract = {
+  private_state : binding option;
+  handler_invariants : 'a list;
+  answer_condition : (binding * 'a) option;
+}
+
 type operation_contract = private {
   type_parameters : int list;
+  state_parameter : binding option;
   request_condition : (binding * term) option;
   response_condition : (binding * binding * term) option;
   footprint : Syntax.operation_footprint;
 }
 
+val handler_contracts : t -> (int * term handler_contract) list
 val operation_contracts : t -> ((string * string) * operation_contract) list
 val constructions : t -> (int * Diagnostic.span) list
 

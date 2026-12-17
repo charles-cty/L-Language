@@ -27,12 +27,25 @@ and expr_node =
   | Resume of expr
   | Perform of string * string * expr list
   | Handle of
-      string * string * typ list * expr * string * expr * (string * string option * expr) list
+      string
+      * string
+      * typ list
+      * handler_spec
+      * expr
+      * string
+      * expr
+      * (string * string option * expr) list
   | Projection of expr * int
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
   | Match of expr * (string * string option * expr) list
   | Block of stmt list
+
+and handler_spec = {
+  initial_state : (string * expr) option;
+  handler_invariants : expr list;
+  answer_condition : (string * expr) option;
+}
 
 and typ =
   | Scalar of scalar
@@ -187,6 +200,7 @@ type effect_operation = {
 type effect_decl = {
   effect_name : string;
   parameters : string list;
+  protocol_state : (string * scalar) option;
   operations : effect_operation list;
   public_ : bool;
   at : span;
@@ -646,6 +660,26 @@ let rec expression ?(fields = true) p minimum =
         expect p ":";
         let kind = module_path p in
         let arguments = if accept p "[" then separated p "]" parse_type else [] in
+        let initial_state =
+          if accept p "state" then (
+            let name = identifier p in
+            expect p "=";
+            Some (name, expression p 0))
+          else None
+        in
+        let rec invariants acc =
+          if accept p "invariant" then invariants (expression p 0 :: acc) else List.rev acc
+        in
+        let handler_invariants = invariants [] in
+        let answer_condition =
+          if accept p "ensures" then (
+            expect p "(";
+            let answer = identifier p in
+            expect p ")";
+            Some (answer, expression p 0))
+          else None
+        in
+        let spec = { initial_state; handler_invariants; answer_condition } in
         expect p "in";
         let body = expression p 0 in
         expect p "with";
@@ -672,7 +706,7 @@ let rec expression ?(fields = true) p minimum =
             let clause = expression p 0 in
             clauses ((operation, argument, clause) :: acc)
         in
-        make (Handle (instance, kind, arguments, body, result, returned, clauses []))
+        make (Handle (instance, kind, arguments, spec, body, result, returned, clauses []))
     | _ -> (
         match token.kind with
         | Digits -> make (Number (Z.of_string token.text))
@@ -1312,6 +1346,15 @@ let effect_decl p public_ =
   expect p "effect";
   let effect_name = identifier p in
   let parameters = if accept p "[" then separated p "]" identifier else [] in
+  let protocol_state =
+    if accept p "state" then (
+      let name = identifier p in
+      expect p ":";
+      match parse_type p with
+      | Scalar ((Nat | Integer | I64 | Bool) as sort) -> Some (name, sort)
+      | _ -> error at "protocol state needs a numeric or Boolean scalar")
+    else None
+  in
   expect p "do";
   let rec operations acc =
     if accept p "end" then List.rev acc
@@ -1360,7 +1403,7 @@ let effect_decl p public_ =
   in
   let operations = operations [] in
   if operations = [] then error at "effect interface needs at least one operation";
-  { effect_name; parameters; operations; public_; at }
+  { effect_name; parameters; protocol_state; operations; public_; at }
 
 let signature_ref p =
   let location = (current p).at in
@@ -1472,8 +1515,10 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
               { op with request = rename op.request; response = Option.map rename op.response })
             standard.operations
         in
-        if declaration.operations <> operations then
-          error declaration.at "standard effect declaration has an invalid protocol"
+        if
+          declaration.operations <> operations
+          || declaration.protocol_state <> standard.protocol_state
+        then error declaration.at "standard effect declaration has an invalid protocol"
     | None -> effects := declaration :: !effects
   in
   let protocols = ref [] and module_ids = ref [] in

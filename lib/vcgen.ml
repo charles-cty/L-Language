@@ -22,6 +22,9 @@ module Source = struct
     | Operation_boundary of string
     | Operation_request of string
     | Operation_response of string
+    | Missing_evidence of string
+    | Handler_contract of string
+    | Closure_termination
     | Closure_safety
     | Assertion
     | Requirement of int
@@ -460,6 +463,99 @@ let resolve_thunk locals (callback : Cbpv.value) =
   match callback.form with
   | Variable b -> Option.value ~default:callback (IntMap.find_opt b.uid locals)
   | _ -> callback
+
+(* Independent of the summary producer: derive the required exits from
+   the instantiated execution row, not from the callee's source parameters.
+   One ledger per symbolic visit prevents evidence crossing branches. *)
+module Coverage = struct
+  type target = Request of int * string | Delayed of int
+  type t = { mutable pending : target list }
+
+  let start () = { pending = [] }
+  let expect t target = t.pending <- target :: t.pending
+
+  (* An explicit formal and a row tail may instantiate to the same
+     instance. A proof for one layer cannot discharge the other. *)
+  let cover t target =
+    let rec remove = function
+      | [] -> []
+      | x :: rest when x = target -> rest
+      | x :: rest -> x :: remove rest
+    in
+    t.pending <- remove t.pending
+
+  let expect_row t ~instances ~installed row =
+    let row = Effect_row.requests row in
+    let instance (b : Core.binding) =
+      List.iter (fun (op, _, _) -> expect t (Request (b.uid, op))) (Core.effect_operations b.typ)
+    in
+    List.iter
+      (fun ((uid, _) as label) ->
+        if not (Effect_row.is_host label) then
+          match List.find_opt (fun (b : Core.binding) -> b.uid = uid) (installed @ instances) with
+          | Some b -> instance b
+          | None -> expect t (Request (uid, "<unresolved>")))
+      row.labels;
+    if row.tail <> None then List.iter instance instances
+
+  let check t missing =
+    List.iter
+      (function
+        | Request (id, op) -> missing (Printf.sprintf "uncovered request #%d.%s" id op)
+        | Delayed id -> missing (Printf.sprintf "unchecked closure #%d" id))
+      (List.sort_uniq compare t.pending)
+end
+
+(* A thunk's guarantees apply at every force, including forces in a different
+   module. Plan the delayed checks separately from immediate execution. A
+   parent must be entered even when only its grandchild has an obligation. *)
+let values (c : Cbpv.computation) =
+  match c.operation with
+  | Return v | Case (_, v, _, _) | MatchSum (v, _) | Quantify (_, _, v, _) -> [ v ]
+  | Execute ins -> Cbpv.operands ins
+  | _ -> []
+
+let closure_safety program (v : Cbpv.value) = Core.checks_closure program v.id
+
+let delayed_checks ~program ~protocol ~cycle body =
+  let planned = ref IntSet.empty in
+  let rec computation (c : Cbpv.computation) =
+    let own =
+      match c.operation with
+      | Execute (Perform (instance, Scoped { ordinal; _ }, _)) ->
+          let op, _, _ = List.nth (Core.effect_operations instance.typ) ordinal in
+          protocol instance op
+      | Handle (instance, _, _, _, clauses) ->
+          List.mem_assoc instance.uid (Core.handler_contracts program)
+          || List.exists (fun (op, _, _) -> protocol instance op) clauses
+      | _ -> false
+    in
+    (* Evaluate both traversals without short-circuiting the planning pass. *)
+    let children = List.map computation (Cbpv.children c) in
+    let nested = List.map value (values c) in
+    own || List.exists Fun.id children || List.exists Fun.id nested
+  and value (v : Cbpv.value) =
+    match v.form with
+    | Thunk (_, body) ->
+        let nested = computation body in
+        (* An open tail may later be instantiated with an empty row. *)
+        (if
+           match v.typ with
+           | Function (_, _, row) -> not (List.mem Effect_row.div (Effect_row.normalize row).labels)
+           | _ -> false
+         then
+           let rec edges (c : Cbpv.computation) =
+             (match c.operation with Execute (Call (target, _, _, _)) -> cycle v target | _ -> ());
+             List.iter edges (Cbpv.children c)
+           in
+           edges body);
+        let needed = nested || closure_safety program v in
+        if needed then planned := IntSet.add v.id !planned;
+        needed
+    | _ -> false
+  in
+  List.iter (fun root -> ignore (computation root)) (Cbpv.block_roots body);
+  !planned
 
 (* Creating a thunk does not evaluate its body. Follow latent calls only
    when forced, using the same edges for WP reachability and termination. *)

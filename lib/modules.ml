@@ -38,13 +38,27 @@ let rec expression resolve bound (e : expr) =
     | Perform (instance, op, args) ->
         Perform
           (Option.value (List.assoc_opt instance bound) ~default:instance, op, List.map recurse args)
-    | Handle (instance, kind, arguments, body, result, returned, clauses) ->
-        let add name = (name, name) :: bound in
+    | Handle (instance, kind, arguments, spec, body, result, returned, clauses) ->
+        let local =
+          match spec.initial_state with None -> bound | Some (x, _) -> (x, x) :: bound
+        in
+        let add name = (name, name) :: local in
+        let spec =
+          {
+            initial_state = Option.map (fun (x, init) -> (x, recurse init)) spec.initial_state;
+            handler_invariants = List.map (expression resolve local) spec.handler_invariants;
+            answer_condition =
+              Option.map
+                (fun (x, claim) -> (x, expression resolve (add x) claim))
+                spec.answer_condition;
+          }
+        in
         Handle
           ( instance,
             (if Syntax.is_standard_effect kind then kind else resolve.lookup_name e.span kind),
             List.map (typ resolve bound) arguments,
-            expression resolve (add instance) body,
+            spec,
+            expression resolve ((instance, instance) :: bound) body,
             result,
             expression resolve (add result) returned,
             List.map
@@ -52,7 +66,7 @@ let rec expression resolve bound (e : expr) =
                 ( operation,
                   argument,
                   expression resolve
-                    (match argument with None -> bound | Some name -> add name)
+                    (match argument with None -> local | Some name -> add name)
                     clause ))
               clauses )
     | Projection (x, index) -> Projection (recurse x, index)
@@ -188,8 +202,9 @@ and block resolve bound = function
       in
       { s with statement } :: block resolve next rest
 
-let map_operation resolve (op : effect_operation) =
-  let condition names = expression resolve (List.map (fun name -> (name, name)) names) in
+let map_operation resolve state (op : effect_operation) =
+  let state = List.map fst (Option.to_list state) in
+  let condition names = expression resolve (List.map (fun name -> (name, name)) (names @ state)) in
   {
     op with
     request = typ resolve [] op.request;
@@ -597,7 +612,11 @@ let map_member resolve = function
               if List.mem name effect.parameters then name else resolve.lookup_name at name);
         }
       in
-      Public_effect { effect with operations = List.map (map_operation resolve) effect.operations }
+      Public_effect
+        {
+          effect with
+          operations = List.map (map_operation resolve effect.protocol_state) effect.operations;
+        }
   | Public_theorem lemma ->
       let resolve =
         {
@@ -718,16 +737,20 @@ let rec member_key resolve item =
         }
   | Public_effect effect ->
       let rename, resolve, key = binders effect.parameters [] in
+      let state = List.map (fun (x, _) -> (x, "$state")) (Option.to_list effect.protocol_state) in
       Public_effect
         {
           effect with
           at = nowhere;
           public_ = true;
           parameters = List.map snd rename;
+          protocol_state = Option.map (fun (_, sort) -> ("$state", sort)) effect.protocol_state;
           operations =
             List.map
               (fun op ->
-                let claim binders body = expression_key (expression resolve binders body) in
+                let claim binders body =
+                  expression_key (expression resolve (binders @ state) body)
+                in
                 {
                   op with
                   request = key op.request;
@@ -1901,7 +1924,7 @@ let load_source ?(bindings = []) ?(imports = []) ?(separate = false) ?(on_interf
               {
                 d with
                 effect_name = qualify loaded d.effect_name;
-                operations = List.map (map_operation resolve) d.operations;
+                operations = List.map (map_operation resolve d.protocol_state) d.operations;
               })
             loaded.unit.implementation.effect_declarations)
         (List.rev !order)

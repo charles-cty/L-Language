@@ -129,6 +129,7 @@ let result_type { ctype = F t; _ } = representation t
 
 type operation_contract = {
   type_parameters : int list;
+  state_parameter : Core.binding option;
   request_condition : (Core.binding * computation) option;
   response_condition : (Core.binding * Core.binding * computation) option;
   footprint : Syntax.operation_footprint;
@@ -138,6 +139,7 @@ type t = {
   terms : (int, computation) Hashtbl.t;
   declarations : function_decl array;
   syntax : Syntax.program;
+  handler_contracts : (int * computation Core.handler_contract) list;
   operation_contracts : ((string * string) * operation_contract) list;
   guards : Core.guard list;
   calls :
@@ -748,6 +750,14 @@ let validate_program p =
       body
   in
   List.iter
+    (fun (_, h) ->
+      List.iter
+        (fun goal ->
+          validate goal;
+          require (compatible Core.bool (result_type goal)))
+        (h.Core.handler_invariants @ List.map snd (Option.to_list h.answer_condition)))
+    p.handler_contracts;
+  List.iter
     (fun (_, contract) ->
       List.iter
         (fun condition ->
@@ -770,6 +780,14 @@ let validate_program p =
       statements fn.result.typ fn.body;
       List.iter validate (block_roots fn.body))
     p.declarations
+
+let map_handler f (id, (h : _ Core.handler_contract)) =
+  ( id,
+    {
+      h with
+      handler_invariants = List.map f h.handler_invariants;
+      answer_condition = Option.map (fun (b, g) -> (b, f g)) h.answer_condition;
+    } )
 
 let normalize (program : Core.t) =
   let terms = Hashtbl.create 128 in
@@ -823,12 +841,14 @@ let normalize (program : Core.t) =
       paths = program.record_paths;
       constructions = program.constructions;
       callbacks = program.callback_contracts;
+      handler_contracts = List.map (map_handler term) program.handler_contracts;
       operation_contracts =
         List.map
           (fun (key, (contract : Core.operation_contract)) ->
             ( key,
               {
                 type_parameters = contract.type_parameters;
+                state_parameter = contract.state_parameter;
                 request_condition =
                   Option.map (fun (a, x) -> (a, term x)) contract.request_condition;
                 response_condition =
@@ -961,12 +981,14 @@ let readback p : Core.t =
   {
     functions = Array.map declaration p.declarations;
     syntax = p.syntax;
+    handler_contracts = List.map (map_handler origin) p.handler_contracts;
     operation_contracts =
       List.map
         (fun (key, contract) ->
           ( key,
             {
               Core.type_parameters = contract.type_parameters;
+              state_parameter = contract.state_parameter;
               request_condition =
                 Option.map (fun (a, x) -> (a, origin x)) contract.request_condition;
               response_condition =
