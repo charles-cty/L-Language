@@ -47,6 +47,7 @@
   affine_effects
   proper_tail
   effect_rows
+  effect_protocols
   multi_effects
   generic_effects
   buffer_views
@@ -94,6 +95,7 @@
  (libraries l_language unix)
  (deps
   ../bin/main.exe
+  (glob_files effect_protocols/*.l)
   (glob_files ../examples/*.l)
   (source_tree ../examples/modules)
   (glob_files ../stdlib/*.l)

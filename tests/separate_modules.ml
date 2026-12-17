@@ -147,6 +147,53 @@ let () =
               end|});
       run (link [ "apply-client"; "apply" ]);
       execute "7";
+      let hidden = "fun hide[e:Fail[Nat]]() => (v:Nat) effects {e} on e.fail(n) ensures false" in
+      publish "Escape" ("signature S do " ^ hidden ^ " end end");
+      reject
+        (compile ~uses:[ "Escape" ] "hidden-exit"
+           ("module Escape fun relay[r:Effect](f:fn()->Nat effects {|r}) => (r0:Nat) effects {|r} \
+             do return f() end " ^ hidden ^ " do return relay(fun()=>perform e.fail(7)) end"));
+      let store =
+        {|effect Store state cell:Nat do
+            put: Nat -> () resumes (x,u) cell==x modifies {}
+            get: () -> Nat resumes (u,v) v==old(cell) and cell==old(cell) modifies {}
+          end|}
+      in
+      let roundtrip = "fun roundTrip[s:Store](x:Nat) => (v:Nat) effects {s} ensures v==x" in
+      publish "StoreOps" ("signature S do " ^ store ^ " " ^ roundtrip ^ " end end");
+      let uses = [ "StoreOps" ] in
+      let provider state =
+        "module StoreOps " ^ state ^ " " ^ roundtrip
+        ^ " do perform s.put(x) return perform s.get() end"
+      in
+      reject
+        (compile ~uses "store-wrong"
+           (provider
+              {|effect Store state c:Nat do
+            put: Nat -> () resumes (x,u) c==x modifies {}
+            get: () -> Nat resumes (u,v) v==0 and c==old(c) modifies {}
+          end|}));
+      run
+        (compile ~uses "store"
+           (provider
+              {|effect Store state c:Nat do
+            put: Nat -> () resumes (x,u) c==x modifies {}
+            get: () -> Nat resumes (u,v) v==old(c) and c==old(c) modifies {}
+          end|}));
+      let client value =
+        {|import StoreOps as S
+          fun main() => (out:Nat) effects {} ensures out==10 do
+            return handle e:S::Store state current=0 invariant current>=0
+              ensures (answer) answer==10 in S::roundTrip[e](10) with
+              return x=>x
+              put(x)=>do current:=x return resume(()) end
+              get()=>resume(|}
+        ^ value ^ ") end end"
+      in
+      reject (compile ~uses "store-bad-client" (client "0"));
+      run (compile ~uses "store-client" (client "current"));
+      run (link [ "store-client"; "store" ]);
+      execute "10";
       let spec = "signature S do fun ident(x:Nat) => (r:Nat) effects {} end end" in
       publish "Service" spec;
       let client =
