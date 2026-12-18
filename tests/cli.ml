@@ -16,6 +16,11 @@ let diagnostics () =
   ensure (status = Unix.WEXITED 0 && contains help "--verbose" && errors = "") "help status";
   let status, _, _ = lc [] in
   ensure (status = Unix.WEXITED 64) "missing command is a usage error";
+  List.iter
+    (fun option ->
+      let status, _, _ = lc [ "run"; "../examples/positive_sorted.l"; option; "nope" ] in
+      ensure (status = Unix.WEXITED 64) ("invalid integer for " ^ option))
+    [ "--steps"; "--elements" ];
   let proof flags = lc ([ "prove"; "../examples/positive_sorted.l" ] @ flags) in
   let status, output, errors = proof [] in
   ensure
@@ -265,8 +270,38 @@ end|};
             ];
           let status, _, errors = lc [ "run"; source; "--development" ] in
           ensure
-            (status = Unix.WEXITED 1 && contains errors "E2501")
-            "development cannot defer a declared trap exclusion";
+            (status = Unix.WEXITED 2 && contains errors "W2001" && contains errors "BoundsError")
+            "development run defers a declared trap exclusion and checks bounds at runtime";
+          let build_development arguments =
+            lc
+              ([ "build"; source; "--runtime"; "../runtime/l_runtime.h"; "--development"; "-o"; output ]
+              @ arguments)
+          in
+          let status, _, warnings = build_development [ "--sanitize" ] in
+          ensure
+            (status = Unix.WEXITED 0 && contains warnings "W2001")
+            "development build defers a declared trap exclusion";
+          let status, _, errors = execute output [] in
+          ensure
+            (status = Unix.WEXITED 2 && String.trim errors = "BoundsError")
+            "sanitized native bounds failure and cleanup";
+          write source "fun main() => (r:Nat) effects {trap} do return main() end";
+          let status, _, errors = lc [ "run"; source; "--steps"; "25" ] in
+          ensure
+            (status = Unix.WEXITED 1 && contains errors "E2601")
+            "unproved termination blocks a normal run";
+          let status, _, errors = lc [ "run"; source; "--development"; "--steps"; "25" ] in
+          ensure
+            (status = Unix.WEXITED 2 && contains errors "W2001" && contains errors "step budget")
+            "development run defers termination and enforces the step budget";
+          let status, _, warnings = build_development [ "--steps"; "25" ] in
+          ensure
+            (status = Unix.WEXITED 0 && contains warnings "W2001")
+            "development build defers termination";
+          let status, _, errors = execute output [] in
+          ensure
+            (status = Unix.WEXITED 2 && contains errors "step budget")
+            "native development execution enforces the step budget";
           write source "fun main() => (r:I64) ensures r==2 do return 1 end";
           let status, _, _ = lc [ "prove"; source ] in
           ensure (status = Unix.WEXITED 1) "false contract should remain unproved";
@@ -307,24 +342,6 @@ end|};
           write source "fun main() => (r:I64) do let x:Array[I64,0]=[] return x[0] end";
           let status, _, _ = lc [ "run"; source ] in
           ensure (status = Unix.WEXITED 2) "interpreted bounds failure";
-          let status, _, _ =
-            lc
-              [
-                "build";
-                source;
-                "--runtime";
-                "../runtime/l_runtime.h";
-                "--development";
-                "--sanitize";
-                "-o";
-                output;
-              ]
-          in
-          ensure (status = Unix.WEXITED 0) "native checked access compilation";
-          let status, _, errors = execute output [] in
-          ensure
-            (status = Unix.WEXITED 2 && String.trim errors = "BoundsError")
-            "sanitized native bounds failure and cleanup";
           write source "fun main() => (r:Array[I64,3]) do return [1,2,3] end";
           let status, _, _ = lc [ "run"; source; "--elements"; "2" ] in
           ensure (status = Unix.WEXITED 2) "interpreted allocation failure";

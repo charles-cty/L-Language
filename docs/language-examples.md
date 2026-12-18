@@ -1,9 +1,8 @@
 # L Language Examples
 
-These examples illustrate the [language design](language-design.md).
-Some use syntax or contracts beyond the implemented subset. See
-[examples/](../examples/) for executable programs and the
-[README](../README.md#implemented-scope) for compiler support.
+These examples illustrate the [language design](language-design.md) with
+supported source and proof syntax. See [examples/](../examples/) for complete
+programs and the [README](../README.md#implemented-scope) for compiler support.
 
 ## Reading conventions
 
@@ -24,22 +23,7 @@ their conditions. Incomplete functional proofs can be reported during a
 development run; they cannot supply assumptions that disable safety checks.
 The rules are specified in language design §6.4, §8.1–8.3, and §10.3.
 
-Each numbered example has its own scope. Standard array operations have the
-meaning given in the language design. The examples make these further syntax
-choices:
-
-| Construct | Syntax and meaning |
-|---|---|
-| Sum type | `type Result[A,E] = Ok(A) \| Err(E)` declares two constructors. A constructor without parentheses carries no payload. |
-| Effect instance parameter | `[config: Reader[I64]]` names a static effect instance parameter. Explicit calls use `f[config](x)`. |
-| Handler | `handle config: Reader[I64] in M with ... end` creates a fresh instance and handles M. |
-| Handler clauses | `return value => M` handles normal return; `get() => M` handles a request. `resume(value)` resumes the lexically nearest operation clause's continuation, at most once. It is unavailable in an abortive clause. |
-| Scoped split borrow | `borrow splitMut(a,k) as (left,right) do ... end` freezes the parent permission for the block and restores it after both child permissions return. |
-| Resource parameter | `a: borrow MutSlice[r,rho,A,lo,hi]` borrows an exclusive slice for the call and returns its permission at every exit. |
-
-Handlers are deep. Resuming reinstalls the handler. Operation clauses execute
-outside the instance they handle; the continuation carries its captured
-permissions. These examples use tail resumption or abortive operations.
+Each numbered example has its own scope.
 
 ## 1. Stable selection and a calculational proof
 
@@ -126,53 +110,7 @@ vector. These cases have different frames even though both matrices are empty.
 The cell result shape is known from the function interface. The compiler can
 determine the result shape even when the frame contains no cells.
 
-## 3. Derive the minimum opening balance
-
-A sequence of signed changes must keep the balance nonnegative after every
-prefix, including the empty prefix.
-
-```text
-fun requiredOpening[n: Nat](changes: Array[Integer,n])
-    => (opening: Integer)
-    ensures opening >= 0
-    ensures forall b: Integer.
-        all(b + concat([0], sums(changes)) >= 0)
-        iff b >= opening
-do
-    let prefixes = concat([0], sums(changes))
-    return -minimum(prefixes)
-end
-
-theorem openingCondition[n: Nat](changes: Array[Integer,n], b: Integer):
-    all(b + concat([0], sums(changes)) >= 0)
-    iff b >= -minimum(concat([0], sums(changes)))
-proof
-    let prefixes = concat([0], sums(changes))
-    calc
-        all(b + prefixes >= 0)
-        iff minimum(b + prefixes) >= 0 by allNonnegative
-        iff b + minimum(prefixes) >= 0 by minTranslation
-        iff b >= -minimum(prefixes) by arithmetic
-    end
-end
-```
-
-Within a proof, `let` names a logical expression. `allNonnegative` relates the
-elements of a nonempty integer vector to its minimum. `minTranslation` moves a
-scalar translation outside that minimum. `arithmetic` checks the remaining
-integer equivalence. The initial `[0]` establishes the nonempty precondition and
-ensures that the minimum is at most zero.
-
-For `[-4,7,-5]`, the prefixes are `[0,-4,3,-2]`, so the required opening is 4.
-Opening with 3 fails at the first change. Opening with 4 succeeds, even though
-the final balance alone would only require 2. For `[]` or `[5]`, the required
-opening is 0.
-
-This contract states a necessary and sufficient condition. It concerns exact
-balance arithmetic; a machine implementation must also establish its overflow
-and resource conditions.
-
-## 4. Local mutation with a pure result
+## 3. Local mutation with a pure result
 
 An explicit loop can implement the same mathematical function as Example 1.
 
@@ -217,7 +155,7 @@ The right fold returns `9223372036854775807`. The left fold fails while adding
 1 to that value. Both have the same exact mathematical sum. L must preserve the
 specified fold direction unless it proves that the change preserves behavior.
 
-## 5. Sorting and selection share reusable facts
+## 4. Sorting and selection share reusable facts
 
 ```text
 fun positiveSorted[n: Nat](x: Array[I64,n])
@@ -248,7 +186,7 @@ Its analysis operates on program expressions and their relationships. Runtime
 array lengths remain symbolic. If the primitive implementations are trusted,
 their contracts appear as dependencies in the proof report.
 
-## 6. A forest as a parent vector
+## 5. A forest as a parent vector
 
 Tree structure can be represented by arrays. Here `parent[i]` names the parent
 of node i. A root is its own parent. A natural-number `depth` certificate strictly
@@ -280,7 +218,7 @@ do
 end
 ```
 
-This example uses two logical model functions with these definitions:
+This example uses two prelude functions with these equations.
 
 - `ancestorAt(parent,i,0) = i` and
   `ancestorAt(parent,i,t+1) = parent[ancestorAt(parent,i,t)]` for valid parent
@@ -288,8 +226,8 @@ This example uses two logical model functions with these definitions:
 - `ancestor(parent,i,j)` holds exactly when there is a natural t with
   `ancestorAt(parent,i,t) == j`.
 
-These bindings are available in contracts and proofs. They describe repeated
-parent lookup without requiring execution of a model traversal.
+The prelude defines both functions using bounded iteration. Programs,
+contracts, and proofs can use them.
 
 Initially, `jumps` moves one edge. Each gather doubles that distance. The depth
 condition excludes non-root cycles. In a nonempty n-node forest, a parent chain
@@ -308,165 +246,7 @@ Each assignment has array value semantics: all right-hand-side reads use the
 previous `jumps`. A lowering that writes elements in place must prove that it
 preserves those reads. Shape and allocation checks also apply to execution.
 
-## 7. Split write permission and preserve the untouched suffix
-
-`MutSlice[r,rho,A,lo,hi]` identifies a half-open interval of resource r in region
-rho. Slice indexing is relative to its start. `values(a)` is the current logical
-array of a slice; in a contract it allocates no runtime snapshot.
-`State[rho]` denotes the region's state effect family. The resource parameter r
-and the borrowed interval determine the permitted footprint within that region.
-
-The library operation used below has this interface:
-
-```text
-signature fun fill[r, rho, lo: Nat, hi: Nat](
-    a: borrow MutSlice[r,rho,I64,lo,hi], value: I64)
-    effects { State[rho] }
-    requires lo <= hi
-    ensures forall i in iota(hi - lo). values(a)[i] == value
-end
-```
-
-Its resource contract confines writes to the borrowed footprint. It terminates,
-performs no allocation, and has no failure on a valid slice. The caller receives
-the same permission back. This is a library obligation to establish for the
-implementation of `fill`.
-
-```text
-fun clearPrefix[r, rho, n: Nat](
-    a: borrow MutSlice[r,rho,I64,0,n], k: Nat)
-    effects { State[rho] }
-    requires k <= n
-    ensures forall i in iota(k). values(a)[i] == 0
-    ensures drop(k, values(a)) == drop(k, old(values(a)))
-    ensures sum(map(toInteger, values(a)))
-        == sum(map(toInteger, drop(k, old(values(a)))))
-do
-    borrow splitMut(a, k) as (left, right) do
-        assert independent(left, right)
-        fill(left, 0)
-    end
-end
-```
-
-Inside the block, `a` is suspended. `left` and `right` carry disjoint child
-permissions; `fill(left,0)` leaves the right-hand footprint unchanged. At block
-exit, both permissions return and `a` becomes available again. The unchanged
-suffix follows from the frame rule. `old(values(a))` is the function-entry
-logical value, even after the storage has been modified.
-
-These facts serve safety and functional correctness together. The established
-bound `k <= n` permits the split. SCI preserves the suffix's entry value across
-the write. The prefix and suffix contracts then prove the sum postcondition.
-Here `toInteger` embeds each `I64` value into exact `Integer` arithmetic, so the
-logical sum introduces no checked-I64 overflow. The split consumes existing
-permission for `a`; the proof does not create permission to unrelated memory.
-
-An unproved `fill` contract cannot establish these facts for execution. Its
-implementation must establish the contract, or it must be an explicit trusted
-library dependency. The caller must establish `k <= n` before this call; this
-interface has no dynamic invalid-k failure exit. Runtime validation belongs in
-an explicitly checked interface with its own failure contract.
-
-For `[5,6,7]` with k=1, the result is `[0,6,7]`. At k=0 the full input is
-preserved; at k=n the full input is cleared. A k greater than n violates the
-precondition. A call to `fill(a,0)` inside the borrow block is rejected because
-the parent permission is suspended.
-
-The block also returns permissions during failure unwinding. Resource protocols
-that require an external action, such as closing a file, must specify that
-action separately from permission return.
-
-## 8. A configurable operation with a tail-resuming handler
-
-```text
-effect Reader[A] do
-    get: () -> A
-end
-
-fun configuredFloor[config: Reader[I64]](x: I64)
-    => (r: I64)
-    effects { config }
-do
-    let floor = perform config.get()
-    return max(x, floor)
-end
-
-fun atLeast(x: I64, floor: I64)
-    => (r: I64)
-    ensures r == max(x, floor)
-do
-    return handle config: Reader[I64] in
-        configuredFloor[config](x)
-    with
-        return value => value
-        get() => resume(floor)
-    end
-end
-```
-
-The handler supplies the value of each `get` request. Its clause resumes exactly
-once in tail position. The instance is fresh, and handling it removes that
-instance from the outward effect row. `atLeast(3,5)` returns 5 and
-`atLeast(7,5)` returns 7.
-
-The postcondition follows by checking the body of `configuredFloor` with this
-handler's protocol. A separately verified abstract implementation would need a
-public behavioral contract for that protocol. An effect row alone records the
-permitted request, not the returned value.
-
-## 9. Failure becomes an ordinary result at a handler boundary
-
-```text
-type InputError = EmptyInput
-type Result[A,E] = Ok(A) | Err(E)
-
-effect Fail[E] do
-    fail: E -> !
-end
-
-fun firstOrFail[errors: Fail[InputError], n: Nat](x: Array[I64,n])
-    => (r: I64)
-    effects { errors }
-    ensures n > 0 and r == x[0]
-    on errors.fail(e) ensures n == 0 and e == EmptyInput
-do
-    if n == 0 then
-        perform errors.fail(EmptyInput)
-    else
-        return x[0]
-    end
-end
-
-fun tryFirst[n: Nat](x: Array[I64,n])
-    => (r: Result[I64,InputError])
-    ensures n == 0 implies r == Err(EmptyInput)
-    ensures n > 0 implies r == Ok(x[0])
-do
-    return handle errors: Fail[InputError] in
-        firstOrFail[errors,n](x)
-    with
-        return value => Ok(value)
-        fail(error) => Err(error)
-    end
-end
-```
-
-`tryFirst([])` returns `Err(EmptyInput)`. `tryFirst([9])` returns `Ok(9)`.
-The domain of `x[0]` is established by the branch or the corresponding logical
-guard. Scalar `and` and `implies` provide the guarded evaluation used here.
-
-The `fail` clause receives no continuation. It abandons the handled computation,
-performs the required region and resource cleanup, and supplies the handler's
-result. The general rule includes resources captured by the abandoned
-continuation; this example has only the input value.
-
-`firstOrFail` has no nonempty precondition. Its empty-input behavior is an
-explicit failure exit, and its `total` declaration includes that exit. This
-differs from an interface with `requires n > 0`, where the caller must establish
-nonemptiness before the call.
-
-## 10. Recoverable file I/O
+## 6. Recoverable file I/O
 
 The host file capability is explicit in the function interface. The operation
 returns an ordinary sum value after it closes its private file handle.
@@ -496,7 +276,7 @@ close and can itself fail. The executable
 [recoverable copy](../examples/recoverable_copy.l) handles read and write
 outcomes separately and returns the byte count on success.
 
-## 11. Scoped temporary storage and a growing buffer
+## 7. Scoped temporary storage and a growing buffer
 
 This function handles a capacity boundary without publishing a partial append.
 
@@ -526,7 +306,7 @@ Assignment into an outer mutable value promotes the complete value before the
 local region exits. The executable [region example](../examples/regions.l)
 returns `[0,6,7]` after an outer assignment and a split borrow.
 
-## 12. A checked module boundary
+## 8. A checked module boundary
 
 A module publishes a function through a signature. Its helper stays private.
 
@@ -571,15 +351,10 @@ uses checked I64 and includes the overflow precondition needed by its interface.
 |---|---|
 | Selection | Keep duplicate positives in order; return witness 0 for empty input. |
 | Rank | Distinguish shapes `[2,0]` and `[0,3]` and their result shapes. |
-| Opening balance | `[-4,7,-5]` needs 4; a final-balance-only check would accept 2. |
 | Local loop | Establish the prefix invariant at i=0 and i=n; retain checked fold failures. |
 | Sorting | Preserve both copies of 3 in `[3,-1,3,0,2]`. |
 | Forest | Preserve the original root and ancestry; reject invalid indices and a non-root cycle. |
-| Borrow | Accept k=0 and k=n; reject parent use during the split borrow. |
-| Reader | Resume at most once; reject a clause that duplicates the captured continuation. |
-| Failure | Return an error for empty input without evaluating `x[0]`; check unwinding with a resource-owning continuation in a separate test. |
 | File I/O | Preserve binary bytes; recover missing-file and close errors; close handles before result-allocation failure; repeat failures under a file-descriptor limit. |
 | Buffer | Check empty, full, and over-capacity appends; preserve the old contents after rejection; publish only the initialized prefix; keep snapshots valid after growth and exit. |
 | Region | Preserve promoted outer values and borrowed updates; reclaim repeated temporary allocations; release nested regions on early return and failure. |
 | Module | Reject private members and signature mismatches; establish exports before client proofs; invalidate evidence when an imported source changes. |
-| Shared evidence | Use the split and frame facts for the sum contract; reject attempts to use an unproved contract or a stale view to authorize access. |

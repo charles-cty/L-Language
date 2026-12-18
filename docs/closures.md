@@ -134,12 +134,11 @@ limit; the interpreter can complete a deeper chain under its own resources.
 These limits establish safe failure, not source termination or a no-exhaustion
 proof.
 
-The verifier checks indirect termination separately. A plain pure arrow type
-does not establish that its body terminates. `total` functions that invoke an
-unknown callback remain unproved until a behavioral termination contract is
-available. Literal callbacks can be checked through their bodies. Creating a
-closure does not execute that body. Proof reports use [the current rules](vcgen.md#proof-rules) so earlier
-termination evidence cannot replay under these rules.
+An arrow with no effect annotation permits `div` and `trap`. Use an arrow such
+as `fn(Nat) -> Nat effects {}` to pass the callback's verified termination and
+source-level safety guarantees to its caller. The verifier can also check a
+literal callback through its body. Closure construction and invocation have
+separate proof obligations. See the [verification rules](vcgen.md#proof-rules).
 
 ## Validation
 

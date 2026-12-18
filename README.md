@@ -63,7 +63,9 @@ dune exec lc -- run examples/recoverable_copy.l --entry tryCopy --arg '"input.bi
 `check` checks the source types and mandatory admission obligations.
 `prove`, `run` and `build` require all proof goals in scope by default.
 With `--development`, `run` and `build` report deferred proofs on standard
-error and keep runtime guards. Program output stays on standard output.
+error and keep runtime guards and execution budgets. Deferred goals can include
+named-function termination and source-level runtime checks. Program output
+stays on standard output.
 Mandatory admission checks such as call preconditions and erased claims
 still apply.
 
@@ -106,7 +108,8 @@ The verifier can inspect other functions and theorems to establish facts.
 Native compilation omits unreachable functions in this mode. Replay a
 scoped report with the same scope, entry and arguments.
 
-`lc --help` exits with status 0. Invalid command syntax returns 64.
+`lc --help` exits with status 0. Usage errors such as unknown options and
+malformed `--steps` or `--elements` values return 64.
 Unresolved proofs return 1. A runtime failure returns 2.
 `replay` checks the source fingerprint and rule version and reruns the trusted
 proof backend. It is not independent certificate checking.
@@ -455,8 +458,7 @@ describes outgoing requests, including payload and borrowed state on abortive ex
 The executable examples cover positive sums, sorted selection, prefix balances,
 local-state loops, parent-vector jumps, split mutation, fixed effect handlers,
 row totals, Result matching, decimal digit parsing, and binary file copying.
-The broader proposed examples are in
-[language-examples.md](docs/language-examples.md).
+See the [worked examples](docs/language-examples.md) for source and proof walkthroughs.
 
 [Controlled comparisons](benchmarks/README.md) measure stable selection and
 forest roots under equal target contracts, with proof/replay, execution,

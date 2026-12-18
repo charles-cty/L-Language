@@ -33,8 +33,8 @@ available for explicit use with `by`.
   Primitive value operations and established pure,
   total observation functions can be heads, including functions with checked
   preconditions, loops, and decreasing recursion. Call domains and instantiated
-  shapes must be proved. Function identity and instantiated types are retained;
-  unverified total annotations and unknown callbacks cannot become such heads.
+  shapes must be proved. The verifier retains function identity and instantiated
+  types for each head.
   Rules cannot cross quantifiers. Read-only observers can expose the
   state of an explicit resource argument in their result. A premise may itself
   be a bounded quantifier. Its local variables are freshened before

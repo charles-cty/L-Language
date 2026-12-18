@@ -53,6 +53,9 @@ let () =
       if !index >= Array.length Sys.argv then usage ();
       Sys.argv.(!index)
     in
+    let integer_parameter () =
+      match int_of_string_opt (parameter ()) with Some value -> value | None -> usage ()
+    in
     while !index < Array.length Sys.argv do
       (match Sys.argv.(!index) with
       | "--module" -> owner := parameter ()
@@ -71,8 +74,8 @@ let () =
       | "--sanitize" -> sanitize := true
       | "--runtime" -> runtime := parameter ()
       | "--rules" -> rules := parameter ()
-      | "--steps" -> steps := int_of_string (parameter ())
-      | "--elements" -> elements := int_of_string (parameter ())
+      | "--steps" -> steps := integer_parameter ()
+      | "--elements" -> elements := integer_parameter ()
       | "--json" -> json := Some (parameter ())
       | "--certificates" -> certificates := Some (parameter ())
       | "--proof-cache" -> proof_cache := Some (parameter ())
@@ -267,8 +270,10 @@ let () =
           [ ("status", `String "rejected"); ("diagnostics", `List [ Diagnostic.json diagnostic ]) ])
     in
     let verify =
-      if List.mem command [ "prove"; "check"; "compile"; "replay" ] then Prove.Admission.verify_open
-      else Prove.Admission.check
+      match command with
+      | "prove" | "check" | "compile" | "replay" -> Prove.Admission.verify_open
+      | "run" | "build" -> Prove.Admission.check ~development:!development
+      | _ -> Prove.Admission.check ~development:false
     in
     let admitted, full_report = verify ~on_reject p in
     let scope = if !reachable_only then Some requested_entry else None in

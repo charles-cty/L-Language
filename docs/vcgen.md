@@ -186,6 +186,8 @@ invariants and answers, checked closure safety and termination, and coverage
 evidence are also mandatory. Failed loop induction blocks dependent safety
 evidence. The host entry checks its own requirements.
 A generated L adapter for CLI arguments must prove the target's preconditions.
+In development mode, unproved named-function termination and source-level
+safety guarantees can be deferred with runtime guards and budgets in place.
 
 A callee exports its contract only after its obligations pass. The verifier
 checks transitive dependencies before using a [library function](library-observers.md)

@@ -365,7 +365,7 @@
 
 | 编号 | 特性 | 状态与具体边界 |
 |---|---|---|
-| HOST-01 | 默认文件实例 | `effects {files}` 使用词法作用域中的 `FileSystem` 实例，可通过 handler 替换。调用、独立模块和闭包传递实例证据。缺省时由[宿主适配器](../lib/host.ml) 对接操作系统。 |
+| HOST-01 | 默认文件实例 | `files` 标签引用词法作用域中的 `FileSystem` 实例，可通过 handler 替换。调用、独立模块和闭包传递实例证据。缺省时由[宿主适配器](../lib/host.ml) 对接操作系统，直接调用宿主文件操作的函数声明 `effects {files,div,trap}`。 |
 | HOST-02 | 终止型文件操作 | 已实现 read/write，String path 与 Bytes；宿主 regular file、路径/NUL、字节范围等检查。 |
 | HOST-03 | 可恢复文件操作 | 已实现 tryRead/tryWrite 返回 Result；I/O 错误可恢复，资源耗尽等不因此全部可恢复。 |
 | HOST-04 | 文件资源清理 | 已实现；读写/close 失败和后续分配失败清理描述符；发生 close error 不表示此前外部写入未发生。 |

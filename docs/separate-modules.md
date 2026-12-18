@@ -82,7 +82,7 @@ establish the full domain and termination contract, including transitive calls.
 Checked loops and decreasing recursion can implement the same public interface.
 Conditional observations retain their preconditions. See
 [library observations](library-observers.md) for the evidence order and rewrite
-interfaces; an unchecked `total` annotation cannot authorize a provider object.
+interfaces.
 
 ## Artifacts and reuse
 

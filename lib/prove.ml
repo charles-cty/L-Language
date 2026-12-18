@@ -8163,11 +8163,12 @@ let call_diagnostic program (edge : Core.call_obligation) failed =
 module Admission : sig
   type t
 
-  val check : ?on_reject:(Diagnostic.t -> unit) -> Core.t -> t * report Lazy.t
+  val check : ?on_reject:(Diagnostic.t -> unit) -> ?development:bool -> Core.t -> t * report Lazy.t
   val verify_open : ?on_reject:(Diagnostic.t -> unit) -> Core.t -> t * report Lazy.t
   val normalized : t -> Cbpv.t
   val executable : t -> Cbpv.t
-  val check_normalized : ?on_reject:(Diagnostic.t -> unit) -> Cbpv.t -> t * report Lazy.t
+  val check_normalized :
+    ?on_reject:(Diagnostic.t -> unit) -> ?development:bool -> Cbpv.t -> t * report Lazy.t
   val closed : t -> Core.t
   val checked : t -> Core.t
   val requests : t -> Smt.request list
@@ -8186,7 +8187,7 @@ end = struct
   let executable admitted = require_closed (normalized admitted)
   let closed admitted = Cbpv.readback (executable admitted)
 
-  let verify_normalized ?(on_reject = fun _ -> ()) ?(executable = false) normalized =
+  let verify_normalized ?(on_reject = fun _ -> ()) ?(require_effect_guarantees = false) normalized =
     let p = Cbpv.readback normalized in
     let reject (diagnostic : Diagnostic.t) =
       on_reject diagnostic;
@@ -8315,7 +8316,7 @@ end = struct
     in
     let (), requests =
       Smt.trace (fun () ->
-          (if executable then
+          (if require_effect_guarantees then
              let required label =
                List.fold_left
                  (fun required fn ->
@@ -8397,10 +8398,10 @@ end = struct
 
   let verify_open ?on_reject p = verify_normalized ?on_reject (Cbpv.normalize p)
 
-  let check_normalized ?on_reject p =
-    verify_normalized ?on_reject ~executable:true (require_closed p)
+  let check_normalized ?on_reject ?(development = false) p =
+    verify_normalized ?on_reject ~require_effect_guarantees:(not development) (require_closed p)
 
-  let check ?on_reject p = check_normalized ?on_reject (Cbpv.normalize p)
+  let check ?on_reject ?development p = check_normalized ?on_reject ?development (Cbpv.normalize p)
 end
 
 let admit p = fst (Admission.check p)
