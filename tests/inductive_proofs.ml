@@ -1,13 +1,16 @@
 open L_language
 open Harness
 
-let checked = parse_and_check ~file:"inductive-proofs.l"
+let checked source =
+  parse_and_check ~file:"inductive-proofs.l"
+    ("import \"../examples/triangular.l\" as Triangle\n" ^ source)
 
 let good =
   [
-    "theorem nestedCases(n:Nat):sum(iota(n))+1>=n proof case n==0 do show sum(iota(n))+1>=n by \
-     arithmetic else induct n do case zero do show sum(iota(n))+1>=n by arithmetic end case \
-     successor do show sum(iota(n))+1>=n by induction end end end end";
+    "theorem nestedCases(n:Nat):Triangle::total(n)+1>=n proof case n==0 do show \
+     Triangle::total(n)+1>=n by arithmetic else induct n do case zero do show \
+     Triangle::total(n)+1>=n by arithmetic end case successor do show Triangle::total(n)+1>=n by \
+     induction end end end end";
     "theorem both():exists bit in [true]. bit proof witness true end";
     "theorem nestedWitness():exists i in [3]. exists j in [7]. i<j proof witness 3 witness 7 show \
      3<7 by arithmetic end";
@@ -24,26 +27,27 @@ let good =
      show k==k by reflexivity end";
     "theorem literal():exists i in [3,7,11]. i>5 proof witness 7 show 7>5 by arithmetic end";
     "theorem bit():exists bit in [false,true]. bit proof witness true show true by arithmetic end";
-    "theorem vector[n:Nat](input:Array[Nat,n]): n>0 implies exists value in input. value==input[0] proof \
-     assume n>0 witness input[0] show input[0]==input[0] by reflexivity end";
+    "theorem vector[n:Nat](input:Array[Nat,n]): n>0 implies exists value in input. value==input[0] \
+     proof assume n>0 witness input[0] show input[0]==input[0] by reflexivity end";
     "theorem branchWitness(n:Nat): n>0 implies exists i in iota(n). i<n proof assume n>0 case n==1 \
      do witness 0 show 0<n by arithmetic else witness n-1 show n-1<n by arithmetic end end";
-    "theorem sum(n:Nat):sum(iota(n))+1>=n proof induct n do case zero do show sum(iota(n))+1>=n by \
-     arithmetic end case successor do have sum(iota(n-1))+1>=n-1 by induction show \
-     sum(iota(n))+1>=n by induction end end end";
-    "theorem parameter(n:Nat,offset:Nat):sum(iota(n))+offset+1>=n proof induct n do case zero do \
-     show sum(iota(n))+offset+1>=n by arithmetic end case successor do show \
-     sum(iota(n))+offset+1>=n by induction end end end";
-    "theorem generalized(n:Nat):n>0 implies sum(iota(n))+1>=n proof induct n do case zero do show \
-     n>0 implies sum(iota(n))+1>=n by arithmetic end case successor do show n>0 implies \
-     sum(iota(n))+1>=n by induction end end end";
-    "theorem independent(n:Nat,b:Bool):b implies sum(iota(n))+1>=n proof assume b induct n do case \
-     zero do show sum(iota(n))+1>=n by arithmetic end case successor do show sum(iota(n))+1>=n by \
-     induction end end end";
-    "theorem use(n:Nat):sum(iota(n))+1>=n proof induct n do case zero do show sum(iota(n))+1>=n by \
-     arithmetic end case successor do case n==1 do show sum(iota(n))+1>=n by induction else show \
-     sum(iota(n))+1>=n by induction end end end end theorem caller(m:Nat):sum(iota(m))+1>=m proof \
-     show sum(iota(m))+1>=m by use(m) end";
+    "theorem sum(n:Nat):Triangle::total(n)+1>=n proof induct n do case zero do show \
+     Triangle::total(n)+1>=n by arithmetic end case successor do have Triangle::total(n-1)+1>=n-1 \
+     by induction show Triangle::total(n)+1>=n by induction end end end";
+    "theorem parameter(n:Nat,offset:Nat):Triangle::total(n)+offset+1>=n proof induct n do case \
+     zero do show Triangle::total(n)+offset+1>=n by arithmetic end case successor do show \
+     Triangle::total(n)+offset+1>=n by induction end end end";
+    "theorem generalized(n:Nat):n>0 implies Triangle::total(n)+1>=n proof induct n do case zero do \
+     show n>0 implies Triangle::total(n)+1>=n by arithmetic end case successor do show n>0 implies \
+     Triangle::total(n)+1>=n by induction end end end";
+    "theorem independent(n:Nat,b:Bool):b implies Triangle::total(n)+1>=n proof assume b induct n \
+     do case zero do show Triangle::total(n)+1>=n by arithmetic end case successor do show \
+     Triangle::total(n)+1>=n by induction end end end";
+    "theorem use(n:Nat):Triangle::total(n)+1>=n proof induct n do case zero do show \
+     Triangle::total(n)+1>=n by arithmetic end case successor do case n==1 do show \
+     Triangle::total(n)+1>=n by induction else show Triangle::total(n)+1>=n by induction end end \
+     end end theorem caller(m:Nat):Triangle::total(m)+1>=m proof show Triangle::total(m)+1>=m by \
+     use(m) end";
   ]
 
 let bad =
@@ -56,14 +60,14 @@ let bad =
      n>0 by induction end end end end end";
     "theorem cycle(n:Nat):false proof case n==0 do show false by cycle(n) else show false by \
      cycle(n) end end";
-    "theorem needsInduction(n:Nat):sum(iota(n))+3>=2*n proof show sum(iota(n))+3>=2*n by \
-     arithmetic end";
-    "theorem wrongPoint(n:Nat):sum(iota(n))+1>=n proof induct n do case zero do show \
-     sum(iota(n))+1>=n by arithmetic end case successor do show sum(iota(n-1))+1>=n-1 by induction \
-     end end end";
+    "theorem needsInduction(n:Nat):Triangle::total(n)+3>=2*n proof show Triangle::total(n)+3>=2*n \
+     by arithmetic end";
+    "theorem wrongPoint(n:Nat):Triangle::total(n)+1>=n proof induct n do case zero do show \
+     Triangle::total(n)+1>=n by arithmetic end case successor do show Triangle::total(n-1)+1>=n-1 \
+     by induction end end end";
     "theorem finite(x:I64):x==x proof witness x show x==x by arithmetic end";
-    "theorem two[n:Nat](x:Array[Nat,n],k:Nat):k>0 implies k==0 proof assume k>0 induct k do case zero do \
-     show k==0 by arithmetic end case successor do show k==0 by induction end end end";
+    "theorem two[n:Nat](x:Array[Nat,n],k:Nat):k>0 implies k==0 proof assume k>0 induct k do case \
+     zero do show k==0 by arithmetic end case successor do show k==0 by induction end end end";
     "theorem falseZero(n:Nat):n>0 proof induct n do case zero do show n>0 by arithmetic end case \
      successor do show n>0 by arithmetic end end end";
     "theorem falseSuccessor(n:Nat):n==0 proof induct n do case zero do show n==0 by arithmetic end \
@@ -87,8 +91,8 @@ let bad =
     "theorem noExistential(n:Nat):n>=0 proof witness n show n>=0 by arithmetic end";
     "theorem noLeak(n:Nat):n==0 proof case n==0 do show n==0 by arithmetic else end show n==0 by \
      induction end";
-    "theorem blocked(n:Nat):sum(iota(n))+1>=n proof induct n do case zero do show \
-     sum(iota(n))+1>=n by arithmetic end case successor do end end end";
+    "theorem blocked(n:Nat):Triangle::total(n)+1>=n proof induct n do case zero do show \
+     Triangle::total(n)+1>=n by arithmetic end case successor do end end end";
   ]
 
 let rejected =
@@ -101,8 +105,10 @@ let rejected =
     "theorem bad(n:Nat):n==n proof induct n do case successor do end case zero do end end end";
   ]
 
-let prove source =
-  let p = checked source in
+let prove ?file source =
+  let p =
+    match file with Some file -> Modules.load ~file |> Elaborate.check | None -> checked source
+  in
   let report = Prove.run p in
   if not (Prove.success report) then
     List.iter
@@ -121,7 +127,7 @@ let () =
         (rejects (fun () -> Elaborate.parse_and_check ~file:"rejected-induction.l" source))
         source)
     rejected;
-  let p, report = prove (read "../examples/inductive_proofs.l") in
+  let p, report = prove ~file:"../examples/inductive_proofs.l" "inductive proofs example" in
   let record = Prove.json p report in
   ensure (Prove.replay p record) "induction replay";
   ensure
@@ -157,20 +163,24 @@ let () =
       Unix.mkdir directory 0o700;
       let library = Filename.concat directory "induction.l"
       and application = Filename.concat directory "main.l" in
+      let triangle = Filename.concat directory "triangular.l" in
+      write triangle (read "../examples/triangular.l");
       Fun.protect
         ~finally:(fun () ->
           List.iter
             (fun path -> if Sys.file_exists path then Sys.remove path)
-            [ library; application ];
+            [ triangle; library; application ];
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module Induction export theorem bound(n:Nat):sum(iota(n))+1>=n proof induct n do case \
-             zero do show sum(iota(n))+1>=n by arithmetic end case successor do show \
-             sum(iota(n))+1>=n by induction end end end";
+            "module Induction import \"triangular.l\" as Triangle export theorem \
+             bound(n:Nat):Triangle::total(n)+1>=n proof induct n do case zero do show \
+             Triangle::total(n)+1>=n by arithmetic end case successor do show \
+             Triangle::total(n)+1>=n by induction end end end";
           write application
-            "import \"induction.l\" as I theorem client(n:Nat):sum(iota(n))+1>=n proof show \
-             sum(iota(n))+1>=n by I::bound(n) end";
+            "import \"induction.l\" as I import \"triangular.l\" as Triangle theorem \
+             client(n:Nat):Triangle::total(n)+1>=n proof show Triangle::total(n)+1>=n by \
+             I::bound(n) end";
           let p = L_language.Modules.load ~file:application |> Elaborate.check in
           let report = Prove.run p in
           ensure (Prove.success report) "imported inductive theorem";
@@ -189,8 +199,7 @@ let () =
   with_file ".l" (fun source ->
       write source
         "theorem falseBase(n:Nat):n>0 proof induct n do case zero do show n>0 by arithmetic end \
-         case successor do show n>0 by induction end end end fun main() => (r:Nat)do return 7 \
-         end";
+         case successor do show n>0 by induction end end end fun main() => (r:Nat)do return 7 end";
       let status, _, _ = execute "../bin/main.exe" [ "prove"; source ] in
       ensure (status = Unix.WEXITED 1) "CLI accepted a false induction base";
       with_file "" (fun output ->
@@ -214,8 +223,8 @@ let () =
           ensure (status = Unix.WEXITED 0) "development build rejected deferred induction"));
   let model =
     checked
-      "fun prefix(n:Nat) => (r:Nat)do return sum(iota(n))end fun \
-       selected(n:Nat,k:Nat) => (r:Bool)do return k<n implies exists i in iota(n). i==k end"
+      "fun prefix(n:Nat) => (r:Nat)do return sum(iota(n))end fun selected(n:Nat,k:Nat) => \
+       (r:Bool)do return k<n implies exists i in iota(n). i==k end"
     |> Prove.admit
   in
   let nat n = Interpret.Num (Syntax.Nat, Z.of_int n) in

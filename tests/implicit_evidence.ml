@@ -43,8 +43,10 @@ let () =
   execute "5" (safe ^ "fun main() => (r:Nat) do return safe(fun()=>5) end");
   execute "(6,[1,2,3],[3,4,6])"
     {|
- fun foo[T:Add+FromInteger+Ord,n:Nat](xs:Array[T,n]) => (r:(T,Array[T,n],Array[T,n])) do
-   return (sum(xs),sort(xs),sums(xs))
+ import "../stdlib/ordering.l" as Ordering
+ fun foo[T:Add+FromInteger+Ord,n:Nat](xs:Array[T,n]) => (r:(T,Array[T,n],Array[T,n]))
+ requires lawfulOrder(xs) do
+   return (sum(xs),Ordering::sort(xs),sums(xs))
  end
  fun main() => (r:(Nat,Array[Nat,3],Array[Nat,3])) do return foo([3,1,2]) end|};
   let both = family ^ instance "A" "x" ^ instance "B" "x+1" ^ get in
@@ -134,6 +136,23 @@ let () =
     end|}
   in
   ensure (not (Prove.success (Prove.run wrong))) "custom addition inherited built-in laws";
+  let cyclic =
+    parse_and_check
+      {|
+    fun repeat(x:I64) => (r:I64) do return repeat(x) end
+    implicit module Cyclic : Add[I64] do
+      fun add(x:I64,y:I64) => (r:I64) do return repeat(x) end
+    end
+    fun main() => (r:I64) effects {trap} do
+      return foldr(fun(x:I64,y:I64)=>add[Cyclic](x,y),0,[1,2])
+    end|}
+  in
+  ensure
+    (List.exists
+       (fun (goal : Prove.evidence) ->
+         goal.subject = "main" && goal.goal = "call graph termination" && not (Prove.proved goal))
+       (Prove.run cyclic).goals)
+    "a divergent dictionary method must fail the caller's termination check";
   with_file ".l" (fun path ->
       let client =
         Printf.sprintf
@@ -183,4 +202,37 @@ let () =
         return handle a:Ask in
             handle b:Ask in read[a]() with return x=>x ask()=>resume(4) end
         with return x=>x ask()=>resume(8) end
+    end|}
+
+let () =
+  execute "(2,[2,7],true,[false,true],[7,2,3],3,2)"
+    {|
+    import "../stdlib/ordering.l" as Ordering
+    implicit module First : Add[Nat] do
+      fun add(x:Nat,y:Nat) => (r:Nat) do return x end
+    end
+    implicit module Whole : Eq[Array[Nat,2]] do
+      fun equal(x:Array[Nat,2],y:Array[Nat,2]) => (r:Bool) do return true end
+    end
+    implicit module SevenFirst : Ord[Nat] do
+      fun lt(x:Nat,y:Nat) => (r:Bool) effects {} do return x==7 and y!=7 end
+      fun le(x:Nat,y:Nat) => (r:Bool) effects {} do return x==7 or y!=7 end
+      fun gt(x:Nat,y:Nat) => (r:Bool) effects {} do return y==7 and x!=7 end
+      fun ge(x:Nat,y:Nat) => (r:Bool) effects {} do return y==7 or x!=7 end
+    end
+    fun main() => (r:(Nat,Array[Nat,2],Bool,Array[Bool,2],Array[Nat,3],Nat,Nat)) do
+      let xs:Array[Nat,2]=[2,7]
+      let ys:Array[Nat,2]=[0,7]
+      let first=fun(x:Nat,y:Nat)=>add[First](x,y)
+      return (add[First](2,3),rank(first,(0,0))(xs,3),eq[Whole](xs,ys),
+              rank(eq,(0,0))(xs,ys),Ordering::sort[SevenFirst]([2,7,3]),max[SevenFirst](7,3),
+              sum[First](xs))
+    end|};
+  reject "fun main() => (r:Array[I64,2]) do return max(0,[1,2]) end";
+  execute "true"
+    {|
+    fun main() => (r:Bool) do
+      let every:fn(Array[Bool,2])->Bool=all
+      let flip:fn(Array[Bool,2])->Array[Bool,2] effects {}=reverse
+      return every(flip([true,true]))
     end|}

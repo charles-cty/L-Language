@@ -17,7 +17,7 @@ let cases =
        fun identity(x:Nat) => (r:Nat) effects {} do return x end|},
       "[1,2]" );
     ( "stored callback projection",
-      {|record Callbacks do f:fn(Nat)->Nat end
+      {|record Callbacks do f:fn(Nat)->Nat effects {} end
        fun main() => (r:Array[Nat,2]) do
          let xs:Array[Nat,2]=[1,2]
          let c=Callbacks{f=fun(x:Nat)=>x}

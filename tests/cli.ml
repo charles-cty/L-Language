@@ -21,20 +21,22 @@ let diagnostics () =
       let status, _, _ = lc [ "run"; "../examples/positive_sorted.l"; option; "nope" ] in
       ensure (status = Unix.WEXITED 64) ("invalid integer for " ^ option))
     [ "--steps"; "--elements" ];
-  let proof flags = lc ([ "prove"; "../examples/positive_sorted.l" ] @ flags) in
+  let proof flags = lc ([ "prove"; "../examples/conditional_rewrite.l" ] @ flags) in
   let status, output, errors = proof [] in
   ensure
-    (status = Unix.WEXITED 0 && errors = "" && contains output "(k <= n)"
-   && contains output "4 domain checks"
+    (status = Unix.WEXITED 0 && errors = "" && contains output "client: proved:"
+    && contains output "domain checks, 0 unproved"
     && (not (String.contains output '#'))
-    && not (contains output "domain of"))
+    && not (contains output "runtime check tabulate"))
     "concise proof";
   let status, output, _ = proof [ "--verbose" ] in
   ensure
-    (status = Unix.WEXITED 0 && contains output "domain of" && contains output "dependencies:"
+    (status = Unix.WEXITED 0
+    && contains output "runtime check tabulate"
+    && contains output "dependencies:"
     && not (String.contains output '#'))
     "verbose proof";
-  let status, output, errors = lc [ "prove"; "../examples/local_sum.l"; "--debug" ] in
+  let status, output, errors = proof [ "--debug" ] in
   ensure
     (status = Unix.WEXITED 0 && String.contains output '#' && contains output "normalized:"
    && contains errors "(check-sat)")
@@ -47,7 +49,7 @@ let diagnostics () =
         ~finally:(fun () -> Unix.putenv "L_CVC5" previous)
         (fun () ->
           Unix.putenv "L_CVC5" solver;
-          let status, output, errors = lc [ "prove"; "../examples/local_sum.l" ] in
+          let status, output, errors = proof [] in
           ensure
             (status = Unix.WEXITED 1 && contains output ": timeout:"
             && contains errors "solver time limit")
@@ -128,13 +130,13 @@ do return xs[0] end|};
                 ("native step location: " ^ errors));
           write source
             (unused
-           ^ "fun middle() => (r:Integer) do return unused() end fun main() => (r:Integer) \
-              do return middle() end");
+           ^ "fun middle() => (r:Integer) do return unused() end fun main() => (r:Integer) do \
+              return middle() end");
           let status, _, _ = lc [ "run"; source; "--reachable-only" ] in
           ensure (status = Unix.WEXITED 1) "transitive callee still needs proof";
           write source
-            "fun bad(x:I64) => (r:I64) ensures r>0 do return x end fun main() => (r:I64) do \
-             let transform=fun(value:I64)=>bad(value) return transform(1) end";
+            "fun bad(x:I64) => (r:I64) ensures r>0 do return x end fun main() => (r:I64) do let \
+             transform=fun(value:I64)=>bad(value) return transform(1) end";
           let status, _, errors = lc [ "run"; source; "--reachable-only" ] in
           ensure
             (status = Unix.WEXITED 1 && contains errors "postcondition")
@@ -194,10 +196,12 @@ let () =
       "fun need(i:Nat) requires i==0 do end fun main() do var i:Nat=0 while i<1 invariant i==0 do \
        while false invariant false do i:=9 end i:=1 end need(i) end";
     ];
-  let status, output, _ =
-    lc [ "run"; "../examples/positive_sorted.l"; "--entry"; "positiveSorted"; "--arg"; "[]" ]
-  in
-  ensure (status = Unix.WEXITED 0 && String.trim output = "[]") "CLI entry adapter for empty vector";
+  with_file ".l" (fun file ->
+      write file
+        "fun selected[n:Nat](xs:Array[I64,n]) => exists k:Nat.(r:Array[I64,k]) do return \
+         compress(xs>0,xs) end";
+      let status, output, _ = lc [ "run"; file; "--entry"; "selected"; "--arg"; "[]" ] in
+      ensure (status = Unix.WEXITED 0 && output = "[]") "CLI entry adapter for empty vector");
   let matrix_arguments = [ "--entry"; "roundTrip"; "--arg"; "reshape([2,3],[1,2,3,4,5,6])" ] in
   let status, output, _ = lc ([ "run"; "../examples/array_layout.l" ] @ matrix_arguments) in
   ensure
@@ -274,7 +278,15 @@ end|};
             "development run defers a declared trap exclusion and checks bounds at runtime";
           let build_development arguments =
             lc
-              ([ "build"; source; "--runtime"; "../runtime/l_runtime.h"; "--development"; "-o"; output ]
+              ([
+                 "build";
+                 source;
+                 "--runtime";
+                 "../runtime/l_runtime.h";
+                 "--development";
+                 "-o";
+                 output;
+               ]
               @ arguments)
           in
           let status, _, warnings = build_development [ "--sanitize" ] in

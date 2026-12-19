@@ -1,18 +1,20 @@
+import "../../stdlib/parent_vectors.l" as ParentVectors
+
 fun forestRoots[n:Nat](parent:Array[Nat,n],depth:Array[Nat,n]) => (roots:Array[Nat,n])
-    effects {} requires all(parent<n)
+    effects {} requires forall item in parent. item<n
     requires forall i in iota(n).
         parent[i]==i or depth[parent[i]]<depth[i]
     ensures all(roots<n)
     ensures parent[roots]==roots
-    ensures forall i in iota(n). ancestor(parent,i,roots[i])
+    ensures forall i in iota(n). ParentVectors::ancestor(parent,i,roots[i])
 do
     var jumps=parent
     var span:Nat=1
     while span<n
         invariant span>=1
         invariant all(jumps<n)
-        invariant forall i in iota(n). jumps[i]==ancestorAt(parent,i,span)
-        decreases n-min(span,n)
+        invariant forall i in iota(n). jumps[i]==ParentVectors::ancestorAt(parent,i,span)
+        decreases if span<n then n-span else 0 end
     do
         jumps:=jumps[jumps]
         span:=span*2

@@ -1,11 +1,13 @@
-theorem prefixBound(n:Nat): sum(iota(n))+3>=2*n
+import "triangular.l" as Triangle
+
+theorem prefixBound(n:Nat): Triangle::total(n)+3>=2*n
 proof
     induct n do
         case zero do
-            show sum(iota(n))+3>=2*n by arithmetic
+            show Triangle::total(n)+3>=2*n by arithmetic
         end
         case successor do
-            show sum(iota(n))+3>=2*n by induction
+            show Triangle::total(n)+3>=2*n by induction
         end
     end
 end
@@ -13,8 +15,8 @@ end
 fun bound(n:Nat) => (result:Nat)
     ensures result>=n*2
 do
-    have sum(iota(n))+3>=2*n by prefixBound(n)
-    return sum(iota(n))+3
+    have Triangle::total(n)+3>=2*n by prefixBound(n)
+    return Triangle::total(n)+3
 end
 
 fun arrayBound[n:Nat](input:Array[Nat,n]) => (result:Array[Nat,n])

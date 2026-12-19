@@ -27,20 +27,20 @@ end
 fun remove[n:Nat](s:Array[Bool,n],x:Nat) => (r:Array[Bool,n]) effects {} do return update(s,x,false) end
 
 signature fun union[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Array[Bool,n])
-    effects {} ensures r==boolOr(a,b)
+    effects {} ensures r==tabulate([n],fun(i:Nat)=>a[i] or b[i])
 end
-fun union[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Array[Bool,n]) effects {} do return boolOr(a,b) end
+fun union[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Array[Bool,n]) effects {} do return tabulate([n],fun(i:Nat)=>a[i] or b[i]) end
 
 signature fun intersect[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Array[Bool,n])
-    effects {} ensures r==boolAnd(a,b)
+    effects {} ensures r==tabulate([n],fun(i:Nat)=>a[i] and b[i])
 end
-fun intersect[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Array[Bool,n]) effects {} do return boolAnd(a,b) end
+fun intersect[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Array[Bool,n]) effects {} do return tabulate([n],fun(i:Nat)=>a[i] and b[i]) end
 
 signature fun difference[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Array[Bool,n])
-    effects {} ensures r==boolAnd(a,boolNot(b))
+    effects {} ensures r==tabulate([n],fun(i:Nat)=>a[i] and not b[i])
 end
 fun difference[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Array[Bool,n])
-effects {} do return boolAnd(a,boolNot(b)) end
+effects {} do return tabulate([n],fun(i:Nat)=>a[i] and not b[i]) end
 
 signature fun subset[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Bool)
     effects {} ensures r iff (forall i in iota(n). a[i] implies b[i])
@@ -48,8 +48,8 @@ end
 fun subset[n:Nat](a:Array[Bool,n],b:Array[Bool,n]) => (r:Bool)
 effects {} do return forall i in iota(n). a[i] implies b[i] end
 
-export theorem idempotent[n:Nat](s:Array[Bool,n]): boolOr(s,s)==s
-proof show boolOr(s,s)==s by auto end
+export theorem idempotent[n:Nat](s:Array[Bool,n]): union(s,s)==s
+proof show union(s,s)==s by auto end
 
 signature fun cardinality[n:Nat](s:Array[Bool,n]) => (r:Nat)
     effects {} ensures r==size(compress(s,iota(n)))

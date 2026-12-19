@@ -9,7 +9,7 @@ end
 |}
 
 let recursive =
-  acc
+  "import \"../examples/triangular.l\" as Triangle\n" ^ acc
   ^ {|
 theorem addition(a:Nat,n:Nat):steps(n,a)==a+n
 proof induct by auto end
@@ -17,7 +17,7 @@ theorem neutral(n:Nat):steps(n,0)==n proof induct by auto end
 theorem compound(n:Nat,a:Nat):steps(n,a+1)==(a+1)+n
 proof show steps(n,a+1)==(a+1)+n by auto end
 fun zeros(n:Nat) => (r:Nat) effects {} do
- if n<2 then return 0 else return max(zeros(n-1),zeros(n-2)) end
+ if n<2 then return 0 else return if zeros(n-1)==0 then zeros(n-2) else 0 end end
 end
 theorem none(n:Nat):zeros(n)==0
 proof induct by auto end
@@ -26,8 +26,8 @@ proof show steps(n,a)==a+n and zeros(n)==0 by auto end
 theorem mixed(n:Nat,a:Nat,b:Bool):
  (if b then steps(n,a) else zeros(n) end)==(if b then a+n else 0 end)
 proof show (if b then steps(n,a) else zeros(n) end)==(if b then a+n else 0 end) by auto end
-theorem prefix(n:Nat):sum(iota(n))+1>=n
-proof show sum(iota(n))+1>=n by auto end
+theorem prefix(n:Nat):Triangle::total(n)+1>=n
+proof show Triangle::total(n)+1>=n by auto end
 |}
 
 let rec remove key = function
@@ -92,8 +92,8 @@ let () =
        auto end case successor do show a==a by induction(true) end end end";
     ];
   reject
-    "fun diverge(n:Nat) => (r:Nat) effects {} do return diverge(n) end theorem bad(n:Nat):diverge(n)==0 \
-     proof induct by auto end";
+    "fun diverge(n:Nat) => (r:Nat) effects {} do return diverge(n) end theorem \
+     bad(n:Nat):diverge(n)==0 proof induct by auto end";
   with_file ".l" (fun library ->
       with_file ".l" (fun client ->
           write library
@@ -105,7 +105,7 @@ let () =
                (Filename.basename library));
           let p = L_language.Modules.load ~file:client |> Elaborate.check in
           ensure (not (Prove.success (Prove.run p))) "private recursive body escaped module"));
-  let theory = read "../stdlib/rewrite.l" in
+  let theory = read "../stdlib/parent_vectors.l" in
   let i = find theory "theorem noInjection" and j = find theory "theorem repetition" in
   let source = String.sub theory i (j - i) in
   let program, record = check source in

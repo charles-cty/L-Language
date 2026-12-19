@@ -21,22 +21,16 @@ let status_name = function
 
 (* Satisfiability needs an exact source fragment. A scalar abstraction can
    refute a context, but its model need not correspond to an L input. *)
-let rec exact_term term =
-  match term.node with
-  | Number _ | Boolean _ -> true
-  | Variable { typ = Scalar (Syntax.Bool | Nat | I64 | Integer); _ } -> true
-  | Unary ((`Minus | `Not), operand) -> exact_term operand
-  | Binary
+let rec exact_term = function
+  | Prove.N _ | Prove.B _ | Prove.V (_, Scalar (Syntax.Bool | Nat | I64 | Integer)) -> true
+  | Prove.Op
       ( ( `Plus | `Minus | `Times | `Equal | `NotEqual | `Lt | `Le | `Gt | `Ge | `And | `Or
-        | `Implies | `Iff ),
-        a,
-        b ) ->
-      exact_term a && exact_term b
-  | Conditional (guard, yes, no) -> List.for_all exact_term [ guard; yes; no ]
-  | Primitive ((`ToInteger | `Min | `Max), args) -> List.for_all exact_term args
+        | `Implies | `Iff | `If | `Not | `ToInteger ),
+        args ) ->
+      List.for_all exact_term args
   | _ -> false
 
-let function_entry (fn : function_decl) =
+let function_entry ~normalized program (fn : function_decl) =
   let dimensions =
     List.map (fun (b : binding) -> Prove.Op (`Dimension, [ Prove.V (b.uid, b.typ) ])) fn.dimensions
   in
@@ -50,14 +44,24 @@ let function_entry (fn : function_decl) =
     in
     collect dimensions fn.requires
   in
-  let context = requirements @ domains @ dimensions in
+  let expand = Prove.inline_calls ~normalized program ~caller:fn.source.name in
+  let rec conjuncts = function
+    | Prove.Op (`And, [ left; right ]) -> conjuncts left @ conjuncts right
+    | constraint_ -> [ constraint_ ]
+  in
+  let constraints =
+    List.concat_map
+      (fun value -> conjuncts (Prove.normalize (expand value)))
+      (requirements @ domains)
+  in
+  let context = constraints @ dimensions in
   let exact =
     fn.instances = []
     && List.for_all
          (fun (b : binding) ->
            match b.typ with Scalar (Syntax.Bool | Nat | I64 | Integer) -> true | _ -> false)
          fn.parameters
-    && List.for_all exact_term fn.requires
+    && List.for_all exact_term constraints
   in
   let answer, requests =
     Smt.trace (fun () ->
@@ -104,7 +108,14 @@ let function_entry (fn : function_decl) =
     abstract_values;
   }
 
-let run program = List.map function_entry (Core.functions program)
+let run program =
+  let normalized = Cbpv.normalize program in
+  List.filter_map
+    (fun fn ->
+      if Syntax.is_prelude_name fn.source.name then None
+      else Some (function_entry ~normalized program fn))
+    (Core.functions program)
+
 let success entries = List.for_all (fun entry -> entry.status <> Inconsistent) entries
 
 let json program entries =

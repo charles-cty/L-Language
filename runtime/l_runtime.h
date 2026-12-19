@@ -74,8 +74,7 @@ struct LContext {
   LHandler *pending;
   LValue payload;
 };
-typedef enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_LT, OP_LE, OP_GT, OP_GE,
-  OP_EQ, OP_MAX, OP_MIN, OP_AND, OP_OR } LOp;
+typedef enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_LT, OP_LE, OP_GT, OP_GE } LOp;
 
 static void l_arena_clear(LArena *arena) {
   while (arena->top) {
@@ -168,23 +167,6 @@ static LValue l_number(LTag tag, int64_t n) {
   return (LValue){ .tag = tag, .number = n };
 }
 static LValue l_bool(bool b) { return (LValue){ .tag = L_BOOL, .number = b }; }
-static LValue l_walk(LContext *ctx, LValue table, int64_t start, uint64_t remaining, int64_t target) {
-  if (start<0 || (uint64_t)start>=table.length ||
-      (target>=0 && (uint64_t)target>=table.length)) l_fail("BoundsError");
-  for (size_t i=0;i<table.length;i++) {
-    l_tick(ctx);
-    if (table.items[i].number<0 || (uint64_t)table.items[i].number>=table.length)
-      l_fail("BoundsError");
-  }
-  int64_t current=start;
-  for (;;) {
-    l_tick(ctx);
-    if (current==target) return l_bool(true);
-    if (!remaining) return target>=0 ? l_bool(false) : l_number(L_NAT,current);
-    current=table.items[current].number;
-    remaining--;
-  }
-}
 static bool l_truth(LValue v) {
   if (v.tag != L_BOOL) l_fail("expected Bool");
   return v.number != 0;
@@ -539,7 +521,6 @@ static bool l_equal(LValue a, LValue b) {
 static LValue l_scalar(LOp op, LValue a, LValue b) {
   int64_t x = a.number, y = b.number, z = 0;
   if (a.tag != b.tag) l_fail("operand type mismatch");
-  if (a.tag==L_STRING && op==OP_EQ) return l_bool(l_equal(a,b));
   switch (op) {
   case OP_ADD:
     if ((y > 0 && x > INT64_MAX-y) || (y < 0 && x < INT64_MIN-y)) l_fail("Overflow");
@@ -562,11 +543,6 @@ static LValue l_scalar(LOp op, LValue a, LValue b) {
   case OP_LE: return l_bool(x<=y);
   case OP_GT: return l_bool(x>y);
   case OP_GE: return l_bool(x>=y);
-  case OP_EQ: return l_bool(x==y);
-  case OP_MAX: z = x>y ? x : y; break;
-  case OP_MIN: z = x<y ? x : y; break;
-  case OP_AND: return l_bool(x && y);
-  case OP_OR: return l_bool(x || y);
   }
   return l_number(a.tag,z);
 }
@@ -590,13 +566,6 @@ static LValue l_negate(LContext *ctx, LArena *arena, LValue x) {
   }
   return l_scalar(OP_SUB,l_number(x.tag,0),x);
 }
-static LValue l_bool_not(LContext *ctx, LArena *arena, LValue value) {
-  if(!l_is_array(value)) return l_bool(!l_truth(value));
-  LValue result=l_array(ctx,arena,value.length,true);
-  if(value.tag==L_MATRIX) {result.tag=L_MATRIX;result.rank=value.rank;result.shape=value.shape;}
-  for(size_t i=0;i<value.length;i++) result.items[i]=l_bool(!l_truth(value.items[i]));
-  return result;
-}
 static LValue l_index_one(LValue x, LValue index) {
   if (index.number < 0 || (uint64_t)index.number >= x.length) l_fail("BoundsError");
   return x.items[(size_t)index.number];
@@ -619,31 +588,6 @@ static LValue l_index(LContext *ctx, LArena *arena, LValue x, LValue index) {
   LValue result=l_array(ctx,arena,index.length,true);
   result.tag=index.tag;result.rank=index.rank;result.shape=index.shape;
   for (size_t i=0;i<index.length;i++) result.items[i]=l_index_one(x,index.items[i]);
-  return result;
-}
-/* A checked ordered scalar fold. The caller supplies the algebra and cost
-   policy; no source-library operation is recognized here. Prefixes share
-   storage and are bounded by the already validated vector descriptor. */
-static LValue l_ordered_reduce(LContext *ctx, LOp op, LValue seed, LValue xs,
-    bool first, bool right, int stop, bool ticks, size_t length) {
-  if (length>xs.length) l_fail("BoundsError");
-  if (first) {
-    if (!length) l_fail("DomainError: empty extremum");
-    seed=xs.items[0];
-  }
-  for (size_t i=0;i<length;i++) {
-    if (ticks) l_tick(ctx);
-    LValue item=xs.items[right?length-1-i:i];
-    seed=right?l_scalar(op,item,seed):l_scalar(op,seed,item);
-    if (stop>=0 && l_truth(seed)==(bool)stop) break;
-  }
-  return seed;
-}
-static LValue l_prefix_reduce(LArena *arena, LContext *ctx, LOp op, LValue seed,
-    LValue xs, bool first, bool right, int stop, bool ticks) {
-  LValue result=l_array(ctx,arena,xs.length,true);
-  for (size_t end=0;end<xs.length;end++)
-    result.items[end]=l_ordered_reduce(ctx,op,seed,xs,first,right,stop,ticks,end+1);
   return result;
 }
 static LValue l_shape(LContext *ctx, LArena *arena, LValue value) {
@@ -768,23 +712,6 @@ static LValue l_overlay(LContext *ctx, LArena *arena, LValue values, LValue indi
   for (size_t i=0;i<count;i++) result.items[l_update_offset(values,keys[i])]=items[i];
   return result;
 }
-static LValue l_select(LContext *ctx, LArena *arena, LValue mask, LValue yes, LValue no) {
-  LValue values[3]={mask,yes,no};
-  const LValue *shape=NULL;
-  for (size_t i=0;i<3;i++) if (l_is_array(values[i])) {
-    if (shape && !l_same_shape(*shape,values[i])) l_fail("ShapeMismatch");
-    shape=&values[i];
-  }
-  if (!shape) return l_truth(mask) ? yes : no;
-  LValue result=l_array(ctx,arena,shape->length,true);
-  result.tag=shape->tag;result.rank=shape->rank;result.shape=shape->shape;
-  for (size_t i=0;i<result.length;i++) {
-    LValue condition=l_is_array(mask) ? mask.items[i] : mask;
-    LValue selected=l_truth(condition) ? yes : no;
-    result.items[i]=l_is_array(selected) ? selected.items[i] : selected;
-  }
-  return result;
-}
 static LValue l_tabulate_array(LContext *ctx, LArena *arena, LValue shape) {
   LValue result=l_array(ctx,arena,l_shape_size(shape),true);
   if (shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
@@ -864,17 +791,13 @@ static LValue l_compress(LContext *ctx, LArena *arena, LValue mask, LValue xs) {
   for (size_t i=0;i<mask.length;i++) if (l_truth(mask.items[i])) result.items[j++]=xs.items[i];
   return result;
 }
-static void l_copy_span(LContext *ctx, LValue result, size_t base,
-                        LValue input, size_t lo, size_t hi, bool backwards) {
-  for (size_t i=0;i<hi-lo;i++) {
-    if (backwards) l_tick(ctx);
-    result.items[base+i]=input.items[backwards ? hi-1-i : lo+i];
-  }
+static void l_copy_span(LValue result, size_t base, LValue input, size_t lo, size_t hi) {
+  for (size_t i=0;i<hi-lo;i++) result.items[base+i]=input.items[lo+i];
 }
-static LValue l_span(LContext *ctx, LArena *arena, LValue xs, size_t lo, size_t hi, bool backwards) {
+static LValue l_span(LContext *ctx, LArena *arena, LValue xs, size_t lo, size_t hi) {
   if (lo>hi || hi>xs.length) l_fail("BoundsError");
   LValue result=l_array(ctx,arena,hi-lo,true);
-  l_copy_span(ctx,result,0,xs,lo,hi,backwards);
+  l_copy_span(result,0,xs,lo,hi);
   return result;
 }
 // Two full spans also occur in the tail builder. Charge the combined
@@ -882,23 +805,9 @@ static LValue l_span(LContext *ctx, LArena *arena, LValue xs, size_t lo, size_t 
 static LValue l_concat(LContext *ctx, LArena *arena, LValue a, LValue b) {
   if (a.length>SIZE_MAX-b.length) l_fail("ResourceExhausted: concat size");
   LValue result=l_array(ctx,arena,a.length+b.length,true);
-  l_copy_span(ctx,result,0,a,0,a.length,false);
-  l_copy_span(ctx,result,a.length,b,0,b.length,false);
+  l_copy_span(result,0,a,0,a.length);
+  l_copy_span(result,a.length,b,0,b.length);
   return result;
-}
-static LValue l_order(LContext *ctx, LArena *arena, LValue xs, bool grade) {
-  LValue order=l_array(ctx,arena,xs.length,true);
-  for (size_t i=0;i<xs.length;i++) order.items[i]=l_number(L_NAT,(int64_t)i);
-  // Stable insertion sort has an explicit work budget for every inner step.
-  for (size_t i=1;i<xs.length;i++) {
-    LValue key=order.items[i]; size_t j=i;
-    while (j>0 && xs.items[(size_t)order.items[j-1].number].number > xs.items[(size_t)key.number].number) {
-      l_tick(ctx); order.items[j]=order.items[j-1]; j--;
-    }
-    order.items[j]=key;
-  }
-  if (!grade) for (size_t i=0;i<xs.length;i++) order.items[i]=xs.items[(size_t)order.items[i].number];
-  return order;
 }
 static void l_print(LValue v) {
   switch(v.tag) {

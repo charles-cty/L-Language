@@ -95,7 +95,7 @@ let bad =
      x:Hidden=Wrap(S::make(19)) return x==x end";
     "import \"library.l\" as S fun main() => (r:Nat) do return S::make(19).0 end";
     "import \"library.l\" as S fun main() => (r:Bool) do let x=S::make(19) return \
-     all(eq([x],[x])) end";
+     all(rank(eq,(0,0))([x],[x])) end";
   ]
 
 let () =

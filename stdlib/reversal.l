@@ -5,6 +5,11 @@ proof
     show size(reverse(values))==n by arithmetic
 end
 
+export theorem twice[n:Nat](values:Array[I64,n]):reverse(reverse(values))==values
+proof
+    show reverse(reverse(values))==values by arithmetic
+end
+
 export theorem prefix[n:Nat](values:Array[I64,n],count:Nat):
     count<=n implies take(count,reverse(values))==reverse(drop(n-count,values))
 proof

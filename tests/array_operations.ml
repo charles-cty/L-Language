@@ -88,21 +88,21 @@ let cases =
       9 );
     ("fun main() => (r:Array[I64,3]) do return scatter([3,7,11],[0,2],[5,9]) end", Ok "[5,7,9]", 10);
     ("fun main() => (r:I64) do return select(true,3,7) end", Ok "3", 100);
-    ( "fun main() => (r:Array[I64,3]) do return select([true,false,true],[3,7,11],0) end",
+    ( "fun main() => (r:Array[I64,3]) do return rank(select,(0,0,0))([true,false,true],[3,7,11],0) end",
       Ok "[3,0,11]",
       100 );
-    ( "fun main() => (r:Array[I64,2,2]) do let x=reshape([2,2],[3,7,11,13]) return select(false,0,x) \
+    ( "fun main() => (r:Array[I64,2,2]) do let x=reshape([2,2],[3,7,11,13]) return rank(select,(0,0,0))(false,0,x) \
        end",
       Ok "reshape([2,2],[3,7,11,13])",
       100 );
-    ("fun main() => (r:Array[I64,0]) do return select(true,[],[]) end", Ok "[]", 100);
-    ( "fun main() => (r:Array[I64]) do return select(false,3,reshape([],[7])) end",
-      Ok "reshape([],[7])",
+    ("fun main() => (r:Array[I64,0]) do return rank(select,(0,0,0))(true,[],[]) end", Ok "[]", 100);
+    ( "fun main() => (r:I64) do return rank(select,(0,0,0))(false,3,reshape([],[7])) end",
+      Ok "7",
       100 );
     ("fun main() => (r:I64) do return select(true,3,1/0) end", Error "DivisionByZero", 100);
     ("fun main() => (r:I64) do return select(false,1/0,3) end", Error "DivisionByZero", 100);
     ( "fun main() => (r:Array[I64,2]) do let n:Nat=2 let m:Nat=1 let mask:Array[Bool,n]=[true,false] let \
-       values:Array[I64,m]=[3] return select(mask,values,0) end",
+       values:Array[I64,m]=[3] return rank(select,(0,0,0))(mask,values,0) end",
       Error "ShapeMismatch",
       100 );
     ("fun main() => (r:Nat) do return rankOf(reshape([],[3])) end", Ok "0", 100);
@@ -150,7 +150,7 @@ let () =
       "fun main() => (r:Array[Nat,2]) do return tabulate([2],fun(i:Nat)=>[i]) end";
       "fun main() => (r:Array[Nat,2]) do var counter:Nat=1 return tabulate([2],fun(i:Nat)=>counter+i) \
        end";
-      "fun main() => (r:Array[I64,2]) do return select(true,[3,7],[5]) end";
+      "fun main() => (r:Array[I64,2]) do return rank(select,(0,0,0))(true,[3,7],[5]) end";
     ];
   let updates =
     Elaborate.parse_and_check ~file:"array_updates.l" (read "../examples/array_updates.l")
@@ -218,7 +218,7 @@ let () =
       "fun replace[n:Nat](x:Array[I64,n],i:Nat,v:I64) => (r:Array[I64,n]) do return update(x,i,v) end fun \
        scatterModel[n:Nat,k:Nat,m:Nat](x:Array[I64,n],i:Array[Nat,k],v:Array[I64,m]) => (r:Array[I64,n]) do return \
        scatter(x,i,v) end fun selectModel[a:Nat,b:Nat,c:Nat](mask:Array[Bool,a],yes:Array[I64,b],no:Array[I64,c]) \
-       => (r:Array[I64,a]) do return select(mask,yes,no) end fun \
+       => (r:Array[I64,a]) do return rank(select,(0,0,0))(mask,yes,no) end fun \
        lattice[m:Nat,n:Nat](dummy:Array[I64,m,n]) => (r:Array[Nat,m,n]) do return \
        tabulate([m,n],fun(i:(Nat,Nat))=>i.0*100+i.1) end"
     |> Prove.admit

@@ -20,8 +20,6 @@ type t =
   | `Defined
   | `Dimension
   | `ExistentialEvidence
-  | `ExtremumEvidence
-  | `ExtremumGoal
   | `If
   | `Index
   | `InductionHypothesis
@@ -30,14 +28,12 @@ type t =
   | `LoopInduction
   | `MatchSum
   | `Old
-  | `OrderingEvidence
   | `Projection
   | `Proof
   | `RankLiftingRules
   | `RankCellShape
   | `RankFrameShape
   | `ReshapeRules
-  | `ReverseRules
   | `SameShape
   | `ScatterCoordinate
   | `ScatterCoordinates
@@ -82,8 +78,6 @@ let name : t -> string = function
   | `Defined -> "defined"
   | `Dimension -> "dimension"
   | `ExistentialEvidence -> "existential-evidence"
-  | `ExtremumEvidence -> "extremum-evidence"
-  | `ExtremumGoal -> "extremum-goal"
   | `If -> "if"
   | `Index -> "index"
   | `InductionHypothesis -> "induction-hypothesis"
@@ -92,14 +86,12 @@ let name : t -> string = function
   | `LoopInduction -> "loop-induction"
   | `MatchSum -> "match-sum"
   | `Old -> "old"
-  | `OrderingEvidence -> "ordering-evidence"
   | `Projection -> "projection"
   | `Proof -> "proof"
   | `RankLiftingRules -> "rank-lifting-rules"
   | `RankCellShape -> "rankCellShape"
   | `RankFrameShape -> "rankFrameShape"
   | `ReshapeRules -> "reshape-rules"
-  | `ReverseRules -> "reverse-rules"
   | `SameShape -> "sameShape"
   | `ScatterCoordinate -> "scatterCoordinate"
   | `ScatterCoordinates -> "scatterCoordinates"

@@ -23,8 +23,8 @@ let () =
   let gather =
     Prove.admit
       (checked "gather.l"
-         "fun gather[n:Nat,m:Nat,k:Nat](x:Array[I64,n],ids:Array[Nat,m,k]) => (r:Array[I64,m,k])do return x[ids] \
-          end")
+         "fun gather[n:Nat,m:Nat,k:Nat](x:Array[I64,n],ids:Array[Nat,m,k]) => (r:Array[I64,m,k])do \
+          return x[ids] end")
   in
   for height = 0 to 5 do
     for width = 0 to 5 do
@@ -44,8 +44,9 @@ let () =
   let layout =
     Prove.admit
       (checked "layout.l"
-         "fun transposed[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,n,m]) do return transpose(x) end \
-          fun rows[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,m]) do return rank(sum,1)(x) end")
+         "fun transposed[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,n,m]) do return \
+          transpose(x) end fun rows[m:Nat,n:Nat](x:Array[I64,m,n]) => (r:Array[I64,m]) do return \
+          rank(sum,1)(x) end")
   in
   for rows = 0 to 5 do
     for columns = 0 to 5 do
@@ -73,10 +74,10 @@ let () =
       assert_value (run layout "rows" [ matrix ]) (Interpret.Vector sums)
     done
   done;
-  let sum = Prove.admit (checked "sum.l" (read "../examples/positive_sum.l")) in
+  let sum = Modules.load ~file:"../examples/positive_sum.l" |> Elaborate.check |> Prove.admit in
   let sorted = Prove.admit (checked "sorted.l" (read "../examples/positive_sorted.l")) in
-  let balance = Prove.admit (checked "balance.l" (read "../examples/balance.l")) in
-  let loop = Prove.admit (checked "loop.l" (read "../examples/local_sum.l")) in
+  let balance = Modules.load ~file:"../examples/balance.l" |> Elaborate.check |> Prove.admit in
+  let loop = Modules.load ~file:"../examples/local_sum.l" |> Elaborate.check |> Prove.admit in
   let cases = ref 0 in
   let clear = Prove.admit (checked "clear.l" (read "../examples/clear_prefix.l")) in
   let splits = ref 0 in

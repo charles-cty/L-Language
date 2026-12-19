@@ -91,7 +91,10 @@ let () =
            make(x:Nat) => (r:T) do return T{data=x} end fun read(x:T) => (r:Nat) do return x.data \
            end"
       in
-      library (implementation "Library");
+      let private_result value =
+        implementation "Library" ^ Printf.sprintf " fun unused() => (r:Nat) do return %d end" value
+      in
+      library (private_result 7);
       let source = "fun main() => (r:Nat) ensures r==5 do return L::read(L::make(5)) end" in
       let first = client source in
       ensure (run first = "5") "roundtrip from contract alone";
@@ -138,7 +141,7 @@ let () =
           (fun (item : Syntax.module_interface) -> item.owner = "Library")
           (Core.syntax program).module_interfaces
       in
-      library (implementation "Library" ^ " fun another() do end");
+      library (private_result 8);
       let second = client source in
       ensure
         ((api first).interface_hash = (api second).interface_hash)
@@ -209,12 +212,12 @@ let () =
         (run (client "fun main() => (r:Nat) do return L::count(L::make([1,2])) end") = "2")
         "abstract dimensions";
       library
-        "module Library : S signature S do type Box[A,n:Nat] fun \
-         contents[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) effects {} end fun \
-         make[n:Nat](xs:Array[Nat,n]) => (r:Box[Nat,n]) effects {} ensures contents(r)==xs end end record \
-         Box[A,n:Nat] do data:Array[A,n] invariant size(data)==n end fun \
-         make[n:Nat](xs:Array[Nat,n]) => (r:Box[Nat,n]) do return Box{data=xs} end fun \
-         contents[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) effects {} do return box.data end";
+        "module Library : S signature S do type Box[A,n:Nat] fun contents[A,n:Nat](box:Box[A,n]) \
+         => (r:Array[A,n]) effects {} end fun make[n:Nat](xs:Array[Nat,n]) => (r:Box[Nat,n]) \
+         effects {} ensures contents(r)==xs end end record Box[A,n:Nat] do data:Array[A,n] \
+         invariant size(data)==n end fun make[n:Nat](xs:Array[Nat,n]) => (r:Box[Nat,n]) do return \
+         Box{data=xs} end fun contents[A,n:Nat](box:Box[A,n]) => (r:Array[A,n]) effects {} do \
+         return box.data end";
       ensure
         (run
            (client

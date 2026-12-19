@@ -381,13 +381,6 @@ and reify temps (c : Cbpv.computation) =
           | Return _ -> Op ((definition.source :> Proof_symbol.t), List.map v args)
           | _ -> Unknown c.source)
       | Construct (definition, args) -> Op ((definition.source :> Proof_symbol.t), List.map v args)
-      | Reduce (definition, array) ->
-          (* Retain the named observation for library rewrite matching. Its
-             ordered scalar definition is shared with execution in Reduction. *)
-          Op ((definition.source :> Proof_symbol.t), [ v array ])
-      | Primitive (`VisitsWithin, [ table; start; target ]) ->
-          let table = v table in
-          Op (`VisitsWithin, [ table; v start; v target; Op (`Size, [ table ]) ])
       | Force (f, args) -> Op (`Apply, List.map v (f :: args))
       | Primitive (op, args) -> Op ((op :> Proof_symbol.t), List.map v args)
       | Rank (ranks, f, args) ->
@@ -559,7 +552,8 @@ let delayed_checks ~program ~protocol ~cycle body =
 
 (* Creating a thunk does not evaluate its body. Follow latent calls only
    when forced, using the same edges for WP reachability and termination. *)
-let for_all_calls ~program ~unknown ?(allows_div = Effect_row.excludes Effect_row.div) ~call body =
+let for_all_calls ~program ~unknown ?(allows_div = Effect_row.excludes Effect_row.div) ?(path = [])
+    ?(arguments = IntMap.empty) ~call body =
   (* Termination depends on immutable value identity, not whether a closure
      escapes a local direct-call optimization. Retain aliases and projections. *)
   let definitions = Hashtbl.create 16 in
@@ -593,30 +587,44 @@ let for_all_calls ~program ~unknown ?(allows_div = Effect_row.excludes Effect_ro
         | _ -> None)
     | _ -> None
   in
-  let rec finite_term (c : Cbpv.computation) =
+  let rec finite_term path (c : Cbpv.computation) =
     match c.operation with
     | Execute (Call (name, _, _, args)) ->
         let callee = Core.function_by_id program name in
-        call c.source name
+        (* Retain the caller's lexical bindings while checking the argument
+           on the callee's active call path. *)
+        let argument_callbacks =
+          List.fold_left2
+            (fun bindings (p : Core.binding) (arg : Cbpv.value) ->
+              match arg.typ with
+              | Core.Function _ -> IntMap.add p.uid (fun path -> finite_callback path arg) bindings
+              | _ -> bindings)
+            IntMap.empty callee.parameters args
+        in
+        call path c.source name argument_callbacks
         && List.for_all2
              (fun (p : Core.binding) (arg : Cbpv.value) ->
-               (not (Core.finite_arrow p.typ || Core.finite_arrow arg.typ)) || finite_callback arg)
+               (not (Core.finite_arrow p.typ || Core.finite_arrow arg.typ))
+               || finite_callback path arg)
              callee.parameters args
     | Execute
         ( Rank (_, f, _)
         | Force (f, _)
-        | Primitive ((`Rank | `Map | `Foldl | `Foldr | `Scanl), f :: _)
+        | Primitive ((`Rank | `Foldl | `Foldr | `Scanl), f :: _)
         | Primitive (`Tabulate, [ _; f ]) ) ->
-        finite_callback f
+        finite_callback path f
     | Execute (Perform (_, External _, _)) -> unknown
-    | _ -> List.for_all finite_term (Cbpv.children c)
-  and finite_callback (f : Cbpv.value) =
-    match f.form with
-    | Thunk (_, body) -> finite_term body
-    | _ -> (
-        match resolve IntSet.empty [] f with
-        | Some { form = Thunk (_, body); _ } -> finite_term body
-        | _ -> (
-            unknown || match f.typ with Core.Function (_, _, row) -> allows_div row | _ -> false))
+    | _ -> List.for_all (finite_term path) (Cbpv.children c)
+  and finite_callback path (f : Cbpv.value) =
+    let by_row () =
+      unknown || match f.typ with Core.Function (_, _, row) -> allows_div row | _ -> false
+    in
+    match resolve IntSet.empty [] f with
+    | Some { form = Thunk (_, body); _ } -> finite_term path body
+    | Some { form = Variable binding; _ } -> (
+        match IntMap.find_opt binding.uid arguments with
+        | Some finite -> finite path
+        | None -> by_row ())
+    | _ -> by_row ()
   in
-  for_all_roots ~bind:(fun _ _ -> ()) finite_term body
+  for_all_roots ~bind:(fun _ _ -> ()) (finite_term path) body

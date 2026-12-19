@@ -1,23 +1,44 @@
 open L_language
 open Harness
 
-let checked = parse_and_check ~file:"function-blocks.l"
+let checked source =
+  parse_and_check ~file:"function-blocks.l"
+    ({|
+fun total(n:Nat) => (r:Nat) effects {} do
+    return foldl(fun(acc:Nat,item:Nat)=>acc+item,0,iota(n))
+end
+
+rewrite theorem appendIndex(n:Nat): iota(n+1)==concat(iota(n),[n])
+proof
+    show iota(n+1)==concat(iota(n),[n]) by arithmetic
+end
+
+rewrite theorem step(n:Nat): total(n+1)==total(n)+n
+proof
+    have iota(n+1)==concat(iota(n),[n]) by appendIndex(n)
+    show total(n+1)==total(n)+n by arithmetic
+end
+
+|}
+   ^ source)
 
 let good =
   [
-    "fun use(n:Nat,xs:borrow MutSlice[Nat]) do have sum(iota(n))+3>=2*n proof induct n do case zero \
-     do show sum(iota(n))+3>=2*n by arithmetic end case successor do have \
-     viewLength(xs)==viewLength(xs) by reflexivity show sum(iota(n))+3>=2*n by induction end end \
-     end end";
+    "fun use(n:Nat,xs:borrow MutSlice[Nat]) do have total(n)+3>=2*n proof induct n do case zero do \
+     show total(n)+3>=2*n by arithmetic end case successor do have viewLength(xs)==viewLength(xs) \
+     by reflexivity show total(n)+3>=2*n by induction end end end end";
     "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
      tryAppend(b,[7]) have bufferLength(b)==1 and old(bufferLength(b))==0 proof show \
      bufferLength(b)==1 and old(bufferLength(b))==0 by arithmetic end end";
-    "fun use[n:Nat](xs:Array[Integer,n],k:Nat) requires forall i in iota(n). xs[i]>=0 requires k<=n do \
-     have sum(take(k,xs))>=0 proof induct k do case zero do show sum(take(k,xs))>=0 by arithmetic \
-     end case successor do have sum(take(k-1,xs))>=0 by induction have xs[k-1]>=0 by arithmetic \
-     show sum(take(k,xs))>=0 by induction end end end end";
-    "fun use[n:Nat](xs:Array[Nat,n]) requires n>0 do have exists value in xs. value==xs[0] proof witness \
-     xs[0] show xs[0]==xs[0] by reflexivity end end";
+    "fun use[n:Nat](xs:Array[Integer,n],k:Nat) requires forall i in iota(n). xs[i]>=0 requires \
+     k<=n do have foldl(fun(a:Integer,b:Integer)=>a+b,toInteger(0),take(k,xs))>=0 proof induct k \
+     do case zero do show foldl(fun(a:Integer,b:Integer)=>a+b,toInteger(0),take(k,xs))>=0 by \
+     arithmetic end case successor do have \
+     foldl(fun(a:Integer,b:Integer)=>a+b,toInteger(0),take(k-1,xs))>=0 by induction have \
+     xs[k-1]>=0 by arithmetic show foldl(fun(a:Integer,b:Integer)=>a+b,toInteger(0),take(k,xs))>=0 \
+     by induction end end end end";
+    "fun use[n:Nat](xs:Array[Nat,n]) requires n>0 do have exists value in xs. value==xs[0] proof \
+     witness xs[0] show xs[0]==xs[0] by reflexivity end end";
     "fun use(x:Nat) do have x>=0 proof show x>=0 by arithmetic end end";
     "fun use(x:Integer) do have x>=0 implies x+1>0 proof assume x>=0 show x+1>0 by arithmetic end \
      end";
@@ -31,36 +52,35 @@ let good =
     "fun use() do have exists i in iota(2). i==0 proof witness 0 show 0==0 by reflexivity end end";
     "fun use() do have exists i in [true,false]. i proof witness true show true by reflexivity end \
      end";
-    "fun use() do have exists i in [toInteger(3)]. i==3 proof witness 3 show 3==3 by arithmetic end \
-     end";
-    "fun use() do have exists i in iota(2). exists j in [true]. j proof witness 1 witness true show \
-     true by reflexivity end end";
-    "fun use(flag:Bool) do have exists i in iota(2). i>=0 proof case flag do witness 0 show 0>=0 by \
-     arithmetic else witness 1 show 1>=0 by arithmetic end end end";
+    "fun use() do have exists i in [toInteger(3)]. i==3 proof witness 3 show 3==3 by arithmetic \
+     end end";
+    "fun use() do have exists i in iota(2). exists j in [true]. j proof witness 1 witness true \
+     show true by reflexivity end end";
+    "fun use(flag:Bool) do have exists i in iota(2). i>=0 proof case flag do witness 0 show 0>=0 \
+     by arithmetic else witness 1 show 1>=0 by arithmetic end end end";
     "theorem positive(x:Nat):x+1>0 proof show x+1>0 by arithmetic end fun use(x:Nat) do have x+1>0 \
      proof show x+1>0 by positive(x) end end";
     "theorem positive(x:Nat):x+1>0 proof show x+1>0 by arithmetic end fun use(x:Nat) do have x+1>0 \
      proof show x+1>0 by positive end end";
     "fun use(n:Nat) do let m=n+1 have m>n proof show m>n by arithmetic end end";
     "fun use() do var n:Nat=0 n:=2 have n==2 proof show n==2 by arithmetic end end";
-    "fun use() do var n:Nat=0 while n<2 invariant n<=2 do have n<2 proof show n<2 by arithmetic end \
-     n:=n+1 end end";
-    "fun use(n:Nat) do have sum(iota(n))+3>=2*n proof induct n do case zero do show \
-     sum(iota(n))+3>=2*n by arithmetic end case successor do show sum(iota(n))+3>=2*n by induction \
-     end end end end";
-    "fun use(n:Nat) requires n<=7 do have sum(iota(n))+1>=n proof induct n do case zero do show \
-     sum(iota(n))+1>=n by arithmetic end case successor do have sum(iota(n-1))+1>=n-1 by induction \
-     show sum(iota(n))+1>=n by induction end end end end";
-    "fun use(n:Nat) do let m=n have sum(iota(m))+3>=2*m proof induct n do case zero do show \
-     sum(iota(m))+3>=2*m by arithmetic end case successor do show sum(iota(m))+3>=2*m by induction \
-     end end end end";
+    "fun use() do var n:Nat=0 while n<2 invariant n<=2 do have n<2 proof show n<2 by arithmetic \
+     end n:=n+1 end end";
+    "fun use(n:Nat) do have total(n)+3>=2*n proof induct n do case zero do show total(n)+3>=2*n by \
+     arithmetic end case successor do show total(n)+3>=2*n by induction end end end end";
+    "fun use(n:Nat) requires n<=7 do have total(n)+1>=n proof induct n do case zero do show \
+     total(n)+1>=n by arithmetic end case successor do have total(n-1)+1>=n-1 by induction show \
+     total(n)+1>=n by induction end end end end";
+    "fun use(n:Nat) do let m=n have total(m)+3>=2*m proof induct n do case zero do show \
+     total(m)+3>=2*m by arithmetic end case successor do show total(m)+3>=2*m by induction end end \
+     end end";
     "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 do have \
      bufferLength(b)==old(bufferLength(b)) proof show bufferLength(b)==old(bufferLength(b)) by \
      arithmetic end end";
     "fun use() do buffer b:Nat capacity 1 do assert tryAppend(b,[7]) have bufferValues(b)[0]==7 \
      proof show bufferValues(b)[0]==7 by arithmetic end end end";
-    "fun use(xs:borrow MutSlice[Nat]) do fill(xs,0) have forall i in iota(viewLength(xs)). xs[i]==0 \
-     proof show forall i in iota(viewLength(xs)). xs[i]==0 by arithmetic end end";
+    "fun use(xs:borrow MutSlice[Nat]) do fill(xs,0) have forall i in iota(viewLength(xs)). \
+     xs[i]==0 proof show forall i in iota(viewLength(xs)). xs[i]==0 by arithmetic end end";
     "theorem nested(x:Nat):x>=0 proof have x+1>0 proof show x+1>0 by arithmetic end show x>=0 by \
      arithmetic end";
     "theorem scoped(x:Integer):true proof have x>0 implies x>0 proof assume x>0 show x>0 by \
@@ -69,15 +89,15 @@ let good =
 
 let unproved =
   [
-    "fun use(n:Nat) do let xs:Array[Nat,n]=iota(n) have n>=0 proof induct n do case zero do show n>=0 by \
-     arithmetic end case successor do show n>=0 by arithmetic end end end end";
+    "fun use(n:Nat) do let xs:Array[Nat,n]=iota(n) have n>=0 proof induct n do case zero do show \
+     n>=0 by arithmetic end case successor do show n>=0 by arithmetic end end end end";
     "fun use() do buffer b:Nat capacity 0 do have true proof case bufferValues(b)[0]==0 do show \
      true by reflexivity else show true by reflexivity end end end end";
     "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
      tryAppend(b,[7]) have old(bufferValues(b))[0]==old(bufferValues(b))[0] proof show \
      old(bufferValues(b))[0]==old(bufferValues(b))[0] by reflexivity end end";
-    "theorem same(x:Nat):x==x proof show x==x by reflexivity end fun use() do buffer b:Nat capacity \
-     0 do have true proof show true by same(bufferValues(b)[0]) end end end";
+    "theorem same(x:Nat):x==x proof show x==x by reflexivity end fun use() do buffer b:Nat \
+     capacity 0 do have true proof show true by same(bufferValues(b)[0]) end end end";
     "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
      tryAppend(b,[7]) have bufferLength(b)==old(bufferLength(b)) proof show \
      bufferLength(b)==old(bufferLength(b)) by arithmetic end end";
@@ -104,21 +124,21 @@ let unproved =
     "fun use() do have exists i in [3,7]. i==5 proof witness 5 show 5==5 by reflexivity end end";
     "fun use() do have exists i in iota(2). i==0 proof witness 1 show 1==0 by arithmetic end end";
     "fun use(x:I64) do have x+1>x proof show x+1>x by arithmetic end end";
-    "fun use() do buffer b:Nat capacity 0 do have bufferValues(b)[0]==bufferValues(b)[0] proof show \
-     bufferValues(b)[0]==bufferValues(b)[0] by reflexivity end end end";
-    "fun use() do var n:Nat=0 have n==0 proof show n==0 by arithmetic end n:=1 have n==0 proof show \
-     n==0 by arithmetic end end";
+    "fun use() do buffer b:Nat capacity 0 do have bufferValues(b)[0]==bufferValues(b)[0] proof \
+     show bufferValues(b)[0]==bufferValues(b)[0] by reflexivity end end end";
+    "fun use() do var n:Nat=0 have n==0 proof show n==0 by arithmetic end n:=1 have n==0 proof \
+     show n==0 by arithmetic end end";
     "fun use() do var n:Nat=0 while n<1 invariant false do have false proof show false by \
      arithmetic end n:=1 end end";
     "fun use() do buffer b:Nat capacity 1 do have bufferLength(b)==0 proof show bufferLength(b)==0 \
      by arithmetic end assert tryAppend(b,[7]) have bufferLength(b)==0 proof show \
      bufferLength(b)==0 by arithmetic end end end";
-    "fun use(n:Nat) do have sum(iota(n))+3>=2*n proof induct n do case zero do show \
-     sum(iota(n))+3>=2*n by arithmetic end case successor do have false by arithmetic show \
-     sum(iota(n))+3>=2*n by induction end end end end";
-    "fun use(n:Nat) do have sum(iota(n))+3>=2*n proof induct n do case zero do show \
-     sum(iota(n))+3>=2*n by arithmetic end case successor do induct n do case zero do end case \
-     successor do end end end end end end";
+    "fun use(n:Nat) do have total(n)+3>=2*n proof induct n do case zero do show total(n)+3>=2*n by \
+     arithmetic end case successor do have false by arithmetic show total(n)+3>=2*n by induction \
+     end end end end";
+    "fun use(n:Nat) do have total(n)+3>=2*n proof induct n do case zero do show total(n)+3>=2*n by \
+     arithmetic end case successor do induct n do case zero do end case successor do end end end \
+     end end end";
     "theorem wrong(x:Nat):x>0 proof show x>0 by arithmetic end fun use(x:Nat) do have x>0 proof \
      show x>0 by wrong(x) end end";
     "theorem nested(x:Integer):x>0 proof have x>0 implies x>0 proof assume x>0 show x>0 by \
@@ -130,7 +150,8 @@ let rejected =
     "fun use() do have 7 proof end end";
     "fun use() do have true proof show true by absent end end";
     "fun use() do have true proof show true by arithmetic() end end";
-    "fun use() do have exists i in iota(1). true proof witness true show true by reflexivity end end";
+    "fun use() do have exists i in iota(1). true proof witness true show true by reflexivity end \
+     end";
     "fun use() do have true proof witness 0 end end";
     "fun use() do let n:Nat=0 have true proof induct n do case zero do end case successor do end \
      end end end";
@@ -140,8 +161,7 @@ let rejected =
      true by same(true) end end";
   ]
 
-let good_program source =
-  let p = checked source in
+let check_program p source =
   let report = Prove.run p in
   if not (Prove.success report) then
     List.iter
@@ -154,6 +174,8 @@ let good_program source =
   ensure (Prove.success report) source;
   ignore (Prove.admit p);
   p
+
+let good_program source = check_program (checked source) source
 
 let () =
   let template =
@@ -185,17 +207,10 @@ let () =
     (fun source ->
       let p = checked source in
       ensure (not (Prove.success (Prove.run p))) source;
-      if (Core.syntax p).functions <> [] then
-        ensure
-          (rejects (fun () -> Prove.admit p))
-          ("unproved block admitted: " ^ source))
+      if Core.proofs p <> [] then
+        ensure (rejects (fun () -> Prove.admit p)) ("unproved block admitted: " ^ source))
     unproved;
-  List.iter
-    (fun source ->
-      ensure
-        (rejects (fun () -> checked source))
-        source)
-    rejected;
+  List.iter (fun source -> ensure (rejects (fun () -> checked source)) source) rejected;
   with_file ".l" (fun source ->
       write source
         "fun main() => (r:Nat) do have false proof show false by arithmetic end return 7 end";
@@ -213,7 +228,11 @@ let () =
               [ "build"; source; "-o"; output ];
               [ "build"; source; "--development"; "-o"; output ];
             ]));
-  let p = good_program (read "../examples/function_blocks.l") in
+  let p =
+    check_program
+      (Modules.load ~file:"../examples/function_blocks.l" |> Elaborate.check)
+      "function block example"
+  in
   let report = Prove.run p in
   let record = Prove.json p report in
   ensure (Prove.replay p record) "block proof replay";
@@ -306,10 +325,10 @@ let () =
             "private theorem resolved inside block"));
   let with_proof =
     good_program
-      "fun main() => (r:Nat) do buffer b:Nat capacity 1 do have \
-       bufferValues(b)==bufferValues(b) proof show bufferValues(b)==bufferValues(b) by reflexivity \
-       end have exists i in iota(10000). i>=0 proof witness 9999 show 9999>=0 by arithmetic end \
-       assert tryAppend(b,[7]) return bufferLength(b) end end"
+      "fun main() => (r:Nat) do buffer b:Nat capacity 1 do have bufferValues(b)==bufferValues(b) \
+       proof show bufferValues(b)==bufferValues(b) by reflexivity end have exists i in \
+       iota(10000). i>=0 proof witness 9999 show 9999>=0 by arithmetic end assert tryAppend(b,[7]) \
+       return bufferLength(b) end end"
     |> Prove.admit
   in
   let without_proof =

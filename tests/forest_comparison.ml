@@ -2,7 +2,6 @@ open L_language
 open Harness
 
 let checked = parse_and_check ~file:"forest-comparison.l"
-
 let paths = [ "../benchmarks/forest-roots/jumps.l"; "../benchmarks/forest-roots/traversal.l" ]
 let nat value = Interpret.Num (Syntax.Nat, Z.of_int value)
 let vector values = Interpret.Vector (Array.map nat values)
@@ -32,25 +31,28 @@ let () =
   in
   ensure (List.for_all (( = ) (List.hd interfaces)) interfaces) "forest interfaces differ";
   let programs = List.map Elaborate.check syntax in
-  List.iter
-    (fun program ->
-      let report = Prove.run program in
-      ensure (Prove.success report) "forest comparison contract";
-      let record = Prove.json program report in
-      ensure (Prove.replay program record) "forest comparison replay";
-      let stale =
-        match record with
-        | `Assoc fields ->
-            `Assoc
-              (List.map
-                 (fun (key, value) ->
-                   (key, if key = "rules_version" then `String "l-rules-42" else value))
-                 fields)
-        | _ -> assert false
-      in
-      ensure (not (Prove.replay program stale)) "pre-tabulation report replayed")
-    programs;
-  let admitted = List.map Prove.admit programs in
+  let admitted =
+    List.map
+      (fun program ->
+        let admitted, report = Prove.Admission.verify_open program in
+        let report = Lazy.force report in
+        ensure (Prove.success report) "forest comparison contract";
+        let record = Prove.admitted_json admitted report in
+        ensure (Prove.replay program record) "forest comparison replay";
+        let stale =
+          match record with
+          | `Assoc fields ->
+              `Assoc
+                (List.map
+                   (fun (key, value) ->
+                     (key, if key = "rules_version" then `String "l-rules-42" else value))
+                   fields)
+          | _ -> assert false
+        in
+        ensure (not (Prove.replay program stale)) "pre-tabulation report replayed";
+        admitted)
+      programs
+  in
   List.iter
     (fun program ->
       ensure

@@ -91,7 +91,7 @@ let conditional_rewriting () =
   let digest =
     match calls with
     | [ request ]
-      when request.discharged && request.assumptions = 3
+      when request.discharged && request.assumptions = 4
            && List.mem "rewrite cut premise 1" request.purpose ->
         request.digest
     | _ -> failwith "expected only the first rewrite premise to use SMT"

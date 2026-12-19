@@ -48,19 +48,14 @@ let scalar_tag = function
 let binding_name (b : binding) = "v" ^ string_of_int b.uid
 
 let op : Operator.lifted -> string = function
-  | `Plus | `Add -> "OP_ADD"
-  | `Minus | `Sub -> "OP_SUB"
-  | `Times | `Mul -> "OP_MUL"
+  | `Plus -> "OP_ADD"
+  | `Minus -> "OP_SUB"
+  | `Times -> "OP_MUL"
   | `Divide -> "OP_DIV"
   | `Lt -> "OP_LT"
   | `Le -> "OP_LE"
   | `Gt -> "OP_GT"
   | `Ge -> "OP_GE"
-  | `Eq -> "OP_EQ"
-  | `Max -> "OP_MAX"
-  | `Min -> "OP_MIN"
-  | `BoolAnd -> "OP_AND"
-  | `BoolOr -> "OP_OR"
 
 let length x = Field (x, "length")
 let item x i = Subscript (Field (x, "items"), i)
@@ -132,30 +127,33 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | _ -> false)
     || List.exists has_call (Cbpv.children c)
   in
+  let is_model (fn : Cbpv.function_decl) = List.mem fn.source.name syntax.models in
+  let functions =
+    if reachable_only then Cbpv.reachable p ~entry
+    else
+      List.filter_map
+        (fun (fn : Cbpv.function_decl) ->
+          if Syntax.is_prelude_name fn.source.name || is_model fn then None else Some fn.symbol)
+        (Cbpv.functions p)
+      |> Cbpv.reachable_from p
+  in
+  let functions = List.filter (fun fn -> not (is_model fn)) functions in
   let machine =
     Option.is_some owner
     || List.exists
          (fun (fn : Cbpv.function_decl) ->
            List.exists (fun c -> general_continuation c || has_call c) (Cbpv.block_roots fn.body))
-         (Cbpv.functions p)
+         functions
   in
   let tail_resumes =
     Cbpv.tail_resumptions
-      (List.concat_map
-         (fun (fn : Cbpv.function_decl) -> Cbpv.block_roots fn.body)
-         (Cbpv.functions p))
+      (List.concat_map (fun (fn : Cbpv.function_decl) -> Cbpv.block_roots fn.body) functions)
   in
   let arena = ref function_arena in
   let function_cleanup = Eval (call "l_arena_clear" [ function_arena ]) in
   let scope_cleanups = ref [ function_cleanup ] in
   let binding_arenas = Hashtbl.create 32 in
   let home (b : binding) = Hashtbl.find binding_arenas b.uid in
-  let functions = if reachable_only then Cbpv.reachable p ~entry else Cbpv.functions p in
-  let functions =
-    List.filter
-      (fun (fn : Cbpv.function_decl) -> not (List.mem fn.source.name syntax.models))
-      functions
-  in
   let native_name symbol =
     if Option.is_some owner && List.mem symbol.spelling syntax.module_exports then
       "l_public_" ^ Modules.digest (qualified symbol.spelling)
@@ -1030,33 +1028,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
               code @ [ Assign (result, expr) ]
         in
         (before @ decl @ Storage.run ~branch ~check ~change ~finish [] definition.program, result)
-    | Reduce (definition, array) ->
-        let before, array = operand array in
-        let fold = definition.Reduction.fold in
-        let seed =
-          match fold.seed with
-          | Reduction.Literal (Number n) ->
-              number (scalar_tag (Option.get (element (Cbpv.result_type t)))) n
-          | Literal (Boolean b) -> call "l_bool" [ int (if b then 1 else 0) ]
-          | First -> unit
-        in
-        let args =
-          [
-            ctx;
-            id (op fold.combine);
-            seed;
-            array;
-            id (if fold.seed = Reduction.First then "true" else "false");
-            id (if fold.direction = Reduction.Right then "true" else "false");
-            int (Option.fold ~none:(-1) ~some:(fun b -> if b then 1 else 0) fold.stop);
-            id (if definition.native_ticks then "true" else "false");
-          ]
-        in
-        let after, result =
-          if definition.prefixes then value (call "l_prefix_reduce" (!arena :: args))
-          else value (call "l_ordered_reduce" (args @ [ length array ]))
-        in
-        (before @ after, result)
     | Construct (definition, args) -> (
         let before, xs = operands args in
         let allocated ?(checks = []) helper values =
@@ -1072,7 +1043,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
               | End -> length piece.input
               | Cut x -> Field (x, "number")
             in
-            allocated "l_span" [ piece.input; bound piece.lo; bound piece.hi; bool piece.backwards ]
+            allocated "l_span" [ piece.input; bound piece.lo; bound piece.hi ]
         | Spans _ -> invalid_arg "unsupported span schedule"
         | Overlay (kind, input, indices, replacements) ->
             let element = Option.get (Core.array_element (List.hd args).typ) in
@@ -1083,36 +1054,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             in
             allocated ~checks:(shape_check typ replacements) "l_overlay"
               [ input; indices; replacements; bool (kind = Batch) ]
-        | Choose (m, x, y) -> allocated "l_select" [ m; x; y ]
         | Filter (m, x) -> allocated "l_compress" [ m; x ]
-        | Stable (projection, x) -> allocated "l_order" [ x; bool (projection = Position) ]
-        | Axes (order, x) -> allocated "l_reindex" [ Option.value ~default:unit order; x ]
-        | Adjacent x ->
-            let decl, out = value (call "l_bool" [ int 1 ]) in
-            let index = temporary "i" in
-            let i = id index in
-            let previous = Binary (`Minus, i, int 1) in
-            ( before @ decl
-              @ [
-                  For
-                    ( index,
-                      length x,
-                      [
-                        If
-                          ( Binary (`Gt, i, int 0),
-                            [
-                              If
-                                ( Binary
-                                    ( `Gt,
-                                      Field (item x previous, "number"),
-                                      Field (item x i, "number") ),
-                                  [ Assign (out, call "l_bool" [ int 0 ]); Break ],
-                                  [] );
-                            ],
-                            [] );
-                      ] );
-                ],
-              out ))
+        | Axes (order, x) -> allocated "l_reindex" [ Option.value ~default:unit order; x ])
     | Force (f, args) -> primitive t `Apply (f :: args)
     | Primitive (name, args) -> primitive t name args
     | Rank (ranks, f, args) -> primitive ~ranks t `Rank (f :: args)
@@ -1320,27 +1263,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let checks = List.concat (List.map2 shape_check types values) in
         let code, result = apply_values fn values in
         (before @ arguments_code @ checks @ code @ shape_check result_type result, result)
-    | (#Operator.pointwise_builtin as name), _ ->
-        let before, xs = operands args in
-        let after, out =
-          value (call "l_binary" (ctx :: !arena :: id (op (name :> Operator.lifted)) :: xs))
-        in
-        (before @ after, out)
     | `Size, [ x ] ->
         let before, x = operand x in
         let after, out = value (call "l_number" [ id "L_NAT"; length x ]) in
-        (before @ after, out)
-    | (`OrbitAt | `VisitsWithin), _ ->
-        let before, xs = operands args in
-        let number x = Field (x, "number") in
-        let table, start, limit, target =
-          match (name, xs) with
-          | `OrbitAt, [ t; i; k ] -> (t, i, number k, int (-1))
-          | `VisitsWithin, [ t; i; j ] -> (t, i, length t, number j)
-          | `VisitsWithin, [ t; i; j; k ] -> (t, i, number k, number j)
-          | _ -> assert false
-        in
-        let after, out = value (call "l_walk" [ ctx; table; number start; limit; target ]) in
         (before @ after, out)
     | `Iota, [ n ] ->
         let before, n = operand n in
@@ -1349,44 +1274,6 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         ( before @ alloc
           @ [
               For (i, length out, [ Assign (item out (id i), call "l_number" [ id "L_NAT"; id i ]) ]);
-            ],
-          out )
-    | `BoolNot, args -> allocated "l_bool_not" args
-    | `Map, [ callback; xs ] ->
-        let callback_code, callable =
-          match callback.Cbpv.form with
-          | Thunk _ -> ([], None)
-          | _ ->
-              let code, value = operand callback in
-              (code, Some value)
-        in
-        let before, xs = operand xs in
-        let alloc, out = value (call "l_array" [ ctx; !arena; length xs; id "true" ]) in
-        let index = temporary "i" in
-        let input = item xs (id index) in
-        let code, result =
-          match (callback.form, callable) with
-          | Thunk ([ parameter ], body), None ->
-              let code, result = compute body in
-              ( Declare ("LValue", binding_name parameter, Some input)
-                :: (shape_check parameter.typ input @ code),
-                result )
-          | _, Some fn ->
-              let parameter =
-                match callback.typ with Function ([ p ], _, _) -> p | _ -> assert false
-              in
-              let code, result = apply_values fn [ input ] in
-              (shape_check parameter input @ code, result)
-          | _ -> assert false
-        in
-        ( callback_code @ before @ alloc
-          @ [
-              For
-                ( index,
-                  length xs,
-                  code
-                  @ shape_check (Option.get (Core.array_element (Cbpv.result_type t))) result
-                  @ [ Assign (item out (id index), result) ] );
             ],
           out )
     | (`Foldl | `Foldr | `Scanl), [ callback; seed; xs ] ->

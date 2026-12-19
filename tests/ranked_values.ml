@@ -72,7 +72,7 @@ let cases =
       Ok "[]" );
     ( "fun main() => (r:Array[I64,1]) do let f:Ranked[fn(Array[I64,0]) -> I64,1]=rank(minimum,1) \
        return f(reshape([1,0],[])) end",
-      Error "DomainError: empty extremum" );
+      Error "BoundsError" );
     ( "fun main() => (r:Array[I64,0]) do let f=rank(fun(row:Array[I64,2])=>1/0,1) let n:Nat=3 let \
        x:Array[I64,0,n]=reshape([0,3],[]) return f(x) end",
       Error "ShapeMismatch" );

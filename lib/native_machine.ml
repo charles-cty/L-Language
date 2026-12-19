@@ -522,66 +522,92 @@ let write ~expression ~statement ~runtime fmt program =
                   expression slot (List.length args))
         | _ -> invalid_arg "machine call arity"
       in
-      fprintf fmt
-        "static LMFrame *lm_step%d(LContext *ctx,LMFrame *f) {@\n\
-         LMFrame%d *e=(LMFrame%d*)f;@\n\
-         switch(f->pc) {@\n"
-        c.code c.code c.code;
-      List.iter
-        (fun (pc, ins) ->
-          fprintf fmt "case %d: {@\n" pc;
-          (match ins with
-          | Branch (test, yes, no) -> fprintf fmt "f->pc=(%a)?%d:%d;return f;@\n" expr test yes no
-          | Jump name -> jump (Hashtbl.find c.labels name)
-          | Finish value -> fprintf fmt "return lm_return(ctx,f,%a);@\n" expr value
-          | Action (Assign (lhs, Call (target, args)), next)
-            when generated target || target = "l_dispatch" || target = "l_machine_resume"
-                 || target = "l_machine_tail_resume" ->
-              call ~tail:(tail_result lhs next) target args (Address (rename lhs)) next
-          | Action
-              ( Eval
-                  (Call
-                    ("l_machine_handle", [ _; delimiter; operations; count; result; Text label ])),
-                next ) ->
-              fprintf fmt "lm_handle(f,%a,%a,%a,%a,%d);@\n" expr delimiter expr operations expr
-                count expr result (Hashtbl.find c.labels label);
-              jump next
-          | Action (Eval (Call ("l_machine_result", [ _; delimiter; value ])), _) ->
-              fprintf fmt "LMDelimiter *d=%a;return lm_deliver(ctx,d,%a,d->boundary);@\n" expr
-                delimiter expr value
-          | Action (Eval (Call ("l_effect_fail", [ _; evidence; value ])), next) ->
-              fprintf fmt "f->pc=%d;return lm_request(ctx,f,f->dst,NULL,%a,%a,true);@\n" next expr
-                evidence expr value
-          | Action
-              ( Eval
-                  (Call
-                    ( ( "l_enter" | "l_leave" | "l_machine_mode" | "l_machine_borrowed"
-                      | "l_machine_argument" ),
-                      _ )),
-                next ) ->
-              jump next
-          | Action ((Eval (Call ("l_arena_open", [ arena ])) as s), next) ->
-              emit s;
-              fprintf fmt "lm_track_arena(f,%a);@\n" expr arena;
-              jump next
-          | Action ((Eval (Call ("l_arena_clear", [ arena ])) as s), next) ->
-              fprintf fmt "lm_untrack(f,%a,l_unit());@\n" expr arena;
-              emit s;
-              jump next
-          | Action ((Assign (_, Call ("l_storage_borrow", buffer :: _)) as s), next) ->
-              emit s;
-              fprintf fmt "lm_track_buffer(f,%a);@\n" expr buffer;
-              jump next
-          | Action ((Eval (Call ("l_storage_restore", [ buffer ])) as s), next) ->
-              fprintf fmt "lm_untrack(f,NULL,%a);@\n" expr buffer;
-              emit s;
-              jump next
-          | Action (s, next) ->
-              emit s;
-              jump next);
-          fprintf fmt "}@\n")
-        c.nodes;
-      fprintf fmt "default:l_fail(\"invalid machine pc\");return NULL;}}@\n")
+      let emit_node (pc, ins) =
+        fprintf fmt "case %d: {@\n" pc;
+        (match ins with
+        | Branch (test, yes, no) -> fprintf fmt "f->pc=(%a)?%d:%d;return f;@\n" expr test yes no
+        | Jump name -> jump (Hashtbl.find c.labels name)
+        | Finish value -> fprintf fmt "return lm_return(ctx,f,%a);@\n" expr value
+        | Action (Assign (lhs, Call (target, args)), next)
+          when generated target || target = "l_dispatch" || target = "l_machine_resume"
+               || target = "l_machine_tail_resume" ->
+            call ~tail:(tail_result lhs next) target args (Address (rename lhs)) next
+        | Action
+            ( Eval
+                (Call ("l_machine_handle", [ _; delimiter; operations; count; result; Text label ])),
+              next ) ->
+            fprintf fmt "lm_handle(f,%a,%a,%a,%a,%d);@\n" expr delimiter expr operations expr count
+              expr result (Hashtbl.find c.labels label);
+            jump next
+        | Action (Eval (Call ("l_machine_result", [ _; delimiter; value ])), _) ->
+            fprintf fmt "LMDelimiter *d=%a;return lm_deliver(ctx,d,%a,d->boundary);@\n" expr
+              delimiter expr value
+        | Action (Eval (Call ("l_effect_fail", [ _; evidence; value ])), next) ->
+            fprintf fmt "f->pc=%d;return lm_request(ctx,f,f->dst,NULL,%a,%a,true);@\n" next expr
+              evidence expr value
+        | Action
+            ( Eval
+                (Call
+                  ( ( "l_enter" | "l_leave" | "l_machine_mode" | "l_machine_borrowed"
+                    | "l_machine_argument" ),
+                    _ )),
+              next ) ->
+            jump next
+        | Action ((Eval (Call ("l_arena_open", [ arena ])) as s), next) ->
+            emit s;
+            fprintf fmt "lm_track_arena(f,%a);@\n" expr arena;
+            jump next
+        | Action ((Eval (Call ("l_arena_clear", [ arena ])) as s), next) ->
+            fprintf fmt "lm_untrack(f,%a,l_unit());@\n" expr arena;
+            emit s;
+            jump next
+        | Action ((Assign (_, Call ("l_storage_borrow", buffer :: _)) as s), next) ->
+            emit s;
+            fprintf fmt "lm_track_buffer(f,%a);@\n" expr buffer;
+            jump next
+        | Action ((Eval (Call ("l_storage_restore", [ buffer ])) as s), next) ->
+            fprintf fmt "lm_untrack(f,NULL,%a);@\n" expr buffer;
+            emit s;
+            jump next
+        | Action (s, next) ->
+            emit s;
+            jump next);
+        fprintf fmt "}@\n"
+      in
+      let close_switch () =
+        fprintf fmt "default:l_fail(\"invalid machine pc\");return NULL;}}@\n"
+      in
+      let emit_step name nodes =
+        fprintf fmt
+          "static __attribute__((noinline)) LMFrame *%s(LContext *ctx,LMFrame *f) {@\n\
+           LMFrame%d *e=(LMFrame%d*)f; (void)e;@\n\
+           switch(f->pc) {@\n"
+          name c.code c.code;
+        List.iter emit_node nodes;
+        close_switch ()
+      in
+      let name = "lm_step" ^ string_of_int c.code in
+      (* Bound the number of cases that share C temporaries under sanitizers. *)
+      let group_size = 16 in
+      if List.length c.nodes <= group_size then emit_step name c.nodes
+      else
+        let groups =
+          List.fold_right
+            (fun ((pc, _) as node) groups ->
+              let group = pc / group_size in
+              match groups with
+              | (last, nodes) :: rest when last = group -> (last, node :: nodes) :: rest
+              | _ -> (group, [ node ]) :: groups)
+            c.nodes []
+        in
+        let group_name group = name ^ "_" ^ string_of_int group in
+        List.iter (fun (group, nodes) -> emit_step (group_name group) nodes) groups;
+        fprintf fmt "static LMFrame *%s(LContext *ctx,LMFrame *f) {@\n switch(f->pc/%d) {@\n" name
+          group_size;
+        List.iter
+          (fun (group, _) -> fprintf fmt "case %d:return %s(ctx,f);@\n" group (group_name group))
+          groups;
+        close_switch ())
     functions;
   fprintf fmt
     "static LValue lm_run(LMFactory factory,LContext *ctx,LArena *dst,LValue *args,size_t argc) {@\n\

@@ -1,7 +1,7 @@
 (* These rewrite schemas are part of the trusted certificate interface.
    Carcara checks their instances, not the validity of the schemas themselves. *)
 let solver () = Option.value (Sys.getenv_opt "L_CVC5") ~default:"cvc5"
-let rewrite_rules_version = "l-smt-rewrites-3"
+let rewrite_rules_version = "l-smt-rewrites-4"
 
 let rewrites =
   {|(declare-rare-rule bool-double-not-elim ((p Bool))
@@ -26,6 +26,8 @@ let rewrites =
   :args (p x) :conclusion (= (ite p x x) x))
 (declare-rare-rule eq-refl ((@T Type) (x @T))
   :args (x) :conclusion (= (= x x) true))
+(declare-rare-rule eq-symm ((@T Type) (x @T) (y @T))
+  :args (x y) :conclusion (= (= x y) (= y x)))
 (declare-rare-rule ite-not-cond ((@T Type) (p Bool) (x @T) (y @T))
   :args (p x y) :conclusion (= (ite (not p) x y) (ite p y x)))
 (declare-rare-rule ite-eq ((@T Type) (p Bool) (x @T) (y @T))

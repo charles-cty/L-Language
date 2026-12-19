@@ -6,9 +6,9 @@ let checked = parse_and_check ~file:"array-rank-proofs.l"
 let good =
   [
     "fun addRows[m:Nat,n:Nat](xs:Array[Integer,m,n],amount:Integer) => (r:Array[Integer,m,n])ensures \
-     r==xs+amount do return rank(add,(1,0))(xs,amount)end";
+     r==xs+amount do return rank(fun(a,b)=>a+b,(1,0))(xs,amount)end";
     "fun paired[m:Nat,n:Nat](xs:Array[Integer,m,n],ys:Array[Integer,m,n]) => (r:Array[Integer,m,n])ensures \
-     r==xs-ys do return rank(sub,(1,1))(xs,ys)end";
+     r==xs-ys do return rank(fun(a,b)=>a-b,(1,1))(xs,ys)end";
     "fun zeroCell(xs:Array[Integer,2,0]) => (r:Array[Integer,2,0])ensures r==xs do return \
      rank(fun(row:Array[Integer,0])=>row+3,1)(xs)end";
     "fun matrixCells[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c]) => (r:Array[Integer,a,b,c])ensures r==xs*2 \
@@ -19,7 +19,7 @@ let good =
      rank(fun(x:Integer)=>tabulate([],fun(u:())=>x+3),0)(xs)end";
     "fun emptyFrame(xs:Array[I64,0,2])ensures size(rank(fun(row:Array[I64,2])=>row/0,1)(xs))==0 do end";
     "fun sized[m:Nat,n:Nat](xs:Array[Integer,m,n],offset:Integer)ensures \
-     shape(rank(add,(1,0))(xs,offset))==[m,n]do end";
+     shape(rank(fun(a,b)=>a+b,(1,0))(xs,offset))==[m,n]do end";
     "fun sameShape()ensures \
      tabulate([2,0],fun(i:(Nat,Nat))=>7)==tabulate([2,0],fun(i:(Nat,Nat))=>3)do end";
     "fun nested(xs:Array[Array[Nat,2],3]) => (r:Array[Nat,3,2])ensures size(r)==6 do return \
@@ -52,7 +52,7 @@ let independent_models () =
       "fun shift[m:Nat,n:Nat](xs:Array[Integer,m,n],offset:Array[Integer,m]) => (r:Array[Integer,m,n])do return \
        rank(fun(row:Array[Integer,n],amount:Integer)=>row+amount,(1,0))(xs,offset)end fun \
        pair[m:Nat,n:Nat](xs:Array[Integer,m,n],ys:Array[Integer,m,n]) => (r:Array[Integer,m,n])do return \
-       rank(sub,(1,1))(xs,ys)end fun \
+       rank(fun(a,b)=>a-b,(1,1))(xs,ys)end fun \
        cells[a:Nat,b:Nat,c:Nat](xs:Array[Integer,a,b,c]) => (r:Array[Integer,a,b,c])do return \
        rank(fun(cell:Array[Integer,b,c])=>cell*2,2)(xs)end"
     |> Prove.admit
@@ -137,7 +137,7 @@ let () =
   let native =
     checked
       "fun main() => (r:Array[I64,2,3])do return \
-       rank(add,(1,0))(reshape([2,3],[1,3,9,2,5,10]),[13,17])end"
+       rank(fun(a,b)=>a+b,(1,0))(reshape([2,3],[1,3,9,2,5,10]),[13,17])end"
     |> Prove.admit
   in
   with_file "" (fun output ->

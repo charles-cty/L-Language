@@ -176,25 +176,34 @@ let () =
     Printf.printf "certificates: %d checks; SKIP external certificates (set L_CARCARA)\n" !checks)
   else
     let scripts = adjacent_bounds () in
-    with_directory (fun directory ->
-        let args = [ "prove"; "../examples/local_sum.l"; "--proof-cache"; directory ] in
-        let status, _, errors = cli args in
-        ensure (status = Unix.WEXITED 0) ("cold SMT cache: " ^ errors);
-        let status, _, errors = without_solver (fun () -> cli args) in
-        ensure (status = Unix.WEXITED 0) ("offline checked cache: " ^ errors);
-        let entries = Sys.readdir directory in
-        ensure (Array.length entries > 0) "no cached SMT proofs";
-        Array.iter
-          (fun entry ->
-            let proof =
-              Filename.concat (Filename.concat directory entry) (Certificate.query_name 0 ".alethe")
-            in
-            Certificate.write proof "invalid")
-          entries;
-        let status, _, _ = without_solver (fun () -> cli args) in
-        ensure (status <> Unix.WEXITED 0) "invalid cached proofs accepted offline";
-        let status, _, errors = cli args in
-        ensure (status = Unix.WEXITED 0) ("solver fallback: " ^ errors));
+    with_file ".l" (fun source ->
+        write source
+          {|fun client(x:Integer,y:Integer,z:Integer)
+            requires x<=y
+            requires y<=z
+            requires z<=0
+            ensures x<=0
+          do end|};
+        with_directory (fun directory ->
+            let args = [ "prove"; source; "--proof-cache"; directory ] in
+            let status, _, errors = cli args in
+            ensure (status = Unix.WEXITED 0) ("cold SMT cache: " ^ errors);
+            let status, _, errors = without_solver (fun () -> cli args) in
+            ensure (status = Unix.WEXITED 0) ("offline checked cache: " ^ errors);
+            let entries = Sys.readdir directory in
+            ensure (Array.length entries > 0) "no cached SMT proofs";
+            Array.iter
+              (fun entry ->
+                let proof =
+                  Filename.concat (Filename.concat directory entry)
+                    (Certificate.query_name 0 ".alethe")
+                in
+                Certificate.write proof "invalid")
+              entries;
+            let status, _, _ = without_solver (fun () -> cli args) in
+            ensure (status <> Unix.WEXITED 0) "invalid cached proofs accepted offline";
+            let status, _, errors = cli args in
+            ensure (status = Unix.WEXITED 0) ("solver fallback: " ^ errors)));
     with_directory (fun directory ->
         ensure
           (Certificate.export ~directory report scripts = 25)
@@ -290,11 +299,11 @@ let () =
       (fun source ->
         with_directory (fun directory ->
             let status, output, errors = cli [ "prove"; source; "--certificates"; directory ] in
-            ensure (status = Unix.WEXITED 0) ("CLI export: " ^ errors ^ output);
+            ensure (status = Unix.WEXITED 0) ("CLI export " ^ source ^ ": " ^ errors ^ output);
             let status, _, errors =
               without_solver (fun () -> cli [ "replay"; source; "--certificates"; directory ])
             in
-            ensure (status = Unix.WEXITED 0) ("CLI certificate replay: " ^ errors);
+            ensure (status = Unix.WEXITED 0) ("CLI certificate replay " ^ source ^ ": " ^ errors);
             let open Yojson.Basic.Util in
             let manifest = Yojson.Basic.from_file (Filename.concat directory "manifest.json") in
             ensure
@@ -328,7 +337,7 @@ let () =
         "../examples/math_models.l";
         "../examples/borrowed_contracts.l";
         "../examples/failure_contracts.l";
-        "../examples/positive_sorted.l";
+        "../stdlib/reduction_laws.l";
         "../examples/positive_sum.l";
         "../examples/ordering.l";
         "../examples/extrema.l";
@@ -338,6 +347,7 @@ let () =
         "../examples/inductive_proofs.l";
         "../examples/synchronized_induction.l";
         "../examples/reversal.l";
+        "../examples/generic_theorems.l";
       ];
     List.iter
       (fun source ->
@@ -359,7 +369,6 @@ let () =
       [
         "../examples/callback_tabulation.l";
         "../examples/array_layout.l";
-        "../examples/generic_theorems.l";
         "../examples/callback_folds.l";
       ];
     with_directory (fun directory ->

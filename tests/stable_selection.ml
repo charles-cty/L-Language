@@ -34,9 +34,10 @@ let good =
      arithmetic end";
     "fun bound[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Nat) requires i<=n ensures \
      size(compress(take(i,mask),take(i,xs)))<=i do return 0 end";
-    "fun finish[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Bool) requires i==n ensures r do \
-     return compress(mask,xs)==compress(take(i,mask),take(i,xs)) end";
-    "fun empty(mask:Array[Bool,0],xs:Array[I64,0]) => (r:Bool) ensures r do return compress(mask,xs)==[] end";
+    "fun finish[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Bool) requires i==n ensures \
+     r do return compress(mask,xs)==compress(take(i,mask),take(i,xs)) end";
+    "fun empty(mask:Array[Bool,0],xs:Array[I64,0]) => (r:Bool) ensures r do return \
+     compress(mask,xs)==[] end";
   ]
 
 let bad =
@@ -55,17 +56,18 @@ let bad =
      compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) proof assume i<n and \
      mask[i] show compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) by \
      arithmetic end";
-    "theorem wrong[n:Nat](mask:Array[Bool,n],other:Array[Bool,n],xs:Array[I64,n],i:Nat): i<n and mask[i] implies \
+    "theorem wrong[n:Nat](mask:Array[Bool,n],other:Array[Bool,n],xs:Array[I64,n],i:Nat): i<n and \
+     mask[i] implies \
      concat(compress(take(i,other),take(i,xs)),[xs[i]])==compress(take(i+1,mask),take(i+1,xs)) \
      proof assume i<n and mask[i] show \
      concat(compress(take(i,other),take(i,xs)),[xs[i]])==compress(take(i+1,mask),take(i+1,xs)) by \
      arithmetic end";
-    "fun domain(mask:Array[Bool,2],xs:Array[I64,3]) => (r:Nat) ensures size(compress(mask,xs))<=3 do return \
-     0 end";
+    "fun domain(mask:Array[Bool,2],xs:Array[I64,3]) => (r:Nat) ensures size(compress(mask,xs))<=3 \
+     do return 0 end";
     "fun domain[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Nat) requires i<=n ensures \
      size(compress(take(i+1,mask),take(i+1,xs)))<=i+1 do return 0 end";
-    "fun missing[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Bool) requires i<n ensures r do \
-     return compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) end";
+    "fun missing[n:Nat](mask:Array[Bool,n],xs:Array[I64,n],i:Nat) => (r:Bool) requires i<n ensures \
+     r do return compress(take(i,mask),take(i,xs))==compress(take(i+1,mask),take(i+1,xs)) end";
   ]
 
 let () =
@@ -108,10 +110,10 @@ let () =
     (fun subject ->
       ensure
         (List.exists
-           (fun (e : Prove.evidence) ->
-             e.subject = subject && List.mem "theorem:selectionLength" e.dependencies)
+           (fun (goal : Prove.evidence) ->
+             goal.subject = subject && List.mem "theorem:selectionLength" goal.dependencies)
            report.goals)
-        ("bypassed selection length proof in " ^ subject))
+        ("missing source length theorem in " ^ subject))
     [ "selectLoop"; "selectArray" ];
   ensure
     (List.exists
@@ -133,8 +135,8 @@ let () =
   ensure (not (Prove.replay program old)) "old selection evidence";
   let wrong =
     checked
-      "fun wrong(mask:Array[Bool,2],input:Array[Nat,2]) => (r:Bytes) do buffer b:Nat capacity 2 do var \
-       i:Nat=0 while i<2 invariant i<=2 invariant bufferCapacity(b)==2 invariant \
+      "fun wrong(mask:Array[Bool,2],input:Array[Nat,2]) => (r:Bytes) do buffer b:Nat capacity 2 do \
+       var i:Nat=0 while i<2 invariant i<=2 invariant bufferCapacity(b)==2 invariant \
        bufferValues(b)==compress(take(i,mask),take(i,input)) do if mask[i] then assert \
        tryAppend(b,[input[0]]) end i:=i+1 end have bufferValues(b)==compress(mask,input) by \
        reflexivity return bufferValues(b) end end"

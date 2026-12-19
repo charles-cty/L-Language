@@ -16,13 +16,14 @@ let prove source =
 
 let good =
   [
-    "fun twice[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n])ensures r==xs do return reverse(reverse(xs))end";
+    "fun twice[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n])ensures r==xs do return \
+     reverse(reverse(xs))end";
     "theorem length[A,n:Nat](xs:Array[A,n]):size(reverse(xs))==n proof show size(reverse(xs))==n \
      by arithmetic end";
     "fun index[n:Nat](xs:Array[Nat,n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[n-1-i]do end";
     "fun bools[n:Nat](xs:Array[Bool,n],i:Nat)requires i<n ensures reverse(xs)[i]==xs[n-1-i]do end";
-    "fun gather[n:Nat,k:Nat](xs:Array[I64,n],indices:Array[Nat,k])requires all(indices<n)ensures forall i in \
-     iota(k).reverse(xs)[indices][i]==xs[n-1-indices[i]]do end";
+    "fun gather[n:Nat,k:Nat](xs:Array[I64,n],indices:Array[Nat,k])requires all(indices<n)ensures \
+     forall i in iota(k).reverse(xs)[indices][i]==xs[n-1-indices[i]]do end";
     "fun suffix[n:Nat](xs:Array[Nat,n],k:Nat)requires k<=n ensures \
      drop(k,reverse(xs))==reverse(take(n-k,xs))do end";
     "fun arithmetic[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n])ensures \
@@ -34,8 +35,8 @@ let good =
     "fun empty(xs:Array[Nat,0])ensures reverse(xs)==[]do end";
     "fun first(xs:Array[Nat,3])ensures reverse(xs)[0]==xs[2]ensures reverse(xs)[2]==xs[0]do end";
     "fun callback[n:Nat](xs:Array[Nat,n])ensures size(map(fun(x:Nat)=>x,reverse(xs)))==n do end";
-    "fun rows[m:Nat](xs:Array[Nat,m,2])ensures forall i in iota(m). rank(reverse,1)(xs)[i,0]==xs[i,1]do \
-     end";
+    "fun rows[m:Nat](xs:Array[Nat,m,2])ensures forall i in iota(m). \
+     rank(reverse,1)(xs)[i,0]==xs[i,1]do end";
   ]
 
 let bad =
@@ -62,9 +63,9 @@ let () =
   ensure (Prove.success report) "imported reversal proof";
   ensure
     (List.exists
-       (fun (g : Prove.evidence) -> List.mem "trusted vector reversal rules" g.dependencies)
+       (fun (g : Prove.evidence) -> List.mem "theorem:Reversal::length" g.dependencies)
        report.goals)
-    "reversal rule dependency";
+    "reversal theorem dependency";
   let record = Prove.json example report in
   ensure (Prove.replay example record) "reversal replay";
   let old =
@@ -87,8 +88,8 @@ let () =
   let model =
     prove
       "fun reverseCopy[A,n:Nat](xs:Array[A,n]) => (r:Array[A,n])do return reverse(xs)end fun \
-       window[n:Nat](xs:Array[I64,n],k:Nat) => exists m:Nat.(r:Array[I64,m]) requires k<=n do return \
-       take(k,reverse(xs))end"
+       window[n:Nat](xs:Array[I64,n],k:Nat) => exists m:Nat.(r:Array[I64,m]) requires k<=n do \
+       return take(k,reverse(xs))end"
   in
   let random = Random.State.make [| 0x524556; 2026; 12; 11 |] in
   for sample = 0 to 159 do
@@ -132,25 +133,26 @@ let () =
         "native boundary agrees with interpreted reversal";
       native admitted expected)
     [
-      ( "record Cell do xs:Array[Nat,2]end fun main() => (r:Array[Cell,2])do region local do return \
-         reverse([Cell{xs=[3,7]},Cell{xs=[11,19]}])end end",
+      ( "record Cell do xs:Array[Nat,2]end fun main() => (r:Array[Cell,2])do region local do \
+         return reverse([Cell{xs=[3,7]},Cell{xs=[11,19]}])end end",
         Ok "[Cell{xs=[11,19]},Cell{xs=[3,7]}]" );
       ("fun main() => (r:Array[Nat,0])do return reverse([])end", Ok "[]");
       ("fun main() => (r:Array[Nat,1])do return reverse([7])end", Ok "[7]");
-      ("fun main() => (r:Array[I64,1])do return reverse([9223372036854775807+1])end", Error "Overflow");
+      ( "fun main() => (r:Array[I64,1])do return reverse([9223372036854775807+1])end",
+        Error "Overflow" );
       ("fun main() => (r:I64)do return reverse([3,7])[2]end", Error "BoundsError");
     ];
   let budget =
     checked "fun main() => (r:Array[Nat,3])do return reverse(reverse([3,7,11]))end" |> Prove.admit
   in
-  let limits = { Interpret.default_limits with elements = 8 } in
+  let limits = { Interpret.default_limits with elements = 10 } in
   ensure
     (match Interpret.run ~limits budget ~entry:"main" [] with
     | Error failure -> String.starts_with ~prefix:"ResourceExhausted" failure.message
     | _ -> false)
     "double reversal keeps allocation budget";
   native ~limits budget (Error "ResourceExhausted");
-  let limits = { limits with elements = 9 } in
+  let limits = { limits with elements = 11 } in
   ensure
     (match Interpret.run ~limits budget ~entry:"main" [] with
     | Ok value -> Interpret.display value = "[3,7,11]"

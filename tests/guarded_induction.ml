@@ -1,89 +1,108 @@
 open L_language
 open Harness
 
-let checked = parse_and_check ~file:"guarded-induction.l"
+let checked source =
+  parse_and_check ~file:"guarded-induction.l"
+    ("import \"../examples/triangular.l\" as Triangle\n"
+   ^ {|
+fun integerTotal[n:Nat](xs:Array[Integer,n]) => (r:Integer) effects {} do
+    return foldl(fun(acc:Integer,item:Integer)=>acc+item,toInteger(0),xs)
+end
+|}
+   ^ source)
 
 let native program = unwrap (native program)
 
 let good =
   [
-    "theorem nonnegative[n:Nat](xs:Array[Integer,n],k:Nat):(forall i in iota(n). xs[i]>=0) implies k<=n \
-     implies sum(take(k,xs))>=0 proof assume forall i in iota(n). xs[i]>=0 assume k<=n induct k do \
-     case zero do show sum(take(k,xs))>=0 by arithmetic end case successor do have \
-     sum(take(k-1,xs))>=0 by induction have xs[k-1]>=0 by arithmetic show sum(take(k,xs))>=0 by \
-     induction end end end";
+    "theorem nonnegative[n:Nat](xs:Array[Integer,n],k:Nat):(forall i in iota(n). xs[i]>=0) implies \
+     k<=n implies integerTotal(take(k,xs))>=0 proof assume forall i in iota(n). xs[i]>=0 assume \
+     k<=n induct k do case zero do show integerTotal(take(k,xs))>=0 by arithmetic end case \
+     successor do have integerTotal(take(k-1,xs))>=0 by induction have xs[k-1]>=0 by arithmetic \
+     show integerTotal(take(k,xs))>=0 by induction end end end";
     "theorem upper[n:Nat](xs:Array[Integer,n],k:Nat):(forall i in iota(n). xs[i]<=2) implies k<=n \
-     implies sum(take(k,xs))<=2*toInteger(k) proof assume forall i in iota(n). xs[i]<=2 assume \
-     k<=n induct k do case zero do show sum(take(k,xs))<=2*toInteger(k) by arithmetic end case \
-     successor do have sum(take(k-1,xs))<=2*toInteger(k-1) by induction have xs[k-1]<=2 by \
-     arithmetic show sum(take(k,xs))<=2*toInteger(k) by induction end end end";
-    "theorem disjoint(n:Nat):n==0 or n>=2 implies sum(iota(n))+1>=n proof assume n==0 or n>=2 \
-     induct n do case zero do show sum(iota(n))+1>=n by arithmetic end case successor do case n==2 \
-     do show sum(iota(n))+1>=n by arithmetic else have sum(iota(n-1))+1>=n-1 by induction show \
-     sum(iota(n))+1>=n by induction end end end end";
+     implies integerTotal(take(k,xs))<=2*toInteger(k) proof assume forall i in iota(n). xs[i]<=2 \
+     assume k<=n induct k do case zero do show integerTotal(take(k,xs))<=2*toInteger(k) by \
+     arithmetic end case successor do have integerTotal(take(k-1,xs))<=2*toInteger(k-1) by \
+     induction have xs[k-1]<=2 by arithmetic show integerTotal(take(k,xs))<=2*toInteger(k) by \
+     induction end end end";
+    "theorem disjoint(n:Nat):n==0 or n>=2 implies Triangle::total(n)+1>=n proof assume n==0 or \
+     n>=2 induct n do case zero do show Triangle::total(n)+1>=n by arithmetic end case successor \
+     do case n==2 do have Triangle::total(1+1)==Triangle::total(1)+1 by Triangle::step(1) show \
+     Triangle::total(n)+1>=n by arithmetic else have Triangle::total(n-1)+1>=n-1 by induction show \
+     Triangle::total(n)+1>=n by induction end end end end";
     "theorem impossible(n:Nat):n<0 implies false proof assume n<0 induct n do case zero do end \
      case successor do end end end";
-    "theorem guarded(n:Nat):n<=7 implies sum(iota(n))+1>=n proof assume n<=7 induct n do case zero \
-     do show sum(iota(n))+1>=n by arithmetic end case successor do have sum(iota(n-1))+1>=n-1 by \
-     induction show sum(iota(n))+1>=n by induction end end end";
+    "theorem guarded(n:Nat):n<=7 implies Triangle::total(n)+1>=n proof assume n<=7 induct n do \
+     case zero do show Triangle::total(n)+1>=n by arithmetic end case successor do have \
+     Triangle::total(n-1)+1>=n-1 by induction show Triangle::total(n)+1>=n by induction end end \
+     end";
     "theorem fixed(n:Nat):n==0 implies n==0 proof assume n==0 induct n do case zero do show n==0 \
      by arithmetic end case successor do end end end";
-    "theorem positive(n:Nat):n>0 implies sum(iota(n))+1>=n proof assume n>0 induct n do case zero \
-     do end case successor do case n==1 do show sum(iota(n))+1>=n by arithmetic else have \
-     sum(iota(n-1))+1>=n-1 by induction show sum(iota(n))+1>=n by induction end end end end";
-    "theorem independent(n:Nat,b:Bool):b implies n<=5 implies sum(iota(n))+1>=n proof assume b \
-     assume n<=5 induct n do case zero do show sum(iota(n))+1>=n by arithmetic end case successor \
-     do have sum(iota(n-1))+1>=n-1 by induction show sum(iota(n))+1>=n by induction end end end";
-    "theorem conjunct(n:Nat):n<=5 and n>=0 implies sum(iota(n))+1>=n proof assume n<=5 and n>=0 \
-     induct n do case zero do show sum(iota(n))+1>=n by arithmetic end case successor do have \
-     sum(iota(n-1))+1>=n-1 by induction show sum(iota(n))+1>=n by induction end end end";
-    "theorem arrayLength[n:Nat](input:Array[Integer,n],k:Nat):k<=n implies size(take(k,input))==k proof \
-     assume k<=n induct k do case zero do show size(take(k,input))==k by arithmetic end case \
+    "theorem positive(n:Nat):n>0 implies Triangle::total(n)+1>=n proof assume n>0 induct n do case \
+     zero do end case successor do case n==1 do show Triangle::total(n)+1>=n by arithmetic else \
+     have Triangle::total(n-1)+1>=n-1 by induction show Triangle::total(n)+1>=n by induction end \
+     end end end";
+    "theorem independent(n:Nat,b:Bool):b implies n<=5 implies Triangle::total(n)+1>=n proof assume \
+     b assume n<=5 induct n do case zero do show Triangle::total(n)+1>=n by arithmetic end case \
+     successor do have Triangle::total(n-1)+1>=n-1 by induction show Triangle::total(n)+1>=n by \
+     induction end end end";
+    "theorem conjunct(n:Nat):n<=5 and n>=0 implies Triangle::total(n)+1>=n proof assume n<=5 and \
+     n>=0 induct n do case zero do show Triangle::total(n)+1>=n by arithmetic end case successor \
+     do have Triangle::total(n-1)+1>=n-1 by induction show Triangle::total(n)+1>=n by induction \
+     end end end";
+    "theorem arrayLength[n:Nat](input:Array[Integer,n],k:Nat):k<=n implies size(take(k,input))==k \
+     proof assume k<=n induct k do case zero do show size(take(k,input))==k by arithmetic end case \
      successor do show size(take(k,input))==k by arithmetic end end end";
-    "theorem noLeak(n:Nat,m:Nat):n<=m implies sum(iota(n))+1>=n proof assume n<=m induct n do case \
-     zero do show sum(iota(n))+1>=n by arithmetic end case successor do have sum(iota(n-1))+1>=n-1 \
-     by induction show sum(iota(n))+1>=n by induction end end end";
-    "theorem strengthened(n:Nat):sum(iota(n))+1>=n proof have n>=0 by arithmetic induct n do case \
-     zero do show sum(iota(n))+1>=n by arithmetic end case successor do have sum(iota(n-1))+1>=n-1 \
-     by induction show sum(iota(n))+1>=n by induction end end end";
+    "theorem noLeak(n:Nat,m:Nat):n<=m implies Triangle::total(n)+1>=n proof assume n<=m induct n \
+     do case zero do show Triangle::total(n)+1>=n by arithmetic end case successor do have \
+     Triangle::total(n-1)+1>=n-1 by induction show Triangle::total(n)+1>=n by induction end end \
+     end";
+    "theorem strengthened(n:Nat):Triangle::total(n)+1>=n proof have n>=0 by arithmetic induct n do \
+     case zero do show Triangle::total(n)+1>=n by arithmetic end case successor do have \
+     Triangle::total(n-1)+1>=n-1 by induction show Triangle::total(n)+1>=n by induction end end \
+     end";
   ]
 
 let bad =
   [
     "theorem base(n:Nat): n>0 proof induct n by auto end";
     "theorem step(n:Nat): n==0 proof induct n by auto end";
-    "theorem lost(n:Nat): n>0 implies sum(iota(n))>=n proof assume n>0 induct n by auto end";
+    "theorem lost(n:Nat): n>0 implies Triangle::total(n)>=n proof assume n>0 induct n by auto end";
     "theorem undefined(n:Nat): n/0==n/0 proof induct n by auto end";
     "fun invalid(n:Nat) do have n>0 proof induct n by auto end end";
-    "theorem wrongNonnegative[n:Nat](xs:Array[Integer,n],k:Nat):(forall i in iota(n). xs[i]>=0) implies \
-     k<=n implies sum(take(k,xs))>=toInteger(k) proof assume forall i in iota(n). xs[i]>=0 assume \
-     k<=n induct k do case zero do show sum(take(k,xs))>=toInteger(k) by arithmetic end case \
-     successor do have sum(take(k-1,xs))>=toInteger(k-1) by induction have xs[k-1]>=0 by \
-     arithmetic show sum(take(k,xs))>=toInteger(k) by induction end end end";
+    "theorem wrongNonnegative[n:Nat](xs:Array[Integer,n],k:Nat):(forall i in iota(n). xs[i]>=0) \
+     implies k<=n implies integerTotal(take(k,xs))>=toInteger(k) proof assume forall i in iota(n). \
+     xs[i]>=0 assume k<=n induct k do case zero do show integerTotal(take(k,xs))>=toInteger(k) by \
+     arithmetic end case successor do have integerTotal(take(k-1,xs))>=toInteger(k-1) by induction \
+     have xs[k-1]>=0 by arithmetic show integerTotal(take(k,xs))>=toInteger(k) by induction end \
+     end end";
     "theorem wrongSparse(n:Nat):n==0 or n>=2 implies n==0 proof assume n==0 or n>=2 induct n do \
      case zero do show n==0 by arithmetic end case successor do have n-1==0 by induction show n==0 \
      by induction end end end";
-    "theorem noAntecedent[n:Nat](xs:Array[Integer,n],k:Nat):k<=n implies sum(take(k,xs))>=0 proof assume \
-     k<=n induct k do case zero do show sum(take(k,xs))>=0 by arithmetic end case successor do \
-     have sum(take(k-1,xs))>=0 by induction show sum(take(k,xs))>=0 by induction end end end";
+    "theorem noAntecedent[n:Nat](xs:Array[Integer,n],k:Nat):k<=n implies \
+     integerTotal(take(k,xs))>=0 proof assume k<=n induct k do case zero do show \
+     integerTotal(take(k,xs))>=0 by arithmetic end case successor do have \
+     integerTotal(take(k-1,xs))>=0 by induction show integerTotal(take(k,xs))>=0 by induction end \
+     end end";
     "theorem falseGuard(n:Nat):n>0 implies n>1 proof assume n>0 induct n do case zero do end case \
      successor do show n>1 by induction end end end";
     "theorem falseBound(n:Nat):n<=7 implies n==0 proof assume n<=7 induct n do case zero do show \
      n==0 by arithmetic end case successor do show n==0 by induction end end end";
-    "theorem lostGuard(n:Nat):n>0 implies sum(iota(n))>=n proof assume n>0 induct n do case zero \
-     do end case successor do have sum(iota(n-1))>=n-1 by induction show sum(iota(n))>=n by \
-     induction end end end";
+    "theorem lostGuard(n:Nat):n>0 implies Triangle::total(n)>=n proof assume n>0 induct n do case \
+     zero do end case successor do have Triangle::total(n-1)>=n-1 by induction show \
+     Triangle::total(n)>=n by induction end end end";
     "theorem wrongBase(n:Nat):n<=7 implies n>0 proof assume n<=7 induct n do case zero do show n>0 \
      by arithmetic end case successor do show n>0 by arithmetic end end end";
     "theorem assumed(n:Nat):n==1 implies n==0 proof assume n==1 induct n do case zero do end case \
      successor do have n-1==0 by induction show n==0 by induction end end end";
     "theorem circular(n:Nat):n<=5 implies false proof assume n<=5 induct n do case zero do show \
      false by induction end case successor do show false by induction end end end";
-    "theorem missing(n:Nat):n<=5 implies sum(iota(n))+3>=2*n proof assume n<=5 induct n do case \
-     zero do show false by arithmetic end case successor do end end end";
-    "theorem recurse(n:Nat):n<=5 implies sum(iota(n))+1>=n proof assume n<=5 induct n do case zero \
-     do show sum(iota(n))+1>=n by arithmetic end case successor do induct n do case zero do end \
-     case successor do end end end end end";
+    "theorem missing(n:Nat):n<=5 implies Triangle::total(n)+3>=2*n proof assume n<=5 induct n do \
+     case zero do show false by arithmetic end case successor do end end end";
+    "theorem recurse(n:Nat):n<=5 implies Triangle::total(n)+1>=n proof assume n<=5 induct n do \
+     case zero do show Triangle::total(n)+1>=n by arithmetic end case successor do induct n do \
+     case zero do end case successor do end end end end end";
     "theorem undefined(n:Nat):n<=5 implies n==n proof assume n<=5 induct n do case zero do show \
      n==n by reflexivity end case successor do have 1/0==1/0 by reflexivity show n==n by \
      reflexivity end end end";
@@ -108,7 +127,7 @@ let () =
         (not (Prove.success (Prove.run (checked source))))
         (Printf.sprintf "proved invalid guarded induction %d" index))
     bad;
-  let example = checked (read "../examples/guarded_induction.l") in
+  let example = Modules.load ~file:"../examples/guarded_induction.l" |> Elaborate.check in
   let report = Prove.run example in
   ensure (Prove.success report) "bounded prefix induction example";
   let record = Prove.json example report in
@@ -151,8 +170,9 @@ let () =
        upper[n:Nat](xs:Array[Integer,n],k:Nat) => (r:Bool) do return ((forall i in iota(n). \
        xs[i]<=2) and k<=n) implies sum(take(k,xs))<=2*toInteger(k) end fun \
        raw[n:Nat](xs:Array[Integer,n],k:Nat) => (r:Bool) requires k<=n do return \
-       sum(take(k,xs))>=toInteger(k) end fun prefix[n:Nat](xs:Array[Integer,n],k:Nat) => (r:Integer) \
-       requires k<=n do return sum(take(k,xs)) end fun main() => (r:Nat) do return 10 end"
+       sum(take(k,xs))>=toInteger(k) end fun prefix[n:Nat](xs:Array[Integer,n],k:Nat) => \
+       (r:Integer) requires k<=n do return sum(take(k,xs)) end fun main() => (r:Nat) do return 10 \
+       end"
     |> Prove.admit
   in
   let nat n = Interpret.Num (Syntax.Nat, Z.of_int n) in
@@ -214,40 +234,45 @@ let () =
       | Ok _ -> failwith "false-prefix model type"
       | Error error -> failwith error.message)
     [ ([ 0 ], 0, true); ([ 0 ], 1, false); ([ -3; 7 ], 1, false); ([ -3; 7 ], 2, true) ];
-  with_file ".l" (fun path ->
-      write path (read "../examples/guarded_induction.l");
-      let status, _, errors = execute "../bin/main.exe" [ "prove"; path ] in
-      ensure (status = Unix.WEXITED 0 && errors = "") "guarded induction CLI proof");
+  (let status, _, errors =
+     execute "../bin/main.exe" [ "prove"; "../examples/guarded_induction.l" ]
+   in
+   ensure (status = Unix.WEXITED 0 && errors = "") "guarded induction CLI proof");
   with_file ".directory" (fun directory ->
       Sys.remove directory;
       Unix.mkdir directory 0o700;
       let library = Filename.concat directory "guarded.l"
       and application = Filename.concat directory "main.l" in
+      let triangle = Filename.concat directory "triangular.l" in
+      write triangle (read "../examples/triangular.l");
       Fun.protect
         ~finally:(fun () ->
-          List.iter Sys.remove [ library; application ];
+          List.iter Sys.remove [ triangle; library; application ];
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module G export theorem bound(n:Nat):n<=7 implies sum(iota(n))+1>=n proof assume n<=7 \
-             induct n do case zero do show sum(iota(n))+1>=n by arithmetic end case successor do \
-             have sum(iota(n-1))+1>=n-1 by induction show sum(iota(n))+1>=n by induction end end \
-             end";
+            "module G import \"triangular.l\" as Triangle export theorem bound(n:Nat):n<=7 implies \
+             Triangle::total(n)+1>=n proof assume n<=7 induct n do case zero do show \
+             Triangle::total(n)+1>=n by arithmetic end case successor do have \
+             Triangle::total(n-1)+1>=n-1 by induction show Triangle::total(n)+1>=n by induction \
+             end end end";
           write application
-            "import \"guarded.l\" as G theorem use(m:Nat):m<=7 implies sum(iota(m))+1>=m proof \
-             show m<=7 implies sum(iota(m))+1>=m by G::bound(m) end fun main() => (r:Nat) do \
-             have sum(iota(5))+1>=5 by G::bound(5) return 10 end";
+            "import \"guarded.l\" as G import \"triangular.l\" as Triangle theorem use(m:Nat):m<=7 \
+             implies Triangle::total(m)+1>=m proof show m<=7 implies Triangle::total(m)+1>=m by \
+             G::bound(m) end fun main() => (r:Nat) do have Triangle::total(5)+1>=5 by G::bound(5) \
+             return 10 end";
           let program = L_language.Modules.load ~file:application |> Elaborate.check in
           ensure (Prove.success (Prove.run program)) "guarded module theorem";
           let report = Prove.json program (Prove.run program) in
           ensure (Prove.replay program report) "guarded module replay";
           ensure (native (Prove.admit program) = "10") "guarded module native proof erasure";
           write library
-            "module G export theorem bound(n:Nat):n<=7 implies sum(iota(n))+1>=n proof assume n<=7 \
-             induct n do case zero do show false by arithmetic end case successor do show false by \
-             arithmetic end end end";
+            "module G import \"triangular.l\" as Triangle export theorem bound(n:Nat):n<=7 implies \
+             Triangle::total(n)+1>=n proof assume n<=7 induct n do case zero do show false by \
+             arithmetic end case successor do show false by arithmetic end end end";
           ensure
-            (rejects (fun () -> L_language.Modules.load ~file:application |> Elaborate.check |> Prove.admit))
+            (rejects (fun () ->
+                 L_language.Modules.load ~file:application |> Elaborate.check |> Prove.admit))
             "unproved guarded export admitted have"));
   Printf.printf "%d guarded induction, premise, array prefix, domain, and native checks passed\n"
     !checks

@@ -47,9 +47,10 @@ let project program =
           (List.assoc_opt fn.source.name syntax.module_origins);
         if List.mem fn.source.name syntax.module_exports then add "Exported" [ owner ];
         (fn, { owner; region }))
-      (Core.functions program)
+      (Core.linked program)
   in
-  let function_regions = Array.of_list (List.map snd functions) in
+  let function_regions = Hashtbl.create (List.length functions) in
+  List.iter (fun (fn, scope) -> Hashtbl.add function_regions fn.symbol scope) functions;
   let resource kind base region id =
     add "Resource" [ id; kind ];
     add "ResourceBase" [ id; base ];
@@ -444,13 +445,7 @@ let project program =
         (match (term.node, values) with
         | Primitive ((`RankValue | `RankCallback), _), [ callback ] ->
             add "ValueFlow" [ term.id; callback ]
-        | Primitive (`Grade, _), [ x ] -> add "Grade" [ term.id; x ]
-        | Primitive (`Sort, _), [ x ] -> add "Sort" [ term.id; x ]
         | Primitive (`Compress, _), [ mask; x ] -> add "Filter" [ term.id; x; mask ]
-        | Primitive (`Map, _), [ fn; x ] ->
-            add "Map" [ term.id; x; fn ];
-            add "IndirectCall" [ term.id; scope.owner; fn ];
-            add "Actual" [ term.id; 0; fresh "element" "map element" term.span ]
         | Primitive (`Tabulate, _), [ _; fn ] ->
             add "IndirectCall" [ term.id; scope.owner; fn ];
             add "Actual" [ term.id; 0; fresh "element" "tabulate index" term.span ]
@@ -467,7 +462,7 @@ let project program =
                 List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
             | _ -> add "UnknownActuals" [ term.id ])
         | Call (name, _), args ->
-            let callee = function_regions.(name.slot) in
+            let callee = Hashtbl.find function_regions name in
             add "DirectCall" [ term.id; scope.owner; callee.owner ];
             List.iteri
               (fun ordinal (b : binding) ->
@@ -497,8 +492,8 @@ let project program =
         | RecordLiteral _, xs -> List.iter (fun x -> add "ValueFlow" [ term.id; x ]) xs
         | _ -> ());
         (match term.node with
-        | Call _ | Rank _
-        | Primitive ((`Apply | `Map | `Foldl | `Foldr | `Scanl | `Tabulate | `Rank), _) ->
+        | Call _ | Rank _ | Primitive ((`Apply | `Foldl | `Foldr | `Scanl | `Tabulate | `Rank), _)
+          ->
             add "CallResult" [ term.id; term.id ]
         | _ -> ());
         (state, term.id)
@@ -771,11 +766,8 @@ let schemas =
     ("Capture", 2);
     ("CaptureValue", 2);
     ("SpecificationOnly", 1);
-    ("Grade", 2);
-    ("Sort", 2);
     ("Gather", 3);
     ("Filter", 3);
-    ("Map", 3);
     ("Closure", 2);
     ("OpenFunctionValue", 1);
     ("Parameter", 3);

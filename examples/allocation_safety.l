@@ -72,7 +72,7 @@ fun partialConstruction() => (result:Array[Result[Array[Nat,3],String],4]) do
 end
 
 fun rankCells() => (result:Array[I64,2,3]) do
-    return rank(add,(1,0))(reshape([2,3],[3,7,11,13,17,19]),[2,5])
+    return rank(fun(a,b)=>a+b,(1,0))(reshape([2,3],[3,7,11,13,17,19]),[2,5])
 end
 
 fun readFile(path:String) => (result:Result[Bytes,String]) effects {files,div,trap} do

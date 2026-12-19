@@ -219,7 +219,6 @@ type protocol = {
   capability_name : string;
   parameter : string;
   methods : function_decl list;
-  primitives : (scalar * string option) list;
   pointwise : bool;
   structural : bool;
 }
@@ -278,6 +277,8 @@ type compilation_unit = {
 }
 
 let prelude_digest = Digest.to_hex (Digest.string Prelude_source.text)
+let prelude_name name = "$prelude$" ^ name
+let is_prelude_name = String.starts_with ~prefix:(prelude_name "")
 
 let program ?(effects = []) ?(records = []) ?(sums = []) functions theorems =
   {
@@ -1570,16 +1571,6 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
           let structural = accept p "structural" in
           if standard_effects <> [] && (pointwise || structural) then
             error at "derivation rules belong to the prelude";
-          let primitives =
-            if accept p "intrinsic" then (
-              if standard_effects <> [] then error at "intrinsics belong to the prelude";
-              expect p "[";
-              separated p "]" (fun p ->
-                  match parse_type p with
-                  | Scalar s -> (s, if accept p "=" then Some (identifier p) else None)
-                  | _ -> error at "expected primitive type"))
-            else []
-          in
           expect p "do";
           let rec methods acc =
             if accept p "end" then List.rev acc
@@ -1588,8 +1579,7 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
               methods (fn :: acc)
           in
           let methods = methods [] in
-          protocols :=
-            { capability_name; parameter; methods; primitives; pointwise; structural } :: !protocols;
+          protocols := { capability_name; parameter; methods; pointwise; structural } :: !protocols;
           declarations fs ts)
         else (
           expect p "module";
@@ -1731,7 +1721,7 @@ let prelude =
   then
     error
       { nowhere with file = "<prelude.l>" }
-      "the protocol prelude accepts only sums, effects and transparent functions";
+      "the prelude accepts only sums, effects, capabilities and functions";
   {
     source with
     sums = List.map (fun (d : sum_decl) -> { d with public_ = true }) source.sums;
@@ -1739,37 +1729,6 @@ let prelude =
       List.map (fun (d : effect_decl) -> { d with public_ = true }) source.effect_declarations;
   }
 
-(* Only transparent forwarding definitions can be erased at no cost.
-   Arguments must occur once in evaluation order. A final dimension can
-   be obtained from the already evaluated first vector, never by re-running it. *)
-let forwarders =
-  List.map
-    (fun (f : function_decl) ->
-      let reject () = error f.span "invalid transparent prelude definition" in
-      if
-        f.requires <> [] || f.ensures <> [] || f.instances <> [] || f.operation_conditions <> []
-        || f.effects <> [] || f.type_parameters <> [] || f.row_parameters <> [] || f.witness <> None
-      then reject ();
-      match f.body with
-      | [ { statement = Return { node = Call ({ node = Name op; _ }, args); _ }; _ } ] ->
-          let builtin = match Operator.builtin_of_name op with Some b -> b | None -> reject () in
-          let names =
-            List.map (fun (x : expr) -> match x.node with Name n -> n | _ -> reject ()) args
-          in
-          let params = List.map fst f.parameters in
-          let extent =
-            match (f.parameters, f.dimensions) with
-            | (_, Array (_, [ { node = Name n; _ } ])) :: _, [ d ]
-              when d = n && names = params @ [ d ] ->
-                true
-            | _ when names = params -> false
-            | _ -> reject ()
-          in
-          (f.name, (builtin, extent))
-      | _ -> reject ())
-    (List.filter (fun (f : function_decl) -> f.bounds = []) prelude.functions)
-
-let constrained = List.filter (fun (f : function_decl) -> f.bounds <> []) prelude.functions
 let standard_sums () = prelude.sums
 let standard_effects () = prelude.effect_declarations
 let is_standard_effect name = List.exists (fun d -> d.effect_name = name) (standard_effects ())

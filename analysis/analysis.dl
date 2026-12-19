@@ -26,11 +26,8 @@
 .decl Capture(closure:Id, resource:Id)
 .decl CaptureValue(closure:Id, value:Id)
 .decl SpecificationOnly(node:Id)
-.decl Grade(index:Id, source:Id)
-.decl Sort(out:Id, source:Id)
 .decl Gather(out:Id, source:Id, index:Id)
 .decl Filter(out:Id, source:Id, mask:Id)
-.decl Map(out:Id, source:Id, fn:Id)
 .decl Closure(value:Id, fn:Id)
 .decl OpenFunctionValue(value:Id)
 .decl Parameter(fn:Id, ordinal:Id, binding:Id)
@@ -74,11 +71,8 @@
 .input Capture
 .input CaptureValue
 .input SpecificationOnly
-.input Grade
-.input Sort
 .input Gather
 .input Filter
-.input Map
 .input Closure
 .input OpenFunctionValue
 .input Parameter
@@ -167,27 +161,9 @@ CaptureRegion(closure,region) :- Capture(closure,resource), ResourceRegion(resou
 CaptureRegion(closure,region) :- CaptureValue(closure,value), ValueResource(value,resource), ResourceRegion(resource,region).
 
 // Equivalent is a value equality. Flow can be a may-flow union at a join;
-// property propagation must not use Flow as equality.
-.decl EqualValue(out:Id, source:Id)
-EqualValue(out,source) :- Equivalent(out,source).
-EqualValue(source,out) :- Equivalent(out,source).
-EqualValue(out,source) :- EqualValue(out,middle), EqualValue(middle,source).
-.decl PermutationOf(index:Id, source:Id)
-.decl Injective(index:Id)
-.decl Sorted(value:Id)
+// Stable filtering preserves the order of the retained elements.
 .decl Subsequence(out:Id, source:Id)
-.decl SameBag(a:Id, b:Id)
-PermutationOf(index,source) :- Grade(index,source).
-PermutationOf(out,source) :- EqualValue(out,index), PermutationOf(index,source).
-Injective(index) :- PermutationOf(index,_).
-Sorted(out) :- Grade(index,source), Gather(out,source,index).
-Sorted(out) :- Sort(out,_).
-SameBag(out,source) :- Sort(out,source).
-Sorted(out) :- Grade(index,source), Gather(out,alias,index), EqualValue(alias,source).
-Sorted(out) :- EqualValue(out,source), Sorted(source).
-SameBag(out,source) :- PermutationOf(index,source), Gather(out,source,index).
 Subsequence(out,source) :- Filter(out,source,_).
-Sorted(out) :- Subsequence(out,source), Sorted(source).
 Subsequence(out,source) :- Subsequence(out,middle), Subsequence(middle,source).
 .output CallTarget
 .output CrossModuleCall
@@ -201,8 +177,4 @@ Subsequence(out,source) :- Subsequence(out,middle), Subsequence(middle,source).
 .output Conflict
 .output Ancestor
 .output CaptureRegion
-.output PermutationOf
-.output Injective
-.output Sorted
-.output SameBag
 .output Subsequence

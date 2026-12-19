@@ -1,12 +1,26 @@
+import "../../stdlib/parent_vectors.l" as ParentVectors
+
 fun forestRoots[n:Nat](parent:Array[Nat,n],depth:Array[Nat,n]) => (roots:Array[Nat,n])
-    effects {} requires all(parent<n)
+    effects {} requires forall item in parent. item<n
     requires forall i in iota(n).
         parent[i]==i or depth[parent[i]]<depth[i]
     ensures all(roots<n)
     ensures parent[roots]==roots
-    ensures forall i in iota(n). ancestor(parent,i,roots[i])
+    ensures forall i in iota(n). ParentVectors::ancestor(parent,i,roots[i])
 do
-    return tabulate([n],fun(index:Nat)=>ancestorAt(parent,index,n))
+    var result:Array[Nat,n]=iota(n)
+    var index:Nat=0
+    while index<n
+        invariant index<=n
+        invariant forall i in iota(n). result[i]<n
+        invariant forall i in iota(index). result[i]==ParentVectors::ancestorAt(parent,i,n)
+        decreases n-index
+    do
+        let root=ParentVectors::ancestorAt(parent,index,n)
+        result:=update(result,index,root)
+        index:=index+1
+    end
+    return result
 end
 
 fun main() => (result:Nat) do

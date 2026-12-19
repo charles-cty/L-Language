@@ -3,10 +3,8 @@ import "../stdlib/extrema_laws.l" as Extrema
 theorem shiftedNonnegative[n:Nat](input:Array[Integer,n],offset:Integer):
     n>0 implies (all(offset+input>=0) iff offset>=-minimum(input))
 proof
-    assume n>0
-    have all(input>=0) iff minimum(input)>=0 by Extrema::allNonnegative(input)
-    have minimum(offset+input)==offset+minimum(input) by Extrema::minTranslation(input,offset)
-    show all(offset+input>=0) iff offset>=-minimum(input) by arithmetic
+    show n>0 implies (all(offset+input>=0) iff offset>=-minimum(input))
+        by Extrema::offsetBound(input,offset)
 end
 
 fun main() => (result:(I64,I64))

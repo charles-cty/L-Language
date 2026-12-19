@@ -181,30 +181,18 @@ let rec display = function
 
 let scalar_binary at (op : Operator.lifted) a b =
   match (a, b) with
-  | Unit, Unit when op = `Eq -> Bool true
-  | Text a, Text b when op = `Eq -> Bool (a = b)
   | Num (s, x), Num (t, y) when s = t -> (
       match op with
-      | `Plus | `Add -> checked at s (Z.add x y)
-      | `Minus | `Sub -> checked at s (Z.sub x y)
-      | `Times | `Mul -> checked at s (Z.mul x y)
+      | `Plus -> checked at s (Z.add x y)
+      | `Minus -> checked at s (Z.sub x y)
+      | `Times -> checked at s (Z.mul x y)
       | `Divide ->
           if Z.equal y Z.zero then fail at "DivisionByZero";
           checked at s (Z.div x y)
-      | `Max -> checked at s (Z.max x y)
-      | `Min -> checked at s (Z.min x y)
       | `Lt -> Bool (Z.lt x y)
       | `Le -> Bool (Z.leq x y)
       | `Gt -> Bool (Z.gt x y)
-      | `Ge -> Bool (Z.geq x y)
-      | `Eq -> Bool (Z.equal x y)
-      | _ -> fail at ("unsupported numeric operator " ^ Operator.name op))
-  | Bool x, Bool y -> (
-      match op with
-      | `BoolAnd -> Bool (x && y)
-      | `BoolOr -> Bool (x || y)
-      | `Eq -> Bool (x = y)
-      | _ -> fail at "invalid Bool operator")
+      | `Ge -> Bool (Z.geq x y))
   | _ -> fail at "operand type mismatch"
 
 let lift state at op a b =
@@ -942,22 +930,6 @@ and execute state env (c : Cbpv.computation) instruction k =
           if not (test guard) then fail at "BoundsError";
           next ())
         ~change ~finish () definition.program
-  | Reduce (definition, array) ->
-      let xs = vector at (value array) in
-      let literal = function
-        | Reduction.Boolean b -> Bool b
-        | Reduction.Number n -> Num (Option.get (element (Cbpv.result_type c)), n)
-      in
-      let reduce length =
-        Reduction.evaluate definition.fold ~literal ~combine:(scalar_binary at)
-          ~is_bool:(fun expected -> function Bool value -> value = expected | _ -> false)
-          ~empty:(fun () -> fail at "DomainError: empty extremum")
-          ~length ~get:(Array.get xs)
-      in
-      if definition.prefixes then (
-        allocate state at (Array.length xs);
-        k (Vector (Array.init (Array.length xs) (fun index -> reduce (index + 1)))))
-      else k (reduce (Array.length xs))
   | Construct (definition, args) ->
       construct state env at (Cbpv.result_type c) (Array_plan.bind definition (values args)) k
   | Primitive (name, args) -> primitive state env at (Cbpv.result_type c) name (values args) k
@@ -1178,7 +1150,6 @@ and rank_apply state env at ranks parameters result_type callback arguments k =
 
 and construct state env at typ (plan : value Array_plan.plan) k =
   let charge = allocate state at in
-  let compare a b = Z.compare (number at a) (number at b) in
   match plan with
   | Spans pieces ->
       let cut value n =
@@ -1224,15 +1195,6 @@ and construct state env at typ (plan : value Array_plan.plan) k =
           ~allocate:charge shape elements order
       in
       k (array_value shape output)
-  | Stable (projection, x) ->
-      let xs = vector at x in
-      charge (Array.length xs);
-      k
-        (Vector
-           (Array_plan.stable ~compare
-              ~position:(fun i -> Num (Syntax.Nat, Z.of_int i))
-              projection xs))
-  | Adjacent x -> k (Bool (Array_plan.adjacent ~compare (vector at x)))
   | Filter (mask, x) ->
       let mask = vector at mask and xs = vector at x in
       if Array.length mask <> Array.length xs then fail at "ShapeMismatch";
@@ -1240,35 +1202,6 @@ and construct state env at typ (plan : value Array_plan.plan) k =
       Array.iteri (fun i m -> if boolean at m then selected := xs.(i) :: !selected) mask;
       charge (List.length !selected);
       k (Vector (Array.of_list (List.rev !selected)))
-  | Choose (mask, yes, no) -> (
-      let shape =
-        List.fold_left
-          (fun shape value ->
-            match value with
-            | Vector _ | Matrix _ -> (
-                let ds, _ = array_parts at value in
-                match shape with
-                | None -> Some ds
-                | Some before when before = ds -> shape
-                | Some _ -> fail at "ShapeMismatch")
-            | _ -> shape)
-          None [ mask; yes; no ]
-      in
-      let get value i = match value with Vector xs | Matrix (_, xs) -> xs.(i) | _ -> value in
-      match shape with
-      | None -> k (if boolean at mask then yes else no)
-      | Some shape ->
-          let _, elements =
-            List.find_map
-              (function (Vector _ | Matrix _) as x -> Some (array_parts at x) | _ -> None)
-              [ mask; yes; no ]
-            |> Option.get
-          in
-          allocate state at (Array.length elements);
-          k
-            (array_value shape
-               (Array.init (Array.length elements) (fun i ->
-                    if boolean at (get mask i) then get yes i else get no i))))
 
 and primitive state env at typ name args k =
   let array_result xs =
@@ -1331,8 +1264,6 @@ and primitive state env at typ name args k =
       let shape, _ = array_parts at value in
       array_result (Array.of_list (List.map (fun n -> Num (Syntax.Nat, Z.of_int n)) shape))
   | `Apply, f :: args -> apply state at f args k
-  | (#Operator.pointwise_builtin as name), [ a; b ] ->
-      k (lift state at (name :> Operator.lifted) a b)
   | `Size, [ value ] ->
       let _, xs = array_parts at value in
       k (Num (Syntax.Nat, Z.of_int (Array.length xs)))
@@ -1341,43 +1272,8 @@ and primitive state env at typ name args k =
       allocate state at n;
       k (Vector (Array.init n (fun i -> Num (Syntax.Nat, Z.of_int i))))
   | `CheckedNat, [ x ] -> k (checked at Syntax.Nat (number at x))
-  | `ToInteger, [ x ] -> (
-      let convert = function
-        | Num (_, n) -> Num (Syntax.Integer, n)
-        | Bool b -> Num (Syntax.Integer, if b then Z.one else Z.zero)
-        | _ -> fail at "conversion domain"
-      in
-      match x with
-      | Vector xs -> array_result (Array.map convert xs)
-      | Matrix (shape, xs) ->
-          allocate state at (Array.length xs);
-          k (Matrix (shape, Array.map convert xs))
-      | _ -> k (convert x))
-  | `BoolNot, [ x ] -> (
-      match x with
-      | Matrix (shape, xs) ->
-          allocate state at (Array.length xs);
-          k (Matrix (shape, Array.map (fun x -> Bool (not (boolean at x))) xs))
-      | Vector xs -> array_result (Array.map (fun x -> Bool (not (boolean at x))) xs)
-      | _ -> k (Bool (not (boolean at x))))
-  | (`OrbitAt | `VisitsWithin), Vector table :: Num (_, start) :: Num (_, arg) :: bounds ->
-      let length = Array.length table in
-      let target, limit =
-        match (name, bounds) with
-        | `OrbitAt, [] -> (None, arg)
-        | `VisitsWithin, [] -> (Some arg, Z.of_int length)
-        | `VisitsWithin, [ Num (_, limit) ] -> (Some arg, limit)
-        | _ -> assert false
-      in
-      Finite_iteration.walk ~tick:(more at)
-        ~invalid:(fun () -> fail at "BoundsError")
-        ~length
-        ~read:(fun i -> number at table.(i))
-        ~start ~limit ~target
-        ~finish:(fun i found ->
-          k (if Option.is_some target then Bool found else Num (Syntax.Nat, i)))
-  | `Map, [ fn; Vector xs ] ->
-      collect fn (Array.length xs) (fun i -> xs.(i)) (fun output -> Vector output)
+  | `ToInteger, [ Bool x ] -> k (Num (Syntax.Integer, if x then Z.one else Z.zero))
+  | `ToInteger, [ Num (_, n) ] -> k (Num (Syntax.Integer, n))
   | (`Foldl | `Foldr | `Scanl), [ fn; seed; Vector xs ] ->
       let n = Array.length xs in
       if name = `Scanl then allocate state at (n + 1);

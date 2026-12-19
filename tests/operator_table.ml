@@ -25,8 +25,8 @@ let () =
       List.iter
         (fun count ->
           let source =
-            Printf.sprintf "fun probe() => (r:Nat) do return %s(%s) end"
-              descriptor.spelling (arguments count)
+            Printf.sprintf "fun probe() => (r:Nat) do return %s(%s) end" descriptor.spelling
+              (arguments count)
           in
           let message =
             try
@@ -36,15 +36,14 @@ let () =
           in
           Harness.ensure
             (message
-            = Some
-                (Printf.sprintf "%s expects %d arguments" descriptor.spelling descriptor.arity))
+            = Some (Printf.sprintf "%s expects %d arguments" descriptor.spelling descriptor.arity))
             (Printf.sprintf "%s with %d arguments: %s" descriptor.spelling count
                (Option.value ~default:"accepted" message)))
         [ descriptor.arity - 1; descriptor.arity + 1 ])
     Operator.builtins;
-  Harness.ensure (Operator.builtin_of_name "length" = Some `Size) "length alias";
+  Harness.ensure (Operator.builtin_of_name "length" = None) "removed length alias";
   Harness.ensure (Operator.builtin_of_name "noSuchPrimitive" = None) "unknown spelling";
   Harness.ensure
-    (List.length Operator.builtins = 54)
+    (List.length Operator.builtins = 29)
     "every builtin has a table row: update the count when adding one";
   Printf.printf "%d operator table checks passed\n" !Harness.checks

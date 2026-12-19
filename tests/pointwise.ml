@@ -28,18 +28,28 @@ let good =
         let offsets:Array[Integer,2]=[1,2]
         return (x+offsets,(offsets+x)>1)
       end|};
-    {|fun positives[n:Nat](xs:Array[Integer,n]) => (s:Integer)
+    {|import "../stdlib/array_laws.l" as ArrayLaws
+      fun positives[n:Nat](xs:Array[Integer,n]) => (s:Integer)
         ensures s==sum(compress(xs>0,xs))
         ensures s==sum(compress(0<xs,xs))
         ensures s==sum(compress(xs>=0,xs))
         ensures s==sum(compress(0<=xs,xs))
-        ensures s==sum(map(toInteger,0<xs)*xs)
-        ensures s==sum(map(toInteger,xs>=0)*xs)
+        ensures s==sum(rank(toInteger,0)(0<xs)*xs)
+        ensures s==sum(rank(toInteger,0)(xs>=0)*xs)
         ensures all(compress(0<xs,xs)>0)
       do
+        have sum(compress(xs>0,xs))==sum(rank(max,(0,0))(0,xs)) by ArrayLaws::positiveSum(xs)
+        have rank(select,(0,0,0))(xs>=0,xs,0)==rank(max,(0,0))(0,xs) by arithmetic
+        have rank(select,(0,0,0))(0<=xs,xs,0)==rank(max,(0,0))(0,xs) by arithmetic
+        have rank(toInteger,0)(0<xs)*xs==rank(max,(0,0))(0,xs) by arithmetic
+        have rank(toInteger,0)(xs>=0)*xs==rank(max,(0,0))(0,xs) by arithmetic
+        have sum(compress(xs>=0,xs))==sum(rank(max,(0,0))(0,xs))
+            by ArrayLaws::maskedTotal(xs>=0,xs,rank(max,(0,0))(0,xs))
+        have sum(compress(0<=xs,xs))==sum(rank(max,(0,0))(0,xs))
+            by ArrayLaws::maskedTotal(0<=xs,xs,rank(max,(0,0))(0,xs))
         let p=0<xs
         have p==(xs>0) by arithmetic
-        return sum(max(0,xs))
+        return sum(rank(max,(0,0))(0,xs))
       end|};
     {|fun selectBy[n:Nat](xs:Array[Integer,n],low:Integer) => exists k:Nat.(r:Array[Integer,k])
         ensures r==compress(xs>low,xs)
@@ -52,7 +62,8 @@ let good =
     "fun absent(n:Nat) ensures not exists i in iota(n). i>=n do end";
     "fun nested(n:Nat,m:Nat) ensures forall i in iota(n). forall j in iota(m). i+j==j+i do end";
     "fun empty() ensures forall i in iota(0). false do end";
-    "fun literals() ensures forall i in [3,7,11]. i>0 ensures exists bit in [false,true]. bit do end";
+    "fun literals() ensures forall i in [3,7,11]. i>0 ensures exists bit in [false,true]. bit do \
+     end";
     "fun short() ensures exists i in [0,1]. i==0 or 1/(i-1)>0 do end";
     "fun short() ensures not forall i in [0,1]. i!=0 and 1/(i-1)>0 do end";
     "fun early(n:Nat) requires n>0 ensures exists i in iota(n). i==0 or \
@@ -60,13 +71,14 @@ let good =
     "fun projected[n:Nat](input:Array[Nat,n]) ensures forall i in ((input,input).0). i==i do end";
     "fun shadow(i:Nat) ensures forall i in iota(2). old(i)==i do end";
     "fun nestedOld(n:Nat,m:Nat) ensures forall i in iota(n). forall i in iota(m). old(i)<m do end";
-    "fun assumed[n:Nat](input:Array[Bool,n]) requires all(input) ensures forall bit in input. bit do end";
-    "fun boolMatrix[m:Nat,n:Nat](input:Array[Nat,m,n]) ensures forall i in iota(m). forall j in iota(n). \
-     eq(input,input)[i,j] do end";
+    "fun assumed[n:Nat](input:Array[Bool,n]) requires all(input) ensures forall bit in input. bit \
+     do end";
+    "fun boolMatrix[m:Nat,n:Nat](input:Array[Nat,m,n]) ensures forall i in iota(m). forall j in \
+     iota(n). rank(eq,(0,0))(input,input)[i,j] do end";
     "fun scalar[n:Nat](input:Array[I64,n],index:Nat) => (r:I64) requires index<n requires forall i \
      in iota(n). input[i]>=0 ensures r>=0 do return input[index] end";
-    "fun bound[n:Nat](input:Array[I64,n]) requires forall i in iota(n). input[i]>=0 and input[i]<=10 \
-     ensures input+input==2*input do end";
+    "fun bound[n:Nat](input:Array[I64,n]) requires forall i in iota(n). input[i]>=0 and \
+     input[i]<=10 ensures input+input==2*input do end";
     "fun mathematical[n:Nat](x:Array[Integer,n],y:Array[Integer,n]) ensures (x+y)*2==x*2+y*2 do end";
     "fun mapped[n:Nat](x:Array[Integer,n]) ensures map(fun(v:Integer)=>v*2,x)==x*2 do end";
     "fun fused[n:Nat](x:Array[Integer,n]) ensures \
@@ -77,27 +89,28 @@ let good =
     "fun shapes[n:Nat,m:Nat](x:Array[Nat,n],y:Array[Nat,m]) requires n==m ensures x+y==y+x do end";
     "fun oldValues(view:borrow MutSlice[Nat]) ensures forall i in iota(viewLength(view)). \
      old(view[i])==view[i] do end";
-    "fun fillAll(view:borrow MutSlice[Nat]) ensures all(eq(values(view),17)) do fill(view,17) end";
+    "fun fillAll(view:borrow MutSlice[Nat]) ensures all(rank(eq,(0,0))(values(view),17)) do \
+     fill(view,17) end";
     "fun booleans(view:borrow MutSlice[Bool]) ensures forall i in iota(viewLength(view)). view[i] \
      do fill(view,true) end";
     "fun grow(b:borrow Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures forall i in \
      iota(old(bufferLength(b))). bufferValues(b)[i]==old(bufferValues(b)[i]) do assert \
      tryAppend(b,[7]) end";
-    "fun changed[n:Nat](input:Array[Nat,n],index:Nat,value:Nat) => (r:Array[Nat,n]) requires index<n \
-     ensures forall i in iota(n). r[i]==(if i==index then value else input[i] end) do return \
-     update(input,index,value) end";
-    "fun prefix[n:Nat](input:Array[Nat,n],cut:Nat) => (r:Array[Nat,n]) requires cut<=n ensures forall i in \
-     iota(n). r[i]==(if i<cut then 0 else input[i] end) do buffer b:Nat capacity n do assert \
-     tryAppend(b,input) borrow splitMutChecked(b,cut) as (left,right) do fill(left,0) end return \
-     bufferValues(b) end end";
+    "fun changed[n:Nat](input:Array[Nat,n],index:Nat,value:Nat) => (r:Array[Nat,n]) requires \
+     index<n ensures forall i in iota(n). r[i]==(if i==index then value else input[i] end) do \
+     return update(input,index,value) end";
+    "fun prefix[n:Nat](input:Array[Nat,n],cut:Nat) => (r:Array[Nat,n]) requires cut<=n ensures \
+     forall i in iota(n). r[i]==(if i<cut then 0 else input[i] end) do buffer b:Nat capacity n do \
+     assert tryAppend(b,input) borrow splitMutChecked(b,cut) as (left,right) do fill(left,0) end \
+     return bufferValues(b) end end";
     "fun recurse(b:borrow Buffer[Nat],n:Nat) requires bufferLength(b)+n<=bufferCapacity(b) do if \
      n>0 then assert tryAppend(b,[n]) recurse(b,n-1) end end fun main() => (r:Array[Nat,3]) do \
      buffer b:Nat capacity 3 do recurse(b,3) return bufferValues(b) end end";
-    "fun recurse(n:Nat) => (r:Nat) requires n<=3 do if n>0 then return recurse(n-1) else \
-     return 0 end end fun main() => (r:Nat) do return recurse(3) end";
-    "fun positive[n:Nat](input:Array[I64,n],index:Nat) => (r:I64) requires index<n requires forall i \
-     in iota(n). input[i]>0 ensures r>0 do return input[index] end fun main() => (r:I64) \
-     ensures r>0 do return positive([3,7,11],2) end";
+    "fun recurse(n:Nat) => (r:Nat) requires n<=3 do if n>0 then return recurse(n-1) else return 0 \
+     end end fun main() => (r:Nat) do return recurse(3) end";
+    "fun positive[n:Nat](input:Array[I64,n],index:Nat) => (r:I64) requires index<n requires forall \
+     i in iota(n). input[i]>0 ensures r>0 do return input[index] end fun main() => (r:I64) ensures \
+     r>0 do return positive([3,7,11],2) end";
   ]
 
 let bad =
@@ -112,15 +125,18 @@ let bad =
         let a=offsets+x
         return a[0]==a[1]
       end|};
-    "fun wrong(x:Array[Nat,0,2],y:Array[Nat,0,3]) => (r:Array[Bool,0,2]) ensures r==(y>y) do return x>x end";
-    "fun wrong(x:Array[Nat,1],y:Array[Nat,2]) => (r:Array[Bool,1]) ensures r==(y<=y) do return x<=x end";
-    "fun wrong(x:Array[Nat,1],y:Array[Nat,2]) => (r:Array[Bool,1]) ensures r==(y>=y) do return x>=x end";
+    "fun wrong(x:Array[Nat,0,2],y:Array[Nat,0,3]) => (r:Array[Bool,0,2]) ensures r==(y>y) do \
+     return x>x end";
+    "fun wrong(x:Array[Nat,1],y:Array[Nat,2]) => (r:Array[Bool,1]) ensures r==(y<=y) do return \
+     x<=x end";
+    "fun wrong(x:Array[Nat,1],y:Array[Nat,2]) => (r:Array[Bool,1]) ensures r==(y>=y) do return \
+     x>=x end";
     "fun wrong[n:Nat](xs:Array[Integer,n]) ensures all(compress(xs>=0,xs)>0) do end";
     "fun wrong[n:Nat](xs:Array[Integer,n]) ensures compress(xs>=0,xs)==compress(xs>0,xs) do end";
-    "fun wrong[n:Nat](x:Array[Integer,n],y:Array[Integer,n]) ensures sum(map(toInteger,x>=0)*y)==sum(max(0,x)) \
-     do end";
-    "fun wrong[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n]) ensures sum(compress(xs>=0,ys))==sum(max(0,xs)) \
-     do end";
+    "fun wrong[n:Nat](x:Array[Integer,n],y:Array[Integer,n]) ensures \
+     sum(rank(toInteger,0)(x>=0)*y)==sum(rank(max,(0,0))(0,x)) do end";
+    "fun wrong[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n]) ensures \
+     sum(compress(xs>=0,ys))==sum(rank(max,(0,0))(0,xs)) do end";
     "theorem wrong(x:I64): x==x proof calc x == (x+1)-(x+1)+x by arithmetic == x by arithmetic end \
      end";
     "theorem wrong(n:Nat): n==n proof calc n == n+(1/0)-(1/0) by arithmetic == n by arithmetic end \
@@ -156,10 +172,10 @@ let rejected_calls =
         let b=y<y
         requireEqual(a==b)
       end|};
-    "fun read[n:Nat](x:Array[I64,n],i:Nat) requires x[i]>=-9223372036854775808 do end fun main() do \
-     read([7],1) end";
-    "fun read[n:Nat](x:Array[I64,n]) requires forall i in iota(n+1). x[i]==x[i] do end fun main() do \
-     read([7]) end";
+    "fun read[n:Nat](x:Array[I64,n],i:Nat) requires x[i]>=-9223372036854775808 do end fun main() \
+     do read([7],1) end";
+    "fun read[n:Nat](x:Array[I64,n]) requires forall i in iota(n+1). x[i]==x[i] do end fun main() \
+     do read([7]) end";
     "fun read[n:Nat](x:Array[I64,n]) requires forall i in iota(n). x[i]>0 do end fun main() do \
      read([3,0,7]) end";
   ]
@@ -229,8 +245,9 @@ let () =
               [ "build"; path; "--development"; "-o"; output ];
             ]));
   ensure
-    (rejects (fun () -> Elaborate.parse_and_check ~file:"quantifier-scope.l"
-            "fun bad(n:Nat) ensures (forall i in iota(n). i<n) and old(i)==0 do end"))
+    (rejects (fun () ->
+         Elaborate.parse_and_check ~file:"quantifier-scope.l"
+           "fun bad(n:Nat) ensures (forall i in iota(n). i<n) and old(i)==0 do end"))
     "logical binder escaped its quantifier";
   let example = check_report (read "../examples/pointwise_proofs.l") in
   let report = Prove.run example in
@@ -307,10 +324,8 @@ let () =
            return (a,x>=x,a==b)
          end|},
         "([false,false],[true,true],false)" );
-      ( "fun main() => (r:Bool) ensures r do return exists i in [0,1]. i==0 or 1/(i-1)>0 end",
-        "true" );
-      ( "fun main() => (r:Bool) ensures not r do return forall i in [0,1]. i!=0 and 1/(i-1)>0 \
-         end",
+      ("fun main() => (r:Bool) ensures r do return exists i in [0,1]. i==0 or 1/(i-1)>0 end", "true");
+      ( "fun main() => (r:Bool) ensures not r do return forall i in [0,1]. i!=0 and 1/(i-1)>0 end",
         "false" );
       ( "fun truth(view:borrow MutSlice[Bool]) ensures forall i in iota(viewLength(view)). view[i] \
          do fill(view,true) end fun main() => (r:Array[Bool,2]) ensures all(r) do buffer b:Bool \

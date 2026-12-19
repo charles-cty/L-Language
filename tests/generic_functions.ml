@@ -19,7 +19,7 @@ let cases =
     ( identity
       ^ {|fun main() => (r:Array[Nat,2]) do
           let xs:Array[Nat,2]=[7,9]
-          let f:fn(Nat)->Nat=identity
+          let f:fn(Nat)->Nat effects {}=identity
           return map(f,map(identity,xs))
         end|},
       Ok "[7,9]" );
@@ -81,18 +81,16 @@ let cases =
     ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:Array[Nat,2]) do return \
        rank(identity,0)([3,7]) end",
       Ok "[3,7]" );
-    ( "fun identity[A](x:A) => (r:A) do return x end record Box[A] do value:A end fun main() \
-       => (r:Array[Box[Nat],2]) do let xs:Array[Box[Nat],2]=[Box{value=3},Box{value=7}] \
-       return rank(identity,0)(xs) end",
+    ( "fun identity[A](x:A) => (r:A) do return x end record Box[A] do value:A end fun main() => \
+       (r:Array[Box[Nat],2]) do let xs:Array[Box[Nat],2]=[Box{value=3},Box{value=7}] return \
+       rank(identity,0)(xs) end",
       Ok "[Box{value=3},Box{value=7}]" );
     ( "fun identity[A](x:A) => (r:A) do return x end fun use(n:Nat) => (r:Nat) do return \
        identity(n) end fun main() => (r:Nat) do return use(7) end",
       Ok "7" );
-    ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:I64) do return \
-       identity(7) end",
+    ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:I64) do return identity(7) end",
       Ok "7" );
-    ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:Nat) do return \
-       identity(7) end",
+    ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:Nat) do return identity(7) end",
       Ok "7" );
     ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:String) do return \
        identity(\"L\") end",
@@ -100,11 +98,10 @@ let cases =
     ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:Bool) do return \
        identity(true) end",
       Ok "true" );
-    ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:()) do return \
-       identity(()) end",
+    ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:()) do return identity(()) end",
       Ok "()" );
-    ( "fun pair[A,B](x:A,y:B) => (r:(A,B)) do return (x,y) end fun main() => \
-       (r:(Nat,String)) do return pair(7,\"L\") end",
+    ( "fun pair[A,B](x:A,y:B) => (r:(A,B)) do return (x,y) end fun main() => (r:(Nat,String)) do \
+       return pair(7,\"L\") end",
       Ok "(7,\"L\")" );
     ( "fun choose[A](a:A,b:A,which:Bool) => (r:A) do return if which then a else b end end fun \
        main() => (r:Array[Nat,2]) do return choose([3,7],[11,13],false) end",
@@ -112,24 +109,24 @@ let cases =
     ( "fun choose[A](a:A,b:A,which:Bool) => (r:A) do return if which then a else b end end fun \
        main() => (r:Bytes) do return choose(iota(1),iota(3),false) end",
       Ok "[0,1,2]" );
-    ( "record Box[A] do value:A end fun boxed[A](x:A) => (r:Box[A]) do return Box{value=x} end \
-       fun unbox[A](b:Box[A]) => (r:A) do return b.value end fun main() => (r:Nat) do \
-       return unbox(boxed(7)) end",
+    ( "record Box[A] do value:A end fun boxed[A](x:A) => (r:Box[A]) do return Box{value=x} end fun \
+       unbox[A](b:Box[A]) => (r:A) do return b.value end fun main() => (r:Nat) do return \
+       unbox(boxed(7)) end",
       Ok "7" );
-    ( "type Option[A] = None | Some(A) fun some[A](x:A) => (r:Option[A]) do return Some(x) end \
-       fun main() => (r:Option[Array[Nat,2]]) do return some([3,7]) end",
+    ( "type Option[A] = None | Some(A) fun some[A](x:A) => (r:Option[A]) do return Some(x) end fun \
+       main() => (r:Option[Array[Nat,2]]) do return some([3,7]) end",
       Ok "Some([3,7])" );
     ( "type Option[A] = None | Some(A) fun empty[A]() => (r:Option[A]) do return None end fun \
        main() => (r:Option[Nat]) do return empty() end",
       Ok "None" );
-    ( "fun first[A,n:Nat](x:Array[A,n]) => (r:A) requires n>0 do return x[0] end fun main() \
-       => (r:I64) do return first([3,7]) end",
+    ( "fun first[A,n:Nat](x:Array[A,n]) => (r:A) requires n>0 do return x[0] end fun main() => \
+       (r:I64) do return first([3,7]) end",
       Ok "3" );
     ( "fun reverseCopy[A,n:Nat](x:Array[A,n]) => (r:Array[A,n]) do return reverse(x) end fun \
        main() => (r:Array[Nat,2]) do return reverseCopy([3,7]) end",
       Ok "[7,3]" );
-    ( "fun reverseCopy[A,n:Nat](x:Array[A,n]) => (r:Array[A,n]) do return reverse(x) end \
-       record Box[A] do value:A end fun main() => (r:Array[Box[Nat],2]) do return \
+    ( "fun reverseCopy[A,n:Nat](x:Array[A,n]) => (r:Array[A,n]) do return reverse(x) end record \
+       Box[A] do value:A end fun main() => (r:Array[Box[Nat],2]) do return \
        reverseCopy([Box{value=3},Box{value=7}]) end",
       Ok "[Box{value=7},Box{value=3}]" );
     ( "fun append[A,n:Nat,m:Nat](x:Array[A,n],y:Array[A,m]) => exists k:Nat. (r:Array[A,k]) do \
@@ -144,11 +141,11 @@ let cases =
     ( "fun make[A](x:A) => (r:fn() -> A) do return fun()=>x end fun main() => (r:Array[Nat,2]) do \
        region local do let f:fn() -> Array[Nat,2]=make([3,7]) return f() end end",
       Ok "[3,7]" );
-    ( "fun constant[A,B](x:A) => (r:fn(B) -> A) do return fun(y:B)=>x end fun main() => (r:Nat) \
-       do let f:fn(I64) -> Nat=constant(7) return f(11) end",
+    ( "fun constant[A,B](x:A) => (r:fn(B) -> A) do return fun(y:B)=>x end fun main() => (r:Nat) do \
+       let f:fn(I64) -> Nat=constant(7) return f(11) end",
       Ok "7" );
-    ( "fun identity[A](x:A) => (r:A) do let y:A=x return y end fun main() => (r:I64) do \
-       return identity(7) end",
+    ( "fun identity[A](x:A) => (r:A) do let y:A=x return y end fun main() => (r:I64) do return \
+       identity(7) end",
       Ok "7" );
     ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:(Nat,Bool)) do let \
        a:Nat=identity(7) let b:Bool=identity(true) return (a,b) end",
@@ -156,17 +153,18 @@ let cases =
     ( "fun identity[A](x:A) => (r:A) do return x end fun twice[A](x:A) => (r:A) do return \
        identity(identity(x)) end fun main() => (r:Array[Nat,2]) do return twice([3,7]) end",
       Ok "[3,7]" );
-    ( "fun descend[A](x:A,n:Nat) => (r:A) do if n==0 then return x else return descend(x,n-1) \
-       end end fun main() => (r:Array[Nat,2]) do return descend([3,7],7) end",
+    ( "fun descend[A](x:A,n:Nat) => (r:A) do if n==0 then return x else return descend(x,n-1) end \
+       end fun main() => (r:Array[Nat,2]) do return descend([3,7],7) end",
       Ok "[3,7]" );
     ( "fun identity[A](x:A) => (r:A) do region local do return x end end fun main() => \
        (r:Array[Nat,2]) do return identity([3,7]) end",
       Ok "[3,7]" );
-    ( "record Box[A] do value:A end fun identity[A](x:A) => (r:A) do return x end fun main() \
-       => (r:Nat) do let b:Box[Nat]=identity(Box{value=7}) return b.value end",
+    ( "record Box[A] do value:A end fun identity[A](x:A) => (r:A) do return x end fun main() => \
+       (r:Nat) do let b:Box[Nat]=identity(Box{value=7}) return b.value end",
       Ok "7" );
-    ( "fun use[A](f:fn(A) -> Nat,x:A) => (r:Nat) do return f(x) end fun main() => (r:Nat) do \
-       let f=fun(x:Array[Nat,2])=>size(x) return use(f,compress([true,true,true,false],[3,7,11,13])) end",
+    ( "fun use[A](f:fn(A) -> Nat,x:A) => (r:Nat) do return f(x) end fun main() => (r:Nat) do let \
+       f=fun(x:Array[Nat,2])=>size(x) return use(f,compress([true,true,true,false],[3,7,11,13])) \
+       end",
       Error "ShapeMismatch" );
     ( "fun use[A](f:fn(Nat) -> A) => (r:A) do return f(0) end fun main() => (r:Array[Nat,2]) do \
        return use(fun(i:Nat)=>compress([true,false],[3,7])) end",
@@ -174,15 +172,14 @@ let cases =
     ( "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:Array[Nat,2]) do return \
        identity(compress([true,false],[3,7])) end",
       Error "ShapeMismatch" );
-    ( "fun use[A](f:fn(A) -> Nat,x:A) => (r:Nat) do return f(x) end fun main() => (r:Nat) do \
-       let f=fun(x:Array[Nat,2])=>size(x) return use(f,compress([true,true,false],[3,7,11])) end",
+    ( "fun use[A](f:fn(A) -> Nat,x:A) => (r:Nat) do return f(x) end fun main() => (r:Nat) do let \
+       f=fun(x:Array[Nat,2])=>size(x) return use(f,compress([true,true,false],[3,7,11])) end",
       Ok "2" );
-    ( "fun empty[A]() => (r:Array[A,0]) do return [] end fun main() => (r:Array[String,0]) \
-       do return empty() end",
+    ( "fun empty[A]() => (r:Array[A,0]) do return [] end fun main() => (r:Array[String,0]) do \
+       return empty() end",
       Ok "[]" );
     ( "fun make[A,n:Nat](xs:Array[A,n]) => (r:fn(Nat) -> A) do return fun(i:Nat)=>xs[i] end fun \
-       main() => (r:String) do region local do let f=make([\"L\",\"array\"]) return f(1) end \
-       end",
+       main() => (r:String) do region local do let f=make([\"L\",\"array\"]) return f(1) end end",
       Ok "\"array\"" );
     ( "fun choose[A](x:A,y:A) => (r:A) do return x end fun main() => (r:I64) do return \
        choose(1/0,9223372036854775807+1) end",
@@ -215,18 +212,15 @@ let rejected =
       fun bad() => (r:fn(Array[Nat,2])->Array[Nat,3]) do return flip end|};
     "fun wrong[A](x:A) => (r:A) do return 7 end fun main() => (r:()) do return () end";
     "fun wrong[A](x:A) => (r:A) do return x+1 end fun main() => (r:()) do return () end";
-    "fun wrong[A](x:A) => (r:Bool) do return x==x end fun main() => (r:()) do return () \
-     end";
-    "fun wrong[A](x:A) => (r:Nat) do return size(x) end fun main() => (r:()) do return \
-     () end";
-    "fun first[A,n:Nat](x:Array[A,n]) => (r:A) requires n>0 do return x[0] end fun main() \
-     => (r:Nat) do return first([]) end";
+    "fun wrong[A](x:A) => (r:Bool) do return x==x end fun main() => (r:()) do return () end";
+    "fun wrong[A](x:A) => (r:Nat) do return size(x) end fun main() => (r:()) do return () end";
+    "fun first[A,n:Nat](x:Array[A,n]) => (r:A) requires n>0 do return x[0] end fun main() => \
+     (r:Nat) do return first([]) end";
     "fun choose[A](x:A,y:A) => (r:A) do return x end fun main() => (r:Nat) do return \
      choose(7,true) end";
-    "fun unused[A]() => (r:Nat) do return 7 end fun main() => (r:Nat) do return unused() \
-     end";
-    "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:()) do let \
-     x=identity([]) return () end";
+    "fun unused[A]() => (r:Nat) do return 7 end fun main() => (r:Nat) do return unused() end";
+    "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:()) do let x=identity([]) \
+     return () end";
     "fun identity[A,A](x:A) => (r:A) do return x end";
     "fun identity[n:Nat,A](x:A) => (r:A) do return x end";
     "fun identity[Nat](x:Nat) => (r:Nat) do return x end";
@@ -234,8 +228,8 @@ let rejected =
     "fun use[A](f:fn(A) -> Nat,x:A) => (r:Nat) do return f(x) end fun main() => (r:Nat) do let \
      f=fun(x:Array[Nat,2])=>size(x) return use(f,[3,7,11]) end";
     "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:()) do var \
-     values:Array[Nat,2]=[3,7] borrow splitMut(values,1) as (left,right) do let escaped=identity(left) \
-     end return () end";
+     values:Array[Nat,2]=[3,7] borrow splitMut(values,1) as (left,right) do let \
+     escaped=identity(left) end return () end";
     "fun wrong[A,B](a:A,b:B) => (r:A) do return b end";
     "fun wrong[A](a:A) => (r:A) do return wrong([a]) end";
   ]
@@ -275,8 +269,8 @@ let () =
     "generic SCI test must reach type-argument permission checking";
   let proof =
     checked
-      "fun count[A,n:Nat](xs:Array[A,n]) => (r:Nat) requires n>0 ensures r==n do return \
-       size(xs) end fun main() => (r:Nat) ensures r==3 do return count([true,false,true]) end"
+      "fun count[A,n:Nat](xs:Array[A,n]) => (r:Nat) requires n>0 ensures r==n do return size(xs) \
+       end fun main() => (r:Nat) ensures r==3 do return count([true,false,true]) end"
   in
   ignore (Prove.admit proof);
   let results = Prove.run proof in
@@ -296,8 +290,8 @@ let () =
   ensure (not (Prove.replay proof stale)) "old generic call rules replayed";
   let wrong =
     checked
-      "fun count[A,n:Nat](xs:Array[A,n]) => (r:Nat) ensures r==n do return 0 end fun main() \
-       => (r:Nat) ensures r==3 do return count([true,false,true]) end"
+      "fun count[A,n:Nat](xs:Array[A,n]) => (r:Nat) ensures r==n do return 0 end fun main() => \
+       (r:Nat) ensures r==3 do return count([true,false,true]) end"
   in
   ensure (not (Prove.success (Prove.run wrong))) "unproved generic contract was exported";
   let undefined_spec =
@@ -362,8 +356,7 @@ let () =
   done;
   with_file ".l" (fun file ->
       write file
-        "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:()) do return () \
-         end";
+        "fun identity[A](x:A) => (r:A) do return x end fun main() => (r:()) do return () end";
       let status, output, errors =
         execute "../bin/main.exe" [ "run"; file; "--entry"; "identity"; "--arg"; "[3,7]" ]
       in
@@ -415,16 +408,14 @@ let () =
           List.iter
             (fun source ->
               write library source;
-              ensure
-                (rejects (fun () -> load ()))
-                "generic module mismatched signature accepted")
+              ensure (rejects (fun () -> load ())) "generic module mismatched signature accepted")
             [
-              "module Generic signature fun identity[A](x:A) => (r:A) end fun identity(x:Nat) \
-               => (r:Nat) do return x end";
+              "module Generic signature fun identity[A](x:A) => (r:A) end fun identity(x:Nat) => \
+               (r:Nat) do return x end";
               "module Generic signature fun identity[A,B](x:A,y:B) => (r:A) end fun \
                identity[X,Y](a:X,b:Y) => (r:Y) do return b end";
-              "module Generic signature fun identity[A,A](x:A) => (r:A) end fun \
-               identity[B](x:B) => (r:B) do return x end";
+              "module Generic signature fun identity[A,A](x:A) => (r:A) end fun identity[B](x:B) \
+               => (r:B) do return x end";
               "module Generic record Hidden do value:Nat end signature fun identity[A](x:Hidden) \
                => (r:A) end fun identity[A](x:Hidden) => (r:A) do return 7 end";
             ]));

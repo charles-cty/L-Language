@@ -29,7 +29,7 @@ let cases =
     ( "fun identity(x:Array[I64,2,3,1]) => (r:Array[I64,2,3,1]) do return transpose(transpose(x)) end fun \
        main() => (r:Array[I64,2,3,1]) do return identity(reshape([2,3,1],[1,2,3,4,5,6])) end",
       Ok "reshape([2,3,1],[1,2,3,4,5,6])" );
-    ( "fun main() => (r:Array[Bool,2,2]) do return boolNot(reshape([2,2],[1,-1,0,3])>0) end",
+    ( "fun main() => (r:Array[Bool,2,2]) do return rank(boolNot,0)(reshape([2,2],[1,-1,0,3])>0) end",
       Ok "reshape([2,2],[false,true,true,false])" );
     ("fun main() => (r:Array[I64,2]) do return rank(sum,1)(reshape([2,0],[])) end", Ok "[0,0]");
     ("fun main() => (r:Array[I64,3]) do return sums([2,-4,5]) end", Ok "[2,-2,3]");

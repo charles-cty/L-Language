@@ -1,24 +1,19 @@
-(** Instructions refer to already evaluated arguments. A span denotes a half-open subrange,
-    enumerated in either direction. The indexing schedules do not allocate intermediate arrays in
-    the language heap. *)
+(** Instructions refer to already evaluated arguments. A span denotes a half-open subrange, copied
+    in index order. The indexing schedules allocate no intermediate language arrays. *)
 type 'a bound = Start | End | Cut of 'a
 
-type 'a span = { input : 'a; lo : 'a bound; hi : 'a bound; backwards : bool }
-type projection = Position | Element
+type 'a span = { input : 'a; lo : 'a bound; hi : 'a bound }
 type writes = Singleton | Batch
 
 type 'a plan =
   | Spans of 'a span list
   | Axes of 'a option * 'a
   | Filter of 'a * 'a
-  | Choose of 'a * 'a * 'a
   | Overlay of writes * 'a * 'a * 'a
-  | Stable of projection * 'a
-  | Adjacent of 'a
 
 type definition = { source : Operator.builtin; plan : int plan }
 
-let full input = { input; lo = Start; hi = End; backwards = false }
+let full input = { input; lo = Start; hi = End }
 
 let definitions =
   let make source plan = { source; plan } in
@@ -26,16 +21,11 @@ let definitions =
     make `Concat (Spans [ full 0; full 1 ]);
     make `Take (Spans [ { (full 1) with hi = Cut 0 } ]);
     make `Drop (Spans [ { (full 1) with lo = Cut 0 } ]);
-    make `Reverse (Spans [ { (full 0) with backwards = true } ]);
     make `Transpose (Axes (None, 0));
     make `PermuteAxes (Axes (Some 0, 1));
     make `Compress (Filter (0, 1));
-    make `Select (Choose (0, 1, 2));
     make `Update (Overlay (Singleton, 0, 1, 2));
     make `Scatter (Overlay (Batch, 0, 1, 2));
-    make `Grade (Stable (Position, 0));
-    make `Sort (Stable (Element, 0));
-    make `Sorted (Adjacent 0);
   ]
 
 let find = function
@@ -47,15 +37,12 @@ let append d = d.plan = Spans [ full 0; full 1 ]
 let bind d values =
   let get = List.nth values in
   let bound = function Cut i -> Cut (get i) | Start -> Start | End -> End in
-  let span s = { input = get s.input; lo = bound s.lo; hi = bound s.hi; backwards = s.backwards } in
+  let span s = { input = get s.input; lo = bound s.lo; hi = bound s.hi } in
   match d.plan with
   | Spans ss -> Spans (List.map span ss)
   | Axes (order, x) -> Axes (Option.map get order, get x)
   | Overlay (kind, x, i, v) -> Overlay (kind, get x, get i, get v)
   | Filter (m, x) -> Filter (get m, get x)
-  | Choose (m, x, y) -> Choose (get m, get x, get y)
-  | Stable (p, x) -> Stable (p, get x)
-  | Adjacent x -> Adjacent (get x)
 
 let name d =
   match d.plan with
@@ -63,9 +50,6 @@ let name d =
   | Axes _ -> "axes"
   | Overlay _ -> "overlay"
   | Filter _ -> "filter"
-  | Choose _ -> "choose"
-  | Stable _ -> "stable"
-  | Adjacent _ -> "adjacent"
 
 (** Bounds and aggregate size are established before allocating the output. [cut] validates the
     scalar before converting to a machine index. *)
@@ -75,24 +59,20 @@ let spans ~vector ~cut ~limit ~overflow ~allocate ~empty pieces =
     let n = Array.length data in
     let bound = function Start -> 0 | End -> n | Cut k -> cut k n in
     let lo = bound s.lo and hi = bound s.hi in
-    (data, lo, hi - lo, s.backwards)
+    (data, lo, hi - lo)
   in
   let pieces = List.map prepare pieces in
   let size =
     List.fold_left
-      (fun offset (_, _, length, _) ->
+      (fun offset (_, _, length) ->
         if length < 0 || (offset > 0 && length > limit - offset) then overflow ();
         offset + length)
       0 pieces
   in
   allocate size;
   let output = Array.make size empty in
-  let write offset (data, lo, length, backwards) =
-    if backwards then
-      for i = 0 to length - 1 do
-        output.(offset + i) <- data.(lo + length - 1 - i)
-      done
-    else Array.blit data lo output offset length;
+  let write offset (data, lo, length) =
+    Array.blit data lo output offset length;
     offset + length
   in
   ignore (List.fold_left write 0 pieces);
@@ -111,15 +91,6 @@ let overlay ~offset ~duplicate ~allocate ~batch data indices values =
   let out = Array.copy data in
   Array.iteri (fun i index -> out.(index) <- values.(i)) offsets;
   out
-
-let stable ~compare ~position projection xs =
-  let order = Array.init (Array.length xs) Fun.id in
-  Array.stable_sort (fun i j -> compare xs.(i) xs.(j)) order;
-  Array.map (match projection with Position -> position | Element -> Array.get xs) order
-
-let adjacent ~compare xs =
-  let rec loop i = i >= Array.length xs || (compare xs.(i - 1) xs.(i) <= 0 && loop (i + 1)) in
-  loop 1
 
 let reindex ~invalid ~allocate shape elements order =
   let rank = List.length shape in

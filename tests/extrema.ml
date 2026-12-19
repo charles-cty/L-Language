@@ -3,53 +3,131 @@ open Harness
 
 let checked = parse_and_check ~file:"extrema.l"
 
+let integer_laws =
+  {|import "../stdlib/extrema_laws.l" as Extrema
+    import "../stdlib/reduction_laws.l" as Reduction
+    theorem minBound[n:Nat](xs:Array[Integer,n],i:Nat): i<n implies minimum(xs)<=xs[i]
+    proof show i<n implies minimum(xs)<=xs[i] by Extrema::minimumBound(xs,i) end
+
+    theorem maxBound[n:Nat](xs:Array[Integer,n],i:Nat): i<n implies maximum(xs)>=xs[i]
+    proof show i<n implies maximum(xs)>=xs[i] by Reduction::maximumGeItem(xs,i) end
+
+    theorem related[n:Nat](xs:Array[Integer,n]): n>0 implies minimum(xs)<=maximum(xs)
+    proof show n>0 implies minimum(xs)<=maximum(xs) by Extrema::bounds(xs) end
+
+    theorem lower[n:Nat](xs:Array[Integer,n],bound:Integer):
+        n>0 implies ((forall v in xs. v>=bound) iff minimum(xs)>=bound)
+    proof
+        show n>0 implies ((forall v in xs. v>=bound) iff minimum(xs)>=bound)
+            by Reduction::minimumLowerBound(xs,bound)
+    end
+
+    theorem upper[n:Nat](xs:Array[Integer,n],bound:Integer):
+        n>0 implies ((forall v in xs. v<=bound) iff maximum(xs)<=bound)
+    proof
+        show n>0 implies ((forall v in xs. v<=bound) iff maximum(xs)<=bound)
+            by Reduction::maximumUpperBound(xs,bound)
+    end
+
+    theorem some[n:Nat](xs:Array[Integer,n]):
+        n>0 implies exists i in iota(n). xs[i]==minimum(xs)
+    proof
+        show n>0 implies exists i in iota(n). xs[i]==minimum(xs) by Extrema::minimumIndex(xs)
+    end
+
+    theorem existsMaximum[n:Nat](xs:Array[Integer,n]):
+        n>0 implies exists value in xs. value==maximum(xs)
+    proof
+        show n>0 implies exists value in xs. value==maximum(xs) by Extrema::maximumItem(xs)
+    end
+
+    theorem translate[n:Nat](xs:Array[Integer,n],b:Integer):
+        n>0 implies minimum(b+xs)==minimum(xs)+b
+    proof
+        assume n>0
+        have minimum(b+xs)==b+minimum(xs) by Extrema::minTranslation(xs,b)
+        show minimum(b+xs)==minimum(xs)+b by arithmetic
+    end
+
+    theorem maxTranslate[n:Nat](xs:Array[Integer,n],b:Integer):
+        n>0 implies maximum(b+xs)==b+maximum(xs)
+    proof
+        show n>0 implies maximum(b+xs)==b+maximum(xs) by Extrema::maxTranslation(xs,b)
+    end
+
+    theorem equivalence[n:Nat](xs:Array[Integer,n],b:Integer):
+        n>0 implies (all(b+xs>=0) iff b>=-minimum(xs))
+    proof
+        show n>0 implies (all(b+xs>=0) iff b>=-minimum(xs)) by Extrema::offsetBound(xs,b)
+    end
+
+    fun prefixed[n:Nat](xs:Array[Integer,n]) ensures minimum(concat([0],xs))<=0 do
+        have minimum(concat([0],xs))<=concat([0],xs)[0] by Extrema::minimumBound(concat([0],xs),0)
+    end
+
+    fun suffixed[n:Nat](xs:Array[Integer,n]) ensures maximum(concat(xs,[toInteger(7)]))>=7 do
+        have maximum(concat(xs,[toInteger(7)]))>=concat(xs,[toInteger(7)])[n]
+            by Reduction::maximumGeItem(concat(xs,[toInteger(7)]),n)
+    end
+
+    theorem guarded[n:Nat](xs:Array[Integer,n]): n==0 or n>0
+    proof
+        case n==0 do
+            show n==0 or n>0 by arithmetic
+        else
+            have minimum(xs)<=maximum(xs) by Extrema::bounds(xs)
+            show n==0 or n>0 by arithmetic
+        end
+    end|}
+
 let good =
   [
-    "theorem minBound[n:Nat](xs:Array[Integer,n],i:Nat):i<n implies minimum(xs)<=xs[i]proof assume i<n \
-     show minimum(xs)<=xs[i]by arithmetic end";
-    "theorem maxBound[n:Nat](xs:Array[Integer,n],i:Nat):i<n implies maximum(xs)>=xs[i]proof assume i<n \
-     show maximum(xs)>=xs[i]by arithmetic end";
-    "theorem related[n:Nat](xs:Array[Integer,n]):n>0 implies minimum(xs)<=maximum(xs)proof assume n>0 \
-     show minimum(xs)<=maximum(xs)by arithmetic end";
-    "theorem lower[n:Nat](xs:Array[Integer,n],bound:Integer):n>0 implies ((forall v in xs. v>=bound)iff \
-     minimum(xs)>=bound)proof assume n>0 show (forall v in xs. v>=bound)iff minimum(xs)>=bound by \
-     arithmetic end";
-    "theorem upper[n:Nat](xs:Array[Integer,n],bound:Integer):n>0 implies ((forall v in xs. v<=bound)iff \
-     maximum(xs)<=bound)proof assume n>0 show (forall v in xs. v<=bound)iff maximum(xs)<=bound by \
-     arithmetic end";
+    integer_laws;
     "theorem lower[n:Nat](xs:Array[Nat,n]):n>0 implies minimum(xs)>=0 proof assume n>0 show \
      minimum(xs)>=0 by arithmetic end";
-    "theorem some[n:Nat](xs:Array[Integer,n]):n>0 implies exists i in iota(n). xs[i]==minimum(xs)proof \
-     assume n>0 show exists i in iota(n). xs[i]==minimum(xs)by arithmetic end";
-    "theorem existsMaximum[n:Nat](xs:Array[Integer,n]):n>0 implies exists value in xs. \
-     value==maximum(xs)proof assume n>0 show exists value in xs. value==maximum(xs)by arithmetic \
-     end";
-    "theorem translate[n:Nat](xs:Array[Integer,n],b:Integer):n>0 implies minimum(xs+b)==minimum(xs)+b \
-     proof assume n>0 show minimum(xs+b)==minimum(xs)+b by arithmetic end";
-    "theorem maxTranslate[n:Nat](xs:Array[Integer,n],b:Integer):n>0 implies \
-     maximum(b+xs)==b+maximum(xs)proof assume n>0 show maximum(b+xs)==b+maximum(xs)by arithmetic \
-     end";
-    "theorem equivalence[n:Nat](xs:Array[Integer,n],b:Integer):n>0 implies (all(b+xs>=0)iff \
-     b>=-minimum(xs))proof assume n>0 show all(b+xs>=0)iff b>=-minimum(xs)by arithmetic end";
     "theorem singleton(x:Integer):minimum([x])==x and maximum([x])==x proof show minimum([x])==x \
      and maximum([x])==x by arithmetic end";
     "fun literal()ensures minimum([3,-7,11])==-7 ensures maximum([3,-7,11])==11 do end";
-    "fun prefixed[n:Nat](xs:Array[Integer,n])ensures minimum(concat([0],xs))<=0 do end";
-    "fun suffixed[n:Nat](xs:Array[Integer,n])ensures maximum(concat(xs,[toInteger(7)]))>=7 do have \
-     maximum(concat(xs,[toInteger(7)]))>=concat(xs,[toInteger(7)])[n] by arithmetic end";
-    "fun bounded[n:Nat](xs:Array[I64,n],i:Nat)requires i<n ensures minimum(xs)<=xs[i] ensures \
-     maximum(xs)>=xs[i]do end";
-    "fun current(b:borrow Buffer[Nat])requires bufferLength(b)>0 ensures \
-     minimum(bufferValues(b))>=0 do end";
-    "fun fillValues(xs:borrow MutSlice[Nat])requires viewLength(xs)>0 ensures \
-     minimum(values(xs))==7 and maximum(values(xs))==7 do fill(xs,7)end";
-    "theorem guarded[n:Nat](xs:Array[Integer,n]):n==0 or n>0 proof case n==0 do show n==0 or n>0 by \
-     arithmetic else have minimum(xs)<=maximum(xs)by arithmetic show n==0 or n>0 by arithmetic end \
-     end";
-    "theorem nested[n:Nat](xs:Array[Integer,n]):forall k in iota(n). minimum(take(k+1,xs))<=xs[k]proof \
-     show forall k in iota(n). minimum(take(k+1,xs))<=xs[k]by arithmetic end";
-    "fun snapshot(xs:borrow MutSlice[Nat])requires viewLength(xs)>0 requires minimum(values(xs))==3 \
-     ensures minimum(old(values(xs)))==3 ensures minimum(values(xs))==7 do fill(xs,7)end";
+    {|import "../stdlib/extrema_laws.l" as Extrema
+      fun bounded[n:Nat](xs:Array[I64,n],i:Nat)
+          requires i<n
+          ensures minimum(xs)<=xs[i]
+          ensures maximum(xs)>=xs[i]
+      do
+          have minimum(xs)<=xs[i] and maximum(xs)>=xs[i] by Extrema::i64Bounds(xs,i)
+      end
+
+      fun current(b:borrow Buffer[Nat])
+          requires bufferLength(b)>0
+          ensures minimum(bufferValues(b))>=0
+      do end
+
+      fun fillValues(xs:borrow MutSlice[Nat])
+          requires viewLength(xs)>0
+          ensures minimum(values(xs))==7 and maximum(values(xs))==7
+      do
+          fill(xs,7)
+          have forall item in values(xs). item==7 by arithmetic
+          have minimum(values(xs))==7 and maximum(values(xs))==7 by Extrema::natConstant(values(xs),7)
+      end
+
+      theorem prefixMinimum[n:Nat](xs:Array[Integer,n],k:Nat): k<n implies minimum(take(k+1,xs))<=xs[k]
+      proof
+          assume k<n
+          have minimum(take(k+1,xs))<=take(k+1,xs)[k] by Extrema::minimumBound(take(k+1,xs),k)
+          show minimum(take(k+1,xs))<=xs[k] by arithmetic
+      end
+
+      fun snapshot(xs:borrow MutSlice[Nat])
+          requires viewLength(xs)>0
+          requires minimum(values(xs))==3
+          ensures minimum(old(values(xs)))==3
+          ensures minimum(values(xs))==7
+      do
+          fill(xs,7)
+          have forall item in values(xs). item==7 by arithmetic
+          have minimum(values(xs))==7 and maximum(values(xs))==7 by Extrema::natConstant(values(xs),7)
+      end|};
   ]
 
 let bad =
@@ -57,34 +135,36 @@ let bad =
     "fun empty(xs:Array[Integer,0])ensures minimum(xs)==minimum(xs)do end";
     "fun empty(xs:Array[Integer,0])ensures maximum(xs)==maximum(xs)do end";
     "fun absent[n:Nat](xs:Array[Integer,n])ensures minimum(xs)<=maximum(xs)do end";
-    "theorem wrong[n:Nat](xs:Array[Integer,n]):n>0 implies minimum(xs)>=maximum(xs)proof assume n>0 show \
-     minimum(xs)>=maximum(xs)by arithmetic end";
-    "theorem wrong[n:Nat](xs:Array[Integer,n],i:Nat):i<n implies minimum(xs)==xs[i]proof assume i<n show \
-     minimum(xs)==xs[i]by arithmetic end";
-    "theorem wrong[n:Nat](xs:Array[Integer,n],b:Integer):n>0 implies minimum(xs+b)==minimum(xs)-b proof \
-     assume n>0 show minimum(xs+b)==minimum(xs)-b by arithmetic end";
+    "theorem wrong[n:Nat](xs:Array[Integer,n]):n>0 implies minimum(xs)>=maximum(xs)proof assume \
+     n>0 show minimum(xs)>=maximum(xs)by arithmetic end";
+    "theorem wrong[n:Nat](xs:Array[Integer,n],i:Nat):i<n implies minimum(xs)==xs[i]proof assume \
+     i<n show minimum(xs)==xs[i]by arithmetic end";
+    "theorem wrong[n:Nat](xs:Array[Integer,n],b:Integer):n>0 implies minimum(xs+b)==minimum(xs)-b \
+     proof assume n>0 show minimum(xs+b)==minimum(xs)-b by arithmetic end";
     "fun lower[n:Nat](xs:Array[Integer,n])requires n>0 ensures minimum(xs)>=0 do end";
     "fun outOfRange[n:Nat](xs:Array[Integer,n])requires n>0 ensures xs[n]>=minimum(xs)do end";
-    "fun overflow[n:Nat](xs:Array[I64,n],b:I64)requires n>0 ensures minimum(xs+b)==minimum(xs)+b do end";
+    "fun overflow[n:Nat](xs:Array[I64,n],b:I64)requires n>0 ensures minimum(xs+b)==minimum(xs)+b \
+     do end";
     "fun literalOverflow()ensures minimum([9223372036854775807]+1)==-9223372036854775808 do end";
     "fun prefixOverflow()ensures minimum(concat([0],sums([9223372036854775807,1,-1])))<=0 do end";
     "fun stale(b:borrow Buffer[Nat])requires bufferLength(b)>0 do have minimum(bufferValues(b))>=0 \
      by arithmetic bufferTruncate(b,0)have minimum(bufferValues(b))>=0 by arithmetic end";
     "fun changed(xs:borrow MutSlice[Nat])requires viewLength(xs)>0 requires minimum(values(xs))==3 \
      ensures minimum(values(xs))==3 do fill(xs,7)end";
-    "fun unused[n:Nat](xs:Array[Integer,n])requires n>0 do have minimum(xs)>=0 implies maximum(xs)>=0 \
-     proof assume minimum(xs)>=0 show maximum(xs)>=0 by arithmetic end have minimum(xs)>=0 by \
-     arithmetic end";
+    "fun unused[n:Nat](xs:Array[Integer,n])requires n>0 do have minimum(xs)>=0 implies \
+     maximum(xs)>=0 proof assume minimum(xs)>=0 show maximum(xs)>=0 by arithmetic end have \
+     minimum(xs)>=0 by arithmetic end";
     "fun guard[n:Nat](xs:Array[Integer,n],b:Bool)requires b implies n>0 ensures \
      minimum(xs)<=maximum(xs)do end";
-    "fun partial[n:Nat](xs:Array[Integer,n]) => (r:Integer)requires n>0 ensures r==sum(xs)do return \
-     sum(take(n-1,xs))end";
+    "fun partial[n:Nat](xs:Array[Integer,n]) => (r:Integer)requires n>0 ensures r==sum(xs)do \
+     return sum(take(n-1,xs))end";
     "fun overflow[n:Nat](xs:Array[I64,n])ensures sum(take(n,xs))==sum(xs)do end";
-    "theorem scope[n:Nat](xs:Array[Integer,n]):(forall k in iota(n). minimum(take(k+1,xs))>=0)implies \
-     n>0 proof assume forall k in iota(n). minimum(take(k+1,xs))>=0 show n>0 by arithmetic end";
-    "theorem scope[n:Nat](xs:Array[Integer,n]):(exists k in iota(n). minimum(take(k+1,xs))>=0)implies \
-     minimum(xs)>=0 proof assume exists k in iota(n). minimum(take(k+1,xs))>=0 show minimum(xs)>=0 \
-     by arithmetic end";
+    "theorem scope[n:Nat](xs:Array[Integer,n]):(forall k in iota(n). \
+     minimum(take(k+1,xs))>=0)implies n>0 proof assume forall k in iota(n). \
+     minimum(take(k+1,xs))>=0 show n>0 by arithmetic end";
+    "theorem scope[n:Nat](xs:Array[Integer,n]):(exists k in iota(n). \
+     minimum(take(k+1,xs))>=0)implies minimum(xs)>=0 proof assume exists k in iota(n). \
+     minimum(take(k+1,xs))>=0 show minimum(xs)>=0 by arithmetic end";
   ]
 
 let good_program source =
@@ -102,8 +182,8 @@ let good_program source =
 let independent_models balance =
   let extrema =
     checked
-      "fun extrema[n:Nat](xs:Array[I64,n]) => (r:(I64,I64))do return (minimum(xs),maximum(xs))end fun \
-       feasible[n:Nat](xs:Array[Integer,n],opening:Integer) => (r:Bool)do return \
+      "fun extrema[n:Nat](xs:Array[I64,n]) => (r:(I64,I64))do return (minimum(xs),maximum(xs))end \
+       fun feasible[n:Nat](xs:Array[Integer,n],opening:Integer) => (r:Bool)do return \
        all(opening+concat([0],sums(xs))>=0)end"
     |> Prove.admit
   in
@@ -132,7 +212,7 @@ let independent_models balance =
         ensure
           (match (sorted, result) with
           | [], Error failure ->
-              String.starts_with ~prefix:"DomainError: empty extremum" failure.message
+              String.starts_with ~prefix:"BoundsError" failure.message
           | lower :: _, Ok value ->
               Interpret.display value = Printf.sprintf "(%d,%d)" lower (List.hd (List.rev sorted))
           | _ -> false)
@@ -230,7 +310,8 @@ let () =
           (rejects (fun () -> Prove.admit program))
           ("unproved extrema claim admitted: " ^ source))
     bad;
-  let balance = good_program (read "../examples/balance.l") in
+  let balance = Modules.load ~file:"../examples/balance.l" |> Elaborate.check in
+  ensure (Prove.success (Prove.run balance)) "opening balance proof";
   independent_models (Prove.admit balance);
   ensure
     (match Interpret.run (Prove.admit balance) ~entry:"main" [] with
@@ -258,13 +339,13 @@ let () =
     (List.exists
        (fun (e : Prove.evidence) ->
          e.subject = "shiftedNonnegative"
-         && List.mem "trusted finite extrema rules" e.dependencies
-         && List.mem "theorem:ExtremaLaws::minTranslation" e.dependencies)
+         && List.mem "theorem:ExtremaLaws::offsetBound" e.dependencies)
        report.goals)
     "extrema theorem import dependency";
   let admitted = Prove.admit program in
   with_file "" (fun output ->
-      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true admitted ~entry:"main";
+      Emit_c.build ~reachable_only:true ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true
+        admitted ~entry:"main";
       let status, result, errors = execute output [] in
       ensure (status = Unix.WEXITED 0 && result = "(-7,11)" && errors = "") "extrema example native");
   List.iter
@@ -281,8 +362,8 @@ let () =
                 status = Unix.WEXITED 2 && result = "" && String.starts_with ~prefix errors)
             "native extrema boundary domain"))
     [
-      ("fun main() => (r:I64)do return minimum([])end", Error "DomainError");
-      ("fun main() => (r:I64)do return maximum([])end", Error "DomainError");
+      ("fun main() => (r:I64)do return minimum([])end", Error "BoundsError");
+      ("fun main() => (r:I64)do return maximum([])end", Error "BoundsError");
       ( "fun main() => (r:(I64,I64))do return \
          (minimum([-9223372036854775808,9223372036854775807]),maximum([-9223372036854775808,9223372036854775807]))end",
         Ok "(-9223372036854775808,9223372036854775807)" );

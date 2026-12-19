@@ -1,3 +1,19 @@
 (install
  (section share)
- (files reduction_laws.l prelude.l rewrite.l sequence.l set.l map.l multiset.l))
+ (files
+  array_laws.l
+  array_rank_laws.l
+  extrema_laws.l
+  map.l
+  multiset.l
+  ordered_fold_laws.l
+  ordering.l
+  ordering_laws.l
+  parent_vectors.l
+  prelude.l
+  reduction_laws.l
+  reversal.l
+  rewrite.l
+  sequence.l
+  set.l
+  structured_fold_laws.l))

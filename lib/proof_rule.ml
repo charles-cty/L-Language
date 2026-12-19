@@ -34,7 +34,6 @@ type 'term t =
   | Contextual of 'term * 'term
   | Chain of 'term t list
   | Assumption
-  | Grade_order
   | Linear_arithmetic of string
   | Interval
   | Empty_forall
@@ -81,7 +80,6 @@ let rec name = function
   | Theorem name -> "theorem application: " ^ name
   | Function_contract name -> "checked function contract: " ^ name
   | Assumption -> "local equality/assumption"
-  | Grade_order -> "grade ordering"
   | Interval -> "linear simplification and integer bounds"
   | Linear_arithmetic _ -> "trusted cvc5/QF_LIA"
   | Empty_forall -> "empty bounded forall"
@@ -136,7 +134,6 @@ let rec dependencies = function
   | Array_extensionality | Bounded_forall | Bounded_exists | Natural_induction | Array_induction
   | Induction_hypothesis | Exhaustive_match | Inconsistent_premises | Coordinate_congruence
   | Vacuous_implication | Callback_domain | Value_extensionality | Theorem _ | Assumption
-  | Grade_order | Empty_forall | Conjunction | Shape_equality | Implication_introduction
-  | Scoped_completion | Goal_identity | Chain_endpoints | Case_elimination | Structured_completion
-  | Termination ->
+  | Empty_forall | Conjunction | Shape_equality | Implication_introduction | Scoped_completion
+  | Goal_identity | Chain_endpoints | Case_elimination | Structured_completion | Termination ->
       [ "proof rules"; "primitive contracts" ]

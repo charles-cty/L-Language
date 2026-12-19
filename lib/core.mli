@@ -160,6 +160,7 @@ val observes_storage : function_decl -> bool
 val functions : t -> function_decl list
 val function_at : t -> Diagnostic.span -> string
 val reachable : t -> entry:string -> function_decl list
+val linked : t -> function_decl list
 val function_by_id : t -> function_id -> function_decl
 val syntax : t -> Syntax.program
 val guards : t -> guard list
@@ -288,7 +289,6 @@ module Normal : sig
     | Primitive of Operator.primitive * value list
     | Access of Container.definition * value list
     | Construct of Array_plan.definition * value list
-    | Reduce of Reduction.definition * value
     | Rank of int list * value * value list
     | Call of function_id * binding list * typ list * value list
     | Resume of binding * value
@@ -317,6 +317,7 @@ module Normal : sig
   val function_by_id : t -> function_id -> function_decl
   val syntax : t -> Syntax.program
   val reachable : t -> entry:string -> function_decl list
+  val reachable_from : t -> function_id list -> function_decl list
   val function_at : t -> Diagnostic.span -> string
   val record_paths : t -> string -> (int list * int) list
   val value_type : value -> value_type

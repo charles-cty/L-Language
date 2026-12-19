@@ -21,21 +21,20 @@ let good =
      scanl(sub,7,[3,11])==[7,4,-7]do end";
     "fun safe()ensures foldr(add,0,[9223372036854775807,1,-1])==9223372036854775807 do end";
     "fun safe()ensures foldl(add,0,[-1,1,9223372036854775807])==9223372036854775807 do end";
-    "fun scan[n:Nat](xs:Array[Integer,n],initial:Integer)ensures size(scanl(add,initial,xs))==n+1 ensures \
-     scanl(add,initial,xs)[0]==initial ensures scanl(add,initial,xs)[n]==foldl(add,initial,xs)do \
-     end";
+    "fun scan[n:Nat](xs:Array[Integer,n],initial:Integer)ensures size(scanl(add,initial,xs))==n+1 \
+     ensures scanl(add,initial,xs)[0]==initial ensures \
+     scanl(add,initial,xs)[n]==foldl(add,initial,xs)do end";
     "fun prefix[n:Nat](xs:Array[Integer,n],k:Nat)requires k<=n ensures \
      scanl(sub,toInteger(7),xs)[k]==foldl(sub,toInteger(7),take(k,xs))do end";
-    "fun prefixSums[n:Nat](xs:Array[Integer,n],k:Nat)requires k<n ensures sums(xs)[k]==sum(take(k+1,xs)) \
-     ensures size(sums(xs))==n do end";
-    "fun short[n:Nat](xs:Array[Integer,n])ensures foldl(fun(acc:Integer,item:Integer)=>if true then acc \
-     else 1/0 end,toInteger(3),xs)==toInteger(3)do end";
+    "fun prefixSums[n:Nat](xs:Array[Integer,n],k:Nat)requires k<n ensures \
+     sums(xs)[k]==sum(take(k+1,xs)) ensures size(sums(xs))==n do end";
+    "fun short[n:Nat](xs:Array[Integer,n])ensures foldl(fun(acc:Integer,item:Integer)=>if true \
+     then acc else 1/0 end,toInteger(3),xs)==toInteger(3)do end";
     "fun different[n:Nat](xs:Array[Integer,n])ensures \
      foldr(fun(item:Integer,acc:Integer)=>acc,toInteger(3),xs)==toInteger(3)do end";
-    "theorem fold[n:Nat](xs:Array[Integer,n]):foldl(sub,toInteger(0),xs)==-sum(xs)proof induct xs do \
-     case empty do show foldl(sub,toInteger(0),xs)==-sum(xs)by arithmetic end case append do have \
-     foldl(sub,toInteger(0),take(n-1,xs))==-sum(take(n-1,xs))by induction show \
-     foldl(sub,toInteger(0),xs)==-sum(xs)by induction end end end";
+    {|import "../stdlib/ordered_fold_laws.l" as Folds
+      theorem fold[n:Nat](xs:Array[Integer,n]): foldl(sub,toInteger(0),xs)==-sum(xs)
+      proof show foldl(sub,toInteger(0),xs)==-sum(xs) by Folds::subtractLeft(xs) end|};
     "fun tuple()ensures \
      foldl(fun(acc:(I64,I64),item:I64)=>(acc.0+item,acc.1+1),(0,0),[3,7])==(10,2)do end";
     "fun boolean()ensures foldl(fun(acc:Bool,item:Bool)=>acc and item,true,[true,false])==false do \
@@ -75,8 +74,10 @@ let bad =
      foldl(fun(acc:Array[Nat,2],item:Bytes)=>acc,seed,xs)==seed by arithmetic end";
   ]
 
-let good_program source =
-  let program = checked source in
+let good_program ?file source =
+  let program =
+    match file with Some file -> Modules.load ~file |> Elaborate.check | None -> checked source
+  in
   let report = Prove.run program in
   if not (Prove.success report) then
     List.iter
@@ -190,11 +191,9 @@ let () =
       let program = checked source in
       ensure (not (Prove.success (Prove.run program))) source;
       if Core.proofs program <> [] then
-        ensure
-          (rejects (fun () -> Prove.admit program))
-          ("undefined fold claim admitted: " ^ source))
+        ensure (rejects (fun () -> Prove.admit program)) ("undefined fold claim admitted: " ^ source))
     bad;
-  let program = good_program (read "../examples/ordered_folds.l") in
+  let program = good_program ~file:"../examples/ordered_folds.l" "ordered folds example" in
   let report = Prove.run program in
   let record = Prove.json program report in
   ensure (Prove.replay program record) "ordered fold replay";
@@ -217,10 +216,10 @@ let () =
   let admitted = Prove.admit program in
   let natural =
     good_program
-      "fun sumLoop[n:Nat](xs:Array[Nat,n],seed:Nat) => (r:Nat)effects {} ensures r==foldl(add,seed,xs)do \
-       var i:Nat=0 var acc=seed while i<n invariant i<=n invariant acc==foldl(add,seed,take(i,xs)) \
-       decreases n-i do acc:=acc+xs[i]i:=i+1 end return acc end fun main() => (r:Nat)do return \
-       sumLoop([3,7,11],2)end"
+      "fun sumLoop[n:Nat](xs:Array[Nat,n],seed:Nat) => (r:Nat)effects {} ensures \
+       r==foldl(add,seed,xs)do var i:Nat=0 var acc=seed while i<n invariant i<=n invariant \
+       acc==foldl(add,seed,take(i,xs)) decreases n-i do acc:=acc+xs[i]i:=i+1 end return acc end \
+       fun main() => (r:Nat)do return sumLoop([3,7,11],2)end"
     |> Prove.admit
   in
   ensure
@@ -244,7 +243,8 @@ let () =
     | _ -> false)
     "ordered fold interpreter";
   with_file "" (fun output ->
-      Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true admitted ~entry:"main";
+      Emit_c.build ~reachable_only:true ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true
+        admitted ~entry:"main";
       let status, result, errors = execute output [] in
       ensure
         (status = Unix.WEXITED 0 && result = "(-3,-1,[0,-1,-3])" && errors = "")
@@ -253,8 +253,8 @@ let () =
     (fun (source, expected) ->
       let admitted = checked source |> Prove.admit in
       with_file "" (fun output ->
-          Emit_c.build ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true admitted
-            ~entry:"main";
+          Emit_c.build ~reachable_only:true ~runtime:"../runtime/l_runtime.h" ~output ~sanitize:true
+            admitted ~entry:"main";
           let status, result, errors = execute output [] in
           ensure
             (match expected with
@@ -263,8 +263,7 @@ let () =
                 status = Unix.WEXITED 2 && result = "" && String.starts_with ~prefix errors)
             "native ordered overflow/domain model"))
     [
-      ( "fun main() => (r:I64)do return foldl(add,0,[9223372036854775807,1,-1])end",
-        Error "Overflow" );
+      ("fun main() => (r:I64)do return foldl(add,0,[9223372036854775807,1,-1])end", Error "Overflow");
       ( "fun main() => (r:I64)do return foldr(add,0,[9223372036854775807,1,-1])end",
         Ok "9223372036854775807" );
       ( "fun main() => (r:Array[I64,4])do return scanl(add,0,[9223372036854775807,1,-1])end",
@@ -294,21 +293,20 @@ let () =
       Sys.remove directory;
       Unix.mkdir directory 0o700;
       let library = Filename.concat directory "folds.l"
+      and laws = Filename.concat directory "array_laws.l"
       and main = Filename.concat directory "main.l" in
       Fun.protect
         ~finally:(fun () ->
-          List.iter (fun path -> if Sys.file_exists path then Sys.remove path) [ library; main ];
+          List.iter
+            (fun path -> if Sys.file_exists path then Sys.remove path)
+            [ library; laws; main ];
           Unix.rmdir directory)
         (fun () ->
-          write library
-            "module Folds export theorem left[n:Nat](xs:Array[Integer,n]): \
-             foldl(sub,toInteger(0),xs)==-sum(xs)proof induct xs do case empty do show \
-             foldl(sub,toInteger(0),xs)==-sum(xs)by arithmetic end case append do have \
-             foldl(sub,toInteger(0),take(n-1,xs))==-sum(take(n-1,xs))by induction show \
-             foldl(sub,toInteger(0),xs)==-sum(xs)by induction end end end";
+          write laws (read "../stdlib/array_laws.l");
+          write library (read "../stdlib/ordered_fold_laws.l");
           write main
-            "import \"folds.l\"as F fun use[n:Nat](xs:Array[Integer,n]) => (r:Integer) ensures \
-             r==-sum(xs)do have foldl(sub,toInteger(0),xs)==-sum(xs)by F::left(xs) return \
+            "import \"folds.l\" as F fun use[n:Nat](xs:Array[Integer,n]) => (r:Integer) ensures \
+             r==-sum(xs)do have foldl(sub,toInteger(0),xs)==-sum(xs)by F::subtractLeft(xs) return \
              foldl(sub,toInteger(0),xs)end fun main() => (r:Integer)do return use([3,7])end";
           let imported = L_language.Modules.load ~file:main |> Elaborate.check in
           let report = Prove.run imported in
@@ -320,7 +318,7 @@ let () =
                (fun (e : Prove.evidence) ->
                  e.subject = "use"
                  && List.mem "trusted ordered fold and scan rules" e.dependencies
-                 && List.mem "theorem:Folds::left" e.dependencies)
+                 && List.mem "theorem:OrderedFoldLaws::subtractLeft" e.dependencies)
                report.goals)
             "fold dependency lost across import";
           let admitted = Prove.admit imported in

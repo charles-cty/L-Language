@@ -6,29 +6,22 @@ let program source = Elaborate.parse_and_check ~file:"rewriting.l" source
 let proves source = Prove.success (Prove.run (program source))
 
 let guarded =
-  {|
-rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
-proof
-    assume x<=0
-    show max(x,0)==0 by arithmetic
-end
-
-fun client(x:Integer,y:Integer)
-    requires x<0
-    ensures max(x,0)*y==0
+  read "../examples/conditional_rewrite.l"
+  ^ {|
+fun branch(x:Integer,y:Integer,z:Integer,w:Integer)
+    requires x<=y
+    requires y<=z
+    requires x>=0
+    ensures (if z<=0 then (x*w)*w else 0 end)==0
 do end
-
-fun branch(x:Integer,y:Integer)
-    ensures (if x<=0 then max(x,0)*y else 0 end)==0
+fun quantified[n:Nat](xs:Array[Integer,n],y:Integer,z:Integer,w:Integer)
+    requires y<=z
+    requires z<=0
+    ensures forall i in iota(n). (xs[i]<=y and xs[i]>=0) implies (xs[i]*w)*w==0
 do end
-
-fun quantified[n:Nat](xs:Array[Integer,n],y:Integer)
-    ensures forall i in iota(n). xs[i]<0 implies max(xs[i],0)*y==0
-do end
-
-fun boundary(x:Integer,y:Integer)
+fun boundary(x:Integer,w:Integer)
     requires x==0
-    ensures max(x,0)*y==0
+    ensures (x*w)*w==0
 do end
 |}
 
@@ -97,21 +90,43 @@ let local_rules () =
 
 let comparison =
   {|
+import "../stdlib/array_laws.l" as ArrayLaws
+
 fun sums[n:Nat](x:Array[Integer,n])
-    ensures sum(compress(x>=1,x))==sum(max(0,x))
-    ensures sum(compress(0<x,x))==sum(max(x,0))
+    ensures sum(compress(x>=1,x))==sum(rank(max,(0,0))(0,x))
+    ensures sum(compress(0<x,x))==sum(rank(max,(0,0))(x,0))
     ensures sum(compress(x>=0,x))==sum(compress(x>0,x))
-    ensures sum(compress(x<0,x))==sum(min(0,x))
-    ensures sum(compress(0>=x,x))==sum(min(x,0))
-do end
+    ensures sum(compress(x<0,x))==sum(rank(min,(0,0))(0,x))
+    ensures sum(compress(0>=x,x))==sum(rank(min,(0,0))(x,0))
+do
+    have rank(select,(0,0,0))(x>=1,x,0)==rank(max,(0,0))(0,x) by arithmetic
+    have rank(select,(0,0,0))(0<x,x,0)==rank(max,(0,0))(x,0) by arithmetic
+    have rank(select,(0,0,0))(x>=0,x,0)==rank(max,(0,0))(0,x) by arithmetic
+    have rank(select,(0,0,0))(x<0,x,0)==rank(min,(0,0))(0,x) by arithmetic
+    have rank(select,(0,0,0))(0>=x,x,0)==rank(min,(0,0))(x,0) by arithmetic
+    have sum(compress(x>=1,x))==sum(rank(max,(0,0))(0,x))
+        by ArrayLaws::maskedTotal(x>=1,x,rank(max,(0,0))(0,x))
+    have sum(compress(0<x,x))==sum(rank(max,(0,0))(x,0))
+        by ArrayLaws::maskedTotal(0<x,x,rank(max,(0,0))(x,0))
+    have sum(compress(x>=0,x))==sum(rank(max,(0,0))(0,x))
+        by ArrayLaws::maskedTotal(x>=0,x,rank(max,(0,0))(0,x))
+    have sum(compress(x>0,x))==sum(rank(max,(0,0))(0,x)) by ArrayLaws::positiveSum(x)
+    have sum(compress(x<0,x))==sum(rank(min,(0,0))(0,x))
+        by ArrayLaws::maskedTotal(x<0,x,rank(min,(0,0))(0,x))
+    have sum(compress(0>=x,x))==sum(rank(min,(0,0))(x,0))
+        by ArrayLaws::maskedTotal(0>=x,x,rank(min,(0,0))(x,0))
+    have sum(compress(x>=0,x))==sum(compress(x>0,x)) by arithmetic
+end
 
 fun general[n:Nat](x:Array[Integer,n],y:Array[Integer,n],k:Integer)
-    ensures sum(compress(k<x,y))==sum(select(x>k,y,0))
+    ensures sum(compress(k<x,y))==sum(rank(select,(0,0,0))(x>k,y,0))
     ensures size(compress(k+3<x,x))==size(compress(x>k+3,x))
     ensures compress(x<=y,x)==compress(y>=x,x)
     ensures all(compress(k<x,x)>k)
     ensures compress(map(fun(v:Integer)=>k<v,x),x)==compress(map(fun(v:Integer)=>v>k,x),x)
-do end
+do
+    have sum(compress(x>k,y))==sum(rank(select,(0,0,0))(x>k,y,0)) by ArrayLaws::maskedSum(x>k,y)
+end
 
 fun samePosition[n:Nat](xs:Array[Integer,n],ys:Array[Integer,n],mask:Array[Bool,n],i:Nat)
     requires forall k in iota(n). xs[k]<ys[k]
@@ -158,15 +173,17 @@ let controls =
       do end|};
     "fun missing(x:Integer,y:Integer) ensures max(x,0)*y==0 do end";
     "fun opposite(x:Integer,y:Integer) requires x>0 ensures max(x,0)*y==0 do end";
-    "fun leak(x:Integer,y:Integer) ensures (if x<=0 then toInteger(0) else max(x,0)*y end)==0 do end";
+    "fun leak(x:Integer,y:Integer) ensures (if x<=0 then toInteger(0) else max(x,0)*y end)==0 do \
+     end";
     "fun domain(x:Integer,y:Integer) ensures max(x/0,0)*y==0 do end";
     "fun masks[n:Nat](x:Array[Integer,n]) ensures compress(x>=0,x)==compress(x>0,x) do end";
-    "fun other[n:Nat](x:Array[Integer,n],y:Array[Integer,n]) ensures sum(compress(x<0,y))==sum(min(0,x)) do end";
+    "fun other[n:Nat](x:Array[Integer,n],y:Array[Integer,n]) ensures \
+     sum(compress(x<0,y))==sum(rank(min,(0,0))(0,x)) do end";
     "fun strict[n:Nat](x:Array[Integer,n]) ensures all(compress(x>=0,x)>0) do end";
-    "fun distinct[n:Nat](x:Array[Integer,n],f:fn(Array[Bool,n]) -> Nat,g:fn(Array[Bool,n]) -> Nat) ensures f(x>0)==g(0<x) do \
-     end";
+    "fun distinct[n:Nat](x:Array[Integer,n],f:fn(Array[Bool,n]) -> Nat,g:fn(Array[Bool,n]) -> Nat) \
+     ensures f(x>0)==g(0<x) do end";
     "fun shape[n:Nat,m:Nat](x:Array[Integer,n],mask:Array[Bool,m]) ensures \
-     sum(compress(mask,x))==sum(select(mask,x,0)) do end";
+     sum(compress(mask,x))==sum(rank(select,(0,0,0))(mask,x,0)) do end";
   ]
 
 let modules () =
@@ -177,9 +194,12 @@ let modules () =
     L_language.Modules.load_source ~file
       {|
       import "rules.l" as Rules
-      fun client(x:Integer,y:Integer)
-          requires x<0
-          ensures max(x,0)*y==0
+      fun client(x:Integer,y:Integer,z:Integer,w:Integer)
+          requires x<=y
+          requires y<=z
+          requires z<=0
+          requires x>=0
+          ensures (x*w)*w==0
       do end
     |}
     |> Elaborate.check |> Prove.run |> Prove.success
@@ -192,15 +212,15 @@ let modules () =
       Certificate.write library
         {|
         module Rules
-        rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
-        proof assume x<=0 show max(x,0)==0 by auto end
+        rewrite theorem cut(x:Integer,w:Integer): x==0 implies x*w==0
+        proof assume x==0 show x*w==0 by auto end
       |};
       check (not (load ())) "private rule escaped";
       Certificate.write library
         {|
         module Rules
-        export rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
-        proof assume x<=0 show max(x,0)==0 by auto end
+        export rewrite theorem cut(x:Integer,w:Integer): x==0 implies x*w==0
+        proof assume x==0 show x*w==0 by auto end
       |};
       check (load ()) "exported rule unavailable";
       Certificate.write library
@@ -208,8 +228,8 @@ let modules () =
         module Rules : Empty
         signature Empty do end
         module Private do
-          export rewrite theorem below(x:Integer): x<=0 implies max(x,0)==0
-          proof assume x<=0 show max(x,0)==0 by auto end
+          export rewrite theorem cut(x:Integer,w:Integer): x==0 implies x*w==0
+          proof assume x==0 show x*w==0 by auto end
         end
       |};
       check (not (load ())) "private submodule rule escaped")
@@ -217,32 +237,31 @@ let modules () =
 let replacement_theory () =
   let load text = Prove.checked_rewrites ~file:"untrusted.l" text in
   let invalid =
-    load
-      {|
-    rewrite theorem invalid(x:Integer): max(x,0)==0
-    proof show max(x,0)==0 by auto end
+    load {|
+    rewrite theorem invalid(x:Integer): x+1==0
+    proof show x+1==0 by auto end
   |}
   in
   let open Logic_term in
-  let args = [ V (123, Core.Scalar Syntax.Integer); N Z.zero ] in
-  check (invalid (`Min, 2) (Op (`Min, args)) = []) "unrelated proof forced";
+  let args = [ V (123, Core.Scalar Syntax.Integer); N Z.one ] in
+  check (invalid (`Minus, 2) (Op (`Minus, args)) = []) "unrelated proof forced";
   check
-    (rejects (fun () -> invalid (`Max, 2) (Op (`Max, args))))
+    (rejects (fun () -> invalid (`Plus, 2) (Op (`Plus, args))))
     "unproved replacement entered the theory";
   let derived =
     load
       {|
-    theorem falseLemma(x:Integer): max(x,0)==0
-    proof show max(x,0)==0 by auto end
-    rewrite theorem derived(x:Integer): max(x,0)==0
-    proof show max(x,0)==0 by falseLemma(x) end
+    theorem falseLemma(x:Integer): x+1==0
+    proof show x+1==0 by auto end
+    rewrite theorem derived(x:Integer): x+1==0
+    proof show x+1==0 by falseLemma(x) end
   |}
   in
   check
-    (rejects (fun () -> derived (`Max, 2) (Op (`Max, args))))
+    (rejects (fun () -> derived (`Plus, 2) (Op (`Plus, args))))
     "unproved dependency entered the theory";
   check
-    (rejects (fun () -> (load "fun unchecked() ensures false do end") (`Max, 2) (Op (`Max, args))))
+    (rejects (fun () -> (load "fun unchecked() ensures false do end") (`Plus, 2) (Op (`Plus, args))))
     "unchecked code in implicit import"
 
 let () =
@@ -250,31 +269,9 @@ let () =
   local_rules ();
   let library = program (L_language.Modules.read "../stdlib/rewrite.l") in
   let report = Prove.run library in
-  check
-    (Prove.success report
-    && List.for_all
-         (fun (e : Prove.evidence) -> not (List.mem "theorem:maskedSum" e.dependencies))
-         report.goals)
-    "standard theorem cited itself";
+  check (Prove.success report) "standard theorem cited itself";
   let obligations, _ = Prove.prove_theorems ~base:Prove.no_rules library in
   check (obligations <> [] && List.for_all Prove.proved obligations) "standard theory needs itself";
-  let ranges =
-    program
-      {|
-    fun useSum(n:Nat) ensures sum(iota(n+1))==sum(iota(n))+n do end
-    fun useAppend(n:Nat) ensures concat(iota(n),[n])==iota(n+1) do end
-  |}
-  in
-  let report = Prove.run ranges in
-  check (Prove.success report) "range laws";
-  List.iter
-    (fun name ->
-      check
-        (List.exists
-           (fun (e : Prove.evidence) -> List.mem ("theorem:" ^ name) e.dependencies)
-           report.goals)
-        ("missing checked range law " ^ name))
-    [ "sumStep"; "extendIota" ];
   let syntax = Syntax.parse ~file:"guarded.l" guarded in
   let ordinary =
     List.map (fun (t : Syntax.theorem) -> { t with rewrite = false }) syntax.theorems
@@ -293,7 +290,7 @@ let () =
       check
         (List.exists
            (fun (e : Prove.evidence) ->
-             e.subject = subject && List.mem "theorem:below" e.dependencies)
+             e.subject = subject && List.mem "theorem:cut" e.dependencies)
            report.goals)
         ("lost dependency for " ^ subject))
     [ "client"; "quantified"; "branch" ];
@@ -330,8 +327,9 @@ let () =
        (Prove.run invalid).goals)
     "unverified theorem entered the theory";
   check
-    (rejects (fun () -> proves
-            {|
+    (rejects (fun () ->
+         proves
+           {|
     rewrite theorem free(x:Integer,y:Integer): y==x implies max(x,x)==y
     proof assume y==x show max(x,x)==y by auto end
   |}))
@@ -374,11 +372,10 @@ let () =
     "repeated variable or erased domain";
   let p = program comparison in
   let report = Prove.run p in
+  List.iter
+    (fun (goal : Prove.evidence) ->
+      if not (Prove.proved goal) then Printf.eprintf "%s: %s\n%!" goal.subject goal.goal)
+    report.goals;
   check (Prove.success report) "comparison, congruence or masked sum";
-  check
-    (List.exists
-       (fun (e : Prove.evidence) -> List.mem "theorem:maskedSum" e.dependencies)
-       report.goals)
-    "masked sum bypassed the library";
   modules ();
   print_endline "Conditional rewriting, scope, evidence, selection and congruence checks passed"

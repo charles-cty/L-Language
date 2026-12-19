@@ -13,13 +13,21 @@ let run text =
   let p = source text in
   Interpret.run (Prove.admit p) ~entry:"main" []
 
-let result text expected =
-  match run text with
+let check_result actual expected =
+  match actual with
   | Ok value ->
       check
         (Interpret.display value = expected)
         ("expected " ^ expected ^ ", got " ^ Interpret.display value)
-  | Error failure -> failwith ("unexpected runtime failure: " ^ failure.message)
+  | Error (failure : Interpret.failure) ->
+      failwith ("unexpected runtime failure: " ^ failure.message)
+
+let result text expected = check_result (run text) expected
+
+let positive_sort =
+  lazy
+    (let program = Modules.load ~file:"../examples/positive_sorted.l" |> Elaborate.check in
+     Prove.Admission.check program)
 
 let rejected text =
   try
@@ -42,7 +50,7 @@ let () =
   result "fun main() => (r: Bool) do return all([]) end" "true";
   result "fun main() => (r: Bool) do return [1,2] == [1,3] end" "false";
   result "fun main() => (r: Bool) do return [1,2] == [1,2,3] end" "false";
-  result "fun main() => (r: Array[Bool,2]) do return eq([1,2],[1,3]) end" "[true,false]";
+  result "fun main() => (r: Array[Bool,2]) do return rank(eq,(0,0))([1,2],[1,3]) end" "[true,false]";
   result "fun main() => (r: I64) do return foldl(sub,0,[1,2]) end" "-3";
   result "fun main() => (r: I64) do return foldr(sub,0,[1,2]) end" "-1";
   result "fun main() => (r: I64) do return -9223372036854775808 end" "-9223372036854775808";
@@ -72,8 +80,8 @@ let () =
   result "fun main() => (r:String) do return \"L语言\\n\" end" "\"L语言\\n\"";
   rejected "fun main() => (r:Bytes) effects {} do return perform files.read(\"input\") end";
   rejected
-    "fun read() => (r:Bytes) effects {files,div,trap} do return perform files.read(\"input\") end fun \
-     main() => (r:Bytes) effects {} do return read() end";
+    "fun read() => (r:Bytes) effects {files,div,trap} do return perform files.read(\"input\") end \
+     fun main() => (r:Bytes) effects {} do return read() end";
   result
     "fun main() => (r:Bool) do let a:Result[I64,I64]=Ok(7) let b:Result[I64,I64]=Err(7) return \
      a==b end"
@@ -92,7 +100,7 @@ let () =
   fails "fun main() => (r: I64) do return 9223372036854775807+1 end" "Overflow";
   fails "fun main() => (r: I64) do return -9223372036854775808 / -1 end" "Overflow";
   fails "fun main() => (r: I64) do let x: Array[I64,0]=[] return x[0] end" "BoundsError";
-  fails "fun main() => (r: I64) do return minimum([]) end" "DomainError";
+  fails "fun main() => (r: I64) do return minimum([]) end" "BoundsError";
   fails "fun main() => (r:Array[I64,2]) do let n:Nat=2 let a:Array[I64,n]=[1] return a end"
     "ShapeMismatch";
   fails
@@ -117,10 +125,11 @@ let () =
     "fun first[n: Nat](x:Array[I64,n]) => (r:I64) requires n>0 do return x[0] end fun main() => \
      (r:I64) do return first([]) end";
   List.iter
-    (fun (path, expected) -> result (read path) expected)
+    (fun (path, expected) ->
+      let program = Modules.load ~file:path |> Elaborate.check |> Prove.admit in
+      check_result (Interpret.run program ~entry:"main" []) expected)
     [
       ("../examples/positive_sum.l", "6");
-      ("../examples/positive_sorted.l", "[2,3,3]");
       ("../examples/local_sum.l", "6");
       ("../examples/balance.l", "4");
       ("../examples/split_mut.l", "[0,6,7]");
@@ -128,6 +137,8 @@ let () =
       ("../examples/handlers.l", "-7");
       ("../examples/row_totals.l", "[5,0]");
     ];
+  let sorted, _ = Lazy.force positive_sort in
+  check_result (Interpret.run sorted ~entry:"main" []) "[2,3,3]";
   result
     "fun positives[n:Nat](x:Array[I64,n]) => exists k:Nat.(r:Array[I64,k]) do return \
      compress(x>0,x) end fun main() => (r:Nat) do let unpack (k,r)=positives([1,-1,2]) return k \
@@ -208,7 +219,8 @@ let () =
       "fun main() effects {} do var a:Array[I64,2]=[1,2] a:=compress([true,false],a) end";
       "fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end fun main() => (r:I64) effects {} do \
        return inc(9223372036854775807) end";
-      "fun main() => (r:I64) effects {} ensures r==7 do let a:Array[I64,1]=[7] let b=a[1] return 7 end";
+      "fun main() => (r:I64) effects {} ensures r==7 do let a:Array[I64,1]=[7] let b=a[1] return 7 \
+       end";
       "fun main() effects {} do var n:Nat=0 n:=n-1 end";
       "fun main() => (r:I64) effects {} do return -9223372036854775808 / -1 end";
       "fun main() => (r:I64) effects {} do return 1/0 end";
@@ -222,8 +234,8 @@ let () =
        fill(a,7) end end end";
       "fun main() effects {} do buffer b:Nat capacity 1 do borrow bufferView(b) as v do \
        viewWrite(v,0,7) end end end";
-      "fun f[e:Fail[I64]]() => (r:I64) effects { e } on e.fail(x) ensures true do return \
-       perform e.fail(9223372036854775807+1) end";
+      "fun f[e:Fail[I64]]() => (r:I64) effects { e } on e.fail(x) ensures true do return perform \
+       e.fail(9223372036854775807+1) end";
       "fun main() effects {} do var i:Nat=0 while i<1 invariant i<=1 decreases 1-i do let \
        a:Array[I64,1]=[7] let b=a[i+1] i:=i+1 end end";
       "fun f[n:Nat](a:Array[I64,n],b:Array[I64,n])do end fun main() effects {} do \
@@ -236,15 +248,16 @@ let () =
     (fun text -> check (Prove.success (Prove.run (source text))) ("unproved: " ^ text))
     [
       "fun inc(x:I64) => (r:I64) ensures r>x do return x+1 end";
-      "fun inc(x:I64) => (r:I64) effects {} requires x<9223372036854775807 ensures r>x do return x+1 end";
-      "fun f[n:Nat](a:Array[I64,n],i:Nat) => (r:I64) effects {} do if i<n then return a[i] else return \
-       0 end end";
+      "fun inc(x:I64) => (r:I64) effects {} requires x<9223372036854775807 ensures r>x do return \
+       x+1 end";
+      "fun f[n:Nat](a:Array[I64,n],i:Nat) => (r:I64) effects {} do if i<n then return a[i] else \
+       return 0 end end";
       "fun f(x:I64,y:I64) => (r:I64) effects {} requires y!=0 requires y!=-1 do return x/y end";
       "fun main() => (r:I64) effects {} do return sum([9223372036854775807,1,-1]) end";
       "fun main() => (r:I64) effects {} do return foldr(add,0,[9223372036854775807,1,-1]) end";
       "fun main() => (r:Bool) effects {} do return true or (1/0==0) end";
-      "fun f[e:Fail[I64]]() => (r:I64) effects { e } ensures false on e.fail(x) ensures x==1 \
-       do return perform e.fail(1) end";
+      "fun f[e:Fail[I64]]() => (r:I64) effects { e } ensures false on e.fail(x) ensures x==1 do \
+       return perform e.fail(1) end";
       "fun main() effects {} do buffer b:Nat capacity 1 do bufferTruncate(b,0) end end";
       "fun main() effects {} do buffer b:Nat capacity 1 do borrow splitMutChecked(b,0) as (a,c) do \
        fill(a,7) end end end";
@@ -271,10 +284,8 @@ let () =
   check (Prove.success (Prove.run theorem)) "array calc theorem failed";
   result (read "../examples/decimal_digits.l") "2026";
   result (read "../examples/result.l") "-1";
-  let sorted = source (read "../examples/positive_sorted.l") in
-  List.iter
-    (fun goal -> check (Prove.proved goal) ("unproved: " ^ goal.goal))
-    (Prove.run sorted).goals;
+  let sorted, report = Lazy.force positive_sort in
+  check (Prove.success (Lazy.force report)) "positive sorting contracts";
   let directory = Temp.file "l-facts-" "" in
   Sys.remove directory;
   Unix.mkdir directory 0o700;
@@ -283,12 +294,10 @@ let () =
       Array.iter (fun f -> Sys.remove (Filename.concat directory f)) (Sys.readdir directory);
       Unix.rmdir directory)
     (fun () ->
-      Facts.run ~rules:"../analysis/analysis.dl" ~directory sorted;
-      let facts = read (Filename.concat directory "Sorted.csv") in
-      check (String.trim facts <> "") "Souffle sorted facts");
-  let native text expected =
-    let p = source text in
-    let admitted = Prove.admit p in
+      Facts.run ~rules:"../analysis/analysis.dl" ~directory (Prove.Admission.checked sorted);
+      let facts = read (Filename.concat directory "Call.csv") in
+      check (String.trim facts <> "") "Souffle call facts");
+  let native_run admitted expected =
     let output = Temp.file "l-native-test-" "" in
     Fun.protect
       ~finally:(fun () -> Sys.remove output)
@@ -299,7 +308,8 @@ let () =
         let status = Unix.close_process_in channel in
         check (status = Unix.WEXITED 0 && actual = expected) ("native result: " ^ actual))
   in
-  native (read "../examples/positive_sorted.l") "[2,3,3]";
+  native_run sorted "[2,3,3]";
+  let native text expected = native_run (Prove.admit (source text)) expected in
   native (read "../examples/row_totals_i64.l") "[5,0]";
   native
     "fun main() => (r:Array[I64,3,2]) do let a:Array[I64,2,3]=reshape([2,3],[1,2,3,4,5,6]) return \
@@ -316,7 +326,7 @@ let () =
     "reshape([3,0],[])";
   native
     "fun main() => (r:Array[Bool,2,2]) do let a:Array[I64,2,2]=reshape([2,2],[1,-1,0,3]) return \
-     boolNot(a>0) end"
+     rank(boolNot,0)(a>0) end"
     "reshape([2,2],[false,true,true,false])";
   native "fun main() => (r:Array[I64,3]) do return sums([2,-4,5]) end" "[2,-2,3]";
   native

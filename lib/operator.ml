@@ -5,19 +5,12 @@ type comparison = [ `Lt | `Le | `Gt | `Ge ]
 type numeric = [ comparison | `Plus | `Minus | `Times | `Divide ]
 type eager = [ numeric | `Equal | `NotEqual | `Iff ]
 type binary = [ eager | `And | `Or | `Implies ]
-type pointwise_builtin = [ `Max | `Min | `Add | `Sub | `Mul | `Eq | `BoolAnd | `BoolOr ]
-type lifted = [ numeric | pointwise_builtin ]
+type lifted = numeric
 type unary = [ `Minus | `Not ]
 type quantifier = [ `Exists | `Forall ]
 
 type builtin =
-  [ pointwise_builtin
-  | `All
-  | `VisitsWithin
-  | `OrbitAt
-  | `Any
-  | `BoolNot
-  | `BufferCapacity
+  [ `BufferCapacity
   | `BufferLength
   | `BufferReserve
   | `BufferTruncate
@@ -28,30 +21,18 @@ type builtin =
   | `Fill
   | `Foldl
   | `Foldr
-  | `Grade
   | `Independent
   | `Iota
-  | `Map
-  | `Maximum
-  | `Minimum
   | `PermuteAxes
-  | `Product
   | `Rank
   | `RankOf
   | `Reshape
-  | `Reverse
   | `Scanl
   | `Scatter
-  | `Select
   | `Shape
   | `Size
-  | `Sort
-  | `Sorted
-  | `Sum
-  | `Sums
   | `Tabulate
   | `Take
-  | `ToInteger
   | `Transpose
   | `TryAppend
   | `Update
@@ -59,75 +40,51 @@ type builtin =
   | `ViewLength
   | `ViewWrite ]
 
-type primitive = [ builtin | `CheckedNat | `Apply | `RankValue | `RankCallback | `ViewAt ]
+type primitive =
+  [ builtin | `ToInteger | `CheckedNat | `Apply | `RankValue | `RankCallback | `ViewAt ]
+
 type t = [ binary | unary | quantifier | primitive ]
 
 type descriptor = {
   spelling : string;
   arity : int;
   callback : bool;  (** The name may stand in function position, as in [map(sum, xs)]. *)
-  total : bool;  (** Observed values and a bounded result, so a [map] callback may use it. *)
 }
 (** Everything the passes need to know about a builtin beyond its type. The table below is the
-    single place to add a primitive: the checker reads [arity] and [total], the source boundary
-    reads [spelling] and [callback]. Each backend still supplies its own rule, because a type rule,
-    an evaluation and a C call are genuinely different things. *)
+    single place to add a primitive: the checker reads [arity], the source boundary reads [spelling]
+    and [callback]. Each backend still supplies its own rule, because a type rule, an evaluation and
+    a C call are genuinely different things. *)
 
 let describe : builtin -> descriptor = function
-  | `Add -> { spelling = "add"; arity = 2; callback = true; total = false }
-  | `All -> { spelling = "all"; arity = 1; callback = true; total = false }
-  | `VisitsWithin -> { spelling = "visitsWithin"; arity = 4; callback = false; total = false }
-  | `OrbitAt -> { spelling = "orbitAt"; arity = 3; callback = false; total = false }
-  | `Any -> { spelling = "any"; arity = 1; callback = true; total = false }
-  | `BoolAnd -> { spelling = "boolAnd"; arity = 2; callback = true; total = true }
-  | `BoolNot -> { spelling = "boolNot"; arity = 1; callback = true; total = true }
-  | `BoolOr -> { spelling = "boolOr"; arity = 2; callback = true; total = true }
-  | `BufferCapacity -> { spelling = "bufferCapacity"; arity = 1; callback = false; total = false }
-  | `BufferLength -> { spelling = "bufferLength"; arity = 1; callback = false; total = false }
-  | `BufferReserve -> { spelling = "bufferReserve"; arity = 2; callback = false; total = false }
-  | `BufferTruncate -> { spelling = "bufferTruncate"; arity = 2; callback = false; total = false }
-  | `BufferValues -> { spelling = "bufferValues"; arity = 1; callback = false; total = false }
-  | `Compress -> { spelling = "compress"; arity = 2; callback = false; total = false }
-  | `Concat -> { spelling = "concat"; arity = 2; callback = false; total = false }
-  | `Drop -> { spelling = "drop"; arity = 2; callback = false; total = false }
-  | `Eq -> { spelling = "eq"; arity = 2; callback = true; total = true }
-  | `Fill -> { spelling = "fill"; arity = 2; callback = false; total = false }
-  | `Foldl -> { spelling = "foldl"; arity = 3; callback = false; total = false }
-  | `Foldr -> { spelling = "foldr"; arity = 3; callback = false; total = false }
-  | `Grade -> { spelling = "grade"; arity = 1; callback = true; total = false }
-  | `Independent -> { spelling = "independent"; arity = 2; callback = false; total = false }
-  | `Iota -> { spelling = "iota"; arity = 1; callback = false; total = false }
-  | `Map -> { spelling = "map"; arity = 2; callback = false; total = false }
-  | `Max -> { spelling = "max"; arity = 2; callback = true; total = true }
-  | `Maximum -> { spelling = "maximum"; arity = 1; callback = true; total = false }
-  | `Min -> { spelling = "min"; arity = 2; callback = true; total = true }
-  | `Minimum -> { spelling = "minimum"; arity = 1; callback = true; total = false }
-  | `Mul -> { spelling = "mul"; arity = 2; callback = true; total = false }
-  | `PermuteAxes -> { spelling = "permuteAxes"; arity = 2; callback = false; total = false }
-  | `Product -> { spelling = "product"; arity = 1; callback = true; total = false }
-  | `Rank -> { spelling = "rank"; arity = 2; callback = false; total = false }
-  | `RankOf -> { spelling = "rankOf"; arity = 1; callback = true; total = true }
-  | `Reshape -> { spelling = "reshape"; arity = 2; callback = false; total = false }
-  | `Reverse -> { spelling = "reverse"; arity = 1; callback = true; total = false }
-  | `Scanl -> { spelling = "scanl"; arity = 3; callback = false; total = false }
-  | `Scatter -> { spelling = "scatter"; arity = 3; callback = false; total = false }
-  | `Select -> { spelling = "select"; arity = 3; callback = false; total = false }
-  | `Shape -> { spelling = "shape"; arity = 1; callback = true; total = true }
-  | `Size -> { spelling = "size"; arity = 1; callback = true; total = true }
-  | `Sort -> { spelling = "sort"; arity = 1; callback = true; total = false }
-  | `Sorted -> { spelling = "sorted"; arity = 1; callback = true; total = false }
-  | `Sub -> { spelling = "sub"; arity = 2; callback = true; total = false }
-  | `Sum -> { spelling = "sum"; arity = 1; callback = true; total = false }
-  | `Sums -> { spelling = "sums"; arity = 1; callback = false; total = false }
-  | `Tabulate -> { spelling = "tabulate"; arity = 2; callback = false; total = false }
-  | `Take -> { spelling = "take"; arity = 2; callback = false; total = false }
-  | `ToInteger -> { spelling = "toInteger"; arity = 1; callback = true; total = true }
-  | `Transpose -> { spelling = "transpose"; arity = 1; callback = true; total = false }
-  | `TryAppend -> { spelling = "tryAppend"; arity = 2; callback = false; total = false }
-  | `Update -> { spelling = "update"; arity = 3; callback = false; total = false }
-  | `Values -> { spelling = "values"; arity = 1; callback = false; total = false }
-  | `ViewLength -> { spelling = "viewLength"; arity = 1; callback = false; total = false }
-  | `ViewWrite -> { spelling = "viewWrite"; arity = 3; callback = false; total = false }
+  | `BufferCapacity -> { spelling = "bufferCapacity"; arity = 1; callback = false }
+  | `BufferLength -> { spelling = "bufferLength"; arity = 1; callback = false }
+  | `BufferReserve -> { spelling = "bufferReserve"; arity = 2; callback = false }
+  | `BufferTruncate -> { spelling = "bufferTruncate"; arity = 2; callback = false }
+  | `BufferValues -> { spelling = "bufferValues"; arity = 1; callback = false }
+  | `Compress -> { spelling = "compress"; arity = 2; callback = false }
+  | `Concat -> { spelling = "concat"; arity = 2; callback = false }
+  | `Drop -> { spelling = "drop"; arity = 2; callback = false }
+  | `Fill -> { spelling = "fill"; arity = 2; callback = false }
+  | `Foldl -> { spelling = "foldl"; arity = 3; callback = false }
+  | `Foldr -> { spelling = "foldr"; arity = 3; callback = false }
+  | `Independent -> { spelling = "independent"; arity = 2; callback = false }
+  | `Iota -> { spelling = "iota"; arity = 1; callback = false }
+  | `PermuteAxes -> { spelling = "permuteAxes"; arity = 2; callback = false }
+  | `Rank -> { spelling = "rank"; arity = 2; callback = false }
+  | `RankOf -> { spelling = "rankOf"; arity = 1; callback = true }
+  | `Reshape -> { spelling = "reshape"; arity = 2; callback = false }
+  | `Scanl -> { spelling = "scanl"; arity = 3; callback = false }
+  | `Scatter -> { spelling = "scatter"; arity = 3; callback = false }
+  | `Shape -> { spelling = "shape"; arity = 1; callback = true }
+  | `Size -> { spelling = "size"; arity = 1; callback = true }
+  | `Tabulate -> { spelling = "tabulate"; arity = 2; callback = false }
+  | `Take -> { spelling = "take"; arity = 2; callback = false }
+  | `Transpose -> { spelling = "transpose"; arity = 1; callback = true }
+  | `TryAppend -> { spelling = "tryAppend"; arity = 2; callback = false }
+  | `Update -> { spelling = "update"; arity = 3; callback = false }
+  | `Values -> { spelling = "values"; arity = 1; callback = false }
+  | `ViewLength -> { spelling = "viewLength"; arity = 1; callback = false }
+  | `ViewWrite -> { spelling = "viewWrite"; arity = 3; callback = false }
 
 let binary_of_token : string -> binary option = function
   | "<" -> Some `Lt
@@ -148,6 +105,7 @@ let binary_of_token : string -> binary option = function
 
 let name : [< t ] -> string = function
   | #builtin as builtin -> (describe builtin).spelling
+  | `ToInteger -> "toInteger"
   | `Lt -> "<"
   | `Le -> "<="
   | `Gt -> ">"
@@ -174,14 +132,6 @@ let name : [< t ] -> string = function
 (* Every builtin reachable from source spelling. *)
 let builtins : builtin list =
   [
-    `Add;
-    `All;
-    `VisitsWithin;
-    `OrbitAt;
-    `Any;
-    `BoolAnd;
-    `BoolNot;
-    `BoolOr;
     `BufferCapacity;
     `BufferLength;
     `BufferReserve;
@@ -190,38 +140,21 @@ let builtins : builtin list =
     `Compress;
     `Concat;
     `Drop;
-    `Eq;
     `Fill;
     `Foldl;
     `Foldr;
-    `Grade;
     `Independent;
     `Iota;
-    `Map;
-    `Max;
-    `Maximum;
-    `Min;
-    `Minimum;
-    `Mul;
     `PermuteAxes;
-    `Product;
     `Rank;
     `RankOf;
     `Reshape;
-    `Reverse;
     `Scanl;
     `Scatter;
-    `Select;
     `Shape;
     `Size;
-    `Sort;
-    `Sorted;
-    `Sub;
-    `Sum;
-    `Sums;
     `Tabulate;
     `Take;
-    `ToInteger;
     `Transpose;
     `TryAppend;
     `Update;
@@ -230,14 +163,8 @@ let builtins : builtin list =
     `ViewWrite;
   ]
 
-(* [length] is the historical spelling of [size] and the only alias. *)
 let builtin_of_name spelling =
-  if spelling = "length" then Some `Size
-  else List.find_opt (fun builtin -> (describe builtin).spelling = spelling) builtins
+  List.find_opt (fun builtin -> (describe builtin).spelling = spelling) builtins
 
 let is_callback name =
   match builtin_of_name name with Some builtin -> (describe builtin).callback | None -> false
-
-let total_primitive : primitive -> bool = function
-  | #builtin as builtin -> (describe builtin).total
-  | _ -> false

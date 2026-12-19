@@ -149,7 +149,7 @@ let () =
       ( "fun main() => (r:Array[I64,2])do let x:Array[I64,2,0]=reshape([2,0],[])return rank(sum,1)(x)end",
         Ok "[0,0]" );
       ( "fun main() => (r:Array[I64,1])do let x:Array[I64,1,0]=reshape([1,0],[])return rank(minimum,1)(x)end",
-        Error "DomainError" );
+        Error "BoundsError" );
       ( "fun main() => (r:Array[I64,1])do return rank(fun(x:I64)=>(x+1)-1,0)([9223372036854775807])end",
         Error "Overflow" );
       ( "fun main() => (r:Array[I64,1])do return \

@@ -1,7 +1,12 @@
 open L_language
 open Harness
 
-let checked = parse_and_check ~file:"function-proofs.l"
+let checked source =
+  let file =
+    if String.starts_with ~prefix:"import " source then "../examples/function_proofs.l"
+    else "function-proofs.l"
+  in
+  parse_and_check ~file source
 
 let good =
   [
@@ -14,46 +19,46 @@ let good =
      i:Nat=0 while i<3 do bufferReserve(other, i) i:=i+1 end end";
     "fun frame(s:borrow MutSlice[Nat]) ensures values(s)==old(values(s)) do var i:Nat=0 while i<2 \
      do i:=i+1 end end";
-    "fun select[n:Nat,m:Nat](x:Array[I64,n], ids:Array[Nat,m]) => (r:Array[I64,m])ensures size(r)==m do return \
-     x[ids] end";
-    "fun need(i:Nat)requires i==1 do end fun main()do var i:Nat=0 while i<1 invariant i<=1 do i:=i+1 \
-     end need(i) end";
+    "fun select[n:Nat,m:Nat](x:Array[I64,n], ids:Array[Nat,m]) => (r:Array[I64,m])ensures \
+     size(r)==m do return x[ids] end";
+    "fun need(i:Nat)requires i==1 do end fun main()do var i:Nat=0 while i<1 invariant i<=1 do \
+     i:=i+1 end need(i) end";
     "fun checkOld(b:borrow Buffer[Nat])requires bufferLength(b)==0 do have \
      bufferLength(b)==old(bufferLength(b))by arithmetic end";
     "fun clear(xs:borrow MutSlice[Nat])ensures forall i in iota(viewLength(xs)). xs[i]==0 do \
      fill(xs,0) have forall i in iota(viewLength(xs)). xs[i]==0 by arithmetic end";
-    "fun preserved() => (r:Nat)ensures r==3 do var i:Nat=0 while i<3 invariant i<=3 do have i<3 \
-     by arithmetic i:=i+1 end return i end";
+    "fun preserved() => (r:Nat)ensures r==3 do var i:Nat=0 while i<3 invariant i<=3 do have i<3 by \
+     arithmetic i:=i+1 end return i end";
     "fun slice() => (r:Array[Nat,3])ensures r==[0,7,11]do var input:Array[Nat,3]=[3,7,11] have \
      size(input)>=1 by arithmetic borrow splitMut(input,1)as(left,right)do fill(left,0)end return \
      input end";
-    "theorem same[n:Nat](x:Array[Nat,n]):x==x proof show x==x by reflexivity end fun snap(output:borrow \
-     Buffer[Nat])ensures bufferValues(output)==old(bufferValues(output))do have \
+    "theorem same[n:Nat](x:Array[Nat,n]):x==x proof show x==x by reflexivity end fun \
+     snap(output:borrow Buffer[Nat])ensures bufferValues(output)==old(bufferValues(output))do have \
      bufferValues(output)==bufferValues(output)by same(bufferValues(output))end";
-    "theorem nonnegative(x:Nat):x>=0 proof show x>=0 by arithmetic end fun use(x:Nat) => \
-     (r:Nat) ensures r>=0 do have x>=0 by nonnegative(x) return x end";
+    "theorem nonnegative(x:Nat):x>=0 proof show x>=0 by arithmetic end fun use(x:Nat) => (r:Nat) \
+     ensures r>=0 do have x>=0 by nonnegative(x) return x end";
     "theorem bound(n:Nat):n+1>n proof show n+1>n by arithmetic end fun use(n:Nat) => (r:Nat) \
      ensures r>n do have n+1>n by bound return n+1 end";
     "theorem shape[n:Nat](x:Array[Nat,n]):size(x)==n proof show size(x)==n by arithmetic end fun \
      use[n:Nat](x:Array[Nat,n]) => (r:Nat) ensures r==n do have size(x)==n by shape(x) return \
      size(x) end";
-    "theorem point[n:Nat](x:Array[Nat,n]):forall i in iota(n). x[i]>=0 proof show forall i in iota(n). \
-     x[i]>=0 by arithmetic end fun use[n:Nat](x:Array[Nat,n],i:Nat) => (r:Nat) requires i<n ensures \
-     r>=0 do have forall j in iota(n). x[j]>=0 by point(x) return x[i] end";
+    "theorem point[n:Nat](x:Array[Nat,n]):forall i in iota(n). x[i]>=0 proof show forall i in \
+     iota(n). x[i]>=0 by arithmetic end fun use[n:Nat](x:Array[Nat,n],i:Nat) => (r:Nat) requires \
+     i<n ensures r>=0 do have forall j in iota(n). x[j]>=0 by point(x) return x[i] end";
     "theorem ext[n:Nat](x:Array[Nat,n]):x+x==2*x proof show x+x==2*x by arithmetic end fun \
-     use[n:Nat](x:Array[Nat,n]) => (r:Array[Nat,n]) ensures r==2*x do have x+x==2*x by ext(x) return 2*x \
-     end";
-    "theorem unchanged(x:Nat):x==x proof show x==x by reflexivity end fun use(x:Nat) => \
-     (r:Nat) ensures r==x do let y=x have y==y by unchanged(y) return y end";
+     use[n:Nat](x:Array[Nat,n]) => (r:Array[Nat,n]) ensures r==2*x do have x+x==2*x by ext(x) \
+     return 2*x end";
+    "theorem unchanged(x:Nat):x==x proof show x==x by reflexivity end fun use(x:Nat) => (r:Nat) \
+     ensures r==x do let y=x have y==y by unchanged(y) return y end";
     "theorem nested(x:Nat):x>=0 proof show x>=0 by arithmetic end fun use(x:Nat) => (r:Nat) \
      ensures r>=0 do if x>0 then have x>=0 by nested(x) else have x>=0 by arithmetic end return x \
      end";
     "theorem unchangedArray[n:Nat](x:Array[Nat,n]):x==x proof show x==x by reflexivity end fun \
-     use[n:Nat](x:Array[Nat,n]) => (r:Array[Nat,n]) ensures r==x do buffer b:Nat capacity n do assert \
-     tryAppend(b,x) have x==x by unchangedArray(x) return bufferValues(b) end end";
+     use[n:Nat](x:Array[Nat,n]) => (r:Array[Nat,n]) ensures r==x do buffer b:Nat capacity n do \
+     assert tryAppend(b,x) have x==x by unchangedArray(x) return bufferValues(b) end end";
     "theorem positive(x:Integer):x>=0 implies x+1>0 proof assume x>=0 show x+1>0 by arithmetic end \
-     fun use(x:Integer) => (r:Bool) do have x>=0 implies x+1>0 by positive(x) return x>=0 \
-     implies x+1>0 end";
+     fun use(x:Integer) => (r:Bool) do have x>=0 implies x+1>0 by positive(x) return x>=0 implies \
+     x+1>0 end";
   ]
 
 let bad =
@@ -92,9 +97,9 @@ end
      wrong(x) have false by arithmetic end";
     "theorem wrong(x:I64):x+1>x proof show x+1>x by arithmetic end fun use(x:I64) do have x+1>x by \
      wrong(x) end";
-    "theorem wrong[n:Nat](x:Array[Nat,n]):forall i in iota(n). x[i]>=0 proof show forall i in iota(n). \
-     x[i]>=0 by arithmetic end fun use[n:Nat](x:Array[Nat,n]) do have forall i in iota(n+1). x[i]==x[i] \
-     by wrong(x) end";
+    "theorem wrong[n:Nat](x:Array[Nat,n]):forall i in iota(n). x[i]>=0 proof show forall i in \
+     iota(n). x[i]>=0 by arithmetic end fun use[n:Nat](x:Array[Nat,n]) do have forall i in \
+     iota(n+1). x[i]==x[i] by wrong(x) end";
     "theorem wrong(x:Nat):x==x proof show x==x by reflexivity end fun use(x:Nat) do have x+1==x by \
      wrong end";
   ]
@@ -108,8 +113,8 @@ let unsafe_proofs =
     "fun main() do var n:Nat=0 while n<1 invariant false do have false by arithmetic n:=1 end end";
     "fun main() do buffer b:Nat capacity 1 do have bufferLength(b)==0 by arithmetic assert \
      tryAppend(b,[7]) have bufferLength(b)==0 by arithmetic end end";
-    "fun main() do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow bufferView(b)as view \
-     do have values(view)==[3,7] by arithmetic fill(view,17) have values(view)==[3,7] by \
+    "fun main() do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow bufferView(b)as \
+     view do have values(view)==[3,7] by arithmetic fill(view,17) have values(view)==[3,7] by \
      arithmetic end end end";
     "fun main() do buffer b:Nat capacity 0 do have bufferValues(b)[0]==bufferValues(b)[0] by \
      reflexivity end end";
@@ -119,8 +124,8 @@ let unsafe_proofs =
 
 let rejected =
   [
-    "theorem same[n:Nat](x:Array[Nat,n]):x==x proof show x==x by reflexivity end fun main()do have true \
-     by same([true])end";
+    "theorem same[n:Nat](x:Array[Nat,n]):x==x proof show x==x by reflexivity end fun main()do have \
+     true by same([true])end";
     "fun bad(a:Array[Nat,2,2]) => (r:Nat)do return a[[0],1]end";
     "fun main()do have true by absent end";
     "fun main()do have true by arithmetic() end";
@@ -129,15 +134,17 @@ let rejected =
     "fun main()do have (perform f.fail(7))==7 by arithmetic end";
     "theorem same(x:Nat):x==x proof show x==x by reflexivity end fun main()do have true by \
      same(true)end";
-    "theorem same(x:Nat):x==x proof show x==x by reflexivity end fun main()do have true by same()end";
+    "theorem same(x:Nat):x==x proof show x==x by reflexivity end fun main()do have true by \
+     same()end";
   ]
 
-let check_good source =
-  let p = checked source in
+let check_program p source =
   let report = Prove.run p in
   ensure (Prove.success report) source;
   ignore (Prove.admit p);
   p
+
+let check_good source = check_program (checked source) source
 
 let check_loop_diagnostics () =
   let diagnostic source =
@@ -347,17 +354,17 @@ fun dynamic(x:Bytes,ids:Bytes) => (r:Bytes) do return x[ids] end
   List.iter (fun source -> ensure (not (Prove.success (Prove.run (checked source)))) source) bad;
   List.iter
     (fun source ->
-      ensure
-        (rejects (fun () -> Prove.admit (checked source)))
-        ("unproved have admitted: " ^ source))
+      ensure (rejects (fun () -> Prove.admit (checked source))) ("unproved have admitted: " ^ source))
     unsafe_proofs;
   List.iter
     (fun source ->
-      ensure
-        (rejects (fun () -> Elaborate.parse_and_check ~file:"rejected-have.l" source))
-        source)
+      ensure (rejects (fun () -> Elaborate.parse_and_check ~file:"rejected-have.l" source)) source)
     rejected;
-  let p = check_good (read "../examples/function_proofs.l") in
+  let p =
+    check_program
+      (Modules.load ~file:"../examples/function_proofs.l" |> Elaborate.check)
+      "function proof example"
+  in
   let report = Prove.run p in
   let record = Prove.json p report in
   ensure (Prove.replay p record) "function proof replay";
@@ -409,8 +416,8 @@ fun dynamic(x:Bytes,ids:Bytes) => (r:Bytes) do return x[ids] end
         "function proof native");
   with_file ".l" (fun source ->
       write source
-        "theorem wrong(x:Nat):x>0 proof show x>0 by arithmetic end fun main() => (r:Nat)do \
-         return 7 end";
+        "theorem wrong(x:Nat):x>0 proof show x>0 by arithmetic end fun main() => (r:Nat)do return \
+         7 end";
       let status, _, _ = execute "../bin/main.exe" [ "prove"; source ] in
       ensure (status = Unix.WEXITED 1) "CLI unproved theorem";
       with_file "" (fun output ->
@@ -478,9 +485,8 @@ fun dynamic(x:Bytes,ids:Bytes) => (r:Bytes) do return x[ids] end
             "failed imported theorem supplied function evidence"));
   let with_proof =
     check_good
-      "fun main() => (r:Nat)do buffer b:Nat capacity 1 do have \
-       bufferValues(b)==bufferValues(b)by reflexivity assert tryAppend(b,[7])return \
-       bufferLength(b)end end"
+      "fun main() => (r:Nat)do buffer b:Nat capacity 1 do have bufferValues(b)==bufferValues(b)by \
+       reflexivity assert tryAppend(b,[7])return bufferLength(b)end end"
     |> Prove.admit
   in
   let without_proof =
@@ -529,9 +535,9 @@ fun dynamic(x:Bytes,ids:Bytes) => (r:Bytes) do return x[ids] end
             "ghost theorem application reached runtime facts"));
   let ghost_integer =
     check_good
-      "theorem twice(x:Integer):x+x==2*x proof show x+x==2*x by arithmetic end fun \
-       main() => (r:Nat)do have toInteger(7)+toInteger(7)==2*toInteger(7) by \
-       twice(toInteger(7)) return 7 end"
+      "theorem twice(x:Integer):x+x==2*x proof show x+x==2*x by arithmetic end fun main() => \
+       (r:Nat)do have toInteger(7)+toInteger(7)==2*toInteger(7) by twice(toInteger(7)) return 7 \
+       end"
     |> Prove.admit
   in
   with_file "" (fun output ->
@@ -543,8 +549,8 @@ fun dynamic(x:Bytes,ids:Bytes) => (r:Bytes) do return x[ids] end
         "logical Integer leaked into native lowering");
   let p =
     check_good
-      "theorem twice(x:Nat):x+x==2*x proof show x+x==2*x by arithmetic end fun \
-       twiceUse(x:Nat) => (r:Nat)do have x+x==2*x by twice(x) return x+x end"
+      "theorem twice(x:Nat):x+x==2*x proof show x+x==2*x by arithmetic end fun twiceUse(x:Nat) => \
+       (r:Nat)do have x+x==2*x by twice(x) return x+x end"
     |> Prove.admit
   in
   for n = 0 to 100 do

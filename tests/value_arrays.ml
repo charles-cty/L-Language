@@ -2,7 +2,6 @@ open L_language
 open Harness
 
 let checked = parse_and_check ~file:"value-arrays.l"
-
 let describe = function Ok text -> text | Error error -> error
 
 let cases =
@@ -16,14 +15,14 @@ let cases =
     ( "fun main() => (r:Array[Nat,1]) do let xs:Array[Bytes,1]=[iota(1)] return \
        rank(fun(x:Array[Nat,2])=>size(x),0)(xs) end",
       Error "ShapeMismatch" );
-    ( "fun sizeRows[n:Nat,m:Nat](w:Array[Nat,n],rows:Array[Array[Nat,n],m]) => (r:Nat) do return m end fun \
-       main() => (r:Nat) do return sizeRows([3,7],[[11,13],[17,19]]) end",
+    ( "fun sizeRows[n:Nat,m:Nat](w:Array[Nat,n],rows:Array[Array[Nat,n],m]) => (r:Nat) do return m \
+       end fun main() => (r:Nat) do return sizeRows([3,7],[[11,13],[17,19]]) end",
       Ok "2" );
-    ( "fun sizeRows[n:Nat,m:Nat](w:Array[Nat,n],rows:Array[Array[Nat,n],m]) => (r:Nat) do return m end fun \
-       main() => (r:Nat) do return sizeRows([3,7],[]) end",
+    ( "fun sizeRows[n:Nat,m:Nat](w:Array[Nat,n],rows:Array[Array[Nat,n],m]) => (r:Nat) do return m \
+       end fun main() => (r:Nat) do return sizeRows([3,7],[]) end",
       Ok "0" );
-    ( "fun sizeRows[n:Nat,m:Nat](w:Array[Nat,n],rows:Array[Array[Nat,n],m]) => (r:Nat) do return m end fun \
-       main() => (r:Nat) do return sizeRows([3,7],[[11]]) end",
+    ( "fun sizeRows[n:Nat,m:Nat](w:Array[Nat,n],rows:Array[Array[Nat,n],m]) => (r:Nat) do return m \
+       end fun main() => (r:Nat) do return sizeRows([3,7],[[11]]) end",
       Error "ShapeMismatch" );
     ( "fun main() => (r:I64) do let fs=map(fun(i:I64)=>fun(x:I64)=>i-x,[3,7]) return fs[1](2) end",
       Ok "5" );
@@ -36,8 +35,8 @@ let cases =
     ( "fun use(f:fn(Array[Bytes,2]) -> Nat) => (r:Nat) do return f([iota(1),iota(2)]) end fun \
        main() => (r:Nat) do let f=fun(xs:Array[Array[Nat,2],2])=>size(xs) return use(f) end",
       Error "ShapeMismatch" );
-    ( "fun use(f:fn(Array[Bytes,0]) -> Nat) => (r:Nat) do return f([]) end fun main() => \
-       (r:Nat) do let f=fun(xs:Array[Array[Nat,2],0])=>size(xs) return use(f) end",
+    ( "fun use(f:fn(Array[Bytes,0]) -> Nat) => (r:Nat) do return f([]) end fun main() => (r:Nat) \
+       do let f=fun(xs:Array[Array[Nat,2],0])=>size(xs) return use(f) end",
       Ok "0" );
     ( "record Point do x:I64,y:I64 end fun main() => (r:Point) do let seed=Point{x=0,y=7} let \
        xs=scanl(fun(p:Point,n:I64)=>Point{x=n,y=p.y},seed,[3,11]) return xs[2] end",
@@ -60,8 +59,7 @@ let cases =
        xs:Array[Option[Nat],2]=[None,Some(7)] return match xs[1] with None=>0 Some(value)=>value \
        end end",
       Ok "7" );
-    ( "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,0]) do return [] end",
-      Ok "[]" );
+    ("record Point do x:I64,y:I64 end fun main() => (r:Array[Point,0]) do return [] end", Ok "[]");
     ( "type Option[A] = None | Some(A) fun main() => (r:Array[Option[I64],0,3]) do return \
        reshape([0,3],[]) end",
       Ok "reshape([0,3],[])" );
@@ -78,7 +76,7 @@ let cases =
        scatter([Point{x=3,y=7},Point{x=11,y=13}],[1],[Point{x=17,y=19}]) end",
       Ok "[Point{x=3,y=7},Point{x=17,y=19}]" );
     ( "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,2]) do return \
-       select([true,false],[Point{x=3,y=7},Point{x=11,y=13}],Point{x=17,y=19}) end",
+       rank(select,(0,0,0))([true,false],[Point{x=3,y=7},Point{x=11,y=13}],Point{x=17,y=19}) end",
       Ok "[Point{x=3,y=7},Point{x=17,y=19}]" );
     ( "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,2]) do return \
        reverse([Point{x=3,y=7},Point{x=11,y=13}]) end",
@@ -89,8 +87,8 @@ let cases =
     ( "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,2]) do return \
        concat(take(1,[Point{x=3,y=7},Point{x=11,y=13}]),[Point{x=17,y=19}]) end",
       Ok "[Point{x=3,y=7},Point{x=17,y=19}]" );
-    ( "record Point do x:I64,y:I64 end fun main() => (r:Bool) do let ps=[Point{x=3,y=7}] \
-       return ps==[Point{x=3,y=7}] end",
+    ( "record Point do x:I64,y:I64 end fun main() => (r:Bool) do let ps=[Point{x=3,y=7}] return \
+       ps==[Point{x=3,y=7}] end",
       Ok "true" );
     ( "record Point do x:I64,y:I64 end fun main() => (r:Bool) do return \
        [Point{x=3,y=7}]==[Point{x=7,y=3}] end",
@@ -117,8 +115,7 @@ let cases =
       Ok "[<function>,<function>]" );
     ( "fun main() => (r:I64) do let fs=[fun(x:I64)=>7-x,fun(x:I64)=>11-x] return fs[1](3) end",
       Ok "8" );
-    ( "fun main() => (r:Array[Array[Nat,2],2]) do return [[3,7],[11,13]] end",
-      Ok "[[3,7],[11,13]]" );
+    ("fun main() => (r:Array[Array[Nat,2],2]) do return [[3,7],[11,13]] end", Ok "[[3,7],[11,13]]");
     ("fun main() => (r:Array[Bytes,2]) do return [iota(1),iota(3)] end", Ok "[[0],[0,1,2]]");
     ( "fun main() => (r:Array[Nat,2]) do let xs:Array[Bytes,2]=[iota(1),iota(3)] return \
        map(fun(x:Bytes)=>size(x),xs) end",
@@ -140,8 +137,8 @@ let cases =
     ( "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,0]) do let \
        ps:Array[Point,0]=[] return rank(fun(p:Point)=>p,0)(ps) end",
       Ok "[]" );
-    ( "record Row do data:Array[Nat,2] end fun make() => (r:Array[Row,2]) do region local do return \
-       [Row{data=[3,7]},Row{data=[11,13]}] end end fun main() => (r:Nat) do return \
+    ( "record Row do data:Array[Nat,2] end fun make() => (r:Array[Row,2]) do region local do \
+       return [Row{data=[3,7]},Row{data=[11,13]}] end end fun main() => (r:Nat) do return \
        make()[1].data[1] end",
       Ok "13" );
     ( "record Point do x:I64,y:I64 end fun make() => (r:fn(Nat) -> Array[Point,2]) do region local \
@@ -149,8 +146,8 @@ let cases =
        (r:I64) do return make()(0)[1].y end",
       Ok "13" );
     ( "fun make() => (r:Array[fn(Nat) -> I64,2]) do region local do let xs=[3,7] return \
-       [fun(i:Nat)=>xs[i],fun(i:Nat)=>xs[0]] end end fun main() => (r:I64) do return \
-       make()[0](1) end",
+       [fun(i:Nat)=>xs[i],fun(i:Nat)=>xs[0]] end end fun main() => (r:I64) do return make()[0](1) \
+       end",
       Ok "7" );
     ( "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,2]) do var \
        ps:Array[Point,2]=[Point{x=3,y=7},Point{x=11,y=13}] let saved=ps region local do \
@@ -164,8 +161,8 @@ let cases =
     ( "record Row do data:Array[Nat,2] end fun main() => (r:Array[Row,2]) do return \
        [Row{data=[3,7]},Row{data=compress([true,false],[11,13])}] end",
       Error "ShapeMismatch" );
-    ( "record Point do x:I64,y:I64 end fun main() => (r:Point) do let xs:Array[Point,0]=[] \
-       return xs[0] end",
+    ( "record Point do x:I64,y:I64 end fun main() => (r:Point) do let xs:Array[Point,0]=[] return \
+       xs[0] end",
       Error "BoundsError" );
     ( "record Point do x:I64,y:I64 end fun main() => (r:Bool) do return forall p in \
        [Point{x=3,y=7},Point{x=11,y=13}]. p.y>p.x end",
@@ -190,18 +187,17 @@ let () =
     cases;
   let rejected =
     [
-      "fun main() => (r:Array[Array[Nat,2],2]) do return sort([[3,7],[11,13]]) end";
+      {|import "../stdlib/ordering.l" as Ordering
+       fun main() => (r:Array[Array[Nat,2],2]) do return Ordering::sort([[3,7],[11,13]]) end|};
       "fun main() => (r:Bool) do return sorted([[3,7],[11,13]]) end";
-      "record A do value:I64 end record B do value:I64 end fun main() => (r:Array[A,1]) do \
-       return [B{value=7}] end";
+      "record A do value:I64 end record B do value:I64 end fun main() => (r:Array[A,1]) do return \
+       [B{value=7}] end";
       "type Option[A] = None | Some(A) fun main() => (r:Array[Option[Nat],2]) do return \
        [Some(3),Some(true)] end";
       "fun main() => (r:Array[Array[I64,2],2]) do return [[3,7],[11]] end";
       "fun main() => (r:Bool) do let xs=[fun(x:I64)=>x] return xs==xs end";
-      "record Row do data:Array[Nat,2] end fun main() => (r:Array[Row,1]) do let \
-       xs:Array[Bytes,1]=[iota(1)] return map(fun(x:Bytes)=>Row{data=x},xs) end";
-      "fun main() => (r:()) do var xs:Array[(I64,I64),1]=[(3,7)] borrow splitMut(xs,0) as \
-       (a,b) do return () end end";
+      "fun main() => (r:()) do var xs:Array[(I64,I64),1]=[(3,7)] borrow splitMut(xs,0) as (a,b) do \
+       return () end end";
       "record Box do value:I64 end fun main() => (r:()) do var xs:Array[I64,2]=[3,7] borrow \
        splitMut(xs,1) as (left,right) do let values=[left] end return () end";
       "type Array[A] = Wrap(A) fun main() => (r:()) do return () end";
@@ -211,10 +207,15 @@ let () =
   in
   List.iteri
     (fun i text ->
-      ensure
-        (rejects (fun () -> checked text))
-        (Printf.sprintf "value array rejection %d" i))
+      ensure (rejects (fun () -> checked text)) (Printf.sprintf "value array rejection %d" i))
     rejected;
+  ensure
+    (rejects (fun () ->
+         checked
+           "record Row do data:Array[Nat,2] end fun main() => (r:Array[Row,1]) do let \
+            xs:Array[Bytes,1]=[iota(1)] return map(fun(x:Bytes)=>Row{data=x},xs) end"
+         |> Prove.admit))
+    "total map callback cannot narrow a dynamic shape";
   let budget =
     checked
       "record Point do x:I64,y:I64 end fun main() => (r:Array[Point,2]) do return \
@@ -233,8 +234,8 @@ let () =
   done;
   let good =
     checked
-      "record Point do x:I64,y:I64 end fun main() => (r:I64) ensures [Point{x=3,y=7}][0].y==7 \
-       do return 7 end"
+      "record Point do x:I64,y:I64 end fun main() => (r:I64) ensures [Point{x=3,y=7}][0].y==7 do \
+       return 7 end"
   in
   ensure (Prove.success (Prove.run good)) "known record array projection proof";
   let report = Prove.json good (Prove.run good) in
@@ -251,8 +252,8 @@ let () =
   ensure (not (Prove.replay good old)) "old array proof rules accepted";
   let lengths =
     checked
-      "fun different(xs:Array[Array[Nat,2],1],ys:Array[Array[Nat,3],1]) => (r:Bool) ensures r do return \
-       size(xs[0])==size(ys[0]) end"
+      "fun different(xs:Array[Array[Nat,2],1],ys:Array[Array[Nat,3],1]) => (r:Bool) ensures r do \
+       return size(xs[0])==size(ys[0]) end"
   in
   ensure (not (Prove.success (Prove.run lengths))) "scalar indexing erased nested element lengths";
   let rank =
@@ -270,17 +271,16 @@ let () =
   ensure (Prove.success (Prove.run domain)) "unused dynamic element shape changed outer length";
   let domain =
     checked
-      "fun main() => (r:Nat) ensures size([iota(2),compress([true,false],iota(2))])==2 do \
-       return 2 end"
+      "fun main() => (r:Nat) ensures size([iota(2),compress([true,false],iota(2))])==2 do return 2 \
+       end"
   in
   ensure (not (Prove.success (Prove.run domain))) "array length rule erased element shape failure";
   let model =
     checked
-      "record Point do x:I64,y:I64 end fun pick[n:Nat](xs:Array[Point,n],i:Nat) => (r:Point) \
-       do return xs[i] end fun change[n:Nat](xs:Array[Point,n],i:Nat,p:Point) => \
-       (r:Array[Point,n]) do return update(xs,i,p) end fun \
-       filterSum[n:Nat](xs:Array[Point,n],mask:Array[Bool,n]) => (r:I64) do return \
-       foldl(fun(acc:I64,p:Point)=>acc-p.x,0,compress(mask,xs)) end"
+      "record Point do x:I64,y:I64 end fun pick[n:Nat](xs:Array[Point,n],i:Nat) => (r:Point) do \
+       return xs[i] end fun change[n:Nat](xs:Array[Point,n],i:Nat,p:Point) => (r:Array[Point,n]) \
+       do return update(xs,i,p) end fun filterSum[n:Nat](xs:Array[Point,n],mask:Array[Bool,n]) => \
+       (r:I64) do return foldl(fun(acc:I64,p:Point)=>acc-p.x,0,compress(mask,xs)) end"
     |> Prove.admit
   in
   let random = Random.State.make [| 0x56414c; 2026; 12; 10 |] in
@@ -353,9 +353,9 @@ let () =
         (fun () ->
           write library
             "module Shapes export record Point do x:I64,y:I64 end export type Option[A] = None | \
-             Some(A) signature fun flipped[n:Nat](xs:Array[Point,n]) => (r:Array[Point,n]) end \
-             fun flipped[m:Nat](points:Array[Point,m]) => (r:Array[Point,m]) do return \
-             reverse(points) end";
+             Some(A) signature fun flipped[n:Nat](xs:Array[Point,n]) => (r:Array[Point,n]) end fun \
+             flipped[m:Nat](points:Array[Point,m]) => (r:Array[Point,m]) do return reverse(points) \
+             end";
           write application
             "import \"shapes.l\" as S fun main() => (r:Array[S::Option[S::Point],2]) do return \
              [S::None,S::Some(S::Point{x=3,y=7})] end";

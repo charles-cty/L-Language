@@ -1,9 +1,9 @@
 import "../stdlib/array_rank_laws.l" as ArrayRank
 
 theorem shifted[m:Nat,n:Nat](input:Array[Integer,m,n],offset:Integer):
-    rank(add,(1,0))(input,offset)==input+offset
+    rank(fun(a,b)=>a+b,(1,0))(input,offset)==input+offset
 proof
-    show rank(add,(1,0))(input,offset)==input+offset by ArrayRank::shiftRows(input,offset)
+    show rank(fun(a,b)=>a+b,(1,0))(input,offset)==input+offset by ArrayRank::shiftRows(input,offset)
 end
 
 fun shiftRows[m:Nat,n:Nat](input:Array[Integer,m,n],offset:Array[Integer,m])
@@ -14,5 +14,5 @@ do
 end
 
 fun main() => (result:Array[I64,2,3]) do
-    return rank(add,(1,0))(reshape([2,3],[1,3,9,2,5,10]),[13,17])
+    return rank(fun(a,b)=>a+b,(1,0))(reshape([2,3],[1,3,9,2,5,10]),[13,17])
 end

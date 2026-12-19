@@ -3,23 +3,25 @@ open Harness
 
 let cases =
   [
-    ( "fun main() => (r:Array[Nat,2,1]) do let x:Array[I64,2,3]=reshape([2,3],[1,3,9,2,5,10]) return \
-       rank(shape,1)(x) end",
+    ( "fun main() => (r:Array[Nat,2,1]) do let x:Array[I64,2,3]=reshape([2,3],[1,3,9,2,5,10]) \
+       return rank(shape,1)(x) end",
       Ok "reshape([2,1],[3,3])",
       100 );
-    ( "fun main() => (r:Array[I64,2,3]) do return rank(sort,1)(reshape([2,3],[9,1,3,10,5,2])) end",
+    ( {|import "../stdlib/ordering.l" as Ordering
+       fun main() => (r:Array[I64,2,3]) do return rank(Ordering::sort,1)(reshape([2,3],[9,1,3,10,5,2])) end|},
       Ok "reshape([2,3],[1,3,9,2,5,10])",
       100 );
     ( "fun main() => (r:Array[Nat,2]) do let x:Array[I64,2,3]=reshape([2,3],[1,3,9,2,5,10]) return \
        rank(rankOf,1)(x) end",
       Ok "[1,1]",
       100 );
-    ( "fun main() => (r:Array[I64,2,0,3]) do return rank(fun(x:I64)=>[1,2,3],0)(reshape([2,0],[])) end",
+    ( "fun main() => (r:Array[I64,2,0,3]) do return rank(fun(x:I64)=>[1,2,3],0)(reshape([2,0],[])) \
+       end",
       Ok "reshape([2,0,3],[])",
       100 );
     ("fun main() => (r:Array[I64,0]) do return rank(minimum,1)(reshape([0,0],[])) end", Ok "[]", 100);
     ( "fun main() => (r:Array[I64,1]) do return rank(minimum,1)(reshape([1,0],[])) end",
-      Error "DomainError: empty extremum",
+      Error "BoundsError",
       100 );
     ( "fun main() => (r:Array[Nat,4611686018427387903,2]) do return \
        rank(size,1)(reshape([4611686018427387903,2,0],[])) end",
@@ -38,7 +40,9 @@ let cases =
       Ok "[13,17]",
       100 );
     ("fun main() => (r:Array[I64,3]) do return rank(sub,(0,0))([9,7,5],1) end", Ok "[8,6,4]", 100);
-    ("fun main() => (r:Array[I64,3]) do return rank(sub,(0,0))(20,[9,7,5]) end", Ok "[11,13,15]", 100);
+    ( "fun main() => (r:Array[I64,3]) do return rank(sub,(0,0))(20,[9,7,5]) end",
+      Ok "[11,13,15]",
+      100 );
     ( "fun main() => (r:Array[I64,3]) do return rank(sub,(0,0))([9,7,5],[1,2,3]) end",
       Ok "[8,5,2]",
       100 );
@@ -56,7 +60,8 @@ let cases =
       Ok "reshape([2,3,2],[1,4,2,5,3,6,7,10,8,11,9,12])",
       100 );
     ("fun main() => (r:Array[I64,2]) do return rank(sum,1)(reshape([2,0],[])) end", Ok "[0,0]", 100);
-    ( "fun main() => (r:Array[I64,0]) do return rank(fun(row:Array[I64,3])=>1/0,1)(reshape([0,3],[])) end",
+    ( "fun main() => (r:Array[I64,0]) do return \
+       rank(fun(row:Array[I64,3])=>1/0,1)(reshape([0,3],[])) end",
       Ok "[]",
       100 );
     ( "fun main() => (r:Array[I64,0,3]) do return rank(fun(x:I64)=>[1,2,3],0)([]) end",
@@ -74,18 +79,20 @@ let cases =
     ( "fun main() => (r:Array[I64,2]) do return rank(fun(x:I64)=>reshape([],[x]),0)([3,7]) end",
       Ok "[3,7]",
       8 );
-    ( "fun main() => (r:Array[Nat,3,2]) do let n:Nat=2 return rank(fun(x:Nat)=>iota(n),0)([1,2,3]) end",
+    ( "fun main() => (r:Array[Nat,3,2]) do let n:Nat=2 return rank(fun(x:Nat)=>iota(n),0)([1,2,3]) \
+       end",
       Ok "reshape([3,2],[0,1,0,1,0,1])",
       100 );
-    ( "fun main() => (r:Array[String,2]) do return rank(fun(x:I64)=>if x>0 then \"yes\" else \"no\" \
-       end,0)([1,-1]) end",
+    ( "fun main() => (r:Array[String,2]) do return rank(fun(x:I64)=>if x>0 then \"yes\" else \
+       \"no\" end,0)([1,-1]) end",
       Ok "[\"yes\",\"no\"]",
       100 );
     ( "fun main() => (r:Array[String,2,2]) do return rank(fun(x:I64)=>[\"a\",\"b\"],0)([1,2]) end",
       Ok "reshape([2,2],[\"a\",\"b\",\"a\",\"b\"])",
       100 );
     ( "fun main() => (r:Array[I64,2,3]) do return \
-       rank(fun(row:Array[I64,3])=>rank(fun(x:I64)=>x+1,0)(row),1)(reshape([2,3],[1,3,9,2,5,10])) end",
+       rank(fun(row:Array[I64,3])=>rank(fun(x:I64)=>x+1,0)(row),1)(reshape([2,3],[1,3,9,2,5,10])) \
+       end",
       Ok "reshape([2,3],[2,4,10,3,6,11])",
       100 );
     ( "fun difference(row:Array[I64,3]) => (r:I64) do return row[2]-row[0] end fun main() => \
@@ -104,7 +111,8 @@ let cases =
       Ok "[false,true]",
       100 );
     ( "fun main() => (r:Array[I64,2]) do return \
-       rank(fun(row:Array[I64,3],v:I64)=>sum(row)-v,(1,0))(reshape([2,3],[1,3,9,2,5,10]),[2,3]) end",
+       rank(fun(row:Array[I64,3],v:I64)=>sum(row)-v,(1,0))(reshape([2,3],[1,3,9,2,5,10]),[2,3]) \
+       end",
       Ok "[11,14]",
       100 );
     ( "fun main() => (r:Array[I64,2]) do return \
@@ -112,7 +120,7 @@ let cases =
       Ok "[11,15]",
       100 );
     ( "fun main() => (r:Array[I64,2,3]) do return \
-       rank(add,(1,1))(reshape([2,3],[1,3,9,2,5,10]),[1,2,3]) end",
+       rank(fun(a,b)=>a+b,(1,1))(reshape([2,3],[1,3,9,2,5,10]),[1,2,3]) end",
       Ok "reshape([2,3],[2,5,12,3,7,13])",
       100 );
     ( "fun main() => (r:Array[I64,2]) do return \
@@ -134,8 +142,8 @@ let cases =
     ( "fun main() => (r:Array[I64,2]) do return rank(fun(x:I64)=>10/x,0)([2,0]) end",
       Error "DivisionByZero",
       100 );
-    ( "fun main() => (r:Array[I64,1]) do return rank(sum,1)(reshape([1,2],[9223372036854775807,1])) \
-       end",
+    ( "fun main() => (r:Array[I64,1]) do return \
+       rank(sum,1)(reshape([1,2],[9223372036854775807,1])) end",
       Error "Overflow",
       100 );
     ( "fun main() => (r:Array[Nat,2]) do return \
@@ -186,14 +194,15 @@ let () =
       "fun main() => (r:Array[I64,2]) do return rank(sub,(0,0))([1,2],[1,2,3]) end";
       "fun main() => (r:Array[I64,2]) do var captured:I64=1 return \
        rank(fun(x:I64)=>captured+x,0)([1,2]) end";
-      "fun external(x:I64) => (r:I64) effects {files,div,trap} do perform files.write(\"output\",[1]) \
-       return x end fun main() => (r:Array[I64,2]) effects {files,div,trap} do return rank(external,0)([1,2]) \
-       end";
+      "fun external(x:I64) => (r:I64) effects {files,div,trap} do perform \
+       files.write(\"output\",[1]) return x end fun main() => (r:Array[I64,2]) effects \
+       {files,div,trap} do return rank(external,0)([1,2]) end";
       "fun main() => (r:Array[I64,2]) do return rank(fun(x:I64)=>Ok(x),0)([1,2]) end";
     ];
   let reclamation =
     Elaborate.parse_and_check ~file:"rank-reclamation.l"
-      "fun main() => (r:Array[Nat,128]) do return rank(fun(x:Nat)=>size(iota(20000)),0)(iota(128)) end"
+      "fun main() => (r:Array[Nat,128]) do return rank(fun(x:Nat)=>size(iota(20000)),0)(iota(128)) \
+       end"
     |> Prove.admit
   in
   let expected =
@@ -207,14 +216,15 @@ let () =
     "rank cell scratch must be reclaimed under a 64 MiB address-space limit";
   let models =
     Elaborate.parse_and_check ~file:"rank-models.l"
-      "fun rows[m:Nat,n:Nat](a:Array[I64,m,n]) => (r:Array[I64,m]) do return rank(sum,1)(a) end fun \
-       reversed[m:Nat,n:Nat](a:Array[I64,m,n]) => (r:Array[I64,m,n]) do return rank(reverse,1)(a) end fun \
-       subtract[m:Nat,n:Nat](a:Array[I64,m,n],b:Array[I64,n]) => (r:Array[I64,m,n]) do return \
-       rank(sub,(1,1))(a,b) end fun nested[m:Nat,n:Nat](a:Array[I64,m,n]) => (r:I64) do return \
+      "fun rows[m:Nat,n:Nat](a:Array[I64,m,n]) => (r:Array[I64,m]) do return rank(sum,1)(a) end \
+       fun reversed[m:Nat,n:Nat](a:Array[I64,m,n]) => (r:Array[I64,m,n]) do return \
+       rank(reverse,1)(a) end fun subtract[m:Nat,n:Nat](a:Array[I64,m,n],b:Array[I64,n]) => \
+       (r:Array[I64,m,n]) do return rank(fun(a,b)=>a-b,(1,1))(a,b) end fun \
+       nested[m:Nat,n:Nat](a:Array[I64,m,n]) => (r:I64) do return \
        rank(fun(cell:Array[I64,m,n])=>sum(rank(sum,1)(cell)),2)(a) end fun \
-       difference[n:Nat](a:Array[I64,n],b:Array[I64,n]) => (r:Array[I64,n]) do return rank(sub,(0,0))(a,b) end \
-       fun transposed[a:Nat,b:Nat,c:Nat](x:Array[I64,a,b,c]) => (r:Array[I64,a,c,b]) do return \
-       rank(transpose,2)(x) end"
+       difference[n:Nat](a:Array[I64,n],b:Array[I64,n]) => (r:Array[I64,n]) do return \
+       rank(sub,(0,0))(a,b) end fun transposed[a:Nat,b:Nat,c:Nat](x:Array[I64,a,b,c]) => \
+       (r:Array[I64,a,c,b]) do return rank(transpose,2)(x) end"
     |> Prove.admit
   in
   let identity =
@@ -240,8 +250,8 @@ let () =
   (try
      ignore
        (Elaborate.parse_and_check ~file:"rank-zero-proof.l"
-          "fun identity(x:Array[I64]) => (r:Array[I64]) ensures r==rank(fun(value:I64)=>value,0)(x) do \
-           return x end");
+          "fun identity(x:Array[I64]) => (r:Array[I64]) ensures \
+           r==rank(fun(value:I64)=>value,0)(x) do return x end");
      failwith "rank-zero array identity became a scalar equality"
    with Diagnostic.Error _ -> incr checks);
   let integer n = Interpret.Num (Syntax.I64, Z.of_int n) in
@@ -308,8 +318,8 @@ let () =
   done;
   let higher_order =
     Elaborate.parse_and_check ~file:"rank-function-value.l"
-      "fun transform(f:fn(I64) -> I64,x:Array[I64,3]) => (r:Array[I64,3]) do return rank(f,0)(x) end fun main() \
-       => (r:Array[I64,3]) do let offset:I64=7 let f=fun(x:I64)=>offset-x return \
+      "fun transform(f:fn(I64) -> I64,x:Array[I64,3]) => (r:Array[I64,3]) do return rank(f,0)(x) \
+       end fun main() => (r:Array[I64,3]) do let offset:I64=7 let f=fun(x:I64)=>offset-x return \
        transform(f,[1,3,9]) end"
     |> Prove.admit
   in

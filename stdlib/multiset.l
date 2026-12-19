@@ -33,25 +33,26 @@ end
 fun addCounts[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n]) effects {} do return a+b end
 
 signature fun cardinality[n:Nat](m:Array[Nat,n]) => (r:Nat)
-    effects {} ensures r==sum(m)
+    effects {} ensures r==foldr(fun(x:Nat,y:Nat)=>x+y,0,m)
 end
-fun cardinality[n:Nat](m:Array[Nat,n]) => (r:Nat) effects {} do return sum(m) end
+fun cardinality[n:Nat](m:Array[Nat,n]) => (r:Nat)
+effects {} do return foldr(fun(x:Nat,y:Nat)=>x+y,0,m) end
 
 export theorem commute[n:Nat](a:Array[Nat,n],b:Array[Nat,n]): a+b==b+a
 proof show a+b==b+a by auto end
 
 // Union uses maximum multiplicity. addCounts uses addition.
 signature fun union[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n])
-    effects {} ensures r==max(a,b)
+    effects {} ensures r==rank(max,(0,0))(a,b)
 end
-fun union[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n]) effects {} do return max(a,b) end
+fun union[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n]) effects {} do return rank(max,(0,0))(a,b) end
 
 signature fun intersect[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n])
-    effects {} ensures r==min(a,b)
+    effects {} ensures r==rank(min,(0,0))(a,b)
 end
-fun intersect[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n]) effects {} do return min(a,b) end
+fun intersect[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n]) effects {} do return rank(min,(0,0))(a,b) end
 
 signature fun difference[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n])
-    effects {} ensures r==a-min(a,b)
+    effects {} ensures r==a-rank(min,(0,0))(a,b)
 end
-fun difference[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n]) effects {} do return a-min(a,b) end
+fun difference[n:Nat](a:Array[Nat,n],b:Array[Nat,n]) => (r:Array[Nat,n]) effects {} do return a-rank(min,(0,0))(a,b) end
