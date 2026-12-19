@@ -170,8 +170,8 @@ uses the wrong one lifts a fact out of its scope.
 ## Trace a premise
 
 In [conditional_rewrite.l](../examples/conditional_rewrite.l), the goal is
-`max(x,0)==0`. The rule `cut` requires `x<=0`. The assumptions `x<=y`,
-`y<=z` and `z<=0` supply this bound. The assumption `irrelevant>=42`
+`(x*w)*w==0`. The rule `cut` requires `x==0` to rewrite `x*w` to zero.
+The assumptions `x<=y`, `y<=z`, `z<=0` and `x>=0` establish this equality. The assumption `irrelevant>=42`
 has no shared symbol with that chain.
 
 ```sh
@@ -179,36 +179,20 @@ dune exec lc -- prove examples/conditional_rewrite.l --json _build/cut.json
 ```
 
 The `client` entry in `smt_requests` names `rewrite cut premise 1` and lists
-three assumptions. Its `query` identifier also appears under the premise's
+four assumptions. Its `query` identifier also appears under the premise's
 `proof` in the goal derivation. The proof of `cut` has a separate entry.
 
 ## Standard theory
 
-[rewrite.l](../stdlib/rewrite.l) proves the following rule by simultaneous
-vector induction. The simplifier splits on the last Boolean and uses
-the prefix hypothesis in both branches.
+[rewrite.l](../stdlib/rewrite.l) contains checked source rules. The rules
+`chooseSmaller` and `chooseLarger` simplify conditional expressions when
+their order premises hold. Parent vector rules are in
+[parent_vectors.l](../stdlib/parent_vectors.l). The reduction laws are in their
+own checked source module.
 
-```text
-rewrite theorem maskedSum[n:Nat](mask:Array[Bool,n],x:Array[Integer,n]):
-    sum(compress(mask,x))==sum(select(mask,x,0))
-proof
-    induct (mask,x) by auto
-end
-```
-
-The rule accepts an arbitrary Boolean mask and an integer vector of equal
-length. The remaining proof can compare selected values with another array
-at a single arbitrary coordinate. In particular, strict and inclusive
-filters can yield equal sums and different lengths.
-
-The same library proves reversal, repeated prefixes, filtered length bounds,
-translations of integer extrema and [parent vector laws](parent-vectors.md).
-The step theorems use the proved range lemma `stepRange`. The finite
-bound follows from ordinary L proofs of `noInjection` and `pigeonhole`. For vectors of
-natural numbers, `extendIota` establishes the append equation by array
-extensionality. The rule `sumStep` proves the symbolic recurrence
-`sum(iota(n+1))==sum(iota(n))+n` using the ordinary theorem `equalSums` and
-the append equation for sums. Concrete arithmetic evaluation remains built in.
+The [reduction laws](../stdlib/reduction_laws.l) prove equations for the
+ordinary fold definitions and bounds on Integer extrema. The
+[reversal module](../stdlib/reversal.l) proves its laws through tabulation.
 
 An arithmetic goal may need a bound on a filtered length. The verifier can
 suggest that bound, then applies a checked rule and records the premise

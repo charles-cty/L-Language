@@ -66,7 +66,7 @@
 | VAL-07 | 底类型（bottom type）`!` | 已实现；无正常返回；终止型操作无恢复值；类型兼容允许 Bottom 出现在期望结果位置。没有 Top 类型。 |
 | VAL-08 | 数值运算与转换 | 已实现；`+ - * /`、比较、`min/max`、`toInteger` 等；不提供一般隐式数值提升链。 |
 | VAL-09 | 结构相等（structural equality） | 整值 `==/!=` 通过 `Eq` 解析，返回标量 Bool。标准数组实例先比较形状，再比较元素。抽象类型可由可见的 `Eq` 实例提供相等操作。 |
-| VAL-10 | 逐 cell 相等与布尔数组 | 已实现；`eq`、比较提升、`boolNot/boolAnd/boolOr`；以 `all/any` 归约为 Bool。 |
+| VAL-10 | 逐 cell 相等与布尔数组 | 已实现；通过 `rank` 逐元素应用 `eq`、`boolNot/boolAnd/boolOr`，比较运算符支持提升。以 `all/any` 归约为 Bool。 |
 | VAL-11 | 中止型操作、源级故障与资源耗尽 | 中止型操作可由 handler 处理，库函数也可用 Result 返回错误。除零、溢出、越界等源级故障由 `trap` 描述，触发时终止执行。宿主预算和分配耗尽走运行时资源失败路径。 |
 | VAL-12 | 可观察行为 | 设计目标及实现约定；结果、失败、发散、外部操作和公开状态；预算/资源耗尽可观察；两后端不保证相同步数预算处失败。 |
 
@@ -142,7 +142,7 @@
 | ARR-06 | 向量字面量、按坐标构造 | 已实现；`[...]`、`iota`、`tabulate`；多维通过 tabulate/reshape 等构造；tabulate 各坐标严格 row-major 求值。 |
 | ARR-07 | 坐标索引与 gather | 已实现；零秩 unit 索引、高秩坐标产品、向量源上的索引数组 gather；不是任意维度任意高级索引。 |
 | ARR-08 | 标量操作提升（lifting） | prelude 为指定能力声明逐点数组派生。普通用户函数可通过 `map` 或 `rank` 显式应用到元素或 cell。 |
-| ARR-09 | `map` | 要求纯总回调。可用结构检查通过的 lambda，或具有空 effect 行、无前置条件和实例参数的命名函数。不可变别名及产品或记录投影传递证据。 |
+| ARR-09 | `map` | prelude 用 `tabulate` 定义向量映射。回调箭头要求空 effect 行。 |
 | ARR-10 | `rank` 的 cell/frame 分解 | 已实现；尾部轴构成 cell；每参数一个非负常量 cell rank；支持多个参数与混合 cell rank。 |
 | ARR-11 | frame 对齐与复制 | 已实现；非空 frame shape 必须相等，空 frame shape 可复制；不支持 singleton-axis 广播等任意 broadcasting。注意空 shape 与含零轴的 frame 不同。 |
 | ARR-12 | rank 结果形状 | 部分实现；共同 frame 拼接结果 cell axes；结果 cell 必须有预先可知的统一形状；输入依赖的变长结果受限。 |
@@ -153,7 +153,7 @@
 | ARR-17 | 结构与轴变换 | 已实现；take/drop/concat/reverse、向量到固定秩 reshape、反转全部轴的 transpose、常量轴排列 permuteAxes。 |
 | ARR-18 | 筛选、选择、排序 | 已实现稳定 compress、严格 select、grade/sort/sorted。排序接口依赖 `Ord`，可使用自定义类型的实例，grade 保持相等元素的相对顺序。 |
 | ARR-19 | 不可变更新 | 已实现；update、scatter；scatter 支持高秩坐标集合，要求目标坐标唯一，检查失败顺序明确。 |
-| ARR-20 | 数组原语目录与一等性 | 附录 A 列出 54 项实现目录及回调标志。prelude 泛型函数的普通箭头适配见 FUN-06。 |
+| ARR-20 | 数组原语目录与一等性 | 附录 A 列出 29 项源码原语及回调标志。prelude 泛型函数的普通箭头适配见 FUN-06。 |
 
 依据：[数组操作](array-operations.md)、[值数组](value-arrays.md)、[rank](rank.md)、[scatter](scatter.md)、[轴置换](axis-permutations.md)、[有序 folds](ordered-folds.md)、[原语实现目录](../lib/operator.ml)。执行与证明测试分别覆盖，见文末索引。
 
@@ -298,7 +298,7 @@
 | THEORY-01 | 标量算术与界限 | affine 化简、区间传播、相等同余（congruence）、QF_LIA；非线性目标只有可化简的子集。 |
 | THEORY-02 | 数组外延性（extensionality） | 先相同 shape，再任意合法坐标元素相等；可递归处理可比较的结构化值。 |
 | THEORY-03 | 有界 universal 实例与比较掩码 | 范围引入、目标相关实例、all/any/比较掩码；保留短路前缀定义域。 |
-| THEORY-04 | map 的元素方程与组合 | literal callback 的元素代换、重建和组合，保留 callback 各位置的源域与 shape。 |
+| THEORY-04 | map 的元素方程与组合 | 以 `tabulate` 的元素方程验证组合定理，保留 callback 各位置的源域与 shape。 |
 | THEORY-05 | tabulate 的坐标方程 | 零秩、多维、空轴、产品坐标、结构化/嵌套结果；证明所有执行坐标的 callback 域。 |
 | THEORY-06 | rank 的 cell/frame 方程 | 单/多参数、混合 rank、标量复制、数组/结构化结果；统一 result cell shape 和完整回调域。 |
 | THEORY-07 | 高阶 callback 推理 | 行为前提、应用同余、存储 lambda 的源域、返回 callback；fold/tabulate/rank 各有支持路径。 |
@@ -310,7 +310,7 @@
 | THEORY-13 | 排序和 grade | sorted 定义、索引顺序、排序/排列相关性质；保留数据域、重复值和稳定性要求。 |
 | THEORY-14 | stable selection | compress 长度/次序/重复，buffer 循环的精确选中/遗漏前缀等式；部分 witness 语义仍是可信规则。 |
 | THEORY-15 | extrema 与前缀余额 | 非空 min/max 界、达到值、平移、prefix balance；有显式整数/溢出前提。 |
-| THEORY-16 | parent vector 与森林 | `ancestorAt`、`ancestor` 是有限自映射迭代的透明定义。[标准定理库](../stdlib/rewrite.l) 以 `noInjection` 和 `pigeonhole` 证明有限轨道重复，结合深度下降证明森林稳定性。通用迭代方程仍受信任。 |
+| THEORY-16 | parent vector 与森林 | `ancestorAt`、`ancestor` 是有限自映射迭代的透明定义。[ParentVectors](../stdlib/parent_vectors.l) 以 `noInjection` 和 `pigeonhole` 证明有限轨道重复，结合深度下降证明森林稳定性。 |
 | THEORY-17 | match 的证明与状态分支 | 已知/符号构造器、活动载荷、每分支状态及失败；未选臂不会凭空产生执行义务。 |
 | THEORY-18 | buffer 的符号状态 | capacity、initialized contents、append 成败、reserve、truncate、snapshot 与旧状态。 |
 | THEORY-19 | 借用 frame 与失败状态 | 保留不相交片段和未传入 buffer，传播已建立正常/失败后置；未知 effect 可使状态信息失效。 |
@@ -401,7 +401,7 @@
 |---|---|---|
 | IMPL-01 | checked、normalized 与 admitted Core | 双向检查产生带稳定身份和证明义务的程序。准入接受抽象的规范化程序，并向执行端提供经检查的凭证。 |
 | IMPL-02 | CBPV（Call-by-Push-Value）规范化 | 自包含的规范化程序保存函数签名、计算块、契约、证明命令与义务。准入、验证条件生成、解释器、native 后端和 `dump-core` 共用这些计算块。 |
-| IMPL-03 | 高层观察与派生执行 | CBPV 的 `Reduce`、`Construct`、`Access` 表达[七个归约](derived-reductions.md)、[十三个结构和排序操作](derived-arrays.md)及容器访问。标准数值实例使用这些共享定义，自定义数值或排序方法可由 prelude 的泛型函数调用。 |
+| IMPL-03 | 高层观察与派生执行 | CBPV 的 `Construct` 和 `Access` 分别表达[数组构造](derived-arrays.md)与容器访问。[向量归约](derived-reductions.md)和排序执行 prelude 函数体，通过能力字典调用数值或排序方法。 |
 | IMPL-04 | 解释器 trampoline | 已实现；调用、恢复、预算、明确失败，不把 L 递归直接等同宿主栈递归。 |
 | IMPL-05 | C statement AST 与 native 控制机 | 已实现；左到右临时变量、显式 activation/dispatch、跨模块调用和恢复。 |
 | IMPL-06 | 闭包转换与字典传递 | 闭包保存有限代码身份和环境。泛型函数复用擦除后的实现。隐式方法通过普通参数传递，调用保留实例 shape guards。 |
@@ -448,7 +448,7 @@
 | 泛型 × 权限 | 可对借用参数的元素类型做标量泛化，也能泛型传递借用箭头。权限本身不可作为可复制的泛型值。 |
 | effect payload × 权限 | 直接借用请求仅允许在尾恢复时归还。一般请求载荷和响应不能存储权限。 |
 | 空 effect 行 × borrowed 写入 | 显式借用的写权限及状态变化由参数和契约描述。 |
-| map × 命名函数/存储 lambda | 已验证的纯总函数、不可变别名及投影可传递回调证据。 |
+| map × 命名函数/存储 lambda | 空 effect 行由普通箭头检查，支持闭包、别名和投影。 |
 | Ranked × generic/module/aggregate | 支持受限 cell interface 和 per-call frame；不是一般 rank quantification。 |
 | 数组 × 结构化值 | 执行广泛支持；证明须另检查字段、active payload、nested shape 与 callback 域。 |
 | 高阶 callback × 总性 | 形参可声明 `effects {}`，调用点检查传入的箭头及其证据。 |
@@ -459,16 +459,10 @@
 
 ## 附录 A：完整源码原语、操作符和特殊操作入口
 
-下表由 `Operator.describe` 的当前 54 个条目提取，并补充用途分类。“callback 名”记录 `Operator.is_callback` 标志。回调使用处按上下文检查类型及总性。`splitMut/splitMutChecked/bufferView`、索引、文件操作和语法构造不在这 54 项之内，单独列在表后。
+下表由 `Operator.describe` 的当前 29 个条目提取，并补充用途分类。“callback 名”记录 `Operator.is_callback` 标志。回调使用处按上下文检查类型及总性。`splitMut/splitMutChecked/bufferView`、索引、文件操作和语法构造不在这 29 项之内，单独列在表后。
 
 | 名称 | 元数 | 类别 | callback 名 | 语义摘要 |
 |---|---|---|---|---|
-| `add` | 2 | VAL / ARR | 是 | 数值加法及支持的提升 |
-| `all` | 1 | ARR | 是 | Bool 向量全称归约；空为 true |
-| `any` | 1 | ARR | 是 | Bool 向量存在归约；空为 false |
-| `boolAnd` | 2 | VAL / ARR | 是 | 严格布尔组合/数组提升 |
-| `boolNot` | 1 | VAL / ARR | 是 | 布尔取反/数组提升 |
-| `boolOr` | 2 | VAL / ARR | 是 | 严格布尔组合/数组提升 |
 | `bufferCapacity` | 1 | RES | 否 | 观察 capacity |
 | `bufferLength` | 1 | RES | 否 | 观察 initialized length |
 | `bufferReserve` | 2 | RES | 否 | 保留内容并按需扩容 |
@@ -477,46 +471,27 @@
 | `compress` | 2 | ARR | 否 | 同长度 Bool 掩码稳定筛选 |
 | `concat` | 2 | ARR | 否 | 向量连接 |
 | `drop` | 2 | ARR | 否 | 合法范围内删除向量前缀 |
-| `eq` | 2 | VAL / ARR | 是 | 逐 cell 相等 |
 | `fill` | 2 | RES | 否 | 填充独占 slice |
 | `foldl` | 3 | ARR | 否 | f(acc,element)，左到右 |
 | `foldr` | 3 | ARR | 否 | f(element,acc)，右到左 |
-| `grade` | 1 | ARR | 是 | 升序排列的索引向量 |
 | `independent` | 2 | RES | 否 | 同一借用树分叉路径的独立性检查 |
 | `iota` | 1 | ARR | 否 | 0 到 n-1 的 Nat 向量 |
-| `map` | 2 | ARR | 否 | 向量逐元素；要求纯总回调证据 |
-| `max` | 2 | VAL / ARR | 是 | 二元最大值，区别于 maximum |
-| `maximum` | 1 | ARR | 是 | 非空数值向量最大值 |
-| `min` | 2 | VAL / ARR | 是 | 二元最小值，区别于 minimum |
-| `minimum` | 1 | ARR | 是 | 非空数值向量最小值 |
-| `mul` | 2 | VAL / ARR | 是 | 数值乘法及支持的提升 |
-| `orbitAt` | 3 | THEORY / ARR | 否 | 有限自映射从起点迭代给定步数的结果 |
 | `permuteAxes` | 2 | ARR | 否 | 常量轴排列 |
-| `product` | 1 | ARR | 是 | 右折叠乘积；空为 1 |
 | `rankOf` | 1 | ARR | 是 | 轴数 |
 | `rank` | 2 | ARR | 否 | 按显式 cell rank 构造派生可调用值 |
 | `reshape` | 2 | ARR | 否 | 向量按 row-major 重排成固定秩，保持元素数 |
-| `reverse` | 1 | ARR | 是 | 向量反转 |
 | `scanl` | 3 | ARR | 否 | 包含 seed 的左扫描 |
 | `scatter` | 3 | ARR | 否 | 唯一目标坐标的值更新 |
-| `select` | 3 | ARR | 否 | 严格求值的选择/提升 |
 | `shape` | 1 | ARR | 是 | 各轴长度的 Nat 向量 |
 | `size` | 1 | ARR | 是 | 全部元素数；不是固定指首轴长度 |
-| `sort` | 1 | ARR | 是 | 数值向量升序排序 |
-| `sorted` | 1 | ARR | 是 | 数值向量非降序谓词 |
-| `sub` | 2 | VAL / ARR | 是 | 数值减法及支持的提升 |
-| `sum` | 1 | ARR | 是 | 右折叠求和；空为 0 |
-| `sums` | 1 | ARR | 否 | 各非空前缀的 sum |
 | `tabulate` | 2 | ARR | 否 | 以形状和 callback 按坐标构造 |
 | `take` | 2 | ARR | 否 | 合法范围内取向量前缀 |
-| `toInteger` | 1 | VAL / ARR | 是 | 转换到精确 Integer |
 | `transpose` | 1 | ARR | 是 | 反转所有轴次序 |
 | `tryAppend` | 2 | RES | 否 | 向 buffer 追加向量；容量不足返回 false |
 | `update` | 3 | ARR | 否 | 单坐标不可变更新 |
 | `values` | 1 | RES | 否 | slice 不可变快照 |
 | `viewLength` | 1 | RES | 否 | slice 相对长度 |
 | `viewWrite` | 3 | RES | 否 | slice 相对坐标写入 |
-| `visitsWithin` | 4 | THEORY / ARR | 否 | 从起点到给定步数的闭区间内是否访问目标 |
 
 另有以下源码入口：
 
@@ -525,7 +500,6 @@
 | 二元操作符 | `+ - * / < <= > >= == != and or implies iff` | 对应 `Operator.binary`；短路与严格操作区分。 |
 | 一元操作符 | `-`、`not` | 标量数值取负、逻辑非；数组规则依检查器支持。 |
 | 量词 | `forall`、`exists` | 有界域，独立于普通 builtin 表。 |
-| 原语别名 | `length` → `size` | 当前唯一表内历史拼写别名。 |
 | 文件操作 | `files.read/write/tryRead/tryWrite` | 标准 FileSystem 协议，缺省实现见 Host。 |
 | 索引 | 点索引、多坐标、gather、slice 索引 | 解析/类型检查按 source 类型选择操作，不是普通函数名。 |
 | 借用入口 | `borrow splitMut(...) as (...) do ... end` | scoped statement；不能仅按普通二元库函数理解。 |
@@ -534,7 +508,7 @@
 | 存储作用域 | `region ... do`、`buffer ... capacity ... do` | 独立 statement 入口。 |
 | 标准 effect 操作 | `Reader.get`、`Fail.fail` | 通过具体实例调用 prelude 声明的操作。 |
 | 标准 Result 构造 | `Ok`、`Err` | 普通和类型构造与匹配。 |
-| 透明迭代定义 | `ancestorAt(p,i,k)`、`ancestor(p,i,j)` | 分别转发至 `orbitAt(p,i,k)` 和 `visitsWithin(p,i,j,n)`，n 来自表长。 |
+| 透明迭代定义 | `ParentVectors::ancestorAt(p,i,k)`、`ParentVectors::ancestor(p,i,j)` | ParentVectors 通过 `foldl` 和 `iota(size(parent))` 定义。 |
 | 内部操作 | Apply、RankValue、RankCallback、ViewAt | 编译器内部操作。 |
 
 ## 附录 B：文档、实现、测试和库覆盖索引
@@ -638,7 +612,6 @@
 | [emit_c.ml](../lib/emit_c.ml) | IMPL |
 | [evidence.ml](../lib/evidence.ml) | TYPE / MOD / EFF |
 | [facts.ml](../lib/facts.ml) | IMPL |
-| [finite_iteration.ml](../lib/finite_iteration.ml) | ARR / THEORY |
 | [host.ml](../lib/host.ml) | HOST / EFF |
 | [interpret.ml](../lib/interpret.ml) | VAL / FUN / ARR / EFF / RES / HOST |
 | [kind.ml](../lib/kind.ml) | TYPE / MOD |
@@ -653,7 +626,6 @@
 | [proof_rule.ml](../lib/proof_rule.ml) | PROOF / THEORY / AUTO |
 | [proof_symbol.ml](../lib/proof_symbol.ml) | SPEC / THEORY |
 | [prove.ml](../lib/prove.ml) | SPEC / PROOF / THEORY / AUTO |
-| [reduction.ml](../lib/reduction.ml) | ARR / IMPL / THEORY |
 | [rewrite.ml](../lib/rewrite.ml) | AUTO |
 | [smt.ml](../lib/smt.ml) | AUTO |
 | [smt_term.ml](../lib/smt_term.ml) | AUTO |
@@ -775,7 +747,7 @@ C 故障注入辅助另见 [allocation_tracker.c](../tests/allocation_tracker.c)
 
 | 源文件 | 定义/定理名称 |
 |---|---|
-| [array_laws.l](../stdlib/array_laws.l) | `positiveSum`, `distributeTwice`, `mapComposition` |
+| [array_laws.l](../stdlib/array_laws.l) | `positiveSum`, `sumAppend`, `sumPrefixStep`, `positivePrefixStep`、`distributeTwice`、`mapComposition` |
 | [array_rank_laws.l](../stdlib/array_rank_laws.l) | `shiftRows` |
 | [axis_laws.l](../stdlib/axis_laws.l) | `cycleInverse`, `transposeOrder` |
 | [callback_folds.l](../stdlib/callback_folds.l) | `left`, `right`, `prefixes` |
@@ -789,12 +761,14 @@ C 故障注入辅助另见 [allocation_tracker.c](../tests/allocation_tracker.c)
 | [multi_rank_laws.l](../stdlib/multi_rank_laws.l) | `difference` |
 | [multiset.l](../stdlib/multiset.l) | `empty`, `count`, `insert`, `remove`, `addCounts`, `cardinality`, `commute`, `union`, `intersect`, `difference` |
 | [ordering_laws.l](../stdlib/ordering_laws.l) | `definition`, `selected` |
-| [prelude.l](../stdlib/prelude.l) | `Result`, `Reader`, `Fail`, `FileSystem`, `ancestorAt`, `ancestor`, `Add`, `Sub`, `Mul`, `Div`, `Neg`, `Ord`, `Eq`, `FromInteger`, `ToInteger`, `Min`, `Max`, `sum`, `product`, `sums`, `minimum`, `maximum`, `sorted`, `grade`, `sort` |
+| [ordering.l](../stdlib/ordering.l) | `grade`, `sort` |
+| [prelude.l](../stdlib/prelude.l) | `Result`, `Reader`, `Fail`, `FileSystem`, `Add`, `Sub`, `Mul`, `Div`, `Neg`, `Ord`, `Eq`, `FromInteger`, `ToInteger`, `sum`, `product`, `sums`, `minimum`, `maximum`, `sorted`, `lawfulOrder`, `add`, `sub`, `mul`, `min`, `max`, `eq`, `toInteger`, `boolNot`, `boolAnd`, `boolOr`, `all`, `any`, `select`, `map`, `reverse` |
+| [parent_vectors.l](../stdlib/parent_vectors.l) | `walkRange`, `origin`, `nextStep`, `stepRange`, `composeSteps`, `renameSteps`, `strictlyBelow`, `pigeonhole`, `boundedPower`, `visitsPower` |
 | [rank_laws.l](../stdlib/rank_laws.l) | `rowSums` |
-| [reduction_laws.l](../stdlib/reduction_laws.l) | `sumDefinition`, `productDefinition`, `allDefinition`, `anyDefinition`, `minimumDefinition`, `maximumDefinition`, `prefixDefinition` |
+| [reduction_laws.l](../stdlib/reduction_laws.l) | `sumDefinition`, `productDefinition`, `allDefinition`, `anyDefinition`, `minimumDefinition`, `maximumDefinition`, `prefixDefinition`, `minimumLeFirst`, `maximumGeFirst`, `minimumLeItem`, `maximumGeItem` |
 | [reshape_laws.l](../stdlib/reshape_laws.l) | `rowMajorSix` |
-| [reversal.l](../stdlib/reversal.l) | `length`, `prefix`, `reversed` |
-| [rewrite.l](../stdlib/rewrite.l) | `maskedSum`, `reverseTwice`, `translateMin`, `translateMax`, `stepRange`, `composeSteps`, `renameSteps`, `strictlyBelow`, `translateMinRight`, `translateMaxRight`, `selectionLength`, `repeatTake`, `equalSums`, `sumStep`, `extendIota`, `noInjection`, `pigeonhole`, `repetition`, `constantOrbit`, `fromFixed`, `collisionFixed`, `stablePowers`, `advanceWitness`, `boundedPower`, `visitsPower` |
+| [reversal.l](../stdlib/reversal.l) | `length`, `twice`, `prefix`, `reversed` |
+| [rewrite.l](../stdlib/rewrite.l) | `chooseSmaller`, `chooseLarger` |
 | [sequence.l](../stdlib/sequence.l) | `length`, `at`, `append`, `replace`, `slice`, `readAppend`, `readReplace`, `atNat`, `appendNat`, `replaceNat`, `sliceNat` |
 | [set.l](../stdlib/set.l) | `empty`, `contains`, `insert`, `remove`, `union`, `intersect`, `difference`, `subset`, `idempotent`, `cardinality` |
 | [shape_lemmas.l](../stdlib/shape_lemmas.l) | `length`, `productLengths`, `boundedPositions` |

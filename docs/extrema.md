@@ -1,51 +1,25 @@
 # Finite extrema and prefix balances
 
-`minimum(input)` and `maximum(input)` reduce a nonempty numeric vector. The
-verifier supports `Nat`, `I64`, and `Integer` vectors. Each source use retains
-the obligation `size(input)>0`. Empty input fails with `DomainError` at runtime.
-
-For a nonempty vector, the trusted rules supply two facts for each extremum:
-
-- Every valid element is at least the minimum and at most the maximum.
-- Some valid position contains the extremum.
-
-These facts establish indexed bounds, `minimum(input)<=maximum(input)`, and
-equivalences between universal element bounds and scalar extrema bounds.
-Witness positions remain logical values inside their proof context. Rules
-under quantifiers preserve binding scope. An extremum that depends on a bound
-variable becomes available when that variable enters the local proof context.
+`minimum(input)` and `maximum(input)` use the prelude's `Ord` instance to
+fold a nonempty vector. The standard numeric instances cover `Nat`, `I64`,
+and `Integer`. Each source use retains the obligation `size(input)>0`.
 
 ## Source laws
 
-[extrema_laws.l](../stdlib/extrema_laws.l) exports checked theorems for indexed
-bounds, nonnegative vectors, and scalar translations. For example:
-
-```text
-theorem allNonnegative[n:Nat](input:Array[Integer,n]):
-    n>0 implies (all(input>=0) iff minimum(input)>=0)
-proof
-    assume n>0
-    show all(input>=0) iff minimum(input)>=0 by arithmetic
-end
-```
-
-For exact `Integer` arithmetic the [rewrite library](../stdlib/rewrite.l)
-proves both orientations of the following translations from the attained
-bounds above.
+[ReductionLaws](../stdlib/reduction_laws.l) uses vector induction to prove
+indexed bounds and universal bound equivalences for exact `Integer` vectors.
+[ExtremaLaws](../stdlib/extrema_laws.l) derives attainment, related minimum and
+maximum bounds, and translation laws from those theorems.
 
 ```text
 minimum(offset+input) == offset+minimum(input)
-maximum(input+offset) == offset+maximum(input)
+maximum(offset+input) == offset+maximum(input)
 ```
 
-The scalar may appear on either side. Literal vectors reduce to finite scalar
-`min` or `max` expressions. Source domains are checked before a normalized
-identity can admit execution. In particular, `I64` translations retain element
-overflow checks, and `sums` retains every intermediate overflow check.
-
-Proofs may need an explicit indexed claim to select a useful universal
-instance. The verifier uses a bounded set of candidates; it does not search all
-index expressions.
+Each translation requires a nonempty vector. Its proof applies the universal
+bound in both directions. Literal vectors reduce to scalar comparisons through
+the fold definition. `I64` arithmetic retains element overflow checks, and
+`sums` retains intermediate overflow checks for each prefix.
 
 ## Minimum opening balance
 
@@ -83,9 +57,8 @@ erased `Integer` theorems for specification.
 
 ## Evidence and validation
 
-Reports use [the current rules](vcgen.md#proof-rules) and declare `trusted finite extrema rules` when their
-source formulas contain extrema. Imported theorem applications retain this
-dependency. Replay checks source identity and the rule version and reruns the
+Reports use [the current rules](vcgen.md#proof-rules) and record the checked source
+theorems used by each proof. Replay checks source identity and the rule version and reruns the
 trusted verifier. Reports retain `certificate_checked: false`.
 
 The tests compare short vectors with a separate sorting model. A second model

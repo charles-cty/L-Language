@@ -80,7 +80,7 @@ To compare `0<x` and `x>0`, L compares their shapes and proves
 procedure handles other thresholds and `x>=1` on integers. Execution and
 source domain checks keep the original operand order.
 For `x=[-2,0,3]`, the strict filter selects `[3]` and the inclusive filter
-selects `[0,3]`. Both sums equal `sum(max(0,x))` because zero contributes
+selects `[0,3]`. Both sums equal `sum(rank(max,(0,0))(0,x))` because zero contributes
 nothing. Only the strict filter guarantees that every selected value is
 positive. The checked [masked sum theorem](rewriting.md#standard-theory) accepts
 any Boolean mask with the same length as the integer data.

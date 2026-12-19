@@ -57,32 +57,23 @@ natural-number value.
 A different implementation can satisfy a specification written with selection:
 
 ```text
+import "../stdlib/array_laws.l" as ArrayLaws
+
 fun sumPositive[n: Nat](x: Array[Integer,n])
     => (s: Integer)
     ensures s == sum(compress(x > 0, x))
 do
-    return sum(max(0, x))
-end
-
-theorem positiveSum[n: Nat](x: Array[Integer,n]):
-    sum(compress(x > 0, x)) == sum(max(0, x))
-proof
-    calc
-        sum(compress(x > 0, x))
-        == sum(select(x > 0, x, 0)) by auto
-        == sum(max(0, x)) by auto
-    end
+    have sum(compress(x>0,x))==sum(rank(max,(0,0))(0,x))
+        by ArrayLaws::positiveSum(x)
+    return sum(rank(max,(0,0))(0, x))
 end
 ```
 
-The first step uses [maskedSum](rewriting.md#standard-theory), proved by
-vector induction. For the second step, congruence reduces the goal to array
-equality. At each valid position the selected value equals its maximum with
-zero. Both steps include the empty case.
-
-The specification and proof use the same array expressions as the program.
-The proof gives a result equality. Applying it as an execution optimization also
-requires the appropriate failure and resource conditions.
+The theorem uses vector induction. Appending a positive value increases both
+sums by that value. Appending zero or a negative value leaves both sums equal.
+The empty vector has sum zero. The source proof uses the Integer fold and the
+equations for reversal, concatenation, and selection.
+[Array laws](../stdlib/array_laws.l)
 
 ## 2. Rank lifting with explicit shape
 
@@ -117,13 +108,13 @@ An explicit loop can implement the same mathematical function as Example 1.
 ```text
 fun sumPositiveLoop[n: Nat](x: Array[Integer,n])
     => (r: Integer)
-    ensures r == sum(max(0, x))
+    ensures r == sum(rank(max,(0,0))(0, x))
 do
     var i: Nat = 0
     var subtotal: Integer = 0
     while i < n
         invariant i <= n
-        invariant subtotal == sum(max(0, take(i, x)))
+        invariant subtotal == sum(rank(max,(0,0))(0, take(i, x)))
         decreases n - i
     do
         subtotal := subtotal + max(0, x[i])
@@ -158,33 +149,35 @@ specified fold direction unless it proves that the change preserves behavior.
 ## 4. Sorting and selection share reusable facts
 
 ```text
-fun positiveSorted[n: Nat](x: Array[I64,n])
+fun selectPositive[n: Nat](values: Array[I64,n])
     => exists k: Nat. (r: Array[I64,k])
+    requires sorted(values)
     ensures k <= n
+    ensures sorted(r)
     ensures forall i in iota(k). forall j in iota(k).
         i < j implies r[i] <= r[j]
     ensures all(r > 0)
-    ensures r == compress(sort(x) > 0, sort(x))
+    ensures r == compress(values > 0, values)
 do
-    let order = grade(x)
-    let sortedValues = x[order]
-    return compress(sortedValues > 0, sortedValues)
+    have forall i in iota(n). forall j in iota(n). i<j implies values[i]<=values[j] by arithmetic
+    let positives = compress(values > 0, values)
+    have forall i in iota(size(positives)). forall j in iota(size(positives)).
+        i<j implies positives[i]<=positives[j] by arithmetic
+    return positives
 end
 ```
 
-`grade(x)` produces a permutation of valid indices in ascending value order.
-`sort(x)` is defined as `x[grade(x)]`. Gather therefore preserves the multiset of
-input values and gives a sorted vector. Stable selection preserves sortedness;
-its mask establishes positivity. The final equality also preserves the correct
-multiplicity of each selected value.
+`Ordering::grade(x)` produces a permutation of valid indices in ascending
+value order. `Ordering::sort(x)` gathers `x` at those indices, which preserves
+the multiset of input values. Stable selection preserves order and its mask
+selects positive values. The final equality specifies their multiplicity.
+The example calls `selectPositive` with the result of `Ordering::sort`.
 
 For `[3,-1,3,0,2]`, the result is `[2,3,3]`. Empty and all-nonpositive inputs give
 an empty result, which satisfies the quantified sortedness condition.
 
-The verifier can obtain these facts from the Grade, Gather, and Filter rules.
-Its analysis operates on program expressions and their relationships. Runtime
-array lengths remain symbolic. If the primitive implementations are trusted,
-their contracts appear as dependencies in the proof report.
+The verifier uses the standard library sort contract and the indexed
+semantics of gather and selection. Array lengths remain symbolic in the proof.
 
 ## 5. A forest as a parent vector
 

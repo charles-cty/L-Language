@@ -80,7 +80,7 @@ domains and the corresponding guards are checked on every application.
 The base case has no such hypothesis. Repeated subjects, already
 specialized parameters and dependent binding types are rejected.
 
-In [rewrite.l](../stdlib/rewrite.l), `noInjection` changes both the bound
+In [parent_vectors.l](../stdlib/parent_vectors.l), `noInjection` changes both the bound
 and the table. At zero the first entry would be a natural below zero.
 For a positive bound, remove the first entry, keep smaller images and
 decrement larger images. Injectivity excludes equality with the removed
@@ -125,12 +125,9 @@ mention the inducted value and checks their predecessor instances before
 using its hypothesis. Other parameter types must remain independent of that
 value. General induction over dependent type families needs further rules.
 
-The checked library theorem `sumStep` supplies the Nat prefix-sum equation
-`sum(iota(k+1))==sum(iota(k))+k` and primitive evaluation handles the zero case. A residual prefix sum is a
-nonnegative symbolic scalar. The solver receives this finite local equation
-through rewriting, rather than recursive axioms. Checked `I64` folds retain
-their separate intermediate overflow obligations. No runtime fold direction
-or allocation behavior changes.
+The [array laws](../stdlib/array_laws.l) prove the Integer sum append and
+prefix equations. A proof can apply these theorems at a valid prefix index.
+Checked `I64` folds also require intermediate overflow obligations.
 
 ## Case analysis
 

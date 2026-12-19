@@ -5,7 +5,9 @@ the element type and length. Elements can be scalars or structured values,
 including nested arrays. Reverse applies to one-dimensional arrays; use rank
 lifting to reverse each vector cell of a matrix.
 
-The verifier supports these rules:
+The prelude defines `reverse` with `tabulate`. At each valid output index `i`,
+the callback reads `values[n-1-i]`. Ordinary tabulation and array equality
+prove these equations:
 
 - `size(reverse(xs)) == size(xs)` and the corresponding shape identity.
 - `reverse(reverse(xs)) == xs`.
@@ -35,15 +37,13 @@ I64 overflow, or an unresolved callback domain used to construct that input.
 Known record fields and nested-array observations retain their recursive types
 when read through the reverse index equation.
 
-The interpreter and C backend keep their existing reverse implementation. Each
-reverse allocates and copies its output in order. Proof normalization does not
-remove either allocation from a double reversal. Logical allocation budgets,
+Both execution backends call the prelude function and construct its result
+with `tabulate`. Two calls construct two vectors. Logical allocation budgets,
 physical allocation failures, result promotion, and cleanup remain observable.
-No check elimination or fusion is enabled by these rules.
 
-[reversal.l](../stdlib/reversal.l) exports generic length and prefix theorems,
-and a checked numeric reverse function with length, inverse, and element
-contracts. The [source example](../examples/reversal.l) uses these exports
+[reversal.l](../stdlib/reversal.l) exports a generic length theorem, I64
+inverse and prefix theorems, and a checked I64 reverse function with length,
+inverse, and element contracts. The [source example](../examples/reversal.l) uses these exports
 through a module interface. Both execution backends return `([11,7,3],0)`.
 
 ```sh
@@ -55,9 +55,9 @@ _build/reversal
 
 ## Evidence and validation
 
-Reports use [the current rules](vcgen.md#proof-rules) and name `trusted vector reversal rules`. Source and
-rule-version changes invalidate replay. L array normalization, the index rule,
-and VC generation remain trusted. Optional SMT certificates check the residual
+Reports record applications of checked source theorems. Source and rule-version
+changes invalidate replay. L array normalization and VC generation remain
+trusted. Optional SMT certificates check the residual
 arithmetic queries and replay them without cvc5. The whole L proof report keeps
 `certificate_checked: false`.
 

@@ -27,7 +27,7 @@ capability. These IDs have no runtime meaning.
 | `ValueVersion(value,binding,region,epoch)` | Immutable observation of a mutable location |
 | `Equivalent(out,input)` | Equal values on the represented success path |
 | `ValueFlow(out,input)` | Possible value origin, including branch/loop joins |
-| `Grade`, `Sort`, `Gather`, `Filter`, `Map` | Resolved array combinators and value operands |
+| `Gather`, `Filter` | Resolved array operations and their operands |
 
 Node kinds 0–16 are number, string, Bool, variable, vector, product, unary,
 binary, primitive, direct call, index, conditional, lambda, quantifier, old,
@@ -51,8 +51,7 @@ represent `Resume` and `ResumeScope`.
 Initialization and assignment create distinct versions. An immutable alias
 retains its value after a later write. Borrow exit creates a new parent version
 and retains writes to other outer locations. Branch joins and loop backedges
-use `ValueFlow`, not `Equivalent`: one possibly sorted input cannot establish
-that every incoming value is sorted. Array facts describe successful primitive
+record incoming values with `ValueFlow`. Array facts describe successful primitive
 results with runtime domain checks in place. They do not establish that those
 checks cannot fail.
 
@@ -74,8 +73,7 @@ remain open to external targets, even when local callers supply known lambdas.
 `UnknownEffect(fn)` records unresolved targets, incomplete callback arguments,
 and their callers. Discovering a known target does not remove an unknown one.
 Tabulation contributes its callback and one abstract coordinate argument. The
-projection never enumerates runtime cells. Value updates and scatter do not
-inherit the input's ordering facts.
+projection never enumerates runtime cells. Sorting calls use the ordinary call relations.
 Rank lifting contributes its callback and one abstract cell argument per
 parameter. Open function parameters retain unknown effects. No actual frame or
 array dimension is enumerated to discover those targets.

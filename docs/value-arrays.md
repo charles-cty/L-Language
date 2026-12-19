@@ -37,8 +37,8 @@ scatter. Numeric ordering and arithmetic remain restricted to their scalar
 domains. Structural equality requires comparable element types; arrays of
 functions have no equality operation.
 
-`map` can consume and produce structured values. Its existing pure-total
-callback check remains in force. Construction shape obligations must follow
+`map` can consume and produce structured values. Its callback arrow has an
+empty effect row. Construction shape obligations must follow
 from the callback's declared input types. `tabulate` can produce structured
 values and keeps its checked sequential callback semantics. Both receive a
 result element context from the surrounding array type. Fold accumulators and

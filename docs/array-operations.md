@@ -31,6 +31,8 @@ L keeps arithmetic side conditions in the verifier and runtime shape guards.
 ## Tabulation
 
 `tabulate(shape,callback)` constructs a fixed-rank array in row-major order.
+The prelude defines vector `map` and `reverse` with `tabulate`. The arrow for
+`map` requires an empty effect row on the callback.
 The shape is an explicit Nat vector. Its entries can be runtime values. The
 callback has one argument and returns an element value. Elements can be records,
 sums, products, closures, and nested arrays; see [value arrays](value-arrays.md).
@@ -115,16 +117,15 @@ checks, failure order, and proof rules.
 
 ## Eager selection
 
-`select(mask,yes,no)` evaluates all three arguments. Alternatives have matching
-element types. Any array frames must match exactly; non-array arguments
-replicate over that frame. A scalar Bool mask can select between arrays.
-A Bool array can select between arrays or non-array alternatives. A rank-zero
-array retains its array identity; it is distinct from a scalar.
+`select(mask,yes,no)` evaluates all three arguments and chooses between two
+values of the same type using a Bool mask. Use
+`rank(select,(0,0,0))(mask,yes,no)` for elementwise selection. Nonempty
+frames must match exactly. Scalar and rank-zero inputs supply one cell to
+replicate across the common frame.
 
-`select(true,3,1/0)` fails with division by zero. Branch expressions use `if` when
-they require selective evaluation. Selection validates all array shapes before
-allocating its output. Empty frames produce empty arrays after argument and
-shape checks.
+`select(true,3,1/0)` fails with division by zero. Use `if` for selective
+evaluation. A ranked selection validates frame agreement before it
+allocates the result.
 
 ## Proof and analysis
 

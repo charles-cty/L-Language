@@ -51,8 +51,8 @@ L 保留 APL 的数组值、整体运算、秩提升、索引代数、高阶组�
 | 产品与数组 | `(a, b)`、`(A, B)` 为产品值与类型；`()` 为单位类型及其唯一值，`[a,b]` 为向量字面量，`[]` 为空向量（由上下文确定元素类型）；拼接用 `concat` |
 | 绑定与状态 | `let x = e` 计算一次并绑定不可变值；`var x = e` 创建局部可变位置（可写 `var x: A = e`）；`x := e` 修改已有位置，需写权限；`x.0`、`x.1` 分别投影产品的前两个分量 |
 | 函数与计算 | `fun f(x: A) => (r: B) ... do ... end`；`f(x)`；`fun(x: A) => e` 为匿名函数；`return e` 返回值 |
-| 算术与关系 | `+ - * /`；`< <= > >=` 可按 §5 提升；`==` 是结构值相等（标量 Bool），`eq(a,b)` 是可提升的逐元素相等 |
-| 逻辑 | `true`、`false`、`not`、`and`、`or`、`implies`、`iff`、`forall`、`exists`；数组布尔组合使用 `boolNot`、`boolAnd`、`boolOr` 和 `all`、`any` |
+| 算术与关系 | `+ - * /`；`< <= > >=` 可按 §5 提升；`==` 是结构值相等（标量 Bool），`rank(eq,(0,0))(a,b)` 逐元素比较 |
+| 逻辑 | `true`、`false`、`not`、`and`、`or`、`implies`、`iff`、`forall`、`exists`；数组布尔组合用 `rank` 应用 `boolNot`、`boolAnd` 和 `boolOr`，用 `all` 和 `any` 归约 |
 | 契约 | `requires P`、`ensures Q`、`on instance.operation(payload) ensures R`、`effects {...}`、`where r: !div`、`old(e)`、`assert P`、`invariant P`、`decreases e` |
 | 规格关系 | `independent(a,b)` |
 | 效应 | `effects { ... }`、`effect`、`perform`、`handle`、`resume` |
@@ -71,7 +71,7 @@ L 保留 APL 的数组值、整体运算、秩提升、索引代数、高阶组�
 
 产品分量可用 `.0`、`.1` 等零基投影访问。索引从 0 开始，`x[i]` 是标量索引，`x[I]` 是相应的 gather；形状、合法范围及 cell 规则见 §5。`-` 同时作为一元取负和二元减法。`add`、`sub`、`mul` 等普通函数绑定可作为高阶参数，遵循相同的标量数值语义。基本运算符具有常规优先级，按从紧到松排列：调用/索引/字段访问；一元 `-` 与 `not`；`* /`；`+ -`；比较与 `==`（不允许连写）；`and`；`or`；`implies`（右结合）；`iff`（不允许连写）。算术二元运算及 `and`、`or` 左结合。量词体延伸到当前公式边界，可用括号限定。复杂函数与数组操作统一用显式参数边界，不引入用户自定义中缀优先级。
 
-`==` 只对具有已定义结构相等的类型有效，数组先比较形状，再逐项比较；结果是标量 Bool，不参与秩提升。它不比较函数行为、引用地址或资源身份。`eq(a,b)` 对可比较的 cell 按提升规则产生布尔值或布尔数组；`x > 0` 等比较也可提升。
+`==` 只对具有已定义结构相等的类型有效，数组先比较形状，再逐项比较；结果是标量 Bool，不参与秩提升。它不比较函数行为、引用地址或资源身份。用 `rank(eq,(0,0))(a,b)` 比较可比较的元素；`x > 0` 等比较也可提升。
 
 ### 3.3 函数接口、契约与动态形状
 
@@ -95,7 +95,7 @@ fun sumPositive[n: Nat](x: Array[Integer,n])
     => (s: Integer)
     ensures s == sum(compress(x > 0, x))
 do
-    return sum(max(0, x))
+    return sum(rank(max,(0,0))(0, x))
 end
 ```
 
@@ -182,7 +182,7 @@ bind (bind M k) h ≃ bind M (λx. bind (k x) h)
 
 命名类型可绑定自身的维度参数。`Block[n]` 应用 `Block` 的维度参数，`Array[Block[n],m]` 表示由 `m` 个这种块组成的数组。数组各轴的长度可写为非负常量或稳定的 `Nat` 绑定。
 
-静态秩多态允许通过 frame/cell 分解提升函数：函数作用于规定秩的 cell，输出 frame 与结果 cell shape 的拼接。规则只接受相同 frame 或空 frame 的复制。标量算术及比较的纯标量函数默认按该规则提升，例如 `x + 1`、`max(0,x)`、`x > 0`；普通用户函数默认按声明的参数类型直接应用，需要数组化时显式使用 `map` 或 `rank`，不隐式提升有外部效应的函数。
+静态秩多态允许通过 frame/cell 分解提升函数：函数作用于规定秩的 cell，输出 frame 与结果 cell shape 的拼接。规则只接受相同 frame 或空 frame 的复制。算术和比较运算符可按该规则自动提升，例如 `x + 1` 和 `x > 0`。普通函数按声明的类型调用。用 `map` 或 `rank` 显式应用到数组，例如 `rank(max,(0,0))(0,x)`。
 
 ### 5.3 数组构造的分层
 
@@ -202,9 +202,9 @@ bind (bind M k) h ≃ bind M (λx. bind (k x) h)
 
 `take/drop` 对向量要求 `0 <= k and k <= size(x)`；`reshape` 必须保持元素数及规定的线性次序。默认 `transpose(x)` 反转轴次序，显式轴置换使用 `permuteAxes(order,x)`，必须给出合法排列。Gather 必须证明索引有效或进行明确的运行时检查。Scatter 要求索引唯一。`compress(m,x)` 取掩码为 true 的元素并保持次序及重复次数；要求同长度布尔掩码。
 
-`foldl(f,e,x)` 固定左向累积（`f(acc,element)`），`foldr(f,e,x)` 固定右折叠（`f(element,acc)`），空输入返回 e。`scanl(f,e,x)` 包含初始值 e。`sum`、`product` 以相应右折叠及 0、1 为规范基准，`sums` 表示各非空前缀的 `sum`；`all`、`any` 对布尔向量归约，空输入分别为 true、false。更高秩的轴归约使用 `rank`。`minimum(x)` / `maximum(x)` 要求非空；二元 `min(a,b)` / `max(a,b)` 是逐 cell 比较运算。
+`foldl(f,e,x)` 固定左向累积（`f(acc,element)`），`foldr(f,e,x)` 固定右折叠（`f(element,acc)`），空输入返回 e。`scanl(f,e,x)` 包含初始值 e。`sum`、`product` 以相应右折叠及 0、1 为规范基准，`sums` 表示各非空前缀的 `sum`；`all`、`any` 对布尔向量归约，空输入分别为 true、false。更高秩的轴归约使用 `rank`。`minimum(x)` / `maximum(x)` 要求非空；二元 `rank(min,(0,0))(a,b)` / `rank(max,(0,0))(a,b)` 是逐 cell 比较运算。
 
-`select(m,a,b)` 只在已求值的两个值之间选择；其形状由数组规则决定。选择性求值用 `if P then M else N end`，P 为标量 Bool，只执行所选分支。它在 Core 中展开为 `Case`，不能用掩码乘法隐藏除零等定义域错误。一般守卫分支可派生为嵌套条件；必须覆盖所有情况或明确失败。
+`select(m,a,b)` 在已求值的两个值之间选择，m 为标量 Bool。用 `rank(select,(0,0,0))(m,a,b)` 逐元素选择。选择性求值用 `if P then M else N end`，P 为标量 Bool，只执行所选分支。它在 Core 中展开为 `Case`，不能用掩码乘法隐藏除零等定义域错误。一般守卫分支可派生为嵌套条件；必须覆盖所有情况或明确失败。
 
 相关：APL/J/K/q/Nial/BQN、Remora、MoA、Futhark 的尺寸类型与唯一性类型、Mechanical Proofs in an Array-Combinator Language。[R4,R9,R10,R19]
 
@@ -411,18 +411,17 @@ SCI 支持以下框架原则（数学元语言）：
 证明语言首先支持等式链、蕴含链、定理应用、全称引入、存在见证、分类讨论、归纳、循环不变量。英文结构化证明与普通代码共享表达式；不要求把所有论证压缩成数学符号。例：
 
 ```text
-theorem positiveSum[n: Nat](x: Array[Integer,n]):
-    sum(compress(x > 0, x)) == sum(max(0, x))
+theorem distributeTwice[n: Nat](x: Array[Integer,n], y: Array[Integer,n]):
+    (x+y)*2 == x*2+y*2
 proof
     calc
-        sum(compress(x > 0, x))
-        == sum(select(x > 0, x, 0)) by auto
-        == sum(max(0, x)) by auto
+        (x+y)*2
+        == x*2+y*2 by arithmetic
     end
 end
 ```
 
-`calc` 中每个 `== ... by lemma` 建立前一项与当前项的等式，检查首尾与目标一致；也支持同质的 `implies` 和 `iff` 链。链中每步都是合法的逻辑表达式；不靠不受控的混合关系传递。此定理在精确整数及稳定筛选条件下成立，包含空向量。
+`calc` 中每个 `== ... by lemma` 建立前一项与当前项的等式，检查首尾与目标一致；也支持同质的 `implies` 和 `iff` 链。该证明使用逐点数组算术，包含空向量。
 
 结构化证明可用 `assume` 引入当前目标允许的假设，`have P by lemma` 建立中间命题，`show P by lemma` 关闭相应目标，`induct` / `case` 提供归纳和分类结构，`witness` 给出存在见证。普通引理使用 `by name` 或 `by name(args)`；参数可由检查器有限匹配，不要求用户控制搜索。证明步骤应具有独立数学含义，不能依赖某个 SMT 的 trigger、展开次数或搜索顺序。
 
@@ -447,13 +446,13 @@ s == foldl(f, e, take(i, x)) and 0 <= i and i <= n
 ```text
 fun sumPositiveLoop[n: Nat](x: Array[Integer,n])
     => (r: Integer)
-    ensures r == sum(max(0, x))
+    ensures r == sum(rank(max,(0,0))(0, x))
 do
     var i: Nat = 0
     var s: Integer = 0
     while i < n
         invariant 0 <= i and i <= n
-        invariant s == sum(max(0, take(i, x)))
+        invariant s == sum(rank(max,(0,0))(0, take(i, x)))
         decreases n - i
     do
         s := s + max(0, x[i])

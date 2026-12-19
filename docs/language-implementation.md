@@ -103,9 +103,10 @@ unsupported safety obligation blocks execution in every build mode.
 | `var`、赋值、`while` | 单元素独占位置与有序读写，循环保留入口、不变量、回边、下降量和退出义务 |
 | buffer、view、split | [存储与区间权限](../lib/storage.ml) 和[容器操作定义](../lib/container.ml)，经 `Region`、`Lend`、`Access` 执行 |
 | 标量运算、数组构造和观察 | 区分标量定义域与数组提升。`iota`、`tabulate`、`size`、`shape`、`rankOf`、`reshape` 和 [rank](rank.md) 保留形状、坐标和求值规则 |
-| `map`、`foldl`、`foldr`、`scanl` | 检查[回调](closures.md)的定义域、结果形状及所需总性证据 |
-| 结构、筛选、排序与归约 | CBPV 的 `Construct` 和 `Reduce` 分别使用[数组构造计划](derived-arrays.md)和[有序折叠](derived-reductions.md)。执行与定义域检查共享描述，逻辑观察仍有可信规则 |
-| `ancestorAt`、`ancestor` | prelude 中的透明定义调用 `orbitAt` 和 `visitsWithin`。[有界迭代](../lib/finite_iteration.ml) 先检查整表，零步也不例外。[森林定理](parent-vectors.md)由 L 源码证明 |
+| `foldl`、`foldr`、`scanl` | 检查[回调](closures.md)的定义域、结果形状及所需总性证据 |
+| `map`、`reverse` | prelude 函数通过 `tabulate` 构造向量。`map` 的回调箭头要求空 effect 行 |
+| 结构、筛选、排序与归约 | CBPV 的 `Construct` 使用[数组构造计划](derived-arrays.md)。排序和[归约](derived-reductions.md)执行 prelude 函数体 |
+| `ParentVectors::ancestorAt`、`ParentVectors::ancestor` | 通过 `foldl` 和有界量词定义的普通函数。[森林定理](parent-vectors.md)由 L 源码证明 |
 
 构建时嵌入的 prelude 由普通解析器读取。修改后须重新构建，其摘要参与程序指纹、模块证据与缓存键。可替换的[重写理论](rewriting.md#standard-theory)由 `L_STDLIB` 选择。链接时还要检查[独立编译凭据](separate-modules.md)中的工具链和运行时身份。
 
@@ -113,7 +114,7 @@ unsupported safety obligation blocks execution in every build mode.
 
 词法层只识别 D §3 定义的 ASCII 标识符、关键词、数字与常见标点，UTF-8 字符串和 `//` 注释按原样保留。source span 记录原始字节偏移；诊断再计算行列。复合 token 最长匹配，例如 `:=`、`==`、`<=`、`>=`、`->`、`=>`。不引入 Unicode 符号，输入法别名或兼容 Parser。标准数组名称是普通标识符；只有解析后的标准绑定 ID 才能触发数组原语及其定理。
 
-表达式按固定优先级解析。调用、索引、字段投影优先；再按 D §3.2 的一元、乘除、加减、比较、布尔和逻辑层次处理。算术左结合，`implies` 右结合；比较连写拒绝。`f(a,b)` 传两个实参，`f()` 不传实参，`f(())` 传一个单位值；`(a,b)` 与 `[a,b]` 分别为产品与向量。函数位置、参数、普通操作数、产品和向量元素从左到右求值；`and/or/implies` 的可执行标量短路语义降为 `Case`，不能先求两侧。`==` 结构比较不生成提升；`eq`、其他受支持的标量原语则按类型/形状 elaboration 提升。
+表达式按固定优先级解析。调用、索引、字段投影优先；再按 D §3.2 的一元、乘除、加减、比较、布尔和逻辑层次处理。算术左结合，`implies` 右结合；比较连写拒绝。`f(a,b)` 传两个实参，`f()` 不传实参，`f(())` 传一个单位值；`(a,b)` 与 `[a,b]` 分别为产品与向量。函数位置、参数、普通操作数、产品和向量元素从左到右求值；`and/or/implies` 的可执行标量短路语义降为 `Case`，不能先求两侧。`==` 结构比较不生成提升；对 `eq` 等库函数使用 `rank` 显式逐元素应用。
 
 类型、量词、接口和证明使用各自的解析入口。函数头 `fun f[n: Nat](x: Array[A,n]) => ...` 绑定参数；`requires`、`ensures`、`on instance.operation(payload) ensures R` 全在 `do` 前记录，`end` 结束函数。排除 `div` 和 `trap` 分别增加终止和源级安全义务。请求与响应按操作协议验证，逃逸中止使用对应的 [操作出口契约](failure-contracts.md)。`signature fun ... end` 是无函数体的接口声明，仅允许在相应模块/原语规范位置。`old(e)` 表示规格中的入口快照。`independent(a,b)` 是检查借用树中两条不相交路径的原语。模块接口的行为精化由[公开转发函数](module-refinement.md)检查。体内 `let`、`var`、`:=` 和 `return` 分别展开为绑定、局部位置、写操作和返回计算。
 
@@ -221,31 +222,9 @@ Conflict(f,g) :- Pair(f,g), MayWrite(f,a), MayWrite(g,b), MayOverlap(a,b).
 
 ### 5.3 Datalog：数组性质传播
 
-先把少量已知定理作为传递规则，不引入全局的 SMT 量词公理。下例中 `Grade` 表示已检查全序契约的 grade 操作；`Gather` 与 `Filter` 只在形状及定义域已建立时导出，所有 ID 对应不可变 SSA 值或确定的状态快照。
-
-```datalog
-.type Val = number
-.decl Grade(i:Val, x:Val)
-.decl Gather(y:Val, x:Val, i:Val)
-.decl Filter(y:Val, x:Val, mask:Val)
-.decl PermutationOf(i:Val, x:Val)
-.decl Injective(i:Val)
-.decl Sorted(x:Val)
-.decl Subsequence(y:Val, x:Val)
-.decl SameBag(x:Val, y:Val)
-
-PermutationOf(i,x) :- Grade(i,x).
-Injective(i)       :- PermutationOf(i,x).
-Sorted(y)          :- Grade(i,x), Gather(y,x,i).
-SameBag(y,x)       :- PermutationOf(i,x), Gather(y,x,i).
-Subsequence(y,x)   :- Filter(y,x,m).
-Sorted(y)          :- Subsequence(y,x), Sorted(x).
-Subsequence(z,x)   :- Subsequence(z,y), Subsequence(y,x).
-```
-
-这里所有 `Sorted` 默认使用相同的内建全序。泛型比较器版本应携带比较器 ID 与其全序证明；不能仅因一个序列对某种比较器有序，就推出其对任意比较器有序。上述 `PermutationOf` 绑定特定输入，为简化的充分条件，并非单射、排列的全部规则。
-
-对依次定义的 `let a = grade(x)`、`let b = x[a]`、`let c = compress(b > 0,b)`，规则即可得到 `Sorted(b)`、`SameBag(b,x)`、`Sorted(c)`、`Subsequence(c,b)`。剩余的正数性质由 Filter 谓词定理检查。没有扫描原数组长度，没有枚举执行路径。
+`Filter(out,source,mask)` 表示一次稳定筛选。分析建立 `Subsequence(out,source)`，
+并沿连续筛选传播该关系。对 `grade` 和 `sort` 的调用记录普通调用关系。
+与所选比较器相关的排列和有序性由程序的证明建立。
 
 ### 5.4 Datalog：逃逸依赖与数据流
 
@@ -410,9 +389,9 @@ exercise failures between acquisition, initialization, publication, and release.
 
 ## 8. 从排序到稳定筛选
 
-[positive_sorted.l](../examples/positive_sorted.l) 先计算 `order = grade(x)`，再按 `values = x[order]` 收集元素，返回 `compress(values > 0, values)`。例如，输入 `[3,-1,3,0,2]` 得到 `[2,3,3]`，两个 3 都保留。
+[positive_sorted.l](../examples/positive_sorted.l) 调用 `Ordering::sort(x)` 得到 `values`，再返回 `compress(values > 0, values)`。例如，输入 `[3,-1,3,0,2]` 得到 `[2,3,3]`，两个 3 都保留。
 
-`grade` 给出有序下标排列，按它收集的向量等于 `sort(x)`。稳定筛选保留相对顺序，结果长度见证 `k` 满足 `k <= n`。[有序性](ordering.md)既可写成 `sorted(r)`，也可用任意一对合法下标的比较表示。空和单元素向量都满足该条件。规范中出现的 `sort(x)` 不要求执行时再排序一次。正常后置条件描述结果，分配失败仍单独报告。
+`Ordering::grade(x)` 给出有序下标排列，`Ordering::sort(x)` 按该排列收集元素。排序循环用标准库契约证明下标的范围、互异性和对应值的顺序。稳定筛选保留相对顺序，结果长度见证 `k` 满足 `k <= n`。[有序性](ordering.md)既可写成 `sorted(r)`，也可用任意一对合法下标的比较表示。空和单元素向量都满足该条件。
 
 ## 9. 证明证据、可信边界与稳定性
 
@@ -482,9 +461,9 @@ invariant and preservation arguments specified in D §12.1.
 | `f(log(1),log(2))`，产品及向量的有效应分量 | 先记录 1，再记录 2；函数位置更早求值；解释器与 C 后端顺序一致 |
 | `false and badBool()`、`if false then badInt() else 0 end` | 相应的 `badBool()` / `badInt()` 不执行；`select` 不享有该惰性 |
 | `sum([])`、`all([])`（有类型上下文） | 0、true；`minimum([])` 不满足定义域 |
-| `[1,2] == [1,3]` / `eq([1,2],[1,3])` | false / `[true,false]`；数组比较结果不能直接当标量守卫 |
+| `[1,2] == [1,3]` / `rank(eq,(0,0))([1,2],[1,3])` | false / `[true,false]`；数组比较结果不能直接当标量守卫 |
 | `foldl(sub,0,[1,2])` / `foldr(sub,0,[1,2])` | -3 / -1（数学整数）；归约方向不随表面结合规则改变 |
-| 普通局部函数 `map` 等名称遮蔽 | 不将普通同名绑定识别为内建 Map 定理 |
+| 普通局部函数 `map` 等名称遮蔽 | 按词法作用域解析绑定 |
 | `splitMut(a,0)` / `splitMut(a,n)` | 合法空切片；越界不能通过前置条件，动态检查版本明确失败 |
 | `=> exists k: Nat. ...` | 入口或失败条款引用 k 被拒绝；解包见证不能未经重新打包逃逸 |
 | 契约与规格 | 不把后置条件当作入口假设；`old(e)` 在入口取逻辑快照；计算等价不是值相等；`assume` 不得引入任意公理 |

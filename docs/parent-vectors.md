@@ -1,13 +1,13 @@
 # Parent vectors and forest proofs
 
-The [prelude](../stdlib/prelude.l) defines two transparent functions on an `Array[Nat,n]` parent vector.
+The [ParentVectors module](../stdlib/parent_vectors.l) exports two functions on an `Array[Nat,n]` parent vector.
 
 ```text
-ancestorAt(parent,i,k)  // Follow k parent edges from i; return a Nat index.
-ancestor(parent,i,j)   // Return whether j occurs on the parent chain from i.
+ParentVectors::ancestorAt(parent,i,k)  // Follow k parent edges from i; return a Nat index.
+ParentVectors::ancestor(parent,i,j)   // Return whether j occurs on the parent chain from i.
 ```
 
-Both operations require `all(parent<n)` and `i<n`. `ancestor` also requires
+Both operations require `forall item in parent. item<n` and `i<n`. `ancestor` also requires
 `j<n`. These domains apply even to zero steps or a reflexive query. Every parent
 entry must be valid. The domain does not require an acyclic graph.
 
@@ -25,23 +25,14 @@ cycles. `ancestorAt` follows exactly k edges. A query on `[1,0]` from 0 returns 
 after five edges. It reports that 1 is reachable and that a separate root is
 unreachable.
 
-These operations also execute in ordinary source expressions in both backends.
-They validate all parent entries before traversal. Each validation or traversal
-step consumes the selected backend's step budget. They allocate no result array.
-An invalid index reports `BoundsError`; an exhausted budget reports
-`ResourceExhausted: step budget`. Native calls retain all these guards.
+Both backends execute the source definitions. The calls check the input
+contracts. Vector construction and traversal use the ordinary allocation and
+step budgets.
 
 ## Powers and uniform jump tables
 
-The two functions expand to `orbitAt(parent,i,k)` and
-`visitsWithin(parent,i,j,n)`. The implicit length is taken from the evaluated
-table. User-defined functions with the same names keep their own identity.
-The trusted iteration model supplies zero and successor equations.
-A bounded visit is an existential over step counts from zero through the
-limit, inclusive. It can stop at the first matching node after validating the
-whole table. The equivalence to unrestricted reachability follows from
-the library theorem `boundedPower`.
-The [rewrite library](../stdlib/rewrite.l) proves the index bound `stepRange`
+`ancestorAt` folds `follow` over `iota(k)`. `ancestor` checks the finite set
+of indices in `iota(size(parent))`. The module proves the index bound `stepRange`
 by induction on the number of steps. The proof uses the whole-vector domain
 to bound the next parent. The rule `composeSteps` invokes that theorem and
 inducts on the second step count.
@@ -130,13 +121,13 @@ deletion of intermediate nodes need additional premises and rules.
 ## Evidence and validation
 
 Reports use [the current rules](vcgen.md#proof-rules).
-They record `finite iteration equations`, the checked source digest and
-the transitive theorem dependencies. Removing the rewrite library leaves
-the forest proof open. With the standard theory, the dependency list includes
-`theorem:noInjection`, `theorem:pigeonhole`, `theorem:stablePowers` and
-`theorem:visitsPower`. See [checking the library in isolation](rewriting.md#standard-theory).
+They record checked source theorems, the checked source digest and
+the transitive theorem dependencies. Removing the parent vector module leaves
+the forest proof open. With the imported module, the dependency list includes
+`theorem:ParentVectors::noInjection`, `theorem:ParentVectors::pigeonhole`,
+`theorem:ParentVectors::stablePowers` and `theorem:ParentVectors::visitsPower`.
 Replay rechecks the source proofs with the L
-verifier. Generic induction, the finite iteration equations, array and
+verifier. Generic induction, array and
 arithmetic reasoning, frontend, VC encoding, backends and runtime remain
 in the trusted computing base as applicable.
 

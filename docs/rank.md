@@ -20,12 +20,12 @@ remain when source dimensions do not establish equality statically.
 ```text
 let rows:Array[I64,2,3]=reshape([2,3],[1,3,9,2,5,10])
 let rowSums=rank(sum,1)(rows)
-let shifted=rank(add,(1,0))(rows,rowSums)
+let shifted=rank(fun(a,b)=>a+b,(1,0))(rows,rowSums)
 ```
 
 `rowSums` is `[13,17]`. `shifted` is
 `reshape([2,3],[14,16,22,19,22,27])`. The addition callback takes one vector
-cell and one scalar cell for each row. In `rank(add,(1,1))(rows,[1,2,3])`, the
+cell and one scalar cell for each row. In `rank(fun(a,b)=>a+b,(1,1))(rows,[1,2,3])`, the
 second argument has an empty frame and is reused for each row. Cells execute in
 row-major frame order. Function position and arguments evaluate before the
 lifting operation, from left to right.

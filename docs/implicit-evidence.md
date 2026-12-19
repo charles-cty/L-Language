@@ -120,21 +120,31 @@ instance scoping, repeated effect layers and affine handler rules apply.
 
 ## Primitive implementations and verification
 
-The [prelude](../stdlib/prelude.l) declares scalar instances, pointwise
-derivations, structural equality and constrained vector algorithms. Its
-intrinsic declarations are reserved for the trusted primitive boundary.
-Arithmetic, negation, comparison, equality, literal construction and integer
-conversion resolve through these signatures. Whole-value equality uses
-`Eq`, while `eq` applies elementwise. Array comparisons preserve their frame.
-An explicit implementation on a composite type takes precedence over
-automatic structural or pointwise derivation.
+The [prelude](../stdlib/prelude.l) defines scalar instances and constrained
+vector algorithms in L. It declares pointwise derivation and structural
+equality on the applicable signatures. Named operations call the selected
+dictionary methods. Scalar operator syntax uses core arithmetic and comparison
+when it selects the standard scalar instance. Numeric conversions use the
+prelude's scalar conversion primitives. Whole-value equality uses `Eq`.
+Use `rank(eq,(0,0))(xs,ys)` for elementwise
+equality. Array comparison operators preserve their frame. A composite
+instance takes precedence over automatic derivation.
 
-For standard scalar evidence the checker emits the existing typed operation
-directly. This preserves overflow, domain checks, allocation accounting and
-the verifier's mathematical models. Generic vector operations use ordinary
-constrained prelude bodies. In particular each prefix of `sums` uses a
-right fold, and `grade` uses a stable ordering. The generic ordering
-implementation uses insertion sort and functional array updates.
+The prelude provides ordinary functions for named arithmetic, conversion,
+Boolean operations, selection, and vector reductions. The
+[Ordering module](../stdlib/ordering.l) provides `grade` and `sort`.
+Functions with capability constraints accept explicit instances, such as
+`add[Addition](x,y)` or `Ordering::sort[Descending](xs)`. Use `rank` for
+scalar broadcasting and elementwise calls, such as `rank(max,(0,0))(0,xs)`.
+
+The compiler checks prelude functions as ordinary L definitions. The
+selected dictionary may use primitive arithmetic, comparison or conversion.
+`min`, `max`, `minimum`, and `maximum` use the selected `Ord` instance.
+`Ord` methods declare `effects {}`. The verifier checks this declaration
+on each implementation.
+Each prefix of `sums` uses a right fold. `grade` preserves the original order
+of elements that compare equal. Execution charges the calls and allocations
+in the library definitions.
 
 The verifier sees user methods as calls. A method named `add` grants no
 arithmetic laws. Proof search never participates in selecting an instance.

@@ -1,6 +1,7 @@
 # Sorted vectors and indexed order
 
-The verifier connects `sorted(input)` to its finite numeric-vector definition:
+The prelude defines `sorted` as a bounded pairwise comparison with the selected
+`Ord` dictionary. With the standard numeric instances, the definition is equivalent to:
 
 ```text
 forall i in iota(size(input)). forall j in iota(size(input)).
@@ -8,8 +9,7 @@ forall i in iota(size(input)). forall j in iota(size(input)).
 ```
 
 This is a nondecreasing order. Equal values are permitted. The empty vector
-and every singleton are sorted. The rules support Nat, I64, and Integer
-elements with the standard numeric order.
+and every singleton are sorted. The standard numeric instances cover Nat, I64, and Integer.
 
 ## Proof use
 
@@ -28,25 +28,27 @@ do
 end
 ```
 
-The verifier introduces two bounded logical indices for each established
-sorted vector. Universal instantiation retains both membership conditions
-and the strict position relation. The reverse direction proves the definition
-with fresh bounded indices. The rules reuse the bounded quantifier engine
-and its finite candidate limit.
+The verifier unfolds the library definition and instantiates its bounded
+quantifiers. Each comparison needs both indices in range and the strict
+position relation.
 
-A `sort` result is sorted. Each valid read from `compress(mask,input)`
-has a source position determined by the mask and the output index.
-The primitive semantics specify that the bit is true, the value comes
-from that position, and source positions increase strictly with output
-positions. Applying the input order at these positions proves that a
-stable selection preserves order. This also works when the input order follows from an explicit quantified
-precondition. Nested stable selections preserve order. Source mask/data shape
-conditions remain separate obligations.
+A read from `compress(mask,input)` comes from a selected source position.
+These source positions increase with their output positions. This property
+lets a proof use the input's pairwise order to show that a stable selection
+preserves order.
 
-[positive_sorted.l](../examples/positive_sorted.l) states both `sorted(r)`
-and the explicit pairwise relation over its returned length. Grade/gather and
-selection establish these clauses without a user loop invariant. Its result
-equality still specifies exact values and multiplicities.
+[ordering.l](../stdlib/ordering.l) exports `grade` and `sort`. Import the module
+and call `Ordering::sort(xs)` to gather values in ascending order. The
+`grade` contract gives `n` distinct indices in `0..n-1` and proves their
+value order. The insertion loop preserves both properties. Its search moves
+past an existing item only when the new item is strictly less, so equivalent
+items keep their input order.
+
+Both functions require `lawfulOrder(xs)`, the prelude predicate for a strict
+weak order on the input values. The selected `Ord` instance must satisfy
+asymmetry and transitivity of the relation `not (b<a)`. The standard numeric
+instances satisfy both conditions by arithmetic. A generic caller can forward
+`requires lawfulOrder(xs)` in its contract.
 
 ## State and domain boundaries
 
@@ -56,23 +58,12 @@ through a borrowed slice does not establish order for its new contents.
 premises and quantified binders keep their scopes. Lambdas and match arms are
 checked when their local values enter a proof context.
 
-The rules do not infer `input[i]<input[j]` from `i<j`: duplicates are valid.
-They also do not compare arbitrary positions without their order premise.
-Index domains and shape checks remain mandatory. A source function named
-`sort` does not acquire the standard sort contract.
+Duplicates satisfy nondecreasing order. A proof of an indexed comparison
+needs the index bounds and the order of the positions.
 
 ## Reports and validation
 
-Reports use [the current rules](vcgen.md#proof-rules). Ordering evidence records bounded comparison premises
-when available and declares `trusted finite ordering rules`, primitive
-contracts, the VC encoder, and cvc5. Dependencies survive imported theorem
-applications. Replay rejects older versions and reruns the trusted verifier;
-`certificate_checked` remains false. Souffle properties remain a separate
-inspection analysis and do not supply unchecked assumptions to these rules.
-
-Tests compare `sorted` and the explicit formula against an independent pair
-model over all vectors up to length four from a signed three-value alphabet.
-Every mask for those vectors is compared with independent sorting and
-selection. Other tests check invalid order directions, duplicate values,
-out-of-range indices, shape domains, stale state, nested proof scopes,
-module dependencies, replay, CLI admission, and ASan/UBSan native execution.
+The verifier records checked source theorems and bounded quantifier proofs.
+Replay checks the current proof rules and library source. The [ordering
+tests](../tests/ordering.ml) compare execution against finite independent
+models and exercise bounds, duplicates, stale state, and module proofs.

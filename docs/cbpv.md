@@ -39,9 +39,9 @@ bounded quantification, value-producing blocks, entry snapshots, scoped handlers
 `ResumeScope`, and atomic instructions. Instructions include mutable reads,
 allocation, arithmetic, array primitives, direct calls, affine `Resume`, and
 effect requests. Instruction arguments are values. The normalizer uses `Construct`
-for [derived array operations](derived-arrays.md), `Reduce` for
-[ordered reductions](derived-reductions.md) and `Access` for container
-operations. Source names remain available for logical observations.
+for [derived array operations](derived-arrays.md) and `Access` for container
+operations. [Ordered reductions](derived-reductions.md) are library calls
+with ordinary fold and quantifier bodies.
 Rank instructions retain explicit cell ranks as static metadata. General array
 elements can themselves be arrays, so a callback parameter type cannot supply
 that metadata. No runtime array allocation is needed to retain it.
