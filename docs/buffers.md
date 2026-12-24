@@ -41,10 +41,11 @@ state intact.
 
 Reserve commits after allocation and copying. On allocation failure, its old
 descriptor remains unchanged and terminal cleanup releases the buffer arena.
-Old storage remains in that arena until scope exit. Repeated growth in a long
-scope therefore needs a separate space analysis. Reserve from a nested region
-uses the buffer's owning arena, so the replacement remains live after the
-nested region exits.
+On success, the runtime publishes the new descriptor and releases the old
+block. The peak during growth includes both blocks. Repeated small increases
+can still copy the prefix many times and use up the cumulative element budget.
+Reserve from a nested region uses the buffer's owning arena, so the replacement
+remains live after the nested region exits. See [native storage](native-memory.md).
 
 Truncation changes only the published length. A request above that length
 fails with `BoundsError` before changing the descriptor. A request equal to

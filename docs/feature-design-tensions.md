@@ -156,11 +156,14 @@
 
 **提问：如果大数组是主数据结构，仅靠跨 region 深复制维持值语义，是否应该让位于受控共享或唯一性支持？**
 
-当前闭包捕获、返回和向外层赋值可复制嵌套值。它简化存储寿命，但可能产生较高成本和额外失败。值语义（value semantics）本身并不要求物理深复制。
+[Native array storage](native-memory.md) uses one arena owner per allocation.
+A function can transfer the cleanup record for a complete scalar vector or
+construct its result directly in the caller's arena. A final update can reuse
+a private path through nested vectors. Buffer views remain exclusive.
 
-候选包括不可变共享、引用计数/GC、destination passing、唯一性/所有权转移、copy-on-write 及其组合。每种方式将成本放在别处：存活期推理、计数、使用限制、隐藏复制或实现证明。
-
-性质：设计取舍。需区分 owned array 与借用 view，不把所有数组统一当作带同一种复制规则的资源。
+A mutable vector tree needs independent storage for each repeated child.
+Escaping reads can copy a whole tree. The [memory benchmarks](../benchmarks/memory/README.md)
+measure these costs separately from logical allocation charges.
 
 依据：ARR-01、RES-03/17；[regions](regions.md)、[closures](closures.md)、[value arrays](value-arrays.md)。
 

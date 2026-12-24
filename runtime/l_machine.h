@@ -182,14 +182,24 @@ static bool lm_can_tail(LMFrame *f) {
   return true;
 }
 static LValue lm_relocate_slice(LMFrame *next,LMFrame *old,LValue value) {
+  if(value.packed) {
+    if(value.length) {
+      for(LMCleanup *c=old->cleanups;c;c=c->previous)
+        if(c->arena==value.lease->arena) {
+          l_transfer(&next->inputs,value.lease);
+          break;
+        }
+    }
+    return value;
+  }
   if(!value.items)return value;
   uintptr_t address=(uintptr_t)value.items;
   for(LMCleanup *c=old->cleanups;c;c=c->previous)if(c->arena) {
     LAllocation **link=&c->arena->top;
     while(*link) {
       LAllocation *entry=*link;uintptr_t start=(uintptr_t)entry->items;
-      if(address>=start && address-start<=entry->count*sizeof(LValue)) {
-        *link=entry->previous;entry->previous=next->inputs.top;next->inputs.top=entry;return value;
+      if(address>=start && address-start<entry->bytes) {
+        l_transfer(&next->inputs,entry);return value;
       }
       link=&entry->previous;
     }
@@ -202,8 +212,7 @@ static LValue lm_relocate_value(LContext *ctx,LMFrame *next,LMFrame *old,LValue 
   for(LMCleanup *c=old->cleanups;c;c=c->previous) {
     if(c->arena && c->arena==value.owner) {
       while(c->arena->top) {
-        LAllocation *entry=c->arena->top;c->arena->top=entry->previous;
-        entry->previous=next->inputs.top;next->inputs.top=entry;
+        l_transfer(&next->inputs,c->arena->top);
       }
       value.owner=&next->inputs;
       break;
@@ -321,13 +330,13 @@ again:
   size_t offset=0;
   for(LMBuild *b=f->builds;b!=stop;b=b->next) if(!b->suffix) offset+=b->prefix.length;
   size_t end=offset+value.length;
-  for(size_t i=0;i<value.length;i++) out.items[offset+i]=l_copy(ctx,f->dst,value.items[i]);
+  for(size_t i=0;i<value.length;i++) out.items[offset+i]=l_copy(ctx,f->dst,l_get(value,i));
   while(f->builds!=stop) {
     LMBuild *b=f->builds;f->builds=b->next;
     size_t destination;
     if(b->suffix) {destination=end;end+=b->prefix.length;}
     else {offset-=b->prefix.length;destination=offset;}
-    for(size_t i=0;i<b->prefix.length;i++) out.items[destination+i]=l_copy(ctx,f->dst,b->prefix.items[i]);
+    for(size_t i=0;i<b->prefix.length;i++) out.items[destination+i]=l_copy(ctx,f->dst,l_get(b->prefix,i));
     l_arena_clear(&b->arena);lm_free_guards(b->guards);lm_release(b);
   }
   value=out;goto again;
@@ -403,6 +412,7 @@ static LMContinuation *lm_claim(LValue token) {
   return k;
 }
 static void lm_visit_handles(LValue v,LMStore *s,LMContinuation **pending) {
+  if(v.packed) return;
   if(v.tag==L_RESUMPTION) {
     if(!s) {lm_cancel(lm_claim(v));return;}
     LMContinuation *k=v.continuation;

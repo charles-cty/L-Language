@@ -189,7 +189,7 @@
 |---|---|---|
 | RES-01 | SCI 非干涉纪律（Syntactic Control of Interference） | 部分实现；专用资源身份、读写/捕获冲突与独占借用；不是一般可声明的线性/共效应类型系统。 |
 | RES-02 | Lexical regions | Blocks and iterations have implicit regions. `region name do ... end` adds an explicit region. `store q:T do ... end` owns its elements. |
-| RES-03 | 值跨区域转移 | 已实现；返回结果和向外层赋值通过目标区域复制/提升（promotion）；复制含闭包环境、嵌套值和 shape metadata。 |
+| RES-03 | Cross-region values | [Native arrays](native-memory.md) support direct construction, record transfer on return and independent destination copies. |
 | RES-04 | 顺序清理与失败退出 | 已实现；正常退出、return、abort、丢弃续延和 terminal failure 清理；不是通用用户析构器/defer 协议。 |
 | RES-05 | `splitMut` | 已实现作用域构造；可变向量或既有 slice 分成半开区间子权限；切点合法性必须静态准入；0/n 边界可产生空片。 |
 | RES-06 | 借用期间父权限暂停 | 已实现；禁止父访问、观察、第二次重叠借用及容量变化；退出归还权限。 |
@@ -414,7 +414,7 @@
 | IMPL-09 | Soufflé 保守分析 | 已实现；context-insensitive may-analysis、未知调用保留 unknown；不等同值相等或安全证书。 |
 | IMPL-10 | native 局部 slot 分配 | 已实现特定直接 C 路径；CFG liveness 与 interference coloring；控制机使用 frame fields；不复用 source buffer 权限。 |
 | IMPL-11 | 尾执行与 destination builders | 部分实现；识别模式下尾调用/构造器/concat 优化，保持 shape checks 与源分配预算策略。 |
-| IMPL-12 | fusion、检查消除、自动原地化 | 未作为一般优化实现；当前关系事实/值定理不自动消除 guards 或改变 source allocation；显式 buffer reuse 是已有能力。 |
+| IMPL-12 | In-place updates | [Native access analysis](../lib/native_access.ml) permits selected updates of private vectors and nested vector paths after the last use of an old version. Runtime guards and logical charges remain active. |
 | IMPL-13 | 差分、负例与故障测试基础 | 已实现测试设施；解释器/native、独立有限模型、ASan/UBSan、分配/文件故障、预算和依赖失效；测试不替代元理论证明。 |
 
 依据：[CBPV](cbpv.md)、[analysis](analysis.md)、[native slots](native-slots.md)、[规范化实现](../lib/normal.ml)、[lower](../lib/lower.ml)、[native machine](../lib/native_machine.ml)、[测试组织](../tests/dune)。

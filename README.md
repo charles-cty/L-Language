@@ -202,7 +202,13 @@ intervals and untouched buffers. Runtime guards remain enabled.
 
 The relational facts currently support inspection and analysis. They do not
 remove runtime checks. The verifier independently applies the small trusted
-array rules. No allocation-changing optimization is enabled.
+array rules.
+
+[Native array storage](docs/native-memory.md) uses packed scalar lanes and
+one arena owner per allocation. Eligible updates reuse private vectors,
+including paths through nested vectors. The compiler keeps logical element
+charges and runtime checks. Run `bash benchmarks/memory/run.sh` to compare
+peak memory, allocation requests and bulk copies on Linux.
 
 [Pointwise proofs](docs/pointwise-proofs.md) check bounded quantifiers and array
 equalities by shape and valid coordinates. They support explicit lambda maps,

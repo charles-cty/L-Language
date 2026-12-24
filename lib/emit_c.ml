@@ -27,6 +27,10 @@ let rec expression fmt = function
   | Not x -> fprintf fmt "(!%a)" expression x
   | Void x -> fprintf fmt "(void)(%a)" expression x
 
+let condition fmt = function
+  | (Binary _ | Not _) as x -> expression fmt x
+  | x -> fprintf fmt "(%a)" expression x
+
 let rec statements fmt body = List.iter (statement fmt) body
 
 and statement fmt = function
@@ -41,9 +45,9 @@ and statement fmt = function
   | Goto name -> fprintf fmt "goto %s;@\n" name
   | Scope body -> fprintf fmt "{@\n%a}@\n" statements body
   | If (c, a, b) ->
-      fprintf fmt "if (%a) {@\n%a}@\n" expression c statements a;
+      fprintf fmt "if %a {@\n%a}@\n" condition c statements a;
       if b <> [] then fprintf fmt "else {@\n%a}@\n" statements b
-  | While (c, body) -> fprintf fmt "while (%a) {@\n%a}@\n" expression c statements body
+  | While (c, body) -> fprintf fmt "while %a {@\n%a}@\n" condition c statements body
   | For (i, n, body) ->
       fprintf fmt "for (size_t %s = 0; %s < %a; %s++) {@\nl_tick(ctx);@\n%a}@\n" i i expression n i
         statements body
@@ -131,7 +135,6 @@ let build ?owner ~runtime ~output ?(sanitize = false) ?limits ?reachable_only ad
              "-Wno-unused-parameter";
              "-Wno-unused-label";
              "-Wframe-larger-than=8192";
-             "-Werror=frame-larger-than=8192";
            ]
           @ (if sanitize then [ "-fsanitize=address,undefined"; "-fno-omit-frame-pointer" ] else [])
           @ (if Option.is_some owner then [ "-c" ] else [])

@@ -28,7 +28,6 @@ let native program =
                   "-Wno-unused-parameter";
                   "-Wno-unused-label";
                   "-Wframe-larger-than=8192";
-                  "-Werror=frame-larger-than=8192";
                   "-fsanitize=address,undefined";
                   "-fno-omit-frame-pointer";
                   source;

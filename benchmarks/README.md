@@ -99,3 +99,6 @@ per-program annotation counts do not include their implementation cost.
 `certificate_checked` remains false. Replay reruns the trusted verifier. The
 compiler, VC rules, cvc5, primitive implementations, C backend, runtime, and
 platform remain declared dependencies.
+
+[Native memory measurements](memory/README.md) compare scalar arrays, loop
+conditions, buffer growth and in-place updates of flat and nested vectors.

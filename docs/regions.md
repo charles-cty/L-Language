@@ -1,7 +1,9 @@
 # Lexical regions
 
 Function bodies, value blocks and loop iterations have implicit lexical
-regions. A loop releases iteration-local storage before its next iteration.
+regions. Native code evaluates each loop condition in a separate temporary
+arena. It retains the Boolean result and clears that arena before the branch.
+A loop releases iteration-local storage before its next iteration.
 A block promotes its result to the surrounding region before exit.
 `region name do ... end` gives a statement block a fresh allocation region.
 The name identifies the region in Core and analysis output. Its use is limited
@@ -29,17 +31,18 @@ example is [regions.l](../examples/regions.l).
 ## Storage transitions
 
 The native backend opens a separate arena on entry. Allocation primitives and
-callee results use that arena while the block is active. Normal block exit
-closes it. A function return first copies the complete result to its caller's
-destination, then closes all active local arenas in reverse order. A terminal
+callee results normally use that arena while the block is active. Normal block
+exit closes it. A function return establishes ownership of the result in the
+caller's destination, then closes all active local arenas in reverse order. A terminal
 failure closes the active file handles and arenas through the runtime cleanup
 list. Cleanup uses existing metadata and requires no new L allocation.
 
 The backend records the owning arena of each mutable binding. Assignment from
-a shorter local region to an outer binding copies the complete value into that
-binding's arena before publication. Copying handles nested products, Result
-payloads, strings, and array shape metadata. Shape checks remain in force. A
-failed copy leaves the old binding value unpublished and triggers cleanup.
+a shorter region establishes ownership in the target arena before publication.
+[Packed scalar vectors](native-memory.md) can use direct construction or
+record transfer on return. Other promotions copy the data into the target
+arena, including nested values, strings and shape metadata. Shape checks remain in
+force. A failed promotion leaves the previous binding intact and triggers cleanup.
 
 A split borrow allocates its replacement vector in the parent binding's arena.
 Splits of an existing view and [buffer views](buffer-views.md) share initialized
@@ -115,8 +118,9 @@ its local regions and their cleanup actions.
 The element budget counts cumulative logical allocation. Region exit reclaims
 native storage and does not refund that budget. Representation copies use the
 existing uncharged destination-copy policy; their physical allocation can
-still fail safely. Repeated publication into a long-lived outer arena can
-retain old storage until that arena exits. No peak-space bound is inferred.
+still fail safely. Replacing a private vector tree releases its old storage
+unless the update reused it. Snapshots and ordinary aggregates can
+retain storage until their arena exits. No peak-space bound is inferred.
 
 Core, proof traversal, and relational facts preserve writes to outer bindings
 across region exit. Loop summaries include writes inside regions. The analysis

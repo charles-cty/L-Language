@@ -14,6 +14,7 @@
   analysis
   native_arrays
   native_slots
+  native_memory
   cbpv
   vcgen
   io
@@ -105,6 +106,7 @@
   (glob_files ../benchmarks/forest-roots/*.l)
   ../analysis/analysis.dl
   allocation_tracker.c
+  native_memory_probe.c
   allocation_tracker_probe.c
   ../runtime/l_runtime.h
   ../runtime/l_machine.h))

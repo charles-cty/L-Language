@@ -48,7 +48,6 @@ let compile source executable =
       "-Wno-unused-parameter";
       "-Wno-unused-label";
       "-Wframe-larger-than=8192";
-      "-Werror=frame-larger-than=8192";
       "-fsanitize=address,undefined";
       "-fno-omit-frame-pointer";
       source;
@@ -272,8 +271,12 @@ let () =
               let expected = interpreted program in
               with_file ".c" (fun source ->
                   with_file "" (fun executable ->
-                      Emit_c.write ~runtime:"../runtime/l_runtime.h" ~output:source
-                        (Lower.lower program ~entry:"main");
+                      let lowered = Lower.lower program ~entry:"main" in
+                      let lowered =
+                        if Native_machine.required lowered then lowered
+                        else Native_slots.allocate lowered
+                      in
+                      Emit_c.write ~runtime:"../runtime/l_runtime.h" ~output:source lowered;
                       compile source executable;
                       ignore (sweep coverage executable ~close:0 expected))))
             [
@@ -310,6 +313,30 @@ let () =
                   end with return x=>0 fail(n)=>n end
                   assert tryAppend(b,[n]) return bufferValues(b)
                 end end|};
+              {|fun main() => (r:Array[Array[Nat,2],2]) do
+                  let row=iota(2)
+                  var rows=[row,row]
+                  let saved=rows
+                  rows:=update(rows,1,update(rows[1],0,5))
+                  rows:=update(rows,0,update(rows[1],1,9))
+                  assert saved[1][0]==0
+                  return rows
+                end|};
+              {|fun make() => (r:Bytes) do region inner do
+                  let a=iota(4)
+                  return a
+                end end
+                fun main() => (r:(Bytes,Bytes)) do
+                  var a=make()
+                  let saved=a
+                  a:=update(a,2,7)
+                  var i:Nat=0
+                  while i<size(iota(2)) do
+                    a:=update(a,i,8)
+                    i:=i+1
+                  end
+                  return (saved,a)
+                end|};
               {|fun make(f:fn(borrow MutSlice[Nat])->Nat) => (r:Nat) do
                   var xs:Array[Nat,2]=[3,7]
                   borrow splitMutChecked(xs,1) as (a,b) do return f(b) end

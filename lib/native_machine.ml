@@ -302,6 +302,7 @@ let write ~expression ~statement ~runtime fmt program =
             | Action (Assign (Id n, (Id _ as value)), next) ->
                 if value <> Id n then Hashtbl.replace constants n value;
                 follow visited aliases constructor checks next
+            | Action (Assign (Id n, Call ("l_finish", [ _; Id "dst"; _; Id source ])), next)
             | Action (Assign (Id n, Call ("l_copy", [ _; Id "dst"; Id source ])), next)
               when List.mem source aliases ->
                 follow visited (n :: aliases) constructor checks next
@@ -335,12 +336,16 @@ let write ~expression ~statement ~runtime fmt program =
                   :: constructor)
                   [] next
             | Action
-                ( Assign (Id n, Call ((("l_product" | "l_array" | "l_record") as allocator), args)),
+                ( Assign
+                    ( Id n,
+                      Call ((("l_product" | "l_array" | "l_vector" | "l_record") as allocator), args)
+                    ),
                   next ) -> (
                 let descriptor =
                   match (allocator, args) with
                   | "l_product", [ _; _; Int count ] ->
                       Some ("L_PRODUCT", Id "NULL", Id "NULL", Z.to_int count)
+                  | "l_vector", [ _; _; Int count; Id "true"; _ ]
                   | "l_array", [ _; _; Int count; Id "true" ] ->
                       Some ("L_VECTOR", Id "NULL", Id "NULL", Z.to_int count)
                   | "l_record", [ _; _; name; fields; Int count; Id opaque ] ->
@@ -370,6 +375,7 @@ let write ~expression ~statement ~runtime fmt program =
                               [] pc
                       else
                         match List.assoc pc c.nodes with
+                        | Action (Eval (Call ("l_put", [ Id owner; Int offset; value ])), next)
                         | Action
                             (Assign (Subscript (Field (Id owner, "items"), Int offset), value), next)
                           when owner = n && Z.equal offset (Z.of_int index) -> (

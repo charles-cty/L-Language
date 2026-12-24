@@ -65,6 +65,8 @@ body; repeated construction gives that body separate capture environments.
 
 Construction copies captured values into the current arena. Copying handles
 strings, multidimensional metadata, products, Result, and other closures.
+A [packed array](native-memory.md) capture copies the scalar lanes into the
+closure's arena. A subsequent update preserves the captured value.
 Returning a closure copies its environment to the caller's destination before
 scratch cleanup. Assigning it to an outer mutable binding uses ordinary region
 promotion. Capture copies never preserve a pointer into released local storage.

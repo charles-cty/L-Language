@@ -59,6 +59,13 @@ let op : Operator.lifted -> string = function
 
 let length x = Field (x, "length")
 let item x i = Subscript (Field (x, "items"), i)
+let get x i = call "l_get" [ x; i ]
+let put x i v = Eval (call "l_put" [ x; i; v ])
+let lane = function Scalar ((Nat | Bool | I64) as s) -> id (scalar_tag s) | _ -> id "L_UNIT"
+
+let packed typ =
+  match typ with Array (element, _) | Storage (element, _) -> lane element | _ -> id "L_UNIT"
+
 let truth x = call "l_truth" [ x ]
 let unit = call "l_unit" []
 let fail message = Eval (call "l_fail" [ Text message ])
@@ -258,7 +265,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
       match typ with
       | Array (element, dimensions) ->
           let index = temporary "shapeIndex" in
-          let inner = shape_check element (item value (id index)) in
+          let inner = shape_check element (get value (id index)) in
           Eval (call "l_check_rank" [ value; int (List.length dimensions) ])
           :: (List.concat
                 (List.mapi
@@ -607,7 +614,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let code, result = operand x in
         (before @ code, values @ [ result ]))
       ([], []) xs
-  and compute (t : Cbpv.computation) =
+  and compute ?destination ?(plan = Native_access.Copy) ?(observe = false) (t : Cbpv.computation) =
     ensure_type t.span (Cbpv.result_type t);
     let site = Diagnostic.location t.span ^ Cbpv.function_at p t.span in
     let tick = Eval (call "l_tick_at" [ ctx; Text site ]) in
@@ -615,11 +622,16 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
       match t.operation with
       | Return v -> operand v
       | Bind (uid, producer, body) ->
-          let before, produced = compute producer in
+          let observe = Native_access.observes uid body in
+          let before, produced =
+            match plan with
+            | Consume _ -> compute ?destination ~plan ~observe producer
+            | _ -> compute ~observe producer
+          in
           let declaration, captured = value produced in
           let outer = !temporaries in
           temporaries := (uid, captured) :: outer;
-          let code, result = compute body in
+          let code, result = compute ?destination ~plan body in
           temporaries := outer;
           (before @ declaration @ code, result)
       | Block body ->
@@ -816,7 +828,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 For
                   ( index,
                     length domain,
-                    (Declare ("LValue", binding_name b, Some (item domain (id index))) :: body_code)
+                    (Declare ("LValue", binding_name b, Some (get domain (id index))) :: body_code)
                     @ [
                         If
                           ( test,
@@ -852,10 +864,19 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 ]
           in
           (before @ declaration @ branches arms, out)
+      | Execute (Read b) when Native_access.managed b.typ && (not observe) && plan <> Consume b.uid
+        ->
+          value (call "l_copy" [ ctx; !arena; id (binding_name b) ])
+      | Execute ((Vector _ | Primitive (`Iota, _) | Construct _) as instruction) ->
+          (* Only the final constructor writes into the target. All producer
+             temporaries and effect requests stay in their lexical arena. *)
+          execute ?destination ~plan t instruction
       | Execute instruction -> execute t instruction
     in
     (tick :: stmts, result)
-  and execute (t : Cbpv.computation) (instruction : Cbpv.instruction) =
+  and execute ?destination ?(plan = Native_access.Copy) (t : Cbpv.computation)
+      (instruction : Cbpv.instruction) =
+    let target = Option.value destination ~default:!arena in
     match instruction with
     | Cbpv.Variant (name, payload) ->
         let before, values = operands (Option.to_list payload) in
@@ -956,8 +977,10 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, values = operands xs in
         let element = Option.get (Core.array_element (Cbpv.result_type t)) in
         let checks = List.concat_map (shape_check element) values in
-        let alloc, out = value (call "l_array" [ ctx; !arena; int (List.length xs); id "true" ]) in
-        (before @ checks @ alloc @ List.mapi (fun i v -> Assign (item out (int i), v)) values, out)
+        let alloc, out =
+          value (call "l_vector" [ ctx; target; int (List.length xs); id "true"; lane element ])
+        in
+        (before @ checks @ alloc @ List.mapi (fun i v -> put out (int i) v) values, out)
     | Unary (`Not, x) ->
         let before, x = operand x in
         let after, out = value (call "l_bool" [ Not (truth x) ]) in
@@ -1095,7 +1118,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | Construct (definition, args) -> (
         let before, xs = operands args in
         let allocated ?(checks = []) helper values =
-          let after, out = value (call helper (ctx :: !arena :: values)) in
+          let after, out = value (call helper (ctx :: target :: values)) in
           (before @ checks @ after, out)
         in
         let bool b = id (if b then "true" else "false") in
@@ -1109,19 +1132,22 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             in
             allocated "l_span" [ piece.input; bound piece.lo; bound piece.hi ]
         | Spans _ -> invalid_arg "unsupported span schedule"
-        | Overlay (kind, input, indices, replacements) ->
+        | Overlay (kind, input, indices, replacements) -> (
             let element = Option.get (Core.array_element (List.hd args).typ) in
             let typ =
               match kind with
               | Singleton -> element
               | Batch -> Core.Array (element, Core.dimensions_of (List.nth args 2).typ)
             in
-            allocated ~checks:(shape_check typ replacements) "l_overlay"
-              [ input; indices; replacements; bool (kind = Batch) ]
+            let args = [ input; indices; replacements; bool (kind = Batch) ] in
+            let checks = shape_check typ replacements in
+            match plan with
+            | Consume _ -> allocated ~checks "l_overlay_impl" (args @ [ bool true ])
+            | _ -> allocated ~checks "l_overlay" args)
         | Filter (m, x) -> allocated "l_compress" [ m; x ]
         | Axes (order, x) -> allocated "l_reindex" [ Option.value ~default:unit order; x ])
     | Force (f, args) -> primitive t `Apply (f :: args)
-    | Primitive (name, args) -> primitive t name args
+    | Primitive (name, args) -> primitive ~target t name args
     | Rank (ranks, f, args) -> primitive ~ranks t `Rank (f :: args)
     | Call (name, instances, types, args) ->
         List.iter (ensure_type t.span) (Cbpv.result_type t :: types);
@@ -1132,7 +1158,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         in
         let after, out = value (call (native_name name) ((ctx :: !arena :: evidence) @ xs)) in
         (before @ checks @ after @ propagate () @ shape_check (Cbpv.result_type t) out, out)
-  and primitive ?(ranks = []) t name args =
+  and primitive ?(target = !arena) ?(ranks = []) t name args =
     let allocated helper args =
       let before, xs = operands args in
       let after, out = value (call helper (ctx :: !arena :: xs)) in
@@ -1214,7 +1240,14 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let allocation, out =
           value
             (call "l_rank_result"
-               [ ctx; outer; frame; shape; id (if scalar then "true" else "false") ])
+               [
+                 ctx;
+                 outer;
+                 frame;
+                 shape;
+                 id (if scalar then "true" else "false");
+                 packed (Cbpv.result_type t);
+               ])
         in
         let scratch_name = temporary "rankScratch" in
         let scratch = Address (id scratch_name) in
@@ -1284,7 +1317,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         (before @ after, result)
     | `Tabulate, [ shape; { Cbpv.form = Thunk ([ parameter ], body); _ } ] ->
         let before, shape = operand shape in
-        let alloc, result = value (call "l_tabulate_array" [ ctx; !arena; shape ]) in
+        let alloc, result =
+          value (call "l_tabulate_array" [ ctx; !arena; shape; packed (Cbpv.result_type t) ])
+        in
         let index = temporary "index" in
         let body_code, body_value = compute body in
         ( before @ alloc
@@ -1298,13 +1333,15 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                       Some (call "l_tabulate_index" [ ctx; !arena; shape; id index ]) )
                   :: body_code
                   @ shape_check (Option.get (Core.array_element (Cbpv.result_type t))) body_value
-                  @ [ Assign (item result (id index), body_value) ] );
+                  @ [ put result (id index) body_value ] );
             ],
           result )
     | `Tabulate, [ shape; callback ] ->
         let before, shape = operand shape in
         let callback_code, callback = operand callback in
-        let allocation, result = value (call "l_tabulate_array" [ ctx; !arena; shape ]) in
+        let allocation, result =
+          value (call "l_tabulate_array" [ ctx; !arena; shape; packed (Cbpv.result_type t) ])
+        in
         let index = temporary "index" in
         let coordinate_code, coordinate =
           value (call "l_tabulate_index" [ ctx; !arena; shape; id index ])
@@ -1317,7 +1354,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                   length result,
                   coordinate_code @ code
                   @ shape_check (Option.get (Core.array_element (Cbpv.result_type t))) element
-                  @ [ Assign (item result (id index), element) ] );
+                  @ [ put result (id index) element ] );
             ],
           result )
     | `Reshape, _ -> allocated "l_reshape" args
@@ -1343,12 +1380,12 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         (before @ after, out)
     | `Iota, [ n ] ->
         let before, n = operand n in
-        let alloc, out = value (call "l_array" [ ctx; !arena; Field (n, "number"); id "true" ]) in
+        let alloc, out =
+          value (call "l_vector" [ ctx; target; Field (n, "number"); id "true"; id "L_NAT" ])
+        in
         let i = temporary "i" in
         ( before @ alloc
-          @ [
-              For (i, length out, [ Assign (item out (id i), call "l_number" [ id "L_NAT"; id i ]) ]);
-            ],
+          @ [ For (i, length out, [ put out (id i) (call "l_number" [ id "L_NAT"; id i ]) ]) ],
           out )
     | (`Foldl | `Foldr | `Scanl), [ callback; seed; xs ] ->
         (* A literal callback is inlined into the loop; a stored one is called
@@ -1366,14 +1403,16 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let declaration, acc = value seed in
         let allocation, out =
           if name = `Scanl then
-            value (call "l_array" [ ctx; !arena; Binary (`Plus, length xs, int 1); id "true" ])
+            value
+              (call "l_vector"
+                 [ ctx; !arena; Binary (`Plus, length xs, int 1); id "true"; lane seed_type ])
           else ([], acc)
         in
         let i = temporary "i" in
         let index =
           if name = `Foldr then Binary (`Minus, Binary (`Minus, length xs, int 1), id i) else id i
         in
-        let args = if name = `Foldr then [ item xs index; acc ] else [ acc; item xs index ] in
+        let args = if name = `Foldr then [ get xs index; acc ] else [ acc; get xs index ] in
         let code, result =
           match callback.form with
           | Thunk (params, body) ->
@@ -1389,22 +1428,28 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           | _ -> apply_values (Option.get callable) args
         in
         ( callback_code @ before @ declaration @ allocation
-          @ (if name = `Scanl then [ Assign (item out (int 0), seed) ] else [])
+          @ (if name = `Scanl then [ put out (int 0) seed ] else [])
           @ [
               For
                 ( i,
                   length xs,
                   code @ shape_check seed_type result
                   @ [ Assign (acc, result) ]
-                  @
-                  if name = `Scanl then [ Assign (item out (Binary (`Plus, id i, int 1)), acc) ]
-                  else [] );
+                  @ if name = `Scanl then [ put out (Binary (`Plus, id i, int 1)) acc ] else [] );
             ],
           out )
     | _ -> Diagnostic.error t.span "native primitive %s is unsupported" (Operator.name name)
   and function_return x =
-    let code, x = compute x in
-    let copy, result = value (call "l_copy" [ ctx; id "dst"; x ]) in
+    let direct =
+      Native_access.vector !result_type && Native_access.producer x = Native_access.Initialize
+    in
+    let code, x = compute ~observe:true ?destination:(if direct then Some (id "dst") else None) x in
+    let copy, result =
+      if direct then ([], x)
+      else if Native_access.vector !result_type then
+        value (call "l_finish" [ ctx; id "dst"; !arena; x ])
+      else value (call "l_copy" [ ctx; id "dst"; x ])
+    in
     code @ shape_check !result_type x @ copy @ !scope_cleanups
     @ [ Eval (call "l_leave" [ ctx ]); Return result ]
   and statements ~return body =
@@ -1412,10 +1457,20 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
       (fun (s : Cbpv.statement) ->
         match s.operation with
         | Bind (b, x) ->
-            Hashtbl.replace binding_arenas b.uid !arena;
+            (* Only a writable binding needs a destination arena. An immutable
+               capture may move into a frame outside the declaring scope. *)
+            if b.mutable_ then Hashtbl.replace binding_arenas b.uid !arena;
+            let copy =
+              b.mutable_ && Native_access.managed b.typ
+              &&
+              match x.operation with
+              | Execute (Read source) when Native_access.managed source.typ -> false
+              | _ -> not (Native_access.vector b.typ && Native_access.producer x = Initialize)
+            in
             let code, x = compute x in
             let checks = shape_check b.typ x in
-            code @ checks @ [ Declare ("LValue", binding_name b, Some x) ]
+            let init = if copy then call "l_copy" [ ctx; !arena; x ] else x in
+            code @ checks @ [ Declare ("LValue", binding_name b, Some init) ]
         | Unpack (witness, b, x) ->
             let code, x = compute x in
             code
@@ -1425,7 +1480,10 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 Declare ("LValue", binding_name b, Some x);
               ]
         | Set (b, x) ->
-            let code, x = compute x in
+            let managed = Native_access.managed b.typ in
+            let plan = Native_access.assignment b x in
+            let destination = if plan = Copy then None else Some (home b) in
+            let code, x = compute ?destination ~plan ~observe:managed x in
             let check =
               match b.typ with
               | Array _ ->
@@ -1439,9 +1497,12 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             in
             let checks = shape_check b.typ x in
             let promote, x =
-              if home b = !arena then ([], x) else value (call "l_copy" [ ctx; home b; x ])
+              if plan <> Copy || ((not managed) && home b = !arena) then ([], x)
+              else value (call "l_copy" [ ctx; home b; x ])
             in
-            code @ checks @ check @ promote @ [ Assign (id (binding_name b), x) ]
+            let target = id (binding_name b) in
+            let next = if managed then call "l_replace" [ target; x ] else x in
+            code @ checks @ check @ promote @ [ Assign (target, next) ]
         | Return x -> return x
         | Assert x ->
             let code, x = compute x in
@@ -1454,12 +1515,17 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             let code, c = compute c in
             code @ [ If (truth c, statements ~return a, statements ~return b) ]
         | Loop (c, _, _, body) ->
-            let code, c = compute c in
+            let declare, condition = value unit in
+            let code =
+              lexical_region (fun () ->
+                  let before, result = compute c in
+                  before @ [ Assign (condition, result) ])
+            in
             [
               While
                 ( id "true",
-                  code
-                  @ [ If (Not (truth c), [ Break ], []) ]
+                  declare @ code
+                  @ [ If (Not (truth condition), [ Break ], []) ]
                   @ lexical_region (fun () -> statements ~return body) );
             ]
         | Region ({ typ = Capability (Store _); _ }, None, body) when not machine ->
@@ -1490,7 +1556,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                       Declare
                         ( "LValue",
                           binding_name region,
-                          Some (call "l_storage_new" [ ctx; local; capacity ]) );
+                          Some (call "l_storage_new" [ ctx; local; capacity; packed region.typ ]) );
                     ] )
             in
             let outer = !arena and stack = !scope_cleanups in
@@ -1520,7 +1586,11 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
               | Array _ ->
                   let check = Eval (call "l_check_split" [ parent_value; boundary ]) in
                   let code, copy = value (call "l_snapshot" [ ctx; home parent; parent_value ]) in
-                  (check :: code, copy, [ Assign (parent_value, copy) ])
+                  let publish =
+                    if Native_access.vector parent.typ then call "l_replace" [ parent_value; copy ]
+                    else copy
+                  in
+                  (check :: code, copy, [ Assign (parent_value, publish) ])
               | Storage (_, Owner) ->
                   let code, source = value (call "l_storage_borrow" [ parent_value; boundary ]) in
                   (code, source, [ Eval (call "l_storage_restore" [ parent_value ]) ])

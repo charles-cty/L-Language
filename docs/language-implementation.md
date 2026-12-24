@@ -374,7 +374,11 @@ safe strategy reject the affected execution path.
 
 ### 7.3 区域存储与清理
 
-每个函数的临时区与调用者指定的结果区分离，返回数组不得指向已重置的临时存储。区域退出时批量清理。扩容 `Buffer` 要求独占且无存活视图，在所有者的区域内分配并复制。旧空间可以保留到区域退出，因此逻辑长度不能用作物理内存上界。见[区域](regions.md)和[分配失败测试](allocation-failures.md)。
+Each function separates temporary storage from the caller's result arena.
+The [native storage rules](native-memory.md) preserve result lifetimes and
+release replaced vector records. Buffer growth requires exclusive access.
+It releases the old block after it publishes the new descriptor. See
+[regions](regions.md) and [allocation failure tests](allocation-failures.md).
 
 Array construction maintains private storage, an initialized prefix or field
 set, and ownership records. Publish the descriptor and new logical length only

@@ -93,7 +93,10 @@ representation check for other dimensions.
 `update(x,index,value)` returns an array with one replaced element and x's
 shape. Vector indices are scalar. Higher-rank indices are coordinate products;
 the index of a rank-zero array is unit. The constructor checks every coordinate
-before it allocates and copies the result. Input values remain unchanged.
+before the result allocation charge. For eligible assignments,
+[native code](native-memory.md) can reuse a private vector or a path through
+nested vectors after its last read. Every observable input value remains
+unchanged.
 
 `scatter(x,indices,values)` updates an array of any fixed rank. Its index array
 contains unit, Nat, or coordinate-product values according to the input rank.

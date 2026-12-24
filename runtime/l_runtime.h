@@ -19,23 +19,30 @@ typedef struct LContext LContext;
 typedef struct LMFrame LMFrame;
 typedef LMFrame *(*LMFactory)(LContext *,LArena *,LMFrame *,LValue *,LValue *,size_t);
 typedef LValue (*LDispatch)(LContext *, LArena *, LValue, LValue);
+typedef struct LAllocation LAllocation;
 struct LValue {
   LTag tag;
+  LTag packed; /* L_UNIT for descriptors, otherwise the scalar lane type. */
   int64_t number;
   size_t length;
-  LValue *items;
+  union { LValue *items; int64_t *scalars; };
   size_t rank;
   LValue *shape;
   const char *record_name;
   const char *field_names;
   LHandler *handler;
-  LArena *owner;
+  union { LArena *owner; LAllocation *lease; };
   LDispatch dispatch;
   LMFactory machine;
   void *continuation;
 };
-typedef struct LAllocation LAllocation;
-struct LAllocation { LAllocation *previous; LValue *items; size_t count; };
+/* Each allocation belongs to one arena. A transfer moves its cleanup record. */
+struct LAllocation {
+  LAllocation *previous, **link;
+  LArena *arena;
+  void *items;
+  size_t bytes;
+};
 struct LArena { LAllocation *top; LArena *previous; LArena *next; bool active; };
 struct LHandler {
   int64_t code;
@@ -76,13 +83,28 @@ struct LContext {
 };
 typedef enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_LT, OP_LE, OP_GT, OP_GE } LOp;
 
+static void l_link(LArena *arena, LAllocation *entry) {
+  entry->arena=arena;
+  entry->link=&arena->top;
+  entry->previous=arena->top;
+  if(entry->previous) entry->previous->link=&entry->previous;
+  arena->top=entry;
+}
+static void l_unlink(LAllocation *entry) {
+  *entry->link=entry->previous;
+  if(entry->previous) entry->previous->link=entry->link;
+}
+static void l_transfer(LArena *dst, LAllocation *entry) {
+  l_unlink(entry);
+  l_link(dst,entry);
+}
+static void l_release(LAllocation *entry) {
+  l_unlink(entry);
+  free(entry->items);
+  free(entry);
+}
 static void l_arena_clear(LArena *arena) {
-  while (arena->top) {
-    LAllocation *entry = arena->top;
-    arena->top = entry->previous;
-    free(entry->items);
-    free(entry);
-  }
+  while(arena->top) l_release(arena->top);
   if (arena->active) {
     if (arena->next) arena->next->previous = arena->previous;
     else l_active_arenas = arena->previous;
@@ -171,23 +193,55 @@ static bool l_truth(LValue v) {
   if (v.tag != L_BOOL) l_fail("expected Bool");
   return v.number != 0;
 }
-static LValue l_array(LContext *ctx, LArena *arena, size_t n, bool charge) {
-  if (n > SIZE_MAX / sizeof(LValue)) l_fail("ResourceExhausted: allocation size");
-  if (charge) {
-    if (n > ctx->element_limit - ctx->allocated) l_fail("ResourceExhausted: element budget");
-    ctx->allocated += n;
-  }
-  LValue result = { .tag = L_VECTOR, .length = n, .items = NULL };
-  if (!n) return result;
-  LAllocation *entry = malloc(sizeof *entry);
-  if (!entry) l_fail("ResourceExhausted: allocation record");
-  entry->items = calloc(n, sizeof(LValue));
-  if (!entry->items) { free(entry); l_fail("ResourceExhausted: allocation"); }
-  entry->count=n;
-  entry->previous = arena->top;
-  arena->top = entry;
-  result.items = entry->items;
+static void l_charge(LContext *ctx,size_t n) {
+  if(n>ctx->element_limit-ctx->allocated) l_fail("ResourceExhausted: element budget");
+  ctx->allocated+=n;
+}
+static LAllocation *l_record_allocation(void) {
+  LAllocation *entry=malloc(sizeof *entry);
+  if(!entry) l_fail("ResourceExhausted: allocation record");
+  return entry;
+}
+static LValue l_vector(LContext *ctx,LArena *arena,size_t n,bool charge,LTag packed) {
+  /* Preserve the source size guard even if a compact representation fits. */
+  if(n>SIZE_MAX/sizeof(LValue)) l_fail("ResourceExhausted: allocation size");
+  if(charge) l_charge(ctx,n);
+  LValue result={.tag=L_VECTOR,.length=n,.packed=packed};
+  if(!n) return result;
+  LAllocation *entry=l_record_allocation();
+  size_t width=packed ? sizeof(int64_t) : sizeof(LValue);
+  entry->bytes=n*width;
+  entry->items=calloc(n,width);
+  result.lease=entry;
+  if(packed) result.scalars=entry->items;
+  else result.items=entry->items;
+  if(!entry->items) { free(entry); l_fail("ResourceExhausted: allocation"); }
+  l_link(arena,entry);
   return result;
+}
+static LValue l_array(LContext *ctx, LArena *arena, size_t n, bool charge) {
+  return l_vector(ctx,arena,n,charge,L_UNIT);
+}
+static LValue l_get(LValue x,size_t i) {
+  if(i>=x.length) l_fail("BoundsError");
+  if(x.packed) return (LValue){.tag=x.packed,.number=x.scalars[i]};
+  return x.items[i];
+}
+static void l_put(LValue x,size_t i,LValue v) {
+  if(i>=x.length) l_fail("BoundsError");
+  if(x.packed) {
+    if(v.tag!=x.packed) l_fail("invalid scalar write");
+    x.scalars[i]=v.number;
+  } else x.items[i]=v;
+}
+static void l_copy_span(LValue result,size_t base,LValue input,size_t lo,size_t hi) {
+  if(hi<lo || hi>input.length || base>result.length || hi-lo>result.length-base) l_fail("BoundsError");
+  if(hi==lo) return;
+  if(result.packed && result.packed==input.packed) {
+    memmove(result.scalars+base,input.scalars+lo,(hi-lo)*sizeof(int64_t));
+  } else {
+    for(size_t i=0;i<hi-lo;i++) l_put(result,base+i,l_get(input,lo+i));
+  }
 }
 static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t depth, bool scoped) {
   if(depth>32) l_fail("ResourceExhausted: value nesting");
@@ -197,7 +251,7 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
   if(value.tag==L_RESUMPTION) return value;
   if (value.tag==L_STORAGE || value.tag==L_EFFECT || value.tag==L_STORE) l_fail("resource permission cannot be copied");
   if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE && value.tag!=L_RECORD && value.tag!=L_SUM) return value;
-  LValue result = l_array(ctx, dst, value.length, false);
+  LValue result = l_vector(ctx,dst,value.length,false,value.packed);
   result.tag=value.tag; result.number=value.number;result.rank=value.rank;
   result.record_name=value.record_name;
   result.field_names=value.field_names;
@@ -208,6 +262,11 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
     for(size_t i=0;i<value.rank;i++) shape.items[i]=value.shape[i];
     result.rank=value.rank; result.shape=shape.items;
   }
+  if(value.packed) {
+    if(depth==32 && value.length) l_fail("ResourceExhausted: value nesting");
+    l_copy_span(result,0,value,0,value.length);
+    return result;
+  }
   for (size_t i = 0; i < value.length; i++) {
     result.items[i] = l_copy_depth(ctx,dst,value.items[i],depth+1,scoped || value.tag==L_CLOSURE);
   }
@@ -215,6 +274,30 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
 }
 static LValue l_copy(LContext *ctx, LArena *dst, LValue value) {
   return l_copy_depth(ctx,dst,value,0,false);
+}
+static bool l_full_vector(LArena *arena,LValue value) {
+  if(value.tag!=L_VECTOR || !value.length || !value.lease || value.lease->arena!=arena) return false;
+  if(value.packed) return value.scalars==value.lease->items && value.length==value.lease->bytes/sizeof(int64_t);
+  return value.items==value.lease->items && value.length==value.lease->bytes/sizeof(LValue);
+}
+/* Only the terminating scope can relinquish its cleanup record. */
+static LValue l_finish(LContext *ctx,LArena *dst,LArena *src,LValue value) {
+  if(value.packed && l_full_vector(src,value)) {
+    l_transfer(dst,value.lease);
+    return value;
+  }
+  return l_copy(ctx,dst,value);
+}
+/* Only private trees of vectors with scalar leaves use early release.
+   Every escaping read has an independent copy, including repeated children. */
+static void l_drop_vectors(LValue old) {
+  if(old.tag!=L_VECTOR || !old.length) return;
+  if(!old.packed) for(size_t i=0;i<old.length;i++) l_drop_vectors(old.items[i]);
+  l_release(old.lease);
+}
+static LValue l_replace(LValue old,LValue next) {
+  if(old.lease!=next.lease) l_drop_vectors(old);
+  return next;
 }
 static LValue l_effect(LHandler *handler, size_t operations, LDispatch dispatch) {
   return (LValue){.tag=L_EFFECT,.handler=handler,.length=operations,.dispatch=dispatch};
@@ -318,7 +401,7 @@ static LValue l_project(LValue value, size_t index) {
 static void l_check_path(LContext *ctx,LValue value,const char *path,int axis,
                          int64_t expected,const char *nominal) {
   if(*path=='a') {
-    for(size_t i=0;i<value.length;i++) {l_tick(ctx);l_check_path(ctx,value.items[i],path+1,axis,expected,nominal);}
+    for(size_t i=0;i<value.length;i++) {l_tick(ctx);l_check_path(ctx,l_get(value,i),path+1,axis,expected,nominal);}
     return;
   }
   if(*path=='p' || *path=='s') {
@@ -373,11 +456,11 @@ static LIOResult l_read_file_operation(LContext *ctx, LArena *arena, LValue path
   if (fseek(handle,0,SEEK_END)!=0) goto finished;
   long size=ftell(handle);
   if (size<0 || fseek(handle,0,SEEK_SET)!=0) goto finished;
-  result=l_array(ctx,arena,(size_t)size,true);
+  result=l_vector(ctx,arena,(size_t)size,true,L_NAT);
   for (size_t i=0;i<result.length;i++) {
     int byte=fgetc(handle);
     if (byte==EOF) goto finished;
-    result.items[i]=l_number(L_NAT,byte);
+    l_put(result,i,l_number(L_NAT,byte));
   }
   ok=true;
 finished:
@@ -387,7 +470,8 @@ finished:
 static LIOResult l_write_file_operation(LContext *ctx, LArena *arena, LValue path_value, LValue bytes) {
   char *path=l_path(ctx,arena,path_value);
   for (size_t i=0;i<bytes.length;i++) {
-    if (bytes.items[i].tag!=L_NAT || bytes.items[i].number<0 || bytes.items[i].number>255)
+    LValue byte=l_get(bytes,i);
+    if (byte.tag!=L_NAT || byte.number<0 || byte.number>255)
       l_fail("DomainError: byte outside 0..255");
   }
   FILE *handle=fopen(path,"wb");
@@ -395,7 +479,7 @@ static LIOResult l_write_file_operation(LContext *ctx, LArena *arena, LValue pat
   LFile file={handle,l_active_files};l_active_files=&file;
   bool ok=true;
   for (size_t i=0;i<bytes.length;i++) {
-    if (fputc((int)bytes.items[i].number,handle)==EOF) { ok=false; break; }
+    if (fputc((int)l_get(bytes,i).number,handle)==EOF) { ok=false; break; }
   }
   if (!l_file_close(&file)) ok=false;
   return (LIOResult){ok,l_unit()};
@@ -421,16 +505,17 @@ static LValue l_try_write_file(LContext *ctx, LArena *arena, LValue path, LValue
   return l_io_outcome(ctx,arena,l_write_file_operation(ctx,arena,path,bytes),true);
 }
 static LValue l_snapshot(LContext *ctx, LArena *dst, LValue value) {
-  LValue result=l_array(ctx,dst,value.length,true);
-  for (size_t i=0;i<value.length;i++) result.items[i]=value.items[i];
+  LValue result=l_vector(ctx,dst,value.length,true,value.packed);
+  l_copy_span(result,0,value,0,value.length);
   return result;
 }
 // A private descriptor stores capacity in length and initialized length in rank.
-static LValue l_storage_new(LContext *ctx, LArena *owner, LValue capacity) {
+static LValue l_storage_new(LContext *ctx, LArena *owner, LValue capacity,LTag packed) {
+  if(!packed) l_fail("invalid buffer element type");
   LValue result=l_array(ctx,owner,1,false);
   result.tag=L_STORAGE;
   result.owner=owner;
-  result.items[0]=l_array(ctx,owner,(size_t)capacity.number,true);
+  result.items[0]=l_vector(ctx,owner,(size_t)capacity.number,true,packed);
   return result;
 }
 static LValue *l_storage_state(LValue buffer) {
@@ -445,9 +530,18 @@ static LArena *l_storage_owner(LValue buffer) {
   if(!buffer.owner) l_fail("invalid buffer owner");
   return buffer.owner;
 }
+static LValue l_view(LValue value,size_t lo,size_t hi) {
+  if(lo>hi || hi>value.length) l_fail("BoundsError");
+  LValue view={.tag=L_VECTOR,.packed=value.packed,.length=hi-lo};
+  if(hi>lo) {
+    if(value.packed) {view.scalars=value.scalars+lo;view.lease=value.lease;}
+    else view.items=value.items+lo;
+  }
+  return view;
+}
 static LValue l_initialized(LValue handle) {
   LValue *a=l_storage_state(handle);
-  return (LValue){.tag=L_VECTOR,.length=a->rank,.items=a->rank ? a->items : NULL};
+  return l_view(*a,0,a->rank);
 }
 static bool l_fits(LValue handle, LValue values) {
   LValue *a=l_storage_state(handle);
@@ -459,16 +553,18 @@ static bool l_in_prefix(LValue handle, LValue length) {
 static void l_initialize(LValue handle, LValue values) {
   LValue *a=l_storage_state(handle);
   if(!l_fits(handle,values)) l_fail("BoundsError");
-  for(size_t i=0;i<values.length;i++) a->items[a->rank+i]=values.items[i];
+  l_copy_span(*a,a->rank,values,0,values.length);
   a->rank+=values.length;
 }
 static void l_reallocate(LContext *ctx, LValue handle, LValue capacity) {
   LValue *a=l_storage_state(handle);
   if(capacity.number<0 || (uint64_t)capacity.number<a->rank) l_fail("BoundsError");
-  LValue next=l_array(ctx,l_storage_owner(handle),(size_t)capacity.number,true);
-  for(size_t i=0;i<a->rank;i++) next.items[i]=a->items[i];
+  LValue next=l_vector(ctx,l_storage_owner(handle),(size_t)capacity.number,true,a->packed);
+  l_copy_span(next,0,*a,0,a->rank);
   next.rank=a->rank;
+  LAllocation *old=a->lease;
   *a=next;
+  if(old) l_release(old);
 }
 static void l_forget(LValue handle, LValue length) {
   if(!l_in_prefix(handle,length)) l_fail("BoundsError");
@@ -492,21 +588,17 @@ static void l_storage_restore(LValue buffer) {
     l_fail("invalid buffer borrow restoration");
   buffer.items[0].number=0;
 }
-static LValue l_view(LValue value, size_t lo, size_t hi) {
-  if (lo>hi || hi>value.length) l_fail("BoundsError");
-  return (LValue){ .tag=L_VECTOR, .length=hi-lo, .items=hi>lo ? value.items+lo : NULL };
-}
 static LValue l_fill(LValue view, LValue value) {
-  for (size_t i=0;i<view.length;i++) view.items[i]=value;
+  for (size_t i=0;i<view.length;i++) l_put(view,i,value);
   return l_unit();
 }
 static LValue l_view_at(LValue view, LValue index) {
   if(index.number<0 || (uint64_t)index.number>=view.length) l_fail("BoundsError");
-  return view.items[(size_t)index.number];
+  return l_get(view,(size_t)index.number);
 }
 static LValue l_view_write(LValue view, LValue index, LValue value) {
   if(index.number<0 || (uint64_t)index.number>=view.length) l_fail("BoundsError");
-  view.items[(size_t)index.number]=value;
+  l_put(view,(size_t)index.number,value);
   return l_unit();
 }
 static bool l_equal(LValue a, LValue b) {
@@ -517,7 +609,7 @@ static bool l_equal(LValue a, LValue b) {
   if (a.tag==L_MATRIX && !l_same_shape(a,b)) return false;
   if (a.length != b.length) return false;
   for (size_t i = 0; i < a.length; i++) {
-    if (!l_equal(a.items[i],b.items[i])) return false;
+    if (!l_equal(l_get(a,i),l_get(b,i))) return false;
   }
   return true;
 }
@@ -554,28 +646,28 @@ static LValue l_binary(LContext *ctx, LArena *arena, LOp op, LValue a, LValue b)
   LValue shape=l_is_array(a) ? a : b;
   size_t n=shape.length;
   if (l_is_array(a) && l_is_array(b) && !l_same_shape(a,b)) l_fail("ShapeMismatch");
-  LValue result = l_array(ctx,arena,n,true);
+  LValue result=l_vector(ctx,arena,n,true,op>=OP_LT ? L_BOOL : shape.packed);
   if(shape.tag==L_MATRIX) {result.tag=L_MATRIX;result.rank=shape.rank;result.shape=shape.shape;}
-  for (size_t i=0; i<n; i++) result.items[i] = l_scalar(op,
-    l_is_array(a) ? a.items[i] : a, l_is_array(b) ? b.items[i] : b);
+  for (size_t i=0; i<n; i++) l_put(result,i,l_scalar(op,
+    l_is_array(a) ? l_get(a,i) : a, l_is_array(b) ? l_get(b,i) : b));
   return result;
 }
 static LValue l_negate(LContext *ctx, LArena *arena, LValue x) {
   if (l_is_array(x)) {
-    LValue out=l_array(ctx,arena,x.length,true);
+    LValue out=l_vector(ctx,arena,x.length,true,x.packed);
     if(x.tag==L_MATRIX) {out.tag=L_MATRIX;out.rank=x.rank;out.shape=x.shape;}
-    for (size_t i=0;i<x.length;i++) out.items[i]=l_scalar(OP_SUB,l_number(x.items[i].tag,0),x.items[i]);
+    for (size_t i=0;i<x.length;i++) l_put(out,i,l_scalar(OP_SUB,l_number(l_get(x,i).tag,0),l_get(x,i)));
     return out;
   }
   return l_scalar(OP_SUB,l_number(x.tag,0),x);
 }
 static LValue l_index_one(LValue x, LValue index) {
   if (index.number < 0 || (uint64_t)index.number >= x.length) l_fail("BoundsError");
-  return x.items[(size_t)index.number];
+  return l_get(x,(size_t)index.number);
 }
 static LValue l_index(LContext *ctx, LArena *arena, LValue x, LValue index) {
   if(x.tag==L_MATRIX) {
-    if(x.rank==0 && index.tag==L_UNIT) return x.items[0];
+    if(x.rank==0 && index.tag==L_UNIT) return l_get(x,0);
     if(index.tag!=L_PRODUCT || index.length!=x.rank) l_fail("BoundsError");
     size_t offset=0;
     for(size_t axis=0;axis<x.rank;axis++) {
@@ -585,32 +677,33 @@ static LValue l_index(LContext *ctx, LArena *arena, LValue x, LValue index) {
       // The shape product was checked by the constructor before publication.
       offset=offset*extent+(size_t)coordinate;
     }
-    return x.items[offset];
+    return l_get(x,offset);
   }
   if (!l_is_array(index)) return l_index_one(x,index);
-  LValue result=l_array(ctx,arena,index.length,true);
+  LValue result=l_vector(ctx,arena,index.length,true,x.packed);
   result.tag=index.tag;result.rank=index.rank;result.shape=index.shape;
-  for (size_t i=0;i<index.length;i++) result.items[i]=l_index_one(x,index.items[i]);
+  for (size_t i=0;i<index.length;i++) l_put(result,i,l_index_one(x,l_get(index,i)));
   return result;
 }
 static LValue l_shape(LContext *ctx, LArena *arena, LValue value) {
   size_t rank=l_rank(value);
-  LValue result=l_array(ctx,arena,rank,true);
-  for(size_t axis=0;axis<rank;axis++) result.items[axis]=l_number(L_NAT,(int64_t)l_axis(value,axis));
+  LValue result=l_vector(ctx,arena,rank,true,L_NAT);
+  for(size_t axis=0;axis<rank;axis++) l_put(result,axis,l_number(L_NAT,(int64_t)l_axis(value,axis)));
   return result;
 }
 static size_t l_shape_size(LValue shape) {
   bool zero=false;
   for(size_t axis=0;axis<shape.length;axis++) {
-    if(shape.items[axis].tag!=L_NAT || shape.items[axis].number<0) l_fail("ShapeMismatch");
-    if((uint64_t)shape.items[axis].number>(uint64_t)(INTPTR_MAX/2))
+    LValue size=l_get(shape,axis);
+    if(size.tag!=L_NAT || size.number<0) l_fail("ShapeMismatch");
+    if((uint64_t)size.number>(uint64_t)(INTPTR_MAX/2))
       l_fail("ResourceExhausted: size is not representable");
-    if(shape.items[axis].number==0) zero=true;
+    if(size.number==0) zero=true;
   }
   if(zero) return 0;
   size_t size=1;
   for(size_t axis=0;axis<shape.length;axis++) {
-    uint64_t extent=(uint64_t)shape.items[axis].number;
+    uint64_t extent=(uint64_t)l_get(shape,axis).number;
     if(extent>SIZE_MAX || (size_t)extent>SIZE_MAX/size) l_fail("ResourceExhausted: shape product");
     size*=(size_t)extent;
     if(size>(size_t)(INTPTR_MAX/2)) l_fail("ResourceExhausted: size is not representable");
@@ -647,23 +740,23 @@ static LValue l_rank_cell(LContext *ctx, LArena *arena, LValue value,
   if (!l_is_array(value)) return value;
   if (!cell_rank) {
     if(index>=value.length) l_fail("BoundsError");
-    return value.items[index];
+    return l_get(value,index);
   }
   size_t rank=l_rank(value);
   LValue shape=l_array(ctx,arena,cell_rank,false);
   for(size_t axis=0;axis<cell_rank;axis++) shape.items[axis]=l_number(L_NAT,(int64_t)l_axis(value,rank-cell_rank+axis));
   size_t size=l_shape_size(shape);
   if(size && index>=value.length/size) l_fail("BoundsError");
-  LValue cell={.tag=L_VECTOR,.length=size,.items=size ? value.items+index*size : NULL};
+  LValue cell=l_view(value,index*size,index*size+size);
   if(cell_rank!=1) {cell.tag=L_MATRIX;cell.rank=cell_rank;cell.shape=shape.items;}
   return cell;
 }
-static LValue l_rank_result(LContext *ctx, LArena *arena, LValue frame, LValue cell_shape, bool scalar) {
+static LValue l_rank_result(LContext *ctx, LArena *arena, LValue frame, LValue cell_shape, bool scalar,LTag packed) {
   if (!frame.length && scalar) return l_unit();
   LValue shape=l_array(ctx,arena,frame.length+cell_shape.length,false);
   for(size_t i=0;i<frame.length;i++) shape.items[i]=frame.items[i];
   for(size_t i=0;i<cell_shape.length;i++) shape.items[frame.length+i]=cell_shape.items[i];
-  LValue result=l_array(ctx,arena,l_shape_size(shape),true);
+  LValue result=l_vector(ctx,arena,l_shape_size(shape),true,packed);
   if(shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
   return result;
 }
@@ -671,12 +764,12 @@ static LValue l_rank_store(LContext *ctx, LArena *arena, LValue output, LValue f
                            LValue cell_shape, bool scalar, size_t index, LValue result) {
   if (!scalar) {
     l_check_rank(result,cell_shape.length);
-    for(size_t axis=0;axis<cell_shape.length;axis++) l_check_axis(result,axis,cell_shape.items[axis].number);
+    for(size_t axis=0;axis<cell_shape.length;axis++) l_check_axis(result,axis,l_get(cell_shape,axis).number);
   }
   if (!frame.length && scalar) return l_copy(ctx,arena,result);
   size_t size=scalar ? 1 : result.length;
   if(size && (size>output.length || index>=output.length/size)) l_fail("BoundsError");
-  for(size_t i=0;i<size;i++) output.items[index*size+i]=l_copy(ctx,arena,scalar ? result : result.items[i]);
+  for(size_t i=0;i<size;i++) l_put(output,index*size+i,l_copy(ctx,arena,scalar ? result : l_get(result,i)));
   return output;
 }
 static size_t l_update_offset(LValue values, LValue index) {
@@ -695,29 +788,50 @@ static size_t l_update_offset(LValue values, LValue index) {
   }
   return offset;
 }
-static LValue l_overlay(LContext *ctx, LArena *arena, LValue values, LValue indices, LValue replacements, bool batch) {
-  if (batch && !l_same_shape(indices,replacements)) l_fail("ShapeMismatch");
-  const size_t count=batch ? indices.length : 1;
-  const LValue *keys=batch ? indices.items : &indices;
-  const LValue *items=batch ? replacements.items : &replacements;
-  for (size_t i=0;i<count;i++) {
-    if (batch) l_tick(ctx);
-    (void)l_update_offset(values,keys[i]);
+/* Only a final, exclusive use can request reuse. Preserve all checks and
+   logical charges before changing the first lane. */
+static LValue l_overlay_impl(LContext *ctx,LArena *arena,LValue values,LValue indices,
+                             LValue replacements,bool batch,bool consume) {
+  if(batch && !l_same_shape(indices,replacements)) l_fail("ShapeMismatch");
+  size_t count=batch ? indices.length : 1;
+  for(size_t i=0;i<count;i++) {
+    if(batch) l_tick(ctx);
+    (void)l_update_offset(values,batch ? l_get(indices,i) : indices);
   }
-  for (size_t i=0;i<count;i++) for (size_t j=0;j<i;j++) {
+  for(size_t i=0;i<count;i++) for(size_t j=0;j<i;j++) {
     l_tick(ctx);
-    if (l_update_offset(values,keys[i])==l_update_offset(values,keys[j]))
+    if(l_update_offset(values,l_get(indices,i))==l_update_offset(values,l_get(indices,j)))
       l_fail("DomainError: duplicate scatter index");
   }
-  LValue result=l_array(ctx,arena,values.length,true);
-  for (size_t i=0;i<values.length;i++) result.items[i]=values.items[i];
-  result.tag=values.tag; result.rank=values.rank; result.shape=values.shape;
-  for (size_t i=0;i<count;i++) result.items[l_update_offset(values,keys[i])]=items[i];
+  LValue result;
+  if(consume && !batch && l_full_vector(arena,values)) {
+    l_charge(ctx,values.length);
+    result=values;
+  } else {
+    result=l_snapshot(ctx,arena,values);
+    result.tag=values.tag;result.rank=values.rank;result.shape=values.shape;
+  }
+  for(size_t i=0;i<count;i++)
+    l_put(result,l_update_offset(values,batch ? l_get(indices,i) : indices),
+          batch ? l_get(replacements,i) : replacements);
+  /* A fallback snapshot of descriptors can still point into the old tree. */
+  if(consume && !result.packed && result.lease!=values.lease) return l_copy(ctx,arena,result);
   return result;
 }
-static LValue l_tabulate_array(LContext *ctx, LArena *arena, LValue shape) {
-  LValue result=l_array(ctx,arena,l_shape_size(shape),true);
-  if (shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
+static LValue l_overlay(LContext *ctx,LArena *arena,LValue values,LValue indices,
+                        LValue replacements,bool batch) {
+  return l_overlay_impl(ctx,arena,values,indices,replacements,batch,false);
+}
+/* Matrix shape metadata always consists of descriptors. */
+static LValue *l_dimensions(LContext *ctx,LArena *arena,LValue shape) {
+  if(!shape.packed) return shape.items;
+  LValue result=l_array(ctx,arena,shape.length,false);
+  l_copy_span(result,0,shape,0,shape.length);
+  return result.items;
+}
+static LValue l_tabulate_array(LContext *ctx, LArena *arena, LValue shape,LTag packed) {
+  LValue result=l_vector(ctx,arena,l_shape_size(shape),true,packed);
+  if (shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=l_dimensions(ctx,arena,shape);}
   return result;
 }
 static LValue l_tabulate_index(LContext *ctx, LArena *arena, LValue shape, size_t index) {
@@ -725,35 +839,37 @@ static LValue l_tabulate_index(LContext *ctx, LArena *arena, LValue shape, size_
   if (shape.length==1) return l_number(L_NAT,(int64_t)index);
   LValue result=l_product(ctx,arena,shape.length);
   for (size_t axis=shape.length;axis>0;axis--) {
-    size_t extent=(size_t)shape.items[axis-1].number;
+    size_t extent=(size_t)l_get(shape,axis-1).number;
     result.items[axis-1]=l_number(L_NAT,(int64_t)(index%extent));
     index/=extent;
   }
   return result;
 }
-static LValue l_reshape(LContext *ctx, LArena *arena, LValue shape, LValue values) {
+/* Keep descriptor temporaries out of the caller's checked frame. */
+static __attribute__((noinline)) LValue l_reshape(LContext *ctx, LArena *arena, LValue shape, LValue values) {
   bool zero=false;
   for(size_t axis=0;axis<shape.length;axis++) {
-    if(shape.items[axis].tag!=L_NAT || shape.items[axis].number<0) l_fail("ShapeMismatch");
-    if((uint64_t)shape.items[axis].number>(uint64_t)(INTPTR_MAX/2))
+    LValue size=l_get(shape,axis);
+    if(size.tag!=L_NAT || size.number<0) l_fail("ShapeMismatch");
+    if((uint64_t)size.number>(uint64_t)(INTPTR_MAX/2))
       l_fail("ResourceExhausted: size is not representable");
-    if(shape.items[axis].number==0) zero=true;
+    if(size.number==0) zero=true;
   }
   size_t size=zero ? 0 : 1;
   // Compare against the existing element count before multiplying. An
   // impossible shape is a domain error even if its exact product is huge.
   if(!zero) for(size_t axis=0;axis<shape.length;axis++) {
-    uint64_t extent=(uint64_t)shape.items[axis].number;
+    uint64_t extent=(uint64_t)l_get(shape,axis).number;
     if(extent>values.length || size>values.length/(size_t)extent) l_fail("ShapeMismatch");
     size*=(size_t)extent;
   }
   if(size!=values.length) l_fail("ShapeMismatch");
-  LValue result=l_array(ctx,arena,size,true);
-  for(size_t i=0;i<size;i++) result.items[i]=values.items[i];
-  if(shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=shape.items;}
+  LValue result=l_vector(ctx,arena,size,true,values.packed);
+  l_copy_span(result,0,values,0,size);
+  if(shape.length!=1) {result.tag=L_MATRIX;result.rank=shape.length;result.shape=l_dimensions(ctx,arena,shape);}
   return result;
 }
-static LValue l_reindex(LContext *ctx, LArena *arena, LValue order, LValue values) {
+static __attribute__((noinline)) LValue l_reindex(LContext *ctx, LArena *arena, LValue order, LValue values) {
   size_t rank=l_rank(values);
   if (order.tag==L_UNIT) {
     order=l_array(ctx,arena,rank,false);
@@ -764,23 +880,23 @@ static LValue l_reindex(LContext *ctx, LArena *arena, LValue order, LValue value
   LValue shape=l_array(ctx,arena,rank,false);
   LValue coordinates=l_array(ctx,arena,rank,false);
   for(size_t axis=0;axis<rank;axis++) {
-    int64_t source=order.items[axis].number;
+    int64_t source=l_get(order,axis).number;
     if(source<0 || (uint64_t)source>=rank || seen.items[(size_t)source].number) l_fail("ShapeMismatch");
     seen.items[(size_t)source].number=1;
     shape.items[axis]=l_number(L_NAT,(int64_t)l_axis(values,(size_t)source));
   }
-  LValue result=l_array(ctx,arena,values.length,true);
+  LValue result=l_vector(ctx,arena,values.length,true,values.packed);
   for(size_t index=0;index<values.length;index++) {
     l_tick(ctx);
     size_t remaining=index;
     for(size_t axis=rank;axis>0;axis--) {
-      size_t extent=(size_t)shape.items[axis-1].number;
-      coordinates.items[(size_t)order.items[axis-1].number].number=(int64_t)(remaining%extent);
+      size_t extent=(size_t)l_get(shape,axis-1).number;
+      coordinates.items[(size_t)l_get(order,axis-1).number].number=(int64_t)(remaining%extent);
       remaining/=extent;
     }
     size_t source=0;
     for(size_t axis=0;axis<rank;axis++) source=source*l_axis(values,axis)+(size_t)coordinates.items[axis].number;
-    result.items[index]=values.items[source];
+    l_put(result,index,l_get(values,source));
   }
   if(rank!=1) {result.tag=L_MATRIX;result.rank=rank;result.shape=shape.items;}
   return result;
@@ -788,18 +904,15 @@ static LValue l_reindex(LContext *ctx, LArena *arena, LValue order, LValue value
 static LValue l_compress(LContext *ctx, LArena *arena, LValue mask, LValue xs) {
   if (mask.length != xs.length) l_fail("ShapeMismatch");
   size_t count=0;
-  for (size_t i=0;i<mask.length;i++) if (l_truth(mask.items[i])) count++;
-  LValue result=l_array(ctx,arena,count,true);
+  for (size_t i=0;i<mask.length;i++) if (l_truth(l_get(mask,i))) count++;
+  LValue result=l_vector(ctx,arena,count,true,xs.packed);
   size_t j=0;
-  for (size_t i=0;i<mask.length;i++) if (l_truth(mask.items[i])) result.items[j++]=xs.items[i];
+  for (size_t i=0;i<mask.length;i++) if (l_truth(l_get(mask,i))) l_put(result,j++,l_get(xs,i));
   return result;
-}
-static void l_copy_span(LValue result, size_t base, LValue input, size_t lo, size_t hi) {
-  for (size_t i=0;i<hi-lo;i++) result.items[base+i]=input.items[lo+i];
 }
 static LValue l_span(LContext *ctx, LArena *arena, LValue xs, size_t lo, size_t hi) {
   if (lo>hi || hi>xs.length) l_fail("BoundsError");
-  LValue result=l_array(ctx,arena,hi-lo,true);
+  LValue result=l_vector(ctx,arena,hi-lo,true,xs.packed);
   l_copy_span(result,0,xs,lo,hi);
   return result;
 }
@@ -807,7 +920,7 @@ static LValue l_span(LContext *ctx, LArena *arena, LValue xs, size_t lo, size_t 
 // allocation once, even if one or both operands are empty.
 static LValue l_concat(LContext *ctx, LArena *arena, LValue a, LValue b) {
   if (a.length>SIZE_MAX-b.length) l_fail("ResourceExhausted: concat size");
-  LValue result=l_array(ctx,arena,a.length+b.length,true);
+  LValue result=l_vector(ctx,arena,a.length+b.length,true,a.packed ? a.packed : b.packed);
   l_copy_span(result,0,a,0,a.length);
   l_copy_span(result,a.length,b,0,b.length);
   return result;
@@ -822,11 +935,11 @@ static void l_print(LValue v) {
   case L_I64: case L_NAT: printf("%lld",(long long)v.number); break;
   case L_VECTOR:
     putchar('[');
-    for (size_t i=0;i<v.length;i++) { if(i) putchar(','); l_print(v.items[i]); }
+    for (size_t i=0;i<v.length;i++) { if(i) putchar(','); l_print(l_get(v,i)); }
     putchar(']'); break;
   case L_PRODUCT:
     putchar('(');
-    for (size_t i=0;i<v.length;i++) {if(i)putchar(',');l_print(v.items[i]);}
+    for (size_t i=0;i<v.length;i++) {if(i)putchar(',');l_print(l_get(v,i));}
     putchar(')');break;
   case L_RECORD: {
     fputs(v.record_name,stdout);
@@ -838,7 +951,7 @@ static void l_print(LValue v) {
       while (*field && *field!=',') putchar(*field++);
       if (*field==',') field++;
       putchar('=');
-      l_print(v.items[i]);
+      l_print(l_get(v,i));
     }
     putchar('}');
     break;
@@ -860,7 +973,7 @@ static void l_print(LValue v) {
     fputs("reshape([",stdout);
     for(size_t axis=0;axis<v.rank;axis++) {if(axis)putchar(',');printf("%lld",(long long)v.shape[axis].number);}
     fputs("],[",stdout);
-    for(size_t i=0;i<v.length;i++) {if(i)putchar(',');l_print(v.items[i]);}
+    for(size_t i=0;i<v.length;i++) {if(i)putchar(',');l_print(l_get(v,i));}
     fputs("])",stdout);break;
   case L_STRING:
     putchar('"');
