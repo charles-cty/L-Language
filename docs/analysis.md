@@ -133,9 +133,13 @@ Capture projection includes dimension witnesses used by parameter and result
 types, including witnesses absent from the executable body. These correspond
 to the values retained by native closure conversion for shape checks.
 
+Value blocks and loop iterations emit fresh region IDs and lexical parents.
 Explicit region blocks emit their source region ID and lexical parent. Scoped
 buffers add owned storage in a fresh region. Append and reserve contribute
 `WriteValue`; snapshots and length/capacity observations contribute `ReadValue`.
+Store operations contribute `ReadValue` and updates also contribute
+`WriteValue`. A delayed resumption has an unknown indirect target, so the
+enclosing function has `UnknownEffect`.
 Writes to outer mutable bindings in either scope reach subsequent state versions
 and loop joins. Buffer state is separate from an ordinary immutable vector.
 

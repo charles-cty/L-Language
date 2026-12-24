@@ -24,7 +24,7 @@ do
         ensures (answer) answer <= 100
     in roundTrip[s](7) with
         return x => x
-        put(n) => do current := n return resume(()) end
-        get() => resume(current)
+        put(n, k) => do current := n return k(()) end
+        get(k) => k(current)
     end
 end

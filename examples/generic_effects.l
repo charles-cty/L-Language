@@ -18,14 +18,14 @@ fun main() => (result:(Nat,String)) do
         perform marker.mark()
     with
         return value=>value
-        mark() =>resume(19)
+        mark(k) =>k(19)
     end
     let response:String=handle service:Service[Nat,String,Bytes] in
         request[service](count)
     with
         return value=>value
         stop(error)=>"stopped"
-        query(input) =>resume("response")
+        query(input, k) =>k("response")
     end
     return (count,response)
 end

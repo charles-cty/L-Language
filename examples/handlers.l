@@ -11,7 +11,7 @@ fun main() => (r: I64) do
         max(3,perform config.get())
     with
         return value => value
-        get() => resume(5)
+        get(k) => k(5)
     end
     return handle errors: Fail[I64] in
         if limit < 10 then

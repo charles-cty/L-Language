@@ -128,6 +128,7 @@ unsupported safety obligation blocks execution in every build mode.
 
 ```text
 ValueType = Data(type) | U(parameters, CompType, effects)
+          | U1(parameters, CompType, effects)
 CompType  = F(ValueType)
 Value     = Variable | Temporary | Number | Boolean | Unit | Thunk(parameters, body)
 Comp      = Return(value) | Bind(id, producer, body) | Execute(instruction)
@@ -176,6 +177,12 @@ checking a view. A change to storage or its mapping invalidates dependent
 evidence. Record cleanup ownership in computation frames, including captured
 continuations. Returning a borrow restores its parent after child permissions
 end, with the post-exit state specified by the operation's contract.
+
+A transferable handler runs in a separate activation. A successful operation
+clause that transfers its continuation detaches that activation from the
+caller. A later `k(value)` connects the activation to the current
+return destination. Dropping the token releases its cleanup chain.
+See [stackless tasks](async.md) for the library scheduler and its limits.
 
 ## 5. Co-dfns 风格的关系投影
 

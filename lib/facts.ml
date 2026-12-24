@@ -59,10 +59,12 @@ let project program =
   let parameter scope state (ordinal, (b : binding)) =
     binding b;
     add "Parameter" [ scope.owner; ordinal; b.uid ];
-    (match b.typ with Function _ | Ranked _ -> add "OpenFunctionValue" [ b.uid ] | _ -> ());
+    (match b.typ with
+    | Function _ | AffineFunction _ | Ranked _ -> add "OpenFunctionValue" [ b.uid ]
+    | _ -> ());
     add "Def" [ b.uid; scope.owner ];
     match b.typ with
-    | Storage _ ->
+    | Storage _ | Capability (Store _) ->
         add "BorrowedParameter" [ scope.owner; ordinal; b.uid ];
         resource 0 b.uid scope.region b.uid;
         Hashtbl.replace resource_owners b.uid scope.owner;
@@ -99,8 +101,12 @@ let project program =
   let children term =
     match term.node with
     | Number _ | StringLiteral _ | Boolean _ | Variable _ -> []
-    | Resume (_, x) | ResumeScope (_, x) | Unary (_, x) | Old x | Lambda (_, x) | Projection (x, _)
-      ->
+    | Resume (_, x)
+    | ResumeScope (_, _, x)
+    | Unary (_, x)
+    | Old x
+    | Lambda (_, x)
+    | Projection (x, _) ->
         [ x ]
     | Binary (_, a, b) | Index (a, b) -> [ a; b ]
     | ProofApply _ -> invalid_arg "theorem in executable code"
@@ -134,11 +140,12 @@ let project program =
           (fun ids t -> IntSet.union ids (type_variables bound t))
           IntSet.empty
           (args @ List.filter_map snd variants)
-    | Function (ps, r, _) ->
+    | AffineFunction (ps, r, _) | Function (ps, r, _) ->
         List.fold_left
           (fun ids t -> IntSet.union ids (type_variables bound t))
           (type_variables bound r) ps
     | Ranked (_, t) -> type_variables bound t
+    | Capability c -> type_variables bound (Product (Core.capability_types c))
     | _ -> IntSet.empty
   in
   let rec free_variables bound term =
@@ -156,7 +163,8 @@ let project program =
                      (List.fold_left (fun ids b -> IntSet.add b.uid ids) bound (Option.to_list b))
                      t)
                  arms)
-      | Variable b | Perform (b, _, _) ->
+      | ResumeScope (k, _, body) -> free_variables (IntSet.add k.uid bound) body
+      | Variable b | Perform (b, _, _) | Resume (b, _) ->
           let own = if IntSet.mem b.uid bound then IntSet.empty else IntSet.singleton b.uid in
           union (own :: List.map free (children term))
       | Lambda (parameters, body) ->
@@ -194,7 +202,7 @@ let project program =
           | Branch (c, a, b) ->
               (IntSet.union (free c) (IntSet.union (free_block bound a) (free_block bound b)), bound)
           | Loop (c, _, _, body) -> (IntSet.union (free c) (free_block bound body), bound)
-          | Region (_, None, body) -> (free_block bound body, bound)
+          | Region (b, None, body) -> (free_block (add b) body, bound)
           | Region (b, Some c, body) -> (IntSet.union (free c) (free_block (add b) body), bound)
           | Lend (p, Storage.Split (c, a, b), body) ->
               ( IntSet.union
@@ -324,7 +332,9 @@ let project program =
           add "ValueFlow" [ term.id; value ];
           exits := state :: !exits
         in
-        let after = block ~yield_to:yield ~parent:(term.id, 0) scope state body in
+        let region = fresh "region" "block" term.span in
+        add "RegionParent" [ region; scope.region ];
+        let after = block ~yield_to:yield ~parent:(term.id, 0) { scope with region } state body in
         (join scope term.span state (after :: !exits), term.id)
     | MatchSum (x, arms) ->
         let state, input = visit_child x in
@@ -346,6 +356,14 @@ let project program =
             arms
         in
         (join scope term.span state states, term.id)
+    | ResumeScope (k, _, body) ->
+        binding k;
+        add "Def" [ k.uid; term.id ];
+        let after, result =
+          visit scope { state with values = IntMap.add k.uid k.uid state.values } body
+        in
+        add "ValueFlow" [ term.id; result ];
+        (merge state after, term.id)
     | Variable b ->
         binding b;
         add "Use" [ term.id; b.uid ];
@@ -472,6 +490,11 @@ let project program =
             List.iteri (fun ordinal value -> add "Actual" [ term.id; ordinal; value ]) args
         | Index (_, index), [ x; i ] when match index.typ with Array _ -> true | _ -> false ->
             add "Gather" [ term.id; x; i ]
+        | Resume (b, _), _ -> add "Use" [ term.id; b.uid ]
+        | Primitive (`StoreSize, _), [ target ] -> add "ReadValue" [ scope.owner; target ]
+        | Primitive ((`StorePush | `StoreTake), _), target :: _ ->
+            add "WriteValue" [ scope.owner; target ];
+            add "ReadValue" [ scope.owner; target ]
         | Primitive (op, _), target :: _ when Option.is_some (Container.find op) ->
             let plan = (Option.get (Container.find op)).program in
             if Storage.writes `Contents plan || Storage.writes `Capacity plan then
@@ -559,7 +582,9 @@ let project program =
                 }
               in
               let head, _ = visit scope loop_state c in
-              let after = block ?yield_to scope head body in
+              let region = fresh "region" "iteration" statement.span in
+              add "RegionParent" [ region; scope.region ];
+              let after = block ?yield_to { scope with region } head body in
               IntSet.iter
                 (fun uid ->
                   match
@@ -572,7 +597,20 @@ let project program =
           | Region (region, None, body) ->
               note region.uid "region" region.name statement.span;
               add "RegionParent" [ region.uid; scope.region ];
-              let after = block ?yield_to { scope with region = region.uid } state body in
+              let inner =
+                match region.typ with
+                | Capability (Store _) ->
+                    add "Def" [ region.uid; id ];
+                    resource 0 region.uid region.uid region.uid;
+                    Hashtbl.replace resource_owners region.uid scope.owner;
+                    add "ResourceValue" [ region.uid; region.uid ];
+                    {
+                      values = IntMap.add region.uid region.uid state.values;
+                      resources = IntMap.add region.uid region.uid state.resources;
+                    }
+                | _ -> state
+              in
+              let after = block ?yield_to { scope with region = region.uid } inner body in
               merge state after
           | Region (buffer, Some capacity, body) ->
               let state, _ = visit scope state capacity in

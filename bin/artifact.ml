@@ -134,6 +134,7 @@ let plan ~runtime ~output ~source ~file ~bindings ~limits (syntax : Syntax.progr
 let compile ~runtime ~output ~limits plan admitted =
   let checked = Prove.Admission.checked admitted in
   let syntax = Core.syntax checked in
+  if Option.is_some plan.guarantee then Core.check_copy_exports checked;
   (* The compile command has checked all provider obligations, including total
      call dependencies. Public observations use that evidence; straight-line
      syntax is not an additional requirement on an implementation. *)

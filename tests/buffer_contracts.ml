@@ -92,7 +92,7 @@ let unproved =
      before=bufferLength(b) let ok=tryAppend(b,[7]) assert bufferLength(b)==before return 0 end \
      end";
     "fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity 2 do let ok=tryAppend(b,[3]) \
-     let changed=handle c:Reader[Bool] in perform c.get() with return x=>x get() =>resume(tryAppend(b,[7])) end return bufferLength(b) end end";
+     let changed=handle c:Reader[Bool] in perform c.get() with return x=>x get(k) =>k(tryAppend(b,[7])) end return bufferLength(b) end end";
     "type Option[A]=None | Some(A) fun main() => (r:Nat) ensures r==0 do buffer b:Nat capacity \
      2 do let input:Option[Nat]=Some(7) let ignored=match input with None=>false \
      Some(value)=>tryAppend(b,[value]) end return bufferLength(b) end end";

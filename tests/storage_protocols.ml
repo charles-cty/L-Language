@@ -24,7 +24,7 @@ fun send[e:Edit](b:borrow Buffer[Nat]) => (r:Nat) effects {e} do return perform 
 fun main() => (r:Bytes) do
  buffer b:Nat capacity 1 do
    let n=handle e:Edit in send[e](b) with return x=>x
-     edit(x)=>resume(do bufferReserve(x,3) let ok=tryAppend(x,[1,2,3]) return bufferLength(x) end)
+     edit(x, k)=>k(do bufferReserve(x,3) let ok=tryAppend(x,[1,2,3]) return bufferLength(x) end)
    end
    return bufferValues(b)
  end
@@ -37,7 +37,7 @@ fun main() => (r:Bytes) do
    assert tryAppend(b,[1,2])
    borrow bufferView(b) as v do
      handle e:Edit in perform e.edit(v) with return x=>x
-       edit(x)=>resume(fill(x,7))
+       edit(x, k)=>k(fill(x,7))
      end
    end
    return bufferValues(b)
@@ -74,7 +74,7 @@ end end
     ( {|effect Edit do put:borrow Buffer[Nat] -> () end
  fun main() => (r:Bytes) do buffer b:Nat capacity 1 do
  assert tryAppend(b,[1])
- handle e:Edit in perform e.put(b) with return x=>x put(x)=>resume(bufferTruncate(x,0)) end
+ handle e:Edit in perform e.put(b) with return x=>x put(x, k)=>k(bufferTruncate(x,0)) end
  assert bufferLength(b)==0
  return bufferValues(b) end end|},
       "[]" );
@@ -98,14 +98,14 @@ let unsafe =
     {|effect Bad do send:() -> borrow Buffer[Nat] end fun main() do end|};
     {|effect Bad do send:borrow Buffer[Nat] -> () end
    fun bad(a:borrow Buffer[Nat]) do handle e:Bad in perform e.send(a) with return x=>x
-      send(b)=>do resume(()) bufferTruncate(b,0) end end end|};
+      send(b, k)=>do k(()) bufferTruncate(b,0) end end end|};
     {|effect Bad do send:borrow Buffer[Nat] -> () end
    fun bad(a:borrow Buffer[Nat]) do handle e:Bad in perform e.send(a) with return x=>x
-      send(b)=>resume(bufferTruncate(a,0)) end end|};
+      send(b, k)=>k(bufferTruncate(a,0)) end end|};
     {|effect Bad do send:borrow Buffer[Nat] -> Nat end
    fun bad(a:borrow Buffer[Nat]) => (r:Nat) do
      return handle r:Reader[Nat] in handle e:Bad in perform e.send(a) with return x=>x
-       send(b)=>resume(perform r.get()) end with return x=>x get()=>resume(bufferLength(a)) end end|};
+       send(b, k)=>k(perform r.get()) end with return x=>x get(k)=>k(bufferLength(a)) end end|};
   ]
 
 let () =
@@ -125,7 +125,7 @@ let () =
     parse_and_check
       {|effect Edit do put:borrow Buffer[Nat] -> () end
    fun test(b:borrow Buffer[Nat]) requires bufferLength(b)==1 ensures bufferLength(b)==1 do
-   handle e:Edit in perform e.put(b) with return x=>x put(x)=>resume(bufferTruncate(x,0)) end end|}
+   handle e:Edit in perform e.put(b) with return x=>x put(x, k)=>k(bufferTruncate(x,0)) end end|}
   in
   ensure (not (Prove.success (Prove.run stale))) "resumption must return updated state";
   Printf.printf "%d storage, transfer and capture checks passed\n" !checks

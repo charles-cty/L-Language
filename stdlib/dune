@@ -1,6 +1,7 @@
 (install
  (section share)
  (files
+  async.l
   array_laws.l
   array_rank_laws.l
   extrema_laws.l
@@ -11,6 +12,7 @@
   ordering_laws.l
   parent_vectors.l
   prelude.l
+  queue.l
   reduction_laws.l
   reversal.l
   rewrite.l

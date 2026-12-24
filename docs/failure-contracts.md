@@ -28,7 +28,7 @@ end
 
 `perform` evaluates the operands and proves the operation's `requires`
 predicate. A matching handler may assume that predicate when it receives the
-request. Each executed `resume` must establish the `resumes` predicate for the
+request. Each executed `k(value)` must establish the `resumes` predicate for the
 request, response, and state at resumption. The suspended computation may then
 assume it. An absent predicate permits any well-typed value and applicable
 state. The supported predicates use the bound values, scalar expressions,
@@ -37,7 +37,7 @@ predicate, `old` reads the request and its state at dispatch.
 
 An operation returning `!` has no continuation. An affine resumption may also
 be abandoned. In either case the selected clause supplies the handler's answer.
-A non-tail `resume` returns that answer after running the continuation. Its
+A non-tail `k(value)` returns that answer after running the continuation. Its
 response predicate describes the value sent to the continuation. The handler's
 answer is checked at the handler boundary.
 

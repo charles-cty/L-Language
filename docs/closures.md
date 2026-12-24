@@ -8,6 +8,11 @@ mutable captures and captured resource permissions. They can accept
 [arrow effect rows](effect-rows.md); scoped instance captures cannot escape
 their handler lifetime.
 
+An [affine function](affine-values.md) has a type such as
+`affine fn(Nat)->Nat`. Capturing a single-use value makes the closure
+single-use. This includes a handler continuation. A reusable closure can
+accept a single-use argument on each call.
+
 Anonymous functions use `fun(x:T) => expression`. A local function type can
 supply the parameter type, as in `let f:fn(Nat)->Nat=fun(x)=>x`. Array
 combinators can also supply it from their input types. Borrowed parameters
@@ -152,7 +157,8 @@ copy depth, and allocation failure.
 
 The frontend, capture projection, closure conversion, dispatcher, shape checks,
 deep copies, arena cleanup, compiler frame bound, and platform stack reserve
-remain trusted implementation components. General higher-order behavioral contracts,
-resource-capturing closures and escaping continuations still need their own
-rules and implementation. [Stored rank-derived values](rank.md) use the same
+remain trusted implementation components. General higher-order behavioral contracts
+and closures that capture mutable resources still need further rules.
+A [saved continuation](async.md) keeps the lifetime of its owning store.
+[Stored rank-derived values](rank.md) use the same
 immutable closure representation, promotion, and cleanup rules.

@@ -15,7 +15,7 @@ fun main() => (result:I64) do
         configuredFloor[settings](3)
     with
         return value=>value
-        get()=>resume(5)
+        get(k)=>k(5)
     end
 end
 ```
@@ -63,9 +63,9 @@ protocols. Generic function type arguments can be inferred from their instances.
 
 ## Reader and Fail execution
 
-Reader clauses may discard their continuation or resume it once, in tail or
-non-tail position, using `resume(value)`. A Fail clause cannot use `resume`,
-even when nested inside a resumable operation clause. The supplied response
+Reader clauses may transfer their continuation to a [store](regions.md),
+discard it, or resume it once with `k(value)`. A Fail clause has no
+continuation binder. It also hides an enclosing operation clause's binder. The supplied response
 resumes execution at the request. The return clause runs once when the handled
 body returns. The operation clause runs in
 the surrounding scope, so it can request an outer instance. A Fail clause

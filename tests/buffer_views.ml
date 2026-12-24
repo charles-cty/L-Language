@@ -30,13 +30,13 @@ let cases =
     ( "fun get[c:Reader[()]]() => (r:()) effects {c} do return perform c.get() end fun \
        main() => (r:Array[Nat,2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do borrow splitMutChecked(view,1) as (left,right) do let \
-       applied=handle c:Reader[()] in get[c]() with return x=>x get() =>resume(viewWrite(right,0,left[0]+1)) end end end return bufferValues(b) end end",
+       applied=handle c:Reader[()] in get[c]() with return x=>x get(k) =>k(viewWrite(right,0,left[0]+1)) end end end return bufferValues(b) end end",
       Ok "[3,4]" );
     ( "fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 5 do assert tryAppend(b,[3,7,11]) \
        borrow bufferView(b) as view do fill(view,5) end return bufferValues(b) end end",
       Ok "[5,5,5]" );
     ( "fun main() => (r:Nat) do buffer b:Nat capacity 100 do return (handle c:Reader[Nat] in \
-       perform c.get() with return x=>x get() =>resume(0) end) end end",
+       perform c.get() with return x=>x get(k) =>k(0) end) end end",
       Ok "0" );
     ( "fun main() => (r:Array[Nat,0]) do buffer b:Nat capacity 5 do borrow bufferView(b) as view do \
        assert viewLength(view)==0 fill(view,7) end return bufferValues(b) end end",
@@ -75,7 +75,7 @@ let cases =
       Ok "[3,7]" );
     ( "fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) let \
        ignored=handle e:Fail[Nat] in (handle c:Reader[Nat] in perform c.get() with return x=>x \
-       get() =>resume(7) end) with return x=>x fail(code)=>code end borrow bufferView(b) \
+       get(k) =>k(7) end) with return x=>x fail(code)=>code end borrow bufferView(b) \
        as view do fill(view,11) end assert tryAppend(b,[13]) return bufferValues(b) end end",
       Ok "[11,11,13]" );
     ( "fun abort[e:Fail[Nat]]() => (r:Nat) effects {e} do buffer temporary:Nat capacity 3 do \
@@ -111,7 +111,7 @@ let cases =
       Error "BoundsError" );
     ( "fun main() => (r:Array[Nat,2]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow \
        bufferView(b) as view do let applied=handle c:Reader[()] in perform c.get() with return \
-       x=>x get() =>resume(fill(view,11)) end end return bufferValues(b) end end",
+       x=>x get(k) =>k(fill(view,11)) end end return bufferValues(b) end end",
       Ok "[11,11]" );
     ( "fun main() => (r:Array[Bool,2]) do buffer b:Bool capacity 2 do assert \
        tryAppend(b,[true,false]) borrow bufferView(b) as view do viewWrite(view,0,false) assert \

@@ -16,9 +16,10 @@ Execution reads its already computed value. Standalone formulas use
 
 ## Values and computations
 
-Every computation has type `F A` for a value type `A`. A function value has
-type `U(parameters, F result, effects)`. This parameterized thunk combines
-forcing and argument application in a single `Force` instruction. Direct
+Every computation has type `F A` for a value type `A`. A reusable function
+has type `U(parameters, F result, effects)`. An [affine function](affine-values.md)
+uses `U1` with the same parameters, result and effect row. Both use
+`Force` for application. Direct
 named calls retain their own `Call` instruction. The runtime representation
 of data and function types is shared with the surface checker.
 
@@ -55,10 +56,15 @@ and C lowering both use the checked ordinal. The runtime instance identifies
 the installation. Aborting unwinds to that installation. Tail resumption
 restores the suspended handlers after the response passes its shape checks.
 Requests to the [default host instance](custom-effects.md#default-host-instance)
-use `External` dispatch. Continuations cannot escape or resume more than once.
-The source expression `resume(value)` resolves to an internal continuation
-binding in the nearest operation clause. These internal identities do not
-expose source continuation names. An abortive clause hides any outer binding.
+use `External` dispatch. The last operation binder names an affine
+continuation. `ResumeScope` introduces its identity. An abortive clause has no
+continuation parameter. The compiler can lower a direct `k(value)` to
+`Resume` and optimize a tail call. An alias or a function taken from a
+store uses ordinary `Force` dispatch. The checker records transfers into
+stores separately from local uses of the binder. The native machine
+detaches the delimited activation and its cleanup records on transfer, then
+connects its return destination to the resumer. The [scheduler](async.md)
+uses ordinary functions, effect requests, and store operations.
 
 Normalization sequences operand computations from left to right with `Bind`.
 It associates nested producer binds to the right. Each produced value is bound

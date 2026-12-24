@@ -38,8 +38,8 @@ let () =
     );
   execute "17"
     (reader
-   ^ "fun main() => (r:Nat) do return handle c:Reader[Nat] in ask() with return x=>x \
-      get()=>resume(17) end end");
+   ^ "fun main() => (r:Nat) do return handle c:Reader[Nat] in ask() with return x=>x get(k)=>k(17) \
+      end end");
   execute "5" (safe ^ "fun main() => (r:Nat) do return safe(fun()=>5) end");
   execute "(6,[1,2,3],[3,4,6])"
     {|
@@ -55,7 +55,7 @@ let () =
   reject
     (safe
    ^ "fun main() => (n:Nat) do return handle c:Reader[Nat] in safe(fun()=>perform c.get()) with \
-      return x=>x get()=>resume(1) end end");
+      return x=>x get(k)=>k(1) end end");
   reject
     (safe
    ^ "fun forward[r:Effect](f:fn()->Nat effects {|r}) => (n:Nat) effects {|r} do return safe(f) end"
@@ -82,16 +82,16 @@ let () =
     fun main() => (n:Nat) do
       return handle a:Reader[Bool] in
         handle cfg:Reader[Nat] in read(3)
-        with return x=>x get()=>resume(17) end
-      with return x=>x get()=>resume(true) end
+        with return x=>x get(k)=>k(17) end
+      with return x=>x get(k)=>k(true) end
     end|};
   reject
     (reader
    ^ {|
     fun main() => (r:Nat) do
       return handle a:Reader[Nat] in
-        handle b:Reader[Nat] in ask() with return x=>x get()=>resume(1) end
-      with return x=>x get()=>resume(2) end
+        handle b:Reader[Nat] in ask() with return x=>x get(k)=>k(1) end
+      with return x=>x get(k)=>k(2) end
     end|}
     );
   ignore
@@ -113,7 +113,7 @@ let () =
     parse_and_check
       (reader
      ^ "fun main() => (r:Nat) do return handle c:Reader[Nat] in ask() with return x=>x \
-        get()=>resume(7) end end")
+        get(k)=>k(7) end end")
   in
   ignore (Elaborate.check (Core.syntax constrained));
   let ask =
@@ -185,8 +185,8 @@ let () =
       fun main() => (n:Nat) do
           return handle a:Reader[Nat] in
               handle b:Reader[Nat] in run[%s](fun()=>perform b.get())
-              with return y=>y get()=>resume(9) end
-          with return x=>x get()=>resume(18) end
+              with return y=>y get(k)=>k(9) end
+          with return x=>x get(k)=>k(18) end
       end|}
       instance
   in
@@ -200,8 +200,8 @@ let () =
     end
     fun main() => (r:Nat) do
         return handle a:Ask in
-            handle b:Ask in read[a]() with return x=>x ask()=>resume(4) end
-        with return x=>x ask()=>resume(8) end
+            handle b:Ask in read[a]() with return x=>x ask(k)=>k(4) end
+        with return x=>x ask(k)=>k(8) end
     end|}
 
 let () =

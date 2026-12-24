@@ -8,7 +8,7 @@ fun main() => (out:Nat) effects {} ensures out==22
 do
   return handle e:Ask in ask[e]()+2 with
     return x=>x*3
-    other()=>0
-    get()=>resume(5)+1
+    other(k)=>0
+    get(k)=>k(5)+1
   end
 end

@@ -68,8 +68,8 @@ let () =
         (compile "handle"
            {|import Service as I fun main() => (r:Bytes) effects {div,trap} do
          return handle files:FileSystem in I::fetch() with
-         return x=>x read(path)=>resume([13]) write(request)=>resume(())
-         tryRead(path)=>resume(Ok([7])) tryWrite(request)=>resume(Ok(()))
+         return x=>x read(path, k)=>k([13]) write(request, k)=>k(())
+         tryRead(path, k)=>k(Ok([7])) tryWrite(request, k)=>k(Ok(()))
          end end|});
       run (link [ "fetch"; "handle" ]);
       execute "[13]";
@@ -113,7 +113,7 @@ let () =
             buffer b:Nat capacity 1 do
               return handle e:T::Input in T::load[e](b,bad)
                 with return data=>6+size(data)
-                  read(n)=>resume(|}
+                  read(n, k)=>k(|}
         ^ bytes ^ {|) stop(code)=>bufferValues(b)[0] end
             end
           end|}
@@ -186,8 +186,8 @@ let () =
             return handle e:S::Store state current=0 invariant current>=0
               ensures (answer) answer==10 in S::roundTrip[e](10) with
               return x=>x
-              put(x)=>do current:=x return resume(()) end
-              get()=>resume(|}
+              put(x, k)=>do current:=x return k(()) end
+              get(k)=>k(|}
         ^ value ^ ") end end"
       in
       reject (compile ~uses "store-bad-client" (client "0"));
@@ -340,8 +340,8 @@ let () =
       run
         (compile "client.lmo"
            "import Service as I fun main() => (r:Nat) do\n\
-           \      let value=handle config:Reader[Nat] in I::get[config]() with return x=>x get() \
-            =>resume(6)+1 end\n\
+           \      let value=handle config:Reader[Nat] in I::get[config]() with return x=>x get(k) \
+            =>k(6)+1 end\n\
            \      return I::make()(value) end");
       run
         (compile "service.lmo"
@@ -351,12 +351,50 @@ let () =
       run (link [ "client.lmo"; "service.lmo" ]);
       execute "9";
       publish "Service"
+        {|signature S do
+            fun push[A,B](items:borrow Store[affine fn(A)->B],item:affine fn(A)->B) end
+            fun pop[A,B](items:borrow Store[affine fn(A)->B]) => (k:affine fn(A)->B) end
+          end|};
+      run
+        (compile "client.lmo"
+           {|import Service as I
+             fun main() => (r:Nat) do
+               store q:affine fn(Nat)->Nat do
+                 let first=handle a:Reader[Nat] in perform a.get()+2 with
+                   return done=>done
+                   get(again)=>do I::push(q,again) return 0 end
+                 end
+                 let token=I::pop(q)
+                 return token(40)
+               end
+             end|});
+      run
+        (compile "service.lmo"
+           {|module Service
+             fun push[A,B](items:borrow Store[affine fn(A)->B],item:affine fn(A)->B) do
+               storePush(items,item)
+             end
+             fun pop[A,B](items:borrow Store[affine fn(A)->B]) => (k:affine fn(A)->B) do
+               return storeTake(items,0)
+             end|});
+      run (link [ "client.lmo"; "service.lmo" ]);
+      execute "42";
+      publish "Service" "signature S do fun twice[T](x:T) => (out:(T,T)) end end";
+      reject
+        (compile "bad-copy" "module Service fun twice[T](x:T) => (out:(T,T)) do return (x,x) end");
+      publish "Service" "signature S do fun twice[T:Copy](x:T) => (out:(T,T)) end end";
+      run
+        (compile "twice" "module Service fun twice[T:Copy](x:T) => (out:(T,T)) do return (x,x) end");
+      reject
+        (compile "invalid-copy"
+           "import Service as I fun main() do let f:affine fn()->Nat=fun()=>1 let x=I::twice(f) end");
+      publish "Service"
         "signature S do fun apply[r:Effect](f:fn() -> Nat effects {|r}) => (out:Nat) effects {|r} \
          end end";
       run
         (compile "client.lmo"
            "import Service as I fun main() => (r:Nat) do return handle e:Reader[Nat] in \
-            I::apply(fun()=>perform e.get())+2 with return x=>x*3 get()=>resume(5)+1 end end");
+            I::apply(fun()=>perform e.get())+2 with return x=>x*3 get(k)=>k(5)+1 end end");
       run
         (compile "service.lmo"
            "module Service fun apply[s:Effect](f:fn() -> Nat effects {|s}) => (out:Nat) effects \

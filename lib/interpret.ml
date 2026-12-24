@@ -17,7 +17,19 @@ type value =
   | Slice of slice
   | Buffer of buffer
   | Instance of int
-  | Continuation of { mutable consumed : bool; invoke : value -> bool -> (value -> step) -> step }
+  | Continuation of token
+  | StoreValue of pool
+
+and pool = { items : value Queue.t; mutable detached : token list }
+
+and token = {
+  mutable consumed : bool;
+  mutable target : (pool * value) option;
+  mutable owner : pool option;
+  discard : unit -> unit;
+  wake : value -> (value -> step) -> step;
+  mutable invoke : value -> bool -> (value -> step) -> step;
+}
 
 and step = Done of value | More of Diagnostic.span * (unit -> step)
 and environment = value Storage.slot IntMap.t
@@ -35,7 +47,7 @@ exception Failure of failure
 let fail at message = raise (Failure { at; message })
 let more at next = More (at, next)
 
-type cleanup = { action : unit -> unit; mutable live : bool }
+type cleanup = { action : unit -> unit; mutable live : bool; mutable parent : cleanup option }
 type parked = { instance : int; owned : cleanup list }
 
 type handler = {
@@ -46,7 +58,7 @@ type handler = {
   clauses : (string * binding option * Cbpv.computation) list;
   outer : handler list;
   mutable finish : value -> step;
-  cleanups : cleanup list;
+  cleanups : cleanup option;
 }
 
 type state = {
@@ -58,7 +70,7 @@ type state = {
   mutable handlers : handler list;
   mutable next_instance : int;
   mutable parked : parked list;
-  mutable cleanups : cleanup list;
+  mutable cleanups : cleanup option;
 }
 
 let release cleanup =
@@ -80,11 +92,28 @@ let abandon_parked state suspended target =
 let unwind state target =
   while state.cleanups != target do
     match state.cleanups with
-    | cleanup :: rest ->
-        state.cleanups <- rest;
+    | Some cleanup ->
+        state.cleanups <- cleanup.parent;
         release cleanup
-    | [] -> invalid_arg "effect cleanup boundary is no longer active"
+    | None -> invalid_arg "effect cleanup boundary is no longer active"
   done
+
+(* A suspended segment can be held by an affine closure or aggregate. *)
+let rec iter_tokens f = function
+  | Continuation k -> f k
+  | Closure (_, _, env) -> IntMap.iter (fun _ v -> iter_tokens f (Storage.read v)) env
+  | Tuple xs -> List.iter (iter_tokens f) xs
+  | Vector xs | Matrix (_, xs) -> Array.iter (iter_tokens f) xs
+  | Record (_, xs) | OpaqueRecord (_, xs) -> List.iter (fun (_, v) -> iter_tokens f v) xs
+  | VariantValue (_, _, v) | OpaqueVariantValue (_, _, v) -> Option.iter (iter_tokens f) v
+  | _ -> ()
+
+let take_token at token =
+  match token.owner with
+  | Some q when not token.consumed ->
+      q.detached <- List.filter (fun other -> other != token) q.detached;
+      token.owner <- None
+  | _ -> fail at "ContinuationAlreadyResumed"
 
 let number at = function Num (_, n) -> n | _ -> fail at "expected numeric value"
 let boolean at = function Bool b -> b | _ -> fail at "expected Bool"
@@ -161,6 +190,7 @@ let rec display = function
   | OpaqueVariantValue (name, _, _) -> name ^ "{...}"
   | Instance _ -> "<effect instance>"
   | Continuation _ -> "<affine continuation>"
+  | StoreValue _ -> "<store>"
   | VariantValue (_, name, payload) -> (
       match payload with None -> name | Some v -> name ^ "(" ^ display v ^ ")")
   | Num (_, n) -> Z.to_string n
@@ -291,7 +321,10 @@ let rec validate at dims typ value =
   | Core.Record (n, _, _, fields), (Record (m, vs) | OpaqueRecord (m, vs))
     when n = m && List.map fst fields = List.map fst vs ->
       List.iter2 (fun (_, t) (_, v) -> validate at dims t v) fields vs
-  | Function _, Closure _ -> ()
+  | Function _, Closure _
+  | AffineFunction _, (Continuation _ | Closure _)
+  | Capability (Store _), StoreValue _ ->
+      ()
   | Ranked _, Closure _ -> ()
   | Scalar Syntax.String, Text _ -> ()
   | _ -> fail at ("value does not inhabit " ^ Core.type_name typ)
@@ -405,7 +438,7 @@ type tail_build =
 type tail_context = {
   finish_tail : value -> step;
   mutable tail_checks : (Diagnostic.span * typ) list;
-  mutable tail_cleanup : cleanup list option;
+  mutable tail_cleanup : cleanup option option;
   mutable tail_builds : (Diagnostic.span * tail_build * (Diagnostic.span * typ) list) list;
 }
 
@@ -575,7 +608,7 @@ let rec compute state env old (c : Cbpv.computation) continuation =
               compute state (IntMap.add id (Storage.Value v) env) old body k)
       | Case (_, condition, yes, no) ->
           compute state env old (if boolean at (value condition) then yes else no) k
-      | ResumeScope (_, body) -> compute state env old body k
+      | ResumeScope (_, _, body) -> compute state env old body k
       | Snapshot body -> compute state old old body k
       | Block body ->
           block state env old at body
@@ -587,6 +620,18 @@ let rec compute state env old (c : Cbpv.computation) continuation =
           let identity = state.next_instance in
           state.next_instance <- identity + 1;
           let outer = state.handlers in
+          (* The bottom link of a movable segment follows its current
+             resumer. An abort through an outer effect unwinds both segments. *)
+          let finish =
+            if List.exists (fun (_, _, clause) -> Cbpv.transfers clause) clauses then (
+              let link = { action = ignore; live = true; parent = state.cleanups } in
+              state.cleanups <- Some link;
+              fun v ->
+                state.cleanups <- link.parent;
+                link.parent <- None;
+                k v)
+            else k
+          in
           let handler =
             {
               instance = identity;
@@ -595,7 +640,7 @@ let rec compute state env old (c : Cbpv.computation) continuation =
               old;
               clauses;
               outer;
-              finish = k;
+              finish;
               cleanups = state.cleanups;
             }
           in
@@ -745,57 +790,97 @@ and execute state env (c : Cbpv.computation) instruction k =
               | None ->
                   let binder, body =
                     match clause.operation with
-                    | ResumeScope (binder, body) -> (binder, body)
+                    | ResumeScope (binder, _, body) -> (binder, body)
                     | _ -> fail at "missing affine continuation scope"
                   in
                   let finish = handler.finish in
                   let captured_cleanups = state.cleanups in
                   let resumed = ref false in
-                  let continuation =
-                    Continuation
-                      {
-                        consumed = false;
-                        invoke =
-                          (fun response tail after ->
-                            resumed := true;
-                            validate_local handler.env at handler_response response;
-                            validate_local env at (Cbpv.result_type c) response;
-                            if tail then (
-                              unwind state captured_cleanups;
-                              state.handlers <- suspended;
-                              handler.finish <- finish;
-                              k response)
-                            else
-                              let clause_handlers = state.handlers in
-                              let rec prefix = function
-                                | xs when xs == captured_cleanups -> []
-                                | cleanup :: rest -> cleanup :: prefix rest
-                                | [] -> fail at "invalid continuation cleanup boundary"
-                              in
-                              let clause_cleanups = state.cleanups in
-                              let parked =
-                                { instance = handler.instance; owned = prefix clause_cleanups }
-                              in
-                              state.parked <- parked :: state.parked;
-                              state.cleanups <- captured_cleanups;
-                              handler.finish <-
-                                (fun result ->
-                                  state.parked <- List.filter (fun p -> p != parked) state.parked;
-                                  state.handlers <- clause_handlers;
-                                  state.cleanups <- clause_cleanups;
-                                  handler.finish <- finish;
-                                  after result);
-                              state.handlers <- suspended;
-                              k response);
-                      }
+                  let token =
+                    {
+                      consumed = false;
+                      target = None;
+                      owner = None;
+                      discard =
+                        (fun () ->
+                          abandon_parked state suspended handler.instance;
+                          let rec release_prefix = function
+                            | rest when rest == handler.cleanups -> ()
+                            | Some c ->
+                                release c;
+                                release_prefix c.parent
+                            | None -> fail at "invalid detached cleanup boundary"
+                          in
+                          release_prefix captured_cleanups);
+                      wake =
+                        (fun response after ->
+                          validate_local handler.env at handler_response response;
+                          validate_local env at (Cbpv.result_type c) response;
+                          let destination = state.cleanups and active = state.handlers in
+                          let link = Option.get handler.cleanups in
+                          link.parent <- destination;
+                          handler.finish <-
+                            (fun result ->
+                              link.parent <- None;
+                              state.handlers <- active;
+                              state.cleanups <- destination;
+                              after result);
+                          state.handlers <- suspended;
+                          state.cleanups <- captured_cleanups;
+                          k response);
+                      invoke =
+                        (fun response tail after ->
+                          resumed := true;
+                          validate_local handler.env at handler_response response;
+                          validate_local env at (Cbpv.result_type c) response;
+                          if tail then (
+                            unwind state captured_cleanups;
+                            state.handlers <- suspended;
+                            handler.finish <- finish;
+                            k response)
+                          else
+                            let clause_handlers = state.handlers in
+                            let rec prefix = function
+                              | xs when xs == captured_cleanups -> []
+                              | Some cleanup -> cleanup :: prefix cleanup.parent
+                              | None -> fail at "invalid continuation cleanup boundary"
+                            in
+                            let clause_cleanups = state.cleanups in
+                            let parked =
+                              { instance = handler.instance; owned = prefix clause_cleanups }
+                            in
+                            state.parked <- parked :: state.parked;
+                            state.cleanups <- captured_cleanups;
+                            handler.finish <-
+                              (fun result ->
+                                state.parked <- List.filter (fun p -> p != parked) state.parked;
+                                state.handlers <- clause_handlers;
+                                state.cleanups <- clause_cleanups;
+                                handler.finish <- finish;
+                                after result);
+                            state.handlers <- suspended;
+                            k response);
+                    }
                   in
                   validate_local handler.env at handler_request payload;
-                  compute state (bind clause_env binder continuation) handler.old body
+                  compute state (bind clause_env binder (Continuation token)) handler.old body
                     (fun result ->
-                      if not !resumed then abandon_parked state suspended handler.instance;
-                      unwind state handler.cleanups;
+                      (match token.target with
+                      | None ->
+                          if not !resumed then abandon_parked state suspended handler.instance;
+                          unwind state handler.cleanups;
+                          handler.finish <- finish
+                      | Some (q, item) ->
+                          unwind state captured_cleanups;
+                          state.cleanups <- handler.cleanups;
+                          handler.finish <- (fun _ -> fail at "inactive handler boundary");
+                          (* The direct return path retains the previous resumer. *)
+                          token.invoke <- (fun _ _ _ -> fail at "detached continuation");
+                          token.target <- None;
+                          token.owner <- Some q;
+                          q.detached <- token :: q.detached;
+                          Queue.add item q.items);
                       state.handlers <- handler.outer;
-                      handler.finish <- finish;
                       finish result))
           | Abort, Abort ->
               abandon_parked state suspended handler.instance;
@@ -855,13 +940,17 @@ and execute state env (c : Cbpv.computation) instruction k =
           | _ -> k (get i)))
   | Rank (ranks, callback, arguments) ->
       let parameters, result =
-        match callback.typ with Function (ps, r, _) -> (ps, r) | _ -> assert false
+        match callback.typ with
+        | AffineFunction (ps, r, _) | Function (ps, r, _) -> (ps, r)
+        | _ -> assert false
       in
       rank_apply state env at ranks parameters result (value callback) (values arguments) k
   | Force (callback, arguments) ->
       let fn = value callback and arguments = values arguments in
       let parameters, result =
-        match callback.typ with Function (ps, r, _) -> (ps, r) | _ -> assert false
+        match callback.typ with
+        | AffineFunction (ps, r, _) | Function (ps, r, _) -> (ps, r)
+        | _ -> assert false
       in
       List.iter2 (validate_local env at) parameters arguments;
       apply state at fn arguments (fun v ->
@@ -932,6 +1021,10 @@ and execute state env (c : Cbpv.computation) instruction k =
         ~change ~finish () definition.program
   | Construct (definition, args) ->
       construct state env at (Cbpv.result_type c) (Array_plan.bind definition (values args)) k
+  | Primitive (`StorePush, [ ({ typ = Capability (Store item); _ } as q); v ]) ->
+      let x = value v in
+      validate_local env at item x;
+      primitive state env at (Cbpv.result_type c) `StorePush [ value q; x ] k
   | Primitive (name, args) -> primitive state env at (Cbpv.result_type c) name (values args) k
   | Call (name, instances, types, args) ->
       let args = values args in
@@ -1055,6 +1148,17 @@ and apply ?tail state at fn args k =
       List.iter2 (fun (b : binding) v -> validate_local env at b.typ v) params args;
       let env = List.fold_left2 bind env params args in
       compute_tail ?tail state env (snapshot env) body k
+  | Continuation token when List.length args = 1 -> (
+      if token.consumed || token.target <> None then fail at "ContinuationAlreadyResumed";
+      let response = List.hd args in
+      match token.owner with
+      | Some _ ->
+          take_token at token;
+          token.consumed <- true;
+          token.wake response k
+      | None ->
+          token.consumed <- true;
+          token.invoke response false k)
   | _ -> fail at "invalid function application"
 
 and rank_apply state env at ranks parameters result_type callback arguments k =
@@ -1226,6 +1330,42 @@ and primitive state env at typ name args k =
     loop 0
   in
   match (name, args) with
+  | `StorePush, [ StoreValue q; v ] ->
+      allocate state at 1;
+      let pending = ref false in
+      iter_tokens
+        (fun token ->
+          match token.owner with
+          | Some owner -> if owner != q then fail at "invalid continuation owner"
+          | None ->
+              if !pending || token.target <> None || token.consumed then
+                fail at "ContinuationAlreadyResumed";
+              pending := true;
+              token.target <- Some (q, v))
+        v;
+      if not !pending then Queue.add v q.items;
+      k Unit
+  | `StoreSize, [ StoreValue q ] -> k (Num (Nat, Z.of_int (Queue.length q.items)))
+  | `StoreTake, [ StoreValue q; i ] ->
+      let index = count at (number at i) in
+      if index >= Queue.length q.items then fail at "BoundsError: store index";
+      let prefix = Queue.create () in
+      for _ = 1 to index do
+        Queue.add (Queue.take q.items) prefix
+      done;
+      let v = Queue.take q.items in
+      if index <> 0 then (
+        Queue.transfer q.items prefix;
+        Queue.transfer prefix q.items);
+      k v
+  | `DropOwned, [ v ] ->
+      iter_tokens
+        (fun token ->
+          take_token at token;
+          token.consumed <- true;
+          token.discard ())
+        v;
+      k Unit
   | `RankOf, [ x ] ->
       let shape, _ = array_parts at x in
       k (Num (Syntax.Nat, Z.of_int (List.length shape)))
@@ -1309,7 +1449,7 @@ and block ?tail state env old at stmts k finish =
           let next env = block ?tail state env old statement.span rest k finish in
           let scoped inner body action =
             let outer = state.cleanups in
-            state.cleanups <- { action; live = true } :: outer;
+            state.cleanups <- Some { action; live = true; parent = outer };
             let tail = Option.value tail ~default:(tail_context k) in
             if tail.tail_cleanup = None then tail.tail_cleanup <- Some outer;
             block ~tail state inner old statement.span body
@@ -1359,6 +1499,10 @@ and block ?tail state env old at stmts k finish =
                         else next env))
               in
               loop ()
+          | Region (({ typ = Capability (Store _); _ } as b), None, body) ->
+              let q = { items = Queue.create (); detached = [] } in
+              scoped (bind env b (StoreValue q)) body (fun () ->
+                  List.iter (fun token -> token.discard ()) q.detached)
           | Region (_, None, body) ->
               block ?tail state env old statement.span body k (fun () -> next env)
           | Region (b, Some capacity, body) ->
@@ -1517,13 +1661,13 @@ let run ?(limits = default_limits) admitted ~entry arguments =
       handlers = [];
       next_instance = 0;
       parked = [];
-      cleanups = [];
+      cleanups = None;
     }
   in
   try
     Ok
       (Fun.protect
-         ~finally:(fun () -> unwind state [])
+         ~finally:(fun () -> unwind state None)
          (fun () ->
            let fn =
              match

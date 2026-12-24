@@ -17,7 +17,7 @@ fun main() => (result:Nat) do
         request[service](19)
     with
         return value=>value
-        ask(input) =>resume(input+7)
+        ask(input, k) =>k(input+7)
     end
     return handle errors:Stop[Nat] in
         perform errors.stop(answer)

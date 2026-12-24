@@ -20,7 +20,7 @@ fun main() => (result:Result[I64,String]) do
             configuredFloor[config](firstOrFail[errors]([3,7]))
         with
             return value=>value
-            get() =>resume(5)
+            get(k) =>k(5)
         end
     with
         return value=>Ok(value)

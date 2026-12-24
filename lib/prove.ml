@@ -1647,7 +1647,8 @@ let scalar_problem ~full context goal =
         match expression_type value with
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
         | _ -> raise Unsupported)
-    | (Op (`Size, [ Op (`Compress, _) ]) | Op (`SelectionIndex, _)) as value -> atom value Syntax.Nat
+    | (Op (`Size, [ Op (`Compress, _) ]) | Op (`SelectionIndex, _)) as value ->
+        atom value Syntax.Nat
     | Op ((`Foldl | `Foldr), _) as value -> (
         match expression_type value with
         | Some (Scalar ((Syntax.Bool | Nat | I64 | Integer) as scalar)) -> atom value scalar
@@ -5706,6 +5707,7 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
         then None
         else writes_arguments args
     | Execute (Perform _) -> None
+    | Execute (Force ({ typ = AffineFunction _; _ }, _)) -> None
     | Execute (Force ({ typ = Function (_, _, row); _ }, args)) ->
         if not (Effect_row.has_no_requests row) then None else writes_arguments args
     | Execute (Access (definition, args)) when Storage.writes field definition.program ->
@@ -6556,8 +6558,23 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
           post env context value)
         env context
     in
+    let callback_row row args =
+      List.fold_left
+        (fun row (v : Cbpv.value) ->
+          match (v.form, v.typ) with
+          | Variable b, Capability (Declared _) ->
+              Effect_row.union row (Effect_row.make [ (b.uid, b.name) ])
+          | _ -> row)
+        row args
+    in
     let operation =
       match c.operation with
+      | Execute (Force (_, args))
+        when List.exists
+               (fun (v : Cbpv.value) ->
+                 match v.typ with Capability (Declared _) -> true | _ -> false)
+               args ->
+          `Compute c.operation
       | Execute (Force (callback, args)) -> (
           match (Vcgen.resolve_thunk direct callback).form with
           | Thunk (parameters, body)
@@ -6575,11 +6592,15 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
     in
     (match operation with
     | `Compute (Execute (Call _)) -> expect_row (Core.call_effects p t.id)
-    | `Compute (Execute (Force ({ typ = Function (parameters, _, row); _ }, args))) ->
+    | `Compute
+        (Execute
+          (Force
+            ({ typ = Function (parameters, _, row) | AffineFunction (parameters, _, row); _ }, args)))
+      ->
         List.iter2
           (fun typ arg -> check_shape env context typ (Cbpv.site arg) (operand arg))
           parameters args;
-        expect_row row
+        expect_row (callback_row row args)
     | `Compute (Execute (Perform (b, Scoped { ordinal; _ }, _))) ->
         let op, _, _ = List.nth (Core.effect_operations b.typ) ordinal in
         Coverage.expect coverage (Request (b.uid, op))
@@ -6748,7 +6769,12 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                     check_shape env context payload (Cbpv.site argument) value
                 | _ -> ());
                 request ~summary:false env context instance name values done_)
-        | ResumeScope (_, body) -> compute body done_ env context
+        | ResumeScope (_, _, body) -> compute body done_ env context
+        | Execute (Primitive (((`StorePush | `StoreTake | `StoreSize | `DropOwned) as op), _)) ->
+            if verify && op = `StoreTake then runtime_check t context (Unknown t.id);
+            (* Scheduling is opaque. A wake can run arbitrary effectful code.
+               Never carry mutable facts from one turn to the next. *)
+            done_ (forget_effect_state env) context (fresh_value (Cbpv.result_type c))
         | Execute (Resume (binder, value)) -> (
             match List.assoc_opt (binder.uid, "$resume") handlers with
             | Some handler ->
@@ -6875,10 +6901,20 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
                     | Once response, None ->
                         let binder, body =
                           match clause.operation with
-                          | ResumeScope (binder, body) -> (binder, body)
+                          | ResumeScope (binder, _, body) -> (binder, body)
                           | _ -> assert false
                         in
                         let outer = !boundary in
+                        (* A later wake can choose any well-typed response. Check
+                           the deferred suffix separately and keep its answer
+                           out of the original handler's return path. *)
+                        if Cbpv.indirect_resumption clause && not summary then (
+                          (boundary := fun _ _ _ -> ());
+                          Fun.protect
+                            ~finally:(fun () -> boundary := outer)
+                            (fun () ->
+                              resume clause.span (forget_effect_state env) context
+                                (fresh_value response)));
                         let tails = Cbpv.tail_resumptions [ clause ] in
                         let dispatch _ (site : term) ~summary:_ env context arguments after =
                           let value = List.hd arguments in
@@ -6985,8 +7021,15 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               (fun env facts -> finish env facts (Op (`Tuple, [])))
               env context
         | Snapshot body -> compute body (fun _ _ v -> done_ env context v) initial_env context
-        | Execute (Force ({ typ = Function (_, _, row); _ }, _))
-          when not (Effect_row.has_no_requests row) ->
+        | Execute (Force ({ typ = AffineFunction (_, _, row); _ }, args)) ->
+            let row = callback_row row args in
+            if verify && not (permits_trap row) then runtime_check t context (Unknown t.id);
+            let env = forget_effect_state env in
+            abstract_requests row env context;
+            done_ env context (fresh_value (Cbpv.result_type c))
+        | Execute (Force ({ typ = Function (_, _, row); _ }, args))
+          when not (Effect_row.has_no_requests (callback_row row args)) ->
+            let row = callback_row row args in
             if verify && not (permits_trap row) then runtime_check t context (Unknown t.id);
             let env = forget_effect_state env in
             abstract_requests row env context;
@@ -7600,8 +7643,7 @@ end = struct
                  (Cbpv.body normalized name)))
         in
         List.iter
-          (fun fn ->
-            if Syntax.requires_check label fn.source then mark [] fn.symbol IntMap.empty)
+          (fun fn -> if Syntax.requires_check label fn.source then mark [] fn.symbol IntMap.empty)
           functions;
         required
       in
@@ -8296,7 +8338,7 @@ let rec derivation_json proof =
   `Assoc (("rule", `String (Proof_rule.name proof)) :: details)
 
 let success report = List.for_all proved report.goals
-let rules_version = "l-rules-88"
+let rules_version = "l-rules-90"
 
 let sort_json (id, sort) =
   let dimension = function

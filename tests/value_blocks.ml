@@ -111,7 +111,7 @@ let () =
                   end
               with
                   return n=>n
-                  get() =>resume(perform stop.fail(3))
+                  get(k) =>k(perform stop.fail(3))
               end
           with
               return n=>n
@@ -202,7 +202,7 @@ let () =
           var xs:Array[Nat,2]=[3,5]
           handle reader:Reader[Nat] in
               borrow splitMut(xs,1) as (a,b) do perform reader.get() end
-          with return n=>n get() =>resume(xs[0]) end
+          with return n=>n get(k) =>k(xs[0]) end
         end|};
     ];
 

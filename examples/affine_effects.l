@@ -13,6 +13,6 @@ fun main() => (result:Nat) do
         apply(fun()=>perform service.ask())+2
     with
         return value=>value*3
-        ask()=>resume(5)+1
+        ask(k)=>k(5)+1
     end
 end

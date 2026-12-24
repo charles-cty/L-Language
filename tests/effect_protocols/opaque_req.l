@@ -4,5 +4,5 @@ do return f() end
 fun main() => (out:Nat) effects {}
 do return handle s:E in
 handle e:Reader[Nat] in apply(fun()=>perform e.get())
-with return x=>x get()=>resume(perform s.put(0)) end
-with return x=>x put(n)=>resume(n) end end
+with return x=>x get(k)=>k(perform s.put(0)) end
+with return x=>x put(n, k)=>k(n) end end

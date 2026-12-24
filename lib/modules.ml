@@ -34,7 +34,6 @@ let rec expression resolve bound (e : expr) =
     | Quantify (q, name, domain, body) ->
         Quantify (q, name, recurse domain, expression resolve ((name, name) :: bound) body)
     | Old x -> Old (recurse x)
-    | Resume x -> Resume (recurse x)
     | Perform (instance, op, args) ->
         Perform
           (Option.value (List.assoc_opt instance bound) ~default:instance, op, List.map recurse args)
@@ -65,9 +64,7 @@ let rec expression resolve bound (e : expr) =
               (fun (operation, argument, clause) ->
                 ( operation,
                   argument,
-                  expression resolve
-                    (match argument with None -> local | Some name -> add name)
-                    clause ))
+                  expression resolve (List.map (fun n -> (n, n)) argument @ local) clause ))
               clauses )
     | Projection (x, index) -> Projection (recurse x, index)
     | Field (x, name) -> Field (recurse x, name)
@@ -93,6 +90,14 @@ and typ resolve bound = function
   | Array (s, ds) -> Array (typ resolve bound s, List.map (expression resolve bound) ds)
   | Product ts -> Product (List.map (typ resolve bound) ts)
   | Result (a, b) -> Result (typ resolve bound a, typ resolve bound b)
+  | AffineFunction (ps, r, row) ->
+      AffineFunction
+        ( List.map (typ resolve bound) ps,
+          typ resolve bound r,
+          {
+            labels = List.map (fun n -> Option.value (List.assoc_opt n bound) ~default:n) row.labels;
+            tail = Option.map (fun n -> Option.value (List.assoc_opt n bound) ~default:n) row.tail;
+          } )
   | Function (ps, r, row) ->
       Function
         ( List.map (typ resolve bound) ps,
@@ -196,7 +201,9 @@ and block resolve bound = function
                   view,
                   block resolve ((view, view) :: bound) body ),
               bound )
-        | Region (name, body) -> (Region (name, block resolve bound body), bound)
+        | Region (name, kind, body) ->
+            let local = if kind = None then bound else (name, name) :: bound in
+            (Region (name, Option.map (typ resolve bound) kind, block resolve local body), bound)
         | Buffer (name, scalar, capacity, body) ->
             (Buffer (name, scalar, expr capacity, block resolve ((name, name) :: bound) body), bound)
       in
@@ -350,8 +357,7 @@ let rec expression_key (e : expr) =
     | Quantify (q, n, d, p) -> Quantify (q, n, recurse d, recurse p)
     | Match (x, arms) -> Match (recurse x, List.map (fun (n, b, t) -> (n, b, recurse t)) arms)
     | Block body -> Block (block_key body)
-    | Resume _ | Perform _ | Handle _ ->
-        error e.span "effectful expressions cannot occur in module interfaces"
+    | Perform _ | Handle _ -> error e.span "effectful expressions cannot occur in module interfaces"
   in
   expr nowhere node
 
@@ -381,6 +387,9 @@ and type_key = function
   | Array (s, ds) -> Array (type_key s, List.map expression_key ds)
   | Product ts -> Product (List.map type_key ts)
   | Result (a, b) -> Result (type_key a, type_key b)
+  | AffineFunction (ps, r, row) ->
+      AffineFunction
+        (List.map type_key ps, type_key r, { row with labels = List.sort String.compare row.labels })
   | Function (ps, r, row) ->
       Function
         (List.map type_key ps, type_key r, { row with labels = List.sort String.compare row.labels })

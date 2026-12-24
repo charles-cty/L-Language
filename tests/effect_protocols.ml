@@ -69,8 +69,8 @@ let () =
         return handle e:Ask |}
     ^ answer ^ {| in ask[e]() with
           return x=>1
-          get()=>do let n=resume(5) |}
-    ^ suffix ^ {| end
+          get(k)=>do let n=k(5) |} ^ suffix
+    ^ {| end
         end
       end|}
   in
@@ -89,12 +89,12 @@ let () =
     ^ {| invariant n<=2 ensures (v) v==1 and n==2
         in perform h.tick()+perform h.tick() with
           return x=>x
-          tick()=>|}
+          tick(k)=>|}
     ^ clause ^ " end end"
   in
-  good "state snapshots" (counter "0" "do let before=n n:=n+1 return resume(before) end") "1";
+  good "state snapshots" (counter "0" "do let before=n n:=n+1 return k(before) end") "1";
   mandatory "bad initial state" (counter "3" "1");
-  mandatory "bad transition" (counter "0" "resume(n)");
+  mandatory "bad transition" (counter "0" "k(n)");
   mandatory "broken invariant" (counter "0" "do n:=4 return 1 end");
   mandatory "discarded continuation" (counter "0" "0");
   let token body =
@@ -107,7 +107,7 @@ let () =
     ^ body
     ^ {| with
           return x=>x
-          take()=>do taken:=true return resume(1) end
+          take(k)=>do taken:=true return k(1) end
         end
       end|}
   in
@@ -115,7 +115,7 @@ let () =
   mandatory "second request" (token "perform token.take()+perform token.take()");
   mandatory "invariant domain"
     "fun main() => (v:Nat) effects {} do return handle h:Reader[Nat] invariant 1/0==0 in 0 with \
-     return x=>x get()=>resume(0) end end";
+     return x=>x get(k)=>k(0) end end";
   let module Coverage = L_language.Vcgen.Coverage in
   let ledger = Coverage.start () in
   let request = Coverage.Request (1, "get") in
@@ -128,15 +128,15 @@ let () =
   Coverage.cover ledger request;
   Coverage.check ledger failwith;
   let reject text = ensure (rejects (fun () -> checked text)) text in
-  reject (counter "0" "resume(true)");
+  reject (counter "0" "k(true)");
   reject "effect E state n:Nat do get: () -> Nat resumes (n,v) n==v end";
   reject
     "effect E state n:Nat do get: () -> Nat end fun main() => (v:Nat) do return handle e:E in \
-     perform e.get() with return x=>x get()=>resume(7) end end";
+     perform e.get() with return x=>x get(k)=>k(7) end end";
   reject
     "fun main() => (v:Nat) do return handle e:Reader[Nat] state n=0 in perform e.get() with return \
-     x=>x get()=>resume(7) end end";
+     x=>x get(k)=>k(7) end end";
   reject
     "effect E state n:Nat do get: () -> Nat end fun main() => (v:Nat) do return handle e:E state \
-     local=0 in local with return x=>x get()=>resume(local) end end";
+     local=0 in local with return x=>x get(k)=>k(local) end end";
   Printf.printf "%d effect contract, delayed computation and handler checks passed\n" !checks

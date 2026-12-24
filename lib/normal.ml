@@ -33,7 +33,11 @@ type dispatch =
   | External of Host.operation
   | Scoped of { ordinal : int; request : Core.typ; protocol : Core.resumption }
 
-type value_type = Data of Core.typ | U of Core.typ list * computation_type * Effect_row.t
+type value_type =
+  | Data of Core.typ
+  | U of Core.typ list * computation_type * Effect_row.t
+  | U1 of Core.typ list * computation_type * Effect_row.t
+
 and computation_type = F of value_type
 
 type value = {
@@ -67,7 +71,7 @@ and operation =
   | MatchSum of value * (string * Core.binding option * computation) list
   | Quantify of Operator.quantifier * Core.binding * value * computation
   | Block of computation Block.statement list
-  | ResumeScope of Core.binding * computation
+  | ResumeScope of Core.binding * bool * computation
   | Snapshot of computation
   | Handle of
       Core.binding
@@ -116,10 +120,12 @@ type function_decl = {
 (* Arrows are suspended computations. Backends erase the distinction
    only at the boundary where they need a runtime representation. *)
 let rec classify = function
+  | Core.AffineFunction (ps, r, row) -> U1 (ps, F (classify r), row)
   | Core.Function (ps, r, row) -> U (ps, F (classify r), row)
   | t -> Data t
 
 let rec representation = function
+  | U1 (ps, F r, row) -> Core.AffineFunction (ps, representation r, row)
   | U (ps, F r, row) -> Core.Function (ps, representation r, row)
   | Data t -> t
 
@@ -161,6 +167,7 @@ type t = {
   call_types : (int * Core.typ list) list;
   call_effects : (int * Effect_row.t) list;
   checked_closures : int list;
+  inferred_copy : (string * string) list;
   call_instances : (int * Core.binding list) list;
 }
 
@@ -224,7 +231,7 @@ let children c =
   | Bind (_, a, b) | Case (_, _, a, b) -> [ a; b ]
   | MatchSum (_, arms) -> List.map (fun (_, _, b) -> b) arms
   | Handle (_, body, _, ret, clauses) -> body :: ret :: List.map (fun (_, _, b) -> b) clauses
-  | ResumeScope (_, b) | Snapshot b | Quantify (_, _, _, b) -> [ b ]
+  | ResumeScope (_, _, b) | Snapshot b | Quantify (_, _, _, b) -> [ b ]
   | Block body -> block_roots body
   | Return _ | Execute _ -> []
 
@@ -238,12 +245,18 @@ let rec logical_block = function
 let rec has_effects c =
   let latent v = match v.form with Thunk (_, body) -> has_effects body | _ -> false in
   match c.operation with
-  | Handle _ | Execute (Resume _ | Perform _ | Call _ | Access _) -> true
+  | Execute (Primitive ((`StorePush | `StoreTake | `StoreSize | `DropOwned), _))
+  | Handle _
+  | Execute (Resume _ | Perform _ | Call _ | Access _) ->
+      true
   | Execute (Force (callback, _))
     when match callback.typ with
+         | Core.AffineFunction _ -> true
          | Core.Function (parameters, _, row) ->
              (not (Effect_row.has_no_requests row))
-             || List.exists (function Core.Storage _ -> true | _ -> false) parameters
+             || List.exists
+                  (function Core.Storage _ | Core.Capability (Declared _) -> true | _ -> false)
+                  parameters
          | _ -> false ->
       true
   | Execute ins -> List.exists latent (operands ins)
@@ -251,14 +264,42 @@ let rec has_effects c =
   | Block body when not (logical_block body) -> true
   | _ -> List.exists has_effects (children c)
 
+(* Only a transfer into a store needs an independent activation. An
+   indirect call can still share the enclosing mutable locations. *)
+let transfers clause =
+  match clause.operation with ResumeScope (_, detached, _) -> detached | _ -> false
+
+let indirect_resumption clause =
+  match clause.operation with
+  | ResumeScope (k, _, body) ->
+      let rec use v =
+        match v.form with Variable b -> b.uid = k.uid | Thunk (_, body) -> visit body | _ -> false
+      and visit c =
+        (match c.operation with
+        | Execute ins -> List.exists use (operands ins)
+        | Return v | Case (_, v, _, _) | MatchSum (v, _) -> use v
+        | _ -> false)
+        || List.exists visit (children c)
+      in
+      visit body
+  | _ -> false
+
 (* A tail resumption is evidence passing: no continuation frame is needed.
    This transformation is driven by control position, never by a source grade. *)
 let tail_response clause =
   match clause.operation with
-  | ResumeScope (k, body) ->
-      let response = match k.typ with Core.Function ([ a ], _, _) -> a | _ -> assert false in
+  | ResumeScope (k, _, body) when not (indirect_resumption clause) ->
+      let response =
+        match k.typ with Core.AffineFunction ([ a ], _, _) -> a | _ -> assert false
+      in
       let rec uses c =
-        (match c.operation with Execute (Resume (b, _)) -> b.uid = k.uid | _ -> false)
+        (match c.operation with
+        | Execute (Resume (b, _)) -> b.uid = k.uid
+        | Execute ins ->
+            List.exists
+              (fun v -> match v.form with Variable b -> b.uid = k.uid | _ -> false)
+              (operands ins)
+        | _ -> false)
         || List.exists uses (children c)
       in
       let rec rewrite c =
@@ -315,16 +356,78 @@ let rec same_representation a b =
              | None, None -> true
              | _ -> false)
            vs us
-  | Core.Function (ps, r, row), Core.Function (qs, s, actual) ->
+  | ( (Core.AffineFunction (ps, r, row) | Core.Function (ps, r, row)),
+      (Core.AffineFunction (qs, s, actual) | Core.Function (qs, s, actual)) ) ->
       Effect_row.requests row = Effect_row.requests actual
       && List.length ps = List.length qs
       && List.for_all2 same_representation ps qs
       && same_representation r s
   | Core.Ranked (rs, t), Core.Ranked (ss, u) -> rs = ss && same_representation t u
+  | Core.Capability (Store a), Core.Capability (Store b) -> same_representation a b
   | Core.Storage (s, Interval (_, _)), Core.Storage (t, Interval (_, _)) -> s = t
   | _ -> false
 
 let compatible a b = a = Core.Bottom || b = Core.Bottom || same_representation a b
+
+(* Tail position is semantic control position, including administrative binds
+   and source return statements. It is never a programmer-supplied grade. *)
+let tail_resumptions roots =
+  let found = ref [] in
+  let rec computation tail c =
+    match c.operation with
+    | ResumeScope (_, _, body) -> computation true body
+    | Execute (Resume _) when tail -> found := c.source :: !found
+    | Bind (uid, producer, ({ operation = Return { form = Temporary returned; _ }; _ } as body))
+      when uid = returned ->
+        computation tail producer;
+        computation tail body
+    | Bind (_, a, b) ->
+        computation false a;
+        computation tail b
+    | Case (_, _, a, b) ->
+        computation tail a;
+        computation tail b
+    | MatchSum (_, arms) -> List.iter (fun (_, _, b) -> computation tail b) arms
+    | Return { form = Thunk (_, body); _ } -> computation false body
+    | Execute instruction ->
+        List.iter
+          (fun (v : value) ->
+            match v.form with Thunk (_, body) -> computation false body | _ -> ())
+          (operands instruction)
+    | Block body -> block tail body
+    | _ -> List.iter (computation false) (children c)
+  and returns_binding aliases (body : statement list) =
+    match body with
+    | [ { operation = Return { operation = Return { form = Variable b; _ }; _ }; _ } ] ->
+        List.mem b.uid aliases
+    | { operation = Bind (b, { operation = Return { form = Variable source; typ; _ }; _ }); _ }
+      :: rest
+      when List.mem source.uid aliases && b.typ = typ ->
+        returns_binding (b.uid :: aliases) rest
+    | _ -> false
+  and block tail = function
+    | [] -> ()
+    | (s : statement) :: rest ->
+        (match s.operation with
+        | Return c -> computation tail c
+        | Bind (b, c) when b.typ = result_type c && returns_binding [ b.uid ] rest ->
+            computation tail c
+        | Branch (c, a, b) ->
+            computation false c;
+            block tail a;
+            block tail b
+        | Region (_, None, b) | Lend (_, Storage.Whole _, b) -> block tail b
+        | Region (_, Some c, b) | Lend (_, Storage.Split (c, _, _), b) ->
+            computation false c;
+            block tail b
+        | Loop (c, _, _, b) ->
+            computation false c;
+            block tail b
+        | _ -> List.iter (computation false) (block_roots [ s ]));
+        block tail rest
+  in
+  List.iter (computation false) roots;
+  List.sort_uniq Int.compare !found
 
 (* Source bindings have already passed Core's scope and resource checks. Check
    the new administrative scope and the value/computation boundary here. *)
@@ -337,7 +440,7 @@ let validate root =
     | Variable b -> require ((not b.mutable_) && compatible b.typ v.typ)
     | Thunk (parameters, body) -> (
         match value_type v with
-        | U (arguments, F result, _) ->
+        | U1 (arguments, F result, _) | U (arguments, F result, _) ->
             require (List.length parameters = List.length arguments);
             List.iter2
               (fun (b : Core.binding) t -> require (compatible b.typ t))
@@ -395,7 +498,7 @@ let validate root =
         | _ -> require false);
         computation scope body;
         require (compatible Core.bool (result_type body) && result_type c = Core.bool)
-    | ResumeScope (_, body) | Snapshot body ->
+    | ResumeScope (_, _, body) | Snapshot body ->
         computation scope body;
         require (compatible (result_type c) (result_type body))
     | Handle (instance, body, result, returned, clauses) ->
@@ -404,6 +507,24 @@ let validate root =
         require
           (compatible result.typ (result_type body)
           && compatible (result_type c) (result_type returned));
+        if List.exists (fun (_, _, clause) -> transfers clause) clauses then
+          List.iter
+            (fun (_, _, clause) ->
+              match clause.operation with
+              | ResumeScope (binder, _, body) ->
+                  let tails = tail_resumptions [ clause ] in
+                  let rec check c =
+                    (match c.operation with
+                    | Execute (Resume (k, _))
+                      when k.uid = binder.uid && not (List.mem c.source tails) ->
+                        Diagnostic.error c.span
+                          "a transferable handler requires immediate resumes in tail position"
+                    | _ -> ());
+                    List.iter check (children c)
+                  in
+                  check body
+              | _ -> ())
+            clauses;
         let declared = List.map (fun (op, _, _) -> op) (Core.effect_operations instance.typ) in
         let handled = List.map (fun (op, _, _) -> op) clauses in
         require (declared <> [] && List.sort compare declared = List.sort compare handled);
@@ -424,7 +545,7 @@ let validate root =
         | Resume (k, v) -> (
             value scope v;
             match k.typ with
-            | Core.Function ([ response ], result, _) ->
+            | Core.AffineFunction ([ response ], result, _) ->
                 require (compatible response v.typ && compatible result (result_type c))
             | _ -> require false)
         | Variant (name, payload) -> (
@@ -440,7 +561,7 @@ let validate root =
             value scope f;
             List.iter (value scope) args;
             match (value_type f, c.ctype) with
-            | U (ps, F result, _), F actual ->
+            | (U1 (ps, F result, _) | U (ps, F result, _)), F actual ->
                 require
                   (List.length args = List.length ps
                   && compatible (representation result) (representation actual));
@@ -519,6 +640,18 @@ let validate root =
                   (match protocol with
                   | Core.Abort -> result_type c = Core.Bottom
                   | Core.Once result -> compatible result (result_type c)))
+        | Primitive (((`StorePush | `StoreTake | `StoreSize | `DropOwned) as op), vs) ->
+            List.iter (value scope) vs;
+            let result ty = compatible ty (result_type c) in
+            require
+              (match (op, vs) with
+              | `StorePush, [ { typ = Core.Capability (Store t); _ }; v ] ->
+                  compatible t v.typ && result Core.unit
+              | `StoreTake, [ { typ = Core.Capability (Store t); _ }; i ] ->
+                  i.typ = Core.Scalar Nat && result t
+              | `StoreSize, [ { typ = Core.Capability (Store _); _ } ] -> result (Core.Scalar Nat)
+              | `DropOwned, [ _ ] -> result Core.unit
+              | _ -> false)
         | Construct (_, vs) | Access (_, vs) | Primitive (_, vs) -> List.iter (value scope) vs
         | Unary (_, v) ->
             value scope v;
@@ -658,7 +791,7 @@ let normalizer ~terms ~call =
                   make (MatchSum (v, List.map (fun (n, b, t) -> (n, b, term t)) arms)))
           | Core.Block body -> make (Block (block body))
           | Core.Old x -> make (Snapshot (term x))
-          | Core.ResumeScope (k, x) -> make (ResumeScope (k, term x))
+          | Core.ResumeScope (k, detached, x) -> make (ResumeScope (k, detached, term x))
           | Core.Resume (k, x) -> unary x (fun v -> execute (Resume (k, v)))
           | Core.Quantify (q, b, domain, body) ->
               unary domain (fun v -> make (Quantify (q, b, v, term body)))
@@ -846,6 +979,7 @@ let normalize (program : Core.t) =
       call_types = program.call_types;
       call_effects = program.call_effects;
       checked_closures = program.checked_closures;
+      inferred_copy = program.inferred_copy;
       call_instances = program.call_instances;
     }
   in
@@ -880,7 +1014,7 @@ and origin (c : computation) : Core.term =
     | MatchSum (v, xs) -> MatchSum (site v, arms xs)
     | Quantify (q, b, v, x) -> Quantify (q, b, site v, origin x)
     | Block b -> Block (read_block b)
-    | ResumeScope (k, x) -> ResumeScope (k, origin x)
+    | ResumeScope (k, detached, x) -> ResumeScope (k, detached, origin x)
     | Snapshot x -> Old (origin x)
     | Handle (i, x, b, r, xs) -> Handle (i, origin x, b, origin r, arms xs)
     | Execute ins -> (
@@ -1008,6 +1142,7 @@ let readback p : Core.t =
     call_types = p.call_types;
     call_effects = p.call_effects;
     checked_closures = p.checked_closures;
+    inferred_copy = p.inferred_copy;
     call_instances = p.call_instances;
   }
 
@@ -1050,7 +1185,7 @@ let captures ?(types = []) parameters body =
     | Core.Sum (_, args, variants) ->
         List.iter (typ bound) args;
         List.iter (fun (_, t) -> List.iter (typ bound) (Option.to_list t)) variants
-    | Core.Function (ps, r, _) ->
+    | Core.AffineFunction (ps, r, _) | Core.Function (ps, r, _) ->
         List.iter (typ bound) ps;
         typ bound r
     | Core.Ranked (_, t) -> typ bound t
@@ -1092,7 +1227,7 @@ let captures ?(types = []) parameters body =
     | Quantify (_, b, domain, body) ->
         value bound domain;
         computation (bind bound b) body
-    | ResumeScope (k, body) -> computation (bind bound k) body
+    | ResumeScope (k, _, body) -> computation (bind bound k) body
     | Snapshot body -> computation bound body
     | Block body -> block bound body
     | Handle (instance, body, result, returned, clauses) ->
@@ -1154,8 +1289,8 @@ let captures ?(types = []) parameters body =
               expression c;
               block bound body;
               bound
-          | Region (_, None, body) ->
-              block bound body;
+          | Region (b, None, body) ->
+              block (bind bound b) body;
               bound
           | Lend (p, Storage.Split (c, a, b), body) ->
               expression c;
@@ -1209,7 +1344,7 @@ and format fmt (c : computation) =
         arms
   | Quantify (q, b, v, c) ->
       fprintf fmt "%s %s in %a. (%a)" (Operator.name q) b.name format_value v format c
-  | ResumeScope (k, c) -> fprintf fmt "affine %s (%a)" k.name format c
+  | ResumeScope (k, _, c) -> fprintf fmt "affine %s (%a)" k.name format c
   | Snapshot c -> fprintf fmt "snapshot (%a)" format c
   | Block body ->
       fprintf fmt "@[<v 2>do@,%a@]@,end"
@@ -1227,7 +1362,7 @@ and format fmt (c : computation) =
       match i with
       | Variant (name, None) -> pp_print_string fmt name
       | Variant (name, Some payload) -> fprintf fmt "%s(%a)" name format_value payload
-      | Resume (k, v) -> fprintf fmt "resume %s(%a)" k.name format_value v
+      | Resume (k, v) -> fprintf fmt "%s(%a)" k.name format_value v
       | Read b -> fprintf fmt "read %s#%d" b.name b.uid
       | Text s -> fprintf fmt "text %S" s
       | Vector vs -> fprintf fmt "vector [%a]" values vs
@@ -1284,68 +1419,10 @@ and format_statement fmt (s : statement) =
   | Unpack (w, b, x) -> named ("unpack " ^ w.name) b x
   | Branch (c, a, b) -> fprintf fmt "if (%a) { %a } else { %a }" format c body a body b
   | Loop (c, _, _, xs) -> fprintf fmt "while (%a) { %a }" format c body xs
+  | Region (({ typ = Core.Capability (Store item); _ } as b), None, xs) ->
+      fprintf fmt "store %s#%d : %s { %a }" b.name b.uid (Core.type_name item) body xs
   | Region (b, None, xs) -> fprintf fmt "region %s { %a }" b.name body xs
   | Region (b, Some c, xs) -> fprintf fmt "buffer %s (%a) { %a }" b.name format c body xs
   | Lend (b, Storage.Whole v, xs) -> fprintf fmt "borrow %s as %s { %a }" b.name v.name body xs
   | Lend (p, Storage.Split (c, a, b), xs) ->
       fprintf fmt "split %s (%a) as %s,%s { %a }" p.name format c a.name b.name body xs
-
-(* Tail position is semantic control position, including administrative binds
-   and source return statements. It is never a programmer-supplied grade. *)
-let tail_resumptions roots =
-  let found = ref [] in
-  let rec computation tail c =
-    match c.operation with
-    | ResumeScope (_, body) -> computation true body
-    | Execute (Resume _) when tail -> found := c.source :: !found
-    | Bind (uid, producer, ({ operation = Return { form = Temporary returned; _ }; _ } as body))
-      when uid = returned ->
-        computation tail producer;
-        computation tail body
-    | Bind (_, a, b) ->
-        computation false a;
-        computation tail b
-    | Case (_, _, a, b) ->
-        computation tail a;
-        computation tail b
-    | MatchSum (_, arms) -> List.iter (fun (_, _, b) -> computation tail b) arms
-    | Return { form = Thunk (_, body); _ } -> computation false body
-    | Execute instruction ->
-        List.iter
-          (fun (v : value) ->
-            match v.form with Thunk (_, body) -> computation false body | _ -> ())
-          (operands instruction)
-    | Block body -> block tail body
-    | _ -> List.iter (computation false) (children c)
-  and returns_binding aliases (body : statement list) =
-    match body with
-    | [ { operation = Return { operation = Return { form = Variable b; _ }; _ }; _ } ] ->
-        List.mem b.uid aliases
-    | { operation = Bind (b, { operation = Return { form = Variable source; typ; _ }; _ }); _ }
-      :: rest
-      when List.mem source.uid aliases && b.typ = typ ->
-        returns_binding (b.uid :: aliases) rest
-    | _ -> false
-  and block tail = function
-    | [] -> ()
-    | (s : statement) :: rest ->
-        (match s.operation with
-        | Return c -> computation tail c
-        | Bind (b, c) when b.typ = result_type c && returns_binding [ b.uid ] rest ->
-            computation tail c
-        | Branch (c, a, b) ->
-            computation false c;
-            block tail a;
-            block tail b
-        | Region (_, None, b) | Lend (_, Storage.Whole _, b) -> block tail b
-        | Region (_, Some c, b) | Lend (_, Storage.Split (c, _, _), b) ->
-            computation false c;
-            block tail b
-        | Loop (c, _, _, b) ->
-            computation false c;
-            block tail b
-        | _ -> List.iter (computation false) (block_roots [ s ]));
-        block tail rest
-  in
-  List.iter (computation false) roots;
-  List.sort_uniq Int.compare !found

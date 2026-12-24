@@ -7,7 +7,12 @@ typedef struct LMBuild LMBuild;
 typedef struct LMGuard LMGuard;
 struct LMBuild { LMBuild *next; LArena arena; LValue prefix; bool suffix, aggregate, deferred; size_t hole; LMGuard *guards; };
 struct LMGuard { LMGuard *next; int axis; int64_t expected; bool conflict; const char *path,*nominal; };
+typedef struct LMItem LMItem;
+typedef struct LMStore LMStore;
+struct LMItem { LValue value; LMItem *next; LArena owned; };
+struct LMStore { LMItem *first, *last; size_t length; LMContinuation *detached; LMStore *children, *next; };
 struct LMCleanup {
+  LMStore *store;
   LMCleanup *previous;
   LArena *arena;
   LMDelimiter *delimiter;
@@ -37,6 +42,12 @@ struct LMDelimiter {
   LMContinuation *boundary;
 };
 struct LMContinuation {
+  /* A clause owns its request and temporary answer until it returns.
+     The delimiter can survive any number of such calls. */
+  LArena clause_arena;
+  LMStore *target, *store;
+  LValue pending;
+  LMContinuation *next;
   bool consumed;
   LMFrame *captured;
   int owner_pc;
@@ -76,6 +87,10 @@ static void lm_release(void *p) {
   free(entry);
 }
 
+static void lm_release_continuation(LMContinuation *k) {
+  if(k->clause_arena.active) l_arena_clear(&k->clause_arena);
+  lm_release(k);
+}
 static void lm_track_arena(LMFrame *f, LArena *arena) {
   LMCleanup *c=lm_allocate(sizeof(*c));
   c->previous=f->cleanups;c->arena=arena;f->cleanups=c;
@@ -88,7 +103,7 @@ static void lm_untrack(LMFrame *f, LArena *arena, LValue buffer) {
   LMCleanup **p=&f->cleanups;
   while(*p) {
     LMCleanup *c=*p;
-    if((arena && c->arena==arena) || (!arena && !c->arena && !c->delimiter && c->buffer.items==buffer.items)) {
+    if((arena && c->arena==arena) || (!arena && !c->arena && !c->delimiter && !c->store && c->buffer.items==buffer.items)) {
       *p=c->previous;lm_release(c);return;
     }
     p=&c->previous;
@@ -96,6 +111,7 @@ static void lm_untrack(LMFrame *f, LArena *arena, LValue buffer) {
   l_fail("invalid continuation cleanup");
 }
 static void lm_discard(LMFrame *,LMFrame *);
+static void lm_destroy_store(LMStore *);
 static void lm_drop_delimiter(LMDelimiter *d) {
   for(;;) {
     LMFrame *owned=NULL;
@@ -112,6 +128,7 @@ static void lm_cleanup_to(LMFrame *f, LMCleanup *limit) {
     f->cleanups=c->previous;
     if(c->arena) { if(c->arena->active) l_arena_clear(c->arena); }
     else if(c->delimiter) lm_drop_delimiter(c->delimiter);
+    else if(c->store) lm_destroy_store(c->store);
     else l_storage_restore(c->buffer);
     lm_release(c);
   }
@@ -143,7 +160,7 @@ static void lm_discard(LMFrame *top, LMFrame *boundary) {
     if(top->clause) {
       LMContinuation *k=top->clause;
       if(!k->consumed) lm_discard(k->captured,k->delimiter->owner);
-      lm_release(k);top->clause=NULL;
+      lm_release_continuation(k);top->clause=NULL;
     }
     lm_free(top);top=next;
   }
@@ -161,7 +178,7 @@ static void lm_check_guards(LContext *ctx,LMFrame *f,LValue value) {
   }
 }
 static bool lm_can_tail(LMFrame *f) {
-  for(LMCleanup *c=f->cleanups;c;c=c->previous) if(c->delimiter) return false;
+  for(LMCleanup *c=f->cleanups;c;c=c->previous) if(c->delimiter || c->store) return false;
   return true;
 }
 static LValue lm_relocate_slice(LMFrame *next,LMFrame *old,LValue value) {
@@ -180,7 +197,7 @@ static LValue lm_relocate_slice(LMFrame *next,LMFrame *old,LValue value) {
   return value;
 }
 static LValue lm_relocate_value(LContext *ctx,LMFrame *next,LMFrame *old,LValue value) {
-  if(value.tag==L_EFFECT) return value;
+  if(value.tag==L_EFFECT || value.tag==L_STORE || value.tag==L_RESUMPTION) return value;
   if(value.tag!=L_STORAGE) return l_copy(ctx,&next->inputs,value);
   for(LMCleanup *c=old->cleanups;c;c=c->previous) {
     if(c->arena && c->arena==value.owner) {
@@ -326,6 +343,125 @@ static LMFrame *lm_deliver(LContext *ctx, LMDelimiter *d, LValue value, LMContin
   d->owner->pc=d->exit_pc;
   return d->owner;
 }
+/* The store retains cleanup responsibility for all detached frames.
+   Their handles can change position inside aggregates and closures. */
+static LValue lm_open_store(LMFrame *f) {
+  LMCleanup *c=lm_allocate(sizeof(*c));
+  c->store=lm_allocate(sizeof(LMStore));c->previous=f->cleanups;f->cleanups=c;
+  return (LValue){.tag=L_STORE,.continuation=c->store};
+}
+static LMStore *lm_store(LValue v) {
+  if(v.tag!=L_STORE || !v.continuation) l_fail("invalid store");
+  return v.continuation;
+}
+static void lm_cancel(LMContinuation *k) {
+  lm_discard(k->captured,NULL);
+  lm_release_continuation(k);
+}
+static void lm_destroy_store(LMStore *s) {
+  while(s->children) {
+    LMStore *child=s->children;s->children=child->next;
+    lm_destroy_store(child);
+  }
+  while(s->detached) {
+    LMContinuation *k=s->detached;s->detached=k->next;lm_cancel(k);
+  }
+  while(s->first) {
+    LMItem *node=s->first;s->first=node->next;
+    if(node->value.tag==L_STORE) lm_destroy_store(lm_store(node->value));
+    l_arena_clear(&node->owned);lm_release(node);
+  }
+  lm_release(s);
+}
+static void lm_close_store(LMFrame *f,LValue v) {
+  LMCleanup *c=f->cleanups;
+  if(!c || c->store!=lm_store(v)) l_fail("invalid store cleanup");
+  f->cleanups=c->previous;
+  lm_destroy_store(c->store);lm_release(c);
+}
+static void lm_append(LContext *ctx,LMStore *s,LValue v) {
+  LMItem *node=lm_allocate(sizeof(*node));
+  l_arena_open(&node->owned);
+  if(v.tag==L_STORE) {
+    /* Transfer the live elements in constant time. Already removed children
+       keep their original cleanup scope. */
+    LMStore *old=lm_store(v), *child=lm_allocate(sizeof(*child));
+    child->first=old->first;child->last=old->last;child->length=old->length;
+    old->first=old->last=NULL;old->length=0;
+    node->value=(LValue){.tag=L_STORE,.continuation=child};
+  } else node->value=v.tag==L_RESUMPTION?v:l_copy(ctx,&node->owned,v);
+  if(s->last) s->last->next=node;else s->first=node;
+  s->last=node;s->length++;
+}
+static LMContinuation *lm_claim(LValue token) {
+  LMContinuation *k=token.continuation;
+  if(token.tag!=L_RESUMPTION || !k || !k->store || k->consumed) l_fail("ContinuationAlreadyResumed");
+  LMContinuation **link=&k->store->detached;
+  while(*link && *link!=k) link=&(*link)->next;
+  if(!*link) l_fail("invalid continuation owner");
+  *link=k->next;k->next=NULL;k->store=NULL;
+  return k;
+}
+static void lm_visit_handles(LValue v,LMStore *s,LMContinuation **pending) {
+  if(v.tag==L_RESUMPTION) {
+    if(!s) {lm_cancel(lm_claim(v));return;}
+    LMContinuation *k=v.continuation;
+    if(k->consumed || k->target) l_fail("ContinuationAlreadyResumed");
+    if(k->store) {
+      if(k->store!=s) l_fail("invalid continuation owner");
+    } else {
+      if(*pending) l_fail("multiple active delimiters");
+      *pending=k;
+    }
+  } else if(v.tag==L_CLOSURE || v.tag==L_VECTOR || v.tag==L_MATRIX ||
+            v.tag==L_PRODUCT || v.tag==L_SUM || v.tag==L_RECORD) {
+    for(size_t i=0;i<v.length;i++) lm_visit_handles(v.items[i],s,pending);
+  }
+}
+static LValue lm_push(LContext *ctx,LArena *dst,LValue store,LValue value) {
+  LMStore *s=lm_store(store);
+  if(ctx->allocated>=ctx->element_limit) l_fail("ResourceExhausted: element budget");
+  ctx->allocated++;
+  LMContinuation *k=NULL;
+  lm_visit_handles(value,s,&k);
+  if(k) {
+    k->pending=l_copy(ctx,&k->clause_arena,value);
+    k->target=s;
+    return l_unit();
+  }
+  lm_append(ctx,s,value);return l_unit();
+}
+static LValue lm_size(LContext *ctx,LArena *dst,LValue store) {
+  return l_number(L_NAT,lm_store(store)->length);
+}
+static LValue lm_take(LContext *ctx,LArena *dst,LValue store,LValue index) {
+  LMStore *s=lm_store(store);
+  size_t n=index.number;
+  if(n>=s->length) l_fail("BoundsError: store index");
+  LMItem *prev=NULL,*node=s->first;
+  while(n--) {prev=node;node=node->next;}
+  if(prev) prev->next=node->next;else s->first=node->next;
+  if(s->last==node) s->last=prev;
+  s->length--;
+  LValue v=node->value;
+  if(v.tag==L_STORE) {
+    LMStore *child=lm_store(v);
+    child->next=s->children;s->children=child;
+  } else v=l_copy(ctx,dst,v);
+  l_arena_clear(&node->owned);lm_release(node);
+  return v;
+}
+static LValue lm_drop_owned(LContext *ctx,LArena *dst,LValue token) {
+  lm_visit_handles(token,NULL,NULL);return l_unit();
+}
+static LMFrame *lm_wake(LContext *ctx,LMFrame *f,LArena *arena,LValue *out,LValue token,LValue response) {
+  LMContinuation *k=lm_claim(token);
+  LMFrame *root=k->delimiter->owner,*captured=k->captured;
+  *k->response=l_copy(ctx,k->response_arena,response);
+  root->pc=k->owner_pc;root->caller=f;root->dst=arena;root->result=out;
+  lm_release_continuation(k);
+  return captured;
+}
 static LMFrame *lm_return(LContext *ctx, LMFrame *f, LValue value) {
   lm_check_guards(ctx,f,value);
   value=lm_build(ctx,f,value);
@@ -333,11 +469,24 @@ static LMFrame *lm_return(LContext *ctx, LMFrame *f, LValue value) {
   if(f->clause) {
     LMContinuation *k=f->clause;
     LMDelimiter *d=k->delimiter;
+    if(k->target) {
+      LMFrame *root=d->owner,*after=root->caller;
+      if(!after || k->previous_boundary) l_fail("invalid transfer boundary");
+      *root->result=l_copy(ctx,root->dst,value);
+      root->caller=NULL;root->result=NULL;root->dst=NULL;
+      LMStore *s=k->target;k->target=NULL;
+      f->clause=NULL;lm_free(f);
+      k->store=s;k->next=s->detached;s->detached=k;
+      lm_append(ctx,s,k->pending);
+      k->pending=l_unit();
+      l_arena_clear(&k->clause_arena);
+      return after;
+    }
     value=l_copy(ctx,d->destination,value);
     if(!k->consumed) lm_discard(k->captured,d->owner);
     lm_cleanup_to(d->owner,d->cleanups);
     LMContinuation *boundary=k->previous_boundary;
-    f->clause=NULL;lm_free(f);lm_release(k);
+    f->clause=NULL;lm_free(f);lm_release_continuation(k);
     return lm_deliver(ctx,d,value,boundary);
   }
   if(f->result) *f->result=value;
@@ -360,11 +509,12 @@ static LMFrame *lm_request(LContext *ctx, LMFrame *f, LArena *arena, LValue *res
   LMContinuation *k=lm_allocate(sizeof(*k));
   *k=(LMContinuation){.captured=f,.owner_pc=d->owner->pc,.response=response,
     .response_arena=arena,.delimiter=d,.previous_boundary=d->boundary};
+  l_arena_open(&k->clause_arena);
   /* A borrowed request is an exclusive loan of the suspended frame.
      The checked handler must return it before resuming that frame. */
   if(h->borrowed) {
     if(abortive) l_fail("borrowed request lost its continuation");
-  } else request=l_copy(ctx,d->destination,request);
+  } else request=l_copy(ctx,&k->clause_arena,request);
   if(abortive) {
     k->consumed=true;
     lm_discard(f,d->owner);
@@ -372,7 +522,7 @@ static LMFrame *lm_request(LContext *ctx, LMFrame *f, LArena *arena, LValue *res
   }
   LValue args[]={evidence,request};
   if(!evidence.machine) l_fail("missing native effect dispatcher");
-  LMFrame *clause=evidence.machine(ctx,d->destination,d->owner,NULL,args,2);
+  LMFrame *clause=evidence.machine(ctx,&k->clause_arena,d->owner,NULL,args,2);
   clause->continuation=k;clause->clause=k;
   return clause;
 }
@@ -391,10 +541,17 @@ static LMFrame *lm_resume(LContext *ctx, LMFrame *f, LValue *result, LValue toke
     root->clause=NULL;
     k->delimiter->boundary=k->previous_boundary;
     lm_discard(f,k->delimiter->owner);
-    lm_release(k);
+    lm_release_continuation(k);
   } else {
     k->resumer=f;k->resumer_result=result;
     k->delimiter->boundary=k;
   }
   return captured;
+}
+
+static LMFrame *lm_apply_once(LContext *ctx,LMFrame *f,LArena *arena,LValue *out,LValue fn,LValue args) {
+  LMContinuation *k=fn.continuation;
+  if(!k || k->target || args.length!=1) l_fail("invalid affine call");
+  if(k->store) return lm_wake(ctx,f,arena,out,fn,args.items[0]);
+  return lm_resume(ctx,f,out,fn,args.items[0],false);
 }

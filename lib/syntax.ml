@@ -24,7 +24,6 @@ and expr_node =
   | Lambda of (string * typ option) list * expr
   | Quantify of Operator.quantifier * string * expr * expr
   | Old of expr
-  | Resume of expr
   | Perform of string * string * expr list
   | Handle of
       string
@@ -34,7 +33,7 @@ and expr_node =
       * expr
       * string
       * expr
-      * (string * string option * expr) list
+      * (string * string list * expr) list
   | Projection of expr * int
   | Field of expr * string
   | RecordLiteral of string * (string * expr) list
@@ -54,6 +53,7 @@ and typ =
   | Result of typ * typ
   | Bytes
   | Never
+  | AffineFunction of typ list * typ * effect_row
   | Function of typ list * typ * effect_row
   | Ranked of typ * expr list
   | Named of string * type_argument list
@@ -74,7 +74,7 @@ and stmt_node =
   | Branch of expr * stmt list * stmt list
   | Borrow of bool * string * expr * string * string * stmt list
   | BufferView of string * string * stmt list
-  | Region of string * stmt list
+  | Region of string * typ option * stmt list
   | Buffer of string * scalar * expr * stmt list
   | Unpack of string * string * expr
   | Eval of expr
@@ -543,8 +543,8 @@ let rec yield_tail = function
   | [ { statement = Eval value; span } ] -> [ { statement = Return value; span } ]
   | [ { statement = Branch (condition, yes, no); span } ] ->
       [ { statement = Branch (condition, yield_tail yes, yield_tail no); span } ]
-  | [ { statement = Region (name, body); span } ] ->
-      [ { statement = Region (name, yield_tail body); span } ]
+  | [ { statement = Region (name, item, body); span } ] ->
+      [ { statement = Region (name, item, yield_tail body); span } ]
   | [ { statement = Buffer (name, element, capacity, body); span } ] ->
       [ { statement = Buffer (name, element, capacity, yield_tail body); span } ]
   | [ { statement = Borrow (checked, parent, cut, left, right, body); span } ] ->
@@ -600,7 +600,7 @@ let rec expression ?(fields = true) p minimum =
         let body = statements p [ "end" ] in
         expect p "end";
         make (Block (yield_tail body))
-    | "while" | "borrow" | "region" | "buffer" ->
+    | "while" | "borrow" | "region" | "store" | "buffer" ->
         p.position <- p.position - 1;
         make (Block (yield_tail [ statement p ]))
     | "fun" ->
@@ -624,13 +624,6 @@ let rec expression ?(fields = true) p minimum =
         let x = expression p 0 in
         expect p ")";
         make (Old x)
-    | "resume" ->
-        if peek p <> "(" then
-          error (current p).at "named resumptions have been removed; use resume(value)";
-        expect p "(";
-        let value = expression p 0 in
-        expect p ")";
-        make (Resume value)
     | "perform" ->
         let instance = identifier p in
         expect p ".";
@@ -693,16 +686,7 @@ let rec expression ?(fields = true) p minimum =
           else
             let operation = identifier p in
             expect p "(";
-            let argument =
-              if accept p ")" then None
-              else
-                let name = identifier p in
-                expect p ")";
-                Some name
-            in
-            if peek p = "resume" then
-              error (current p).at
-                "handler continuation binders have been removed; use resume(value) in the clause";
+            let argument = separated p ")" identifier in
             expect p "=>";
             let clause = expression p 0 in
             clauses ((operation, argument, clause) :: acc)
@@ -775,25 +759,23 @@ and suffix ?(fields = true) p minimum left =
     | _ -> left
 
 and parse_type p =
-  if accept p "fn" then (
+  let affine = accept p "affine" in
+  if affine || peek p = "fn" then (
+    expect p "fn";
     expect p "(";
     let parameters = separated p ")" parse_type in
     expect p "->";
     let result = parse_type p in
     let row = if accept p "effects" then effect_row p else unspecified_row in
-    Function (parameters, result, row))
-  else if accept p "borrow" then (
-    let family = identifier p in
-    if family <> "MutSlice" && family <> "Buffer" then
-      error (current p).at "borrowed parameters require MutSlice[T] or Buffer[T]";
-    expect p "[";
-    let scalar =
-      match parse_type p with
-      | (Scalar _ | Named (_, [])) as element -> element
-      | _ -> error (current p).at "storage requires a scalar or an abstract element type"
-    in
-    expect p "]";
-    Borrowed (family, scalar))
+    if affine then AffineFunction (parameters, result, row) else Function (parameters, result, row))
+  else if accept p "borrow" then
+    if List.mem (peek p) [ "MutSlice"; "Buffer"; "Store" ] then (
+      let family = identifier p in
+      expect p "[";
+      let element = parse_type p in
+      expect p "]";
+      Borrowed (family, element))
+    else Borrowed ("value", parse_type p)
   else if accept p "Ranked" then (
     expect p "[";
     let callback = parse_type p in
@@ -1061,13 +1043,19 @@ and statement p =
           let body = statements p [ "end" ] in
           expect p "end";
           Borrow (operation = "splitMutChecked", parent, cut, left, right, body))
-    | "region" ->
+    | ("region" | "store") as keyword ->
         ignore (take p);
         let name = identifier p in
+        let kind =
+          if keyword = "store" then (
+            expect p ":";
+            Some (parse_type p))
+          else None
+        in
         expect p "do";
         let body = statements p [ "end" ] in
         expect p "end";
-        Region (name, body)
+        Region (name, kind, body)
     | "buffer" ->
         ignore (take p);
         let name = identifier p in
@@ -1116,7 +1104,7 @@ let generic_parameters ?(constraints = []) p =
             if accept p ":" then
               if accept p "Nat" then `Dimension
               else if accept p "Effect" then `Row
-              else if peek p = "!" || List.mem (peek p) constraints then (
+              else if peek p = "Copy" || peek p = "!" || List.mem (peek p) constraints then (
                 let rec more () =
                   bounds := bound p name :: !bounds;
                   if accept p "+" then more ()
@@ -1505,6 +1493,7 @@ let rec structure p ~constraints ~standard_effects ~file ~nested module_name con
           | Array (t, ds) -> Array (rename t, ds)
           | Product ts -> Product (List.map rename ts)
           | Result (a, b) -> Result (rename a, rename b)
+          | AffineFunction (ps, r, row) -> AffineFunction (List.map rename ps, rename r, row)
           | Function (ps, r, row) -> Function (List.map rename ps, rename r, row)
           | Ranked (t, rs) -> Ranked (rename t, rs)
           | Borrowed (family, t) -> Borrowed (family, rename t)

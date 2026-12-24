@@ -11,7 +11,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 
-typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_STRING, L_MATRIX, L_STORAGE, L_CLOSURE, L_RECORD, L_SUM, L_EFFECT } LTag;
+typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_STRING, L_MATRIX, L_STORAGE, L_CLOSURE, L_RECORD, L_SUM, L_EFFECT, L_STORE, L_RESUMPTION } LTag;
 typedef struct LHandler LHandler;
 typedef struct LArena LArena;
 typedef struct LValue LValue;
@@ -192,7 +192,10 @@ static LValue l_array(LContext *ctx, LArena *arena, size_t n, bool charge) {
 static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t depth, bool scoped) {
   if(depth>32) l_fail("ResourceExhausted: value nesting");
   if(value.tag==L_EFFECT && scoped) return value;
-  if (value.tag==L_STORAGE || value.tag==L_EFFECT) l_fail("resource permission cannot be copied");
+  /* Relocate the handle only. The unique frame remains with the delimiter
+     or its owning store. The checker enforces single use of the handle. */
+  if(value.tag==L_RESUMPTION) return value;
+  if (value.tag==L_STORAGE || value.tag==L_EFFECT || value.tag==L_STORE) l_fail("resource permission cannot be copied");
   if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE && value.tag!=L_RECORD && value.tag!=L_SUM) return value;
   LValue result = l_array(ctx, dst, value.length, false);
   result.tag=value.tag; result.number=value.number;result.rank=value.rank;
@@ -813,7 +816,7 @@ static void l_print(LValue v) {
   switch(v.tag) {
   case L_STORAGE: l_fail("buffer permission cannot be published"); break;
   case L_CLOSURE: fputs("<function>",stdout);break;
-  case L_EFFECT: l_fail("effect permission cannot be printed");break;
+  case L_STORE: case L_RESUMPTION: case L_EFFECT: l_fail("effect permission cannot be printed");break;
   case L_UNIT: fputs("()",stdout); break;
   case L_BOOL: fputs(v.number ? "true" : "false",stdout); break;
   case L_I64: case L_NAT: printf("%lld",(long long)v.number); break;

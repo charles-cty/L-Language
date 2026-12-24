@@ -27,16 +27,16 @@ let () =
         let bytes=readOne[e]()
         bytes[0]
       end
-      with return value=>value read(count)=>|}
+      with return value=>value read(count, k)=>|}
     ^ response ^ " end end"
   in
-  let source = main "resume([7])" in
+  let source = main "k([7])" in
   let program = checked source in
   ensure (Prove.success (Prove.run program)) "operation contract proof";
   let admitted = Prove.admit program in
   ensure (interpreted admitted = "7" && native admitted = "7") "operation contract execution";
   ensure
-    (rejects (fun () -> Prove.admit (checked (main "resume([])"))))
+    (rejects (fun () -> Prove.admit (checked (main "k([])"))))
     "an invalid response was admitted";
   ensure
     (rejects (fun () ->
@@ -51,7 +51,7 @@ let () =
     protocol
     ^ {|fun main() => (r:Nat) ensures r==1 do
       return handle e:Input in readOne[e]() with
-        return value=>size(value) read(count)=>resume([7])+1
+        return value=>size(value) read(count, k)=>k([7])+1
       end
     end|}
   in
@@ -64,7 +64,7 @@ let () =
       return handle e:Input in do
         let unused = fun()=>perform e.read(0)
         7
-      end with return value=>value read(count)=>resume([7]) end
+      end with return value=>value read(count, k)=>k([7]) end
     end|}
   in
   ensure
@@ -83,7 +83,7 @@ let () =
             assert tryAppend(b,[7])
             assert tryAppend(other,[8])
             handle e:Edit in perform e.clear(b) with
-              return value=>value clear(view)=>resume(bufferTruncate(view,0))
+              return value=>value clear(view, k)=>k(bufferTruncate(view,0))
             end
             assert bufferLength(b)==0
             return bufferValues(other)[0]
@@ -99,7 +99,7 @@ let () =
 let good =
   [
     ( "effect Ask do ask:() -> Nat end fun main() => (r:Nat) do return handle e:Ask in perform \
-       e.ask() with return x=>x ask() =>resume(19) end end",
+       e.ask() with return x=>x ask(k) =>k(19) end end",
       "19" );
     ( "effect Stop do stop:Nat -> ! end fun main() => (r:Nat) do return handle e:Stop in perform \
        e.stop(19) with return x=>x stop(n)=>n+1 end end",
@@ -113,22 +113,22 @@ let good =
     ( "effect Ask[A] do ask:A -> A end fun pair[a:Ask[Nat],b:Ask[Nat]](x:Nat) => (r:Nat) effects \
        {a,b} do return perform a.ask(x)+perform b.ask(x) end fun main() => (r:Nat) do return \
        handle first:Ask[Nat] in handle second:Ask[Nat] in \
-       pair[first,second](2)+pair[first,first](3) with return x=>x ask(v) =>resume(v+10) end with \
-       return x=>x ask(v) =>resume(v+1) end end",
+       pair[first,second](2)+pair[first,first](3) with return x=>x ask(v, k) =>k(v+10) end with \
+       return x=>x ask(v, k) =>k(v+1) end end",
       "23" );
     ( "effect Quit[A] do quit:() -> ! end fun main() => (r:Nat) do return handle e:Quit[Nat] in \
        perform e.quit(()) with return x=>0 quit()=>19 end end",
       "19" );
     ( "effect Query[A] do query:() -> A end fun main() => (r:Nat) do return handle s:Query[Nat] in \
-       perform s.query(()) with return x=>x query() =>resume(19) end end",
+       perform s.query(()) with return x=>x query(k) =>k(19) end end",
       "19" );
     ( "effect Forward do forward:(fn(I64) -> I64) -> fn(I64) -> I64 end fun main() => (r:I64) do \
        let identity=fun(x:I64)=>x let f=handle e:Forward in perform e.forward(identity) with \
-       return value=>value forward(g) =>resume(g) end return f(7) end",
+       return value=>value forward(g, k) =>k(g) end return f(7) end",
       "7" );
     ( "effect Ask[A] do ask:Nat -> A end fun main() => (r:Array[Nat,3]) do return handle \
-       service:Ask[Array[Nat,3]] in perform service.ask(3) with return x=>x ask(n) \
-       =>resume(iota(n)) end end",
+       service:Ask[Array[Nat,3]] in perform service.ask(3) with return x=>x ask(n, k) =>k(iota(n)) \
+       end end",
       "[0,1,2]" );
     ( "effect Stop[E] do stop:E -> ! end fun abort[e:Stop[Nat]](x:Nat) => (r:!) effects {e} \
        ensures false on e.stop(error) ensures error==x do perform e.stop(x) end fun main() => \
@@ -144,24 +144,24 @@ let good =
       "[19]" );
     ( "effect Stop[E] do stop:E -> ! end effect Ask[A] do ask:Nat -> A end fun main() => (r:Nat) \
        do return handle e:Stop[Nat] in handle s:Ask[Nat] in perform s.ask(19)+100 with return x=>x \
-       ask(input) =>resume(perform e.stop(input)) end with return x=>0 stop(error)=>error end end",
+       ask(input, k) =>k(perform e.stop(input)) end with return x=>0 stop(error)=>error end end",
       "19" );
     ( "effect Ask[A] do ask:A -> A end fun get[e:Ask[Nat]](x:Nat) => (r:Nat) effects {e} do return \
        perform e.ask(x) end fun main() => (r:Nat) do var value:Nat=7 return handle \
-       service:Ask[Nat] in (get[service](1)+get[service](3)) with return x=>x ask(input) \
-       =>resume(value+input) end end",
+       service:Ask[Nat] in (get[service](1)+get[service](3)) with return x=>x ask(input, k) \
+       =>k(value+input) end end",
       "18" );
     ( "effect Ask[A] do ask:Nat -> A end fun main() => (r:Nat) do buffer b:Nat capacity 1 do \
        assert tryAppend(b,[19]) return handle service:Ask[Nat] in perform service.ask(0) with \
-       return x=>x ask(index) =>resume(bufferValues(b)[index]) end end end",
+       return x=>x ask(index, k) =>k(bufferValues(b)[index]) end end end",
       "19" );
     ( "effect Ask[A] do ask:A -> A end fun main() => (r:Nat) ensures r==26 do return handle \
-       service:Ask[Nat] in perform service.ask(19) with return x=>x ask(input) =>resume(input+7) \
-       end end",
+       service:Ask[Nat] in perform service.ask(19) with return x=>x ask(input, k) =>k(input+7) end \
+       end",
       "26" );
     ( "effect Ask[A] do ask:A -> Nat end fun main() => (r:Nat) do return handle \
-       service:Ask[String] in perform service.ask(\"hello\") with return x=>x ask(input) \
-       =>resume(19) end end",
+       service:Ask[String] in perform service.ask(\"hello\") with return x=>x ask(input, k) \
+       =>k(19) end end",
       "19" );
     ( "effect Stop[E] do stop:E -> ! end fun main() => (r:Nat) ensures r==20 do return handle \
        errors:Stop[Nat] in perform errors.stop(19) with return x=>0 stop(error)=>error+1 end end",
@@ -170,19 +170,19 @@ let good =
        in perform errors.quit() with return x=>0 quit()=>19 end end",
       "19" );
     ( "effect Query[A] do query:() -> A end fun main() => (r:Nat) do return handle \
-       service:Query[Nat] in perform service.query() with return x=>x query() =>resume(19) end end",
+       service:Query[Nat] in perform service.query() with return x=>x query(k) =>k(19) end end",
       "19" );
     ( "effect Query[A] do query:() -> A end fun main() => (r:Nat) do return handle \
-       service:Query[Nat] in perform service.query() with return x=>x query(input) =>resume(if \
+       service:Query[Nat] in perform service.query() with return x=>x query(input, k) =>k(if \
        input==() then 19 else 7 end) end end",
       "19" );
     ( "effect Both[A] do both:(A,A) -> A end fun main() => (r:Nat) do return handle \
-       service:Both[Nat] in perform service.both((19,7)) with return x=>x both(pair) \
-       =>resume(pair.0-pair.1) end end",
+       service:Both[Nat] in perform service.both((19,7)) with return x=>x both(pair, k) \
+       =>k(pair.0-pair.1) end end",
       "12" );
     ( "effect Ask[A] do ask:A -> A end fun main() => (r:Nat) do return handle outer:Ask[Nat] in \
-       handle inner:Ask[Nat] in perform inner.ask(7) with return x=>x ask(input) =>resume(perform \
-       outer.ask(input+2)) end with return x=>x ask(input) =>resume(input*3) end end",
+       handle inner:Ask[Nat] in perform inner.ask(7) with return x=>x ask(input, k) =>k(perform \
+       outer.ask(input+2)) end with return x=>x ask(input, k) =>k(input*3) end end",
       "27" );
   ]
 
@@ -191,10 +191,10 @@ let bad =
     "effect Nat[A] do ask:A -> A end";
     "effect Ask[A] do ask:A -> A end fun read[e:Ask[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects \
      {e} do return perform e.ask(0) end fun main() => (r:Nat) do buffer b:Nat capacity 1 do return \
-     handle s:Ask[Nat] in read[s](b) with return x=>x ask(v) =>resume(bufferLength(b)) end end end";
+     handle s:Ask[Nat] in read[s](b) with return x=>x ask(v, k) =>k(bufferLength(b)) end end end";
     "effect Ask[A] do ask:() -> Nat end fun get[B,e:Ask[B]](x:B) => (r:Nat) effects {e} do return \
      perform e.ask() end fun main() => (r:Nat) do return handle s:Ask[Nat] in get[s](true) with \
-     return x=>x ask() =>resume(19) end end";
+     return x=>x ask(k) =>k(19) end end";
     "effect Bad[A] do op:A -> A resume once end";
     "effect Bad[A] do op:A -> A resume never end";
     "effect Bad[A] do op:A -> ! resume tail_once end";
@@ -202,21 +202,21 @@ let bad =
     "effect Bad[Nat] do op:() -> Nat end";
     "effect Ask[A] do ask:A -> A end effect Ask[B] do ask:B -> B end";
     "effect Ask[A] do ask:A -> A end fun main() => (r:Nat) do return handle s:Ask[Nat] in perform \
-     s.ask(1) with return x=>x ask(v) =>resume wrong(v) end end";
+     s.ask(1) with return x=>x ask(v, k) =>resume wrong(v) end end";
     "effect Ask[A] do ask:A -> A end fun main() => (r:Nat) do return handle s:Ask[Nat] in perform \
-     s.ask(1) with return x=>x ask() =>resume(1) end end";
+     s.ask(1) with return x=>x ask(k) =>k(1) end end";
     "effect Ask[A] do ask:A -> A end fun main() => (r:Nat) do return handle s:Ask[Nat] in perform \
-     s.ask(1) with return x=>x other(v) =>resume(v) end end";
+     s.ask(1) with return x=>x other(v, k) =>k(v) end end";
     "effect Ask[A] do ask:A -> A end fun main() => (r:Nat) do return handle s:Ask[Nat] in perform \
-     s.ask(true) with return x=>x ask(v) =>resume(v) end end";
+     s.ask(true) with return x=>x ask(v, k) =>k(v) end end";
     "effect Ask[A] do ask:A -> A end fun main() => (r:Nat) do return handle s:Ask[Nat] in perform \
-     s.ask(1) with return x=>x ask(v) =>resume(true) end end";
+     s.ask(1) with return x=>x ask(v, k) =>k(true) end end";
     "effect Ask[A] do ask:A -> A end fun get[e:Ask[Nat]]() => (r:Nat) effects {} do return perform \
      e.ask(1) end";
     "effect Ask[A] do ask:A -> A end fun main() => (r:Nat) do return handle s:Ask[Nat] in perform \
-     s.ask(1) with return x=>x ask(v) =>resume(perform s.ask(v)) end end";
+     s.ask(1) with return x=>x ask(v, k) =>k(perform s.ask(v)) end end";
     "effect Stop[E] do stop:E -> ! end fun main() => (r:Nat) do return handle e:Stop[Nat] in \
-     perform e.stop(1) with return x=>0 stop(v) =>resume(v) end end";
+     perform e.stop(1) with return x=>0 stop(v) =>k(v) end end";
   ]
 
 let () =
@@ -268,26 +268,26 @@ let () =
       ensure (native_outcome program = Error expected) "custom native shape/argument guard")
     [
       ( "effect Ask[A] do ask:Nat -> A end fun main() => (r:Array[Nat,2]) do let bad:Bytes=[7] \
-         return handle s:Ask[Array[Nat,2]] in perform s.ask(0) with return x=>x ask(v) \
-         =>resume(bad) end end",
+         return handle s:Ask[Array[Nat,2]] in perform s.ask(0) with return x=>x ask(v, k) =>k(bad) \
+         end end",
         "ShapeMismatch" );
       ( "effect Ask[A] do ask:A -> Nat end fun main() => (r:Nat) do let bad:Bytes=[7] return \
-         handle s:Ask[Array[Nat,2]] in perform s.ask(bad) with return x=>x ask(v) =>resume(19) end \
+         handle s:Ask[Array[Nat,2]] in perform s.ask(bad) with return x=>x ask(v, k) =>k(19) end \
          end",
         "ShapeMismatch" );
       ( "effect Ask[A] do ask:Nat -> A end fun main() => (r:Nat) do let values:Array[Nat,0]=[] \
-         return handle s:Ask[Nat] in perform s.ask(values[0]) with return x=>x ask(v) =>resume(19) \
+         return handle s:Ask[Nat] in perform s.ask(values[0]) with return x=>x ask(v, k) =>k(19) \
          end end",
         "BoundsError" );
     ];
   let model =
     checked
       "effect Ask[A] do ask:A -> A end fun route(x:I64,y:I64) => (r:I64) do return handle \
-       s:Ask[I64] in perform s.ask(x)-perform s.ask(y) with return value=>value ask(input) \
-       =>resume(input*3+2) end end fun nested(x:I64,y:I64) => (r:I64) do return handle \
-       outer:Ask[I64] in handle inner:Ask[I64] in perform inner.ask(x) with return value=>value \
-       ask(input) =>resume(perform outer.ask(input+y)) end with return value=>value ask(input) \
-       =>resume(input*3+2) end end"
+       s:Ask[I64] in perform s.ask(x)-perform s.ask(y) with return value=>value ask(input, k) \
+       =>k(input*3+2) end end fun nested(x:I64,y:I64) => (r:I64) do return handle outer:Ask[I64] \
+       in handle inner:Ask[I64] in perform inner.ask(x) with return value=>value ask(input, k) \
+       =>k(perform outer.ask(input+y)) end with return value=>value ask(input, k) =>k(input*3+2) \
+       end end"
     |> Prove.admit
   in
   let random = Random.State.make [| 0x45464645; 0x435453 |] in
@@ -318,7 +318,7 @@ let () =
              perform service.ask(input) end";
           write application
             "import \"service.l\" as S fun main() => (r:Nat) do return handle service:S::Ask[Nat] \
-             in S::query[service](19) with return x=>x ask(value) =>resume(value+7) end end";
+             in S::query[service](19) with return x=>x ask(value, k) =>k(value+7) end end";
           let program = L_language.Modules.load ~file:application |> Elaborate.check in
           let projection = Facts.project program in
           List.iter

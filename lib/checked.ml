@@ -9,6 +9,7 @@ type typ =
   | Product of typ list
   | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
+  | AffineFunction of typ list * typ * Effect_row.t
   | Function of typ list * typ * Effect_row.t
   | Ranked of int list * typ
   | Storage of typ * Storage.authority
@@ -17,6 +18,7 @@ type typ =
 
 and capability =
   | RegionScope
+  | Store of typ
   | Declared of {
       family : string;
       arguments : typ list;
@@ -42,6 +44,7 @@ let total_arrow = function
    when the operation types do not mention some arguments. *)
 let capability_types = function
   | RegionScope -> []
+  | Store t -> [ t ]
   | Declared { arguments; operations; _ } ->
       arguments
       @ List.concat_map
@@ -50,6 +53,7 @@ let capability_types = function
 
 let map_capability f = function
   | RegionScope -> RegionScope
+  | Store t -> Store (f t)
   | Declared { family; arguments; operations } ->
       let map_operation (name, request, protocol) =
         let protocol = match protocol with Abort -> Abort | Once t -> Once (f t) in
@@ -98,7 +102,7 @@ and node =
   | Quantify of Operator.quantifier * binding * term * term
   | Old of term
   | Resume of binding * term
-  | ResumeScope of binding * term
+  | ResumeScope of binding * bool * term
   | Perform of binding * operation_ref * term list
   | Handle of binding * term * binding * term * (string * binding option * term) list
   | Projection of term * int
@@ -190,6 +194,7 @@ type operation_contract = {
 }
 
 type t = {
+  inferred_copy : (string * string) list;
   callback_contracts : (span * function_id) list;
   functions : function_decl array;
   syntax : Syntax.program;
@@ -231,6 +236,14 @@ let location_of_function source functions (at : Diagnostic.span) =
 let function_at p = location_of_function (fun f -> f.source) p.functions
 let function_by_id p id = p.functions.(id.slot)
 let syntax p = p.syntax
+
+let check_copy_exports p =
+  List.iter
+    (fun (name, parameter) ->
+      if List.mem name p.syntax.module_exports then
+        error nowhere "separate interface for %s must declare %s:Copy" name parameter)
+    p.inferred_copy
+
 let guards p = p.guards
 let calls p = p.calls
 let callback_contracts p = p.callback_contracts
@@ -322,6 +335,8 @@ let rec map_dimensions f = function
           List.map (map_dimensions f) args,
           List.map (fun (n, t) -> (n, Option.map (map_dimensions f) t)) variants )
   | Capability c -> Capability (map_capability (map_dimensions f) c)
+  | AffineFunction (ps, r, row) ->
+      AffineFunction (List.map (map_dimensions f) ps, map_dimensions f r, row)
   | Function (ps, r, row) -> Function (List.map (map_dimensions f) ps, map_dimensions f r, row)
   | Ranked (rs, t) -> Ranked (rs, map_dimensions f t)
   | t -> t
@@ -352,6 +367,15 @@ let source_type at typ =
     | Sum (name, args, _) ->
         Syntax.Named (name, List.map (fun t -> Syntax.TypeArgument (reify t)) args)
     | Product ts -> Syntax.Product (List.map reify ts)
+    | AffineFunction (ps, r, row) ->
+        let row = Effect_row.normalize row in
+        Syntax.AffineFunction
+          ( List.map reify ps,
+            reify r,
+            {
+              Syntax.labels = List.map snd row.labels;
+              tail = Option.map (fun v -> v.Effect_row.name) row.tail;
+            } )
     | Function (ps, r, row) ->
         Syntax.Function
           ( List.map reify ps,
@@ -411,6 +435,8 @@ let rec type_name = function
       family
       ^ if arguments = [] then "" else "[" ^ String.concat "," (List.map type_name arguments) ^ "]"
   | Capability RegionScope -> "Region"
+  | Capability (Store t) -> "Store[" ^ type_name t ^ "]"
+  | AffineFunction (ps, r, row) -> "affine " ^ type_name (Function (ps, r, row))
   | Bottom -> "!"
   | Storage (s, Owner) -> "Buffer[" ^ type_name s ^ "]"
 
@@ -461,6 +487,8 @@ let rec map_type_parameters f = function
         ( n,
           List.map (map_type_parameters f) args,
           List.map (fun (n, t) -> (n, Option.map (map_type_parameters f) t)) variants )
+  | AffineFunction (ps, r, row) ->
+      AffineFunction (List.map (map_type_parameters f) ps, map_type_parameters f r, row)
   | Function (ps, r, row) ->
       Function (List.map (map_type_parameters f) ps, map_type_parameters f r, row)
   | Ranked (rs, t) -> Ranked (rs, map_type_parameters f t)
@@ -483,6 +511,8 @@ let rec map_effect_rows f = function
         ( n,
           List.map (map_effect_rows f) args,
           List.map (fun (n, t) -> (n, Option.map (map_effect_rows f) t)) variants )
+  | AffineFunction (ps, r, row) ->
+      AffineFunction (List.map (map_effect_rows f) ps, map_effect_rows f r, f row)
   | Capability c -> Capability (map_capability (map_effect_rows f) c)
   | t -> t
 
@@ -523,7 +553,7 @@ let rec map_term ~call_site transform (t : term) =
     | Unary (op, x) -> Unary (op, term x)
     | Old x -> Old (term x)
     | Resume (b, x) -> Resume (binding b, term x)
-    | ResumeScope (b, x) -> ResumeScope (binding b, term x)
+    | ResumeScope (b, detached, x) -> ResumeScope (binding b, detached, term x)
     | Binary (op, a, b) -> Binary (op, term a, term b)
     | Primitive (name, args) -> Primitive (name, List.map term args)
     | Call (name, args) -> Call (name, List.map term args)
@@ -624,7 +654,8 @@ let rec statement_terms statements =
 let children t =
   match t.node with
   | Number _ | Boolean _ | StringLiteral _ | Variable _ -> []
-  | Resume (_, x) | ResumeScope (_, x) | Unary (_, x) | Old x | Lambda (_, x) | Projection (x, _) ->
+  | Resume (_, x) | ResumeScope (_, _, x) | Unary (_, x) | Old x | Lambda (_, x) | Projection (x, _)
+    ->
       [ x ]
   | Binary (_, a, b) | Index (a, b) | Quantify (_, _, a, b) -> [ a; b ]
   | Vector xs | Tuple xs | Primitive (_, xs) | Call (_, xs) | ProofApply (_, xs) | Perform (_, _, xs)
@@ -699,8 +730,12 @@ let rec term_has_effects term =
   match term.node with
   | Primitive (`Apply, { typ = Function (parameters, _, row); _ } :: _)
     when (not (Effect_row.has_no_requests row))
-         || List.exists (function Storage _ -> true | _ -> false) parameters ->
+         || List.exists
+              (function Storage _ | Capability (Declared _) -> true | _ -> false)
+              parameters ->
       true
+  | Primitive (`Apply, { typ = AffineFunction _; _ } :: _)
+  | Primitive ((`StorePush | `StoreTake | `StoreSize | `DropOwned), _)
   | Resume _ | ResumeScope _ | Perform _ | Handle _ | Call _
   | Primitive
       ( ( `Fill | `ViewAt | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate
@@ -733,33 +768,91 @@ let rec cannot_fall_through = function
       cannot_fall_through body || cannot_fall_through rest
   | _ :: rest -> cannot_fall_through rest
 
-let check_affine continuation body =
+(* Each path summarizes the strongest use of the binding. A read or a
+   borrow can precede a transfer. Nothing may follow a transfer on that path. *)
+type usage = Unused | Borrowed | Consumed
+
+(* Only the stored components of a value determine whether it can be
+   copied. An ordinary arrow can accept or return a noncopyable value. *)
+let rec copyable parameter = function
+  | AffineFunction _ | Storage _ | Capability _ -> false
+  | TypeParameter (id, _) -> parameter id
+  | Array (item, _) | Ranked (_, item) -> copyable parameter item
+  | Product ts -> List.for_all (copyable parameter) ts
+  | Record (_, args, _, fields) ->
+      List.for_all (copyable parameter) args
+      && List.for_all (fun (_, t) -> copyable parameter t) fields
+  | Sum (_, args, arms) ->
+      List.for_all (copyable parameter) args
+      && List.for_all (fun (_, t) -> Option.fold ~none:true ~some:(copyable parameter) t) arms
+  | Scalar _ | Function _ | Bottom -> true
+
+let unrestricted = copyable (fun _ -> true)
+let definitely_copy = copyable (fun _ -> false)
+
+let check_affine ?moves ~reads ~duplicate owner body =
   let add at a b =
-    if a + b > 1 then error at "affine continuation may be resumed at most once";
-    a + b
+    if a = Consumed && b <> Unused then duplicate at;
+    max a b
   in
   let rec count t =
-    let sequence xs = List.fold_left (fun n t -> add t.span n (count t)) 0 xs in
+    let sequence xs = List.fold_left (fun n t -> add t.span n (count t)) Unused xs in
     match t.node with
-    | Resume (k, x) -> add t.span (count x) (if k.uid = continuation.uid then 1 else 0)
+    | Variable b when b.uid = owner.uid -> (
+        match moves with
+        | Some ids when not (Hashtbl.mem ids t.id) -> Borrowed
+        | _ when Hashtbl.mem reads t.id -> Borrowed
+        | _ -> Consumed)
+    | Primitive ((`Size | `Shape | `RankOf), [ { node = Variable b; _ } ]) when b.uid = owner.uid ->
+        Borrowed
+    | Projection ({ node = Variable b; _ }, _) when b.uid = owner.uid && definitely_copy t.typ ->
+        Borrowed
+    | Index ({ node = Variable b; _ }, i) when b.uid = owner.uid && definitely_copy t.typ ->
+        add t.span Borrowed (count i)
+    | Call (_, args) | Primitive ((`StorePush | `StoreTake), args) ->
+        let use = sequence args in
+        if
+          use = Consumed
+          && List.exists
+               (fun x ->
+                 match x.node with
+                 | Variable b when b.uid = owner.uid -> count x = Borrowed
+                 | _ -> false)
+               args
+        then duplicate t.span;
+        use
+    | Resume (k, x) -> add t.span (count x) (if k.uid = owner.uid then Consumed else Unused)
     | Conditional (c, a, b) -> add t.span (count c) (max (count a) (count b))
     | MatchSum (x, arms) ->
-        add t.span (count x) (List.fold_left (fun n (_, _, b) -> max n (count b)) 0 arms)
-    | (Lambda (_, b) | Quantify (_, _, _, b)) when count b <> 0 ->
-        error t.span "affine continuation cannot escape or be consumed in a repeated computation"
+        add t.span (count x) (List.fold_left (fun n (_, _, b) -> max n (count b)) Unused arms)
+    | Lambda (_, b) -> (
+        match count b with
+        | Unused -> Unused
+        | _ ->
+            (match t.typ with AffineFunction _ -> () | _ -> duplicate t.span);
+            Consumed)
+    | Quantify (_, _, x, b) ->
+        let n = count b in
+        if n = Consumed then duplicate t.span;
+        add t.span (count x) n
     | Handle (_, body, _, returned, clauses) ->
-        List.iter
-          (fun (_, _, c) ->
-            if count c <> 0 then
-              error c.span "an outer continuation cannot be captured by a repeated handler clause")
-          clauses;
-        add t.span (count body) (count returned)
+        let clauses =
+          List.fold_left
+            (fun use (_, _, c) ->
+              match count c with
+              | Consumed ->
+                  duplicate c.span;
+                  Consumed
+              | other -> max use other)
+            Unused clauses
+        in
+        add t.span (add t.span (count body) clauses) (count returned)
     | Block body ->
         let fall, exits = block body in
-        max (Option.value fall ~default:0) exits
+        max (Option.value fall ~default:Unused) exits
     | _ -> sequence (children t)
   and block = function
-    | [] -> (Some 0, 0)
+    | [] -> (Some Unused, Unused)
     | s :: rest -> (
         let prepend n (fall, exits) = (Option.map (add s.span n) fall, add s.span n exits) in
         let fall, exits =
@@ -773,17 +866,17 @@ let check_affine continuation body =
               prepend (count c) (fall, max ea eb)
           | Loop (c, _, _, body) ->
               let fall, exits = block body in
-              if count c <> 0 || Option.value fall ~default:0 <> 0 then
-                error s.span "affine continuation cannot be consumed on a repeated loop path";
-              (Some 0, exits)
+              let repeated = max (count c) (Option.value fall ~default:Unused) in
+              if repeated = Consumed then duplicate s.span;
+              (Some repeated, exits)
           | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> block body
           | Region (_, Some c, body) | Lend (_, Storage.Split (c, _, _), body) ->
               prepend (count c) (block body)
           | _ ->
               let uses =
-                List.fold_left (fun n t -> add t.span n (count t)) 0 (statement_terms [ s ])
+                List.fold_left (fun n t -> add t.span n (count t)) Unused (statement_terms [ s ])
               in
-              if cannot_fall_through [ s ] then (None, uses) else (Some uses, 0)
+              if cannot_fall_through [ s ] then (None, uses) else (Some uses, Unused)
         in
         match fall with
         | None -> (None, exits)
@@ -791,7 +884,7 @@ let check_affine continuation body =
             let fall, more = block rest in
             (Option.map (add s.span n) fall, max exits (add s.span n more)))
   in
-  ignore (count body)
+  count body
 
 let elaborate ~interface_only (syntax : Syntax.program) =
   let next = ref 0 in
@@ -839,6 +932,20 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let effect_sink = ref None in
   let handled_effects = ref [] in
   let continuations = Hashtbl.create 16 in
+  let reads = Hashtbl.create 16 and loans = Hashtbl.create 16 in
+  let copy_parameters = Hashtbl.create 16 in
+  let incoming = Hashtbl.create 16 in
+  let lambda_depth = ref 0 in
+  let origins = Hashtbl.create 16 in
+  let moving = Hashtbl.create 16 in
+  let owned_stores = Hashtbl.create 16 and store_moves = Hashtbl.create 16 in
+  let move_store (arg : term) =
+    match arg.node with
+    | Variable b when Hashtbl.mem owned_stores b.uid -> Hashtbl.replace store_moves arg.id ()
+    | _ -> error arg.span "a borrowed store cannot be transferred"
+  in
+  let store_env = Hashtbl.create 16 in
+  let from_store = Hashtbl.create 16 in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
   let resumptions = ref [] in
   let proof_obligations = ref [] in
@@ -870,6 +977,83 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let bind ?(mutable_ = false) name typ : binding = { uid = fresh (); name; typ; mutable_ } in
   let term span typ node = { id = fresh (); typ; node; span } in
   let require at condition message = if not condition then error at "%s" message in
+  let need_copy at typ =
+    require at
+      (copyable
+         (fun id ->
+           Hashtbl.replace copy_parameters id ();
+           true)
+         typ)
+      ("value of type " ^ type_name typ ^ " cannot be copied")
+  in
+  let check_owner ?moves (b : binding) body =
+    if not (definitely_copy b.typ) then
+      let duplicate at = need_copy at b.typ in
+      let usage = check_affine ?moves ~reads ~duplicate b body in
+      if usage = Consumed && Hashtbl.mem loans b.uid then duplicate body.span
+  in
+  (* Preserve the lexical owner through aliases, aggregates and closures.
+     Ordinary owned functions have no region dependency. *)
+  let roots (b : binding) = Option.value ~default:[] (Hashtbl.find_opt origins b.uid) in
+  let mark_input (p : binding) =
+    if not (definitely_copy p.typ) then (
+      Hashtbl.add incoming p.uid ();
+      Hashtbl.add origins p.uid [ p ])
+  in
+  let rec dependencies (t : term) =
+    match Hashtbl.find_opt from_store t.id with
+    | Some q -> [ q ]
+    | None -> (
+        match t.node with
+        | Variable b -> roots b
+        | Resume (k, x) -> roots k @ dependencies x
+        | _ -> List.concat_map dependencies (children t))
+  in
+  let rec sources t =
+    if definitely_copy t.typ then []
+    else
+      let uses =
+        match Hashtbl.find_opt from_store t.id with
+        | Some q -> [ q ]
+        | None -> (
+            match t.node with
+            | Variable b -> roots b
+            | Lambda (params, _) ->
+                List.filter
+                  (fun b -> not (List.exists (fun p -> b.uid = p.uid) params))
+                  (dependencies t)
+            | Block body -> exits body
+            | Conditional (_, a, b) -> sources a @ sources b
+            | MatchSum (_, arms) -> List.concat_map (fun (_, _, b) -> sources b) arms
+            | Resume (_, x) -> sources x
+            | Handle (_, _, _, returned, clauses) ->
+                sources returned @ List.concat_map (fun (_, _, c) -> sources c) clauses
+            | Primitive (`Apply, args) -> List.concat_map sources args
+            | _ -> List.concat_map sources (children t))
+      in
+      List.sort_uniq (fun a b -> compare a.uid b.uid) uses
+  and exits body =
+    List.concat_map
+      (fun s ->
+        match s.operation with
+        | Return t -> sources t
+        | Branch (_, a, b) -> exits a @ exits b
+        | Region (_, _, b) | Loop (_, _, _, b) | Lend (_, _, b) -> exits b
+        | _ -> [])
+      body
+  in
+  let inherit_roots b x = Hashtbl.replace origins b.uid (sources x) in
+  let transfer at (q : binding) x =
+    List.iter
+      (fun k ->
+        if Hashtbl.mem continuations k.uid then (
+          require at (Hashtbl.mem store_env q.uid) "a handler needs an enclosing store";
+          Hashtbl.add moving k.uid q)
+        else if Hashtbl.mem incoming k.uid then (
+          if Hashtbl.mem store_env q.uid || Hashtbl.mem owned_stores q.uid then need_copy at k.typ)
+        else require at (k.uid = q.uid) "cannot widen a stored value's lifetime")
+      (sources x)
+  in
   let rec contains_permission = function
     | Storage _ | Capability _ -> true
     | Product ts -> List.exists contains_permission ts
@@ -882,6 +1066,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     | Array (t, _) -> contains_permission t
     | Ranked (_, t) -> contains_permission t
     | _ -> false
+  in
+  let rec transferable = function
+    | Capability (Store t) -> transferable t
+    | t -> unrestricted t && not (contains_permission t)
   in
   let unique at names =
     let seen = Hashtbl.create 16 in
@@ -943,7 +1131,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               else
                 let b = lookup at env name in
                 require at
-                  (match b.typ with Capability _ -> true | _ -> false)
+                  (match b.typ with Capability (Declared _) -> true | _ -> false)
                   "effect row must name an effect instance";
                 (b.uid, b.name))
         row.labels
@@ -991,13 +1179,16 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             Effect_row.check_allowed (Effect_row.requests actual) (Effect_row.requests allowed))
   in
   let borrowed_type at root family scalar =
-    require at
-      (match scalar with
-      | Scalar s -> numeric s || s = Syntax.Bool
-      | TypeParameter _ -> true
-      | _ -> false)
-      "borrowed resources support numeric and Bool elements";
-    if family = "MutSlice" then Storage (scalar, Interval (root, [])) else Storage (scalar, Owner)
+    if family = "value" then error at "value borrows require a named parameter"
+    else if family = "Store" then Capability (Store scalar)
+    else (
+      require at
+        (match scalar with
+        | Scalar s -> numeric s || s = Syntax.Bool
+        | TypeParameter _ -> true
+        | _ -> false)
+        "borrowed resources support numeric and Bool elements";
+      if family = "MutSlice" then Storage (scalar, Interval (root, [])) else Storage (scalar, Owner))
   in
   let rec translate_type ?(parameters = []) ?(dimensions = []) env at source =
     let recurse = translate_type ~parameters ~dimensions env at in
@@ -1007,6 +1198,13 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     | Syntax.Named (name, []) when List.mem_assoc name parameters -> List.assoc name parameters
     | Syntax.Named (name, _) when List.mem_assoc name parameters ->
         error at "type parameter %s has kind Type and cannot be applied" name
+    | Syntax.Named ("Store", [ TypeArgument item ])
+      when not
+             (List.exists (fun (d : Syntax.record_decl) -> d.record_name = "Store") syntax.records
+             || List.exists (fun (d : Syntax.sum_decl) -> d.sum_name = "Store") syntax.sums) ->
+        let item = recurse item in
+        require at (transferable item) "a movable store must own its entire contents";
+        Capability (Store item)
     | Syntax.Named (name, arguments) -> (
         match
           List.find_opt (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
@@ -1072,12 +1270,35 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     | Syntax.Result (a, b) ->
         recurse (Syntax.Named ("Result", [ Syntax.TypeArgument a; Syntax.TypeArgument b ]))
     | Syntax.Bytes -> Array (Scalar Syntax.Nat, [ Dynamic (fresh ()) ])
-    | Syntax.Function (ps, r, row) ->
+    | (Syntax.Function (ps, r, row) | Syntax.AffineFunction (ps, r, row)) as arrow -> (
         let parameter = function
+          | Syntax.Named (name, args)
+            when List.exists
+                   (fun (d : Syntax.effect_decl) -> d.effect_name = name)
+                   (Syntax.standard_effects () @ syntax.effect_declarations) ->
+              let args =
+                List.map
+                  (function
+                    | Syntax.TypeArgument t -> recurse t
+                    | _ -> error at "an effect parameter needs type arguments")
+                  args
+              in
+              with_expansion at name (fun () -> effect_type env parameters at name args)
           | Syntax.Borrowed (family, scalar) -> borrowed_type at (fresh ()) family (recurse scalar)
           | typ -> recurse typ
         in
-        Function (List.map parameter ps, recurse r, translate_row env at row)
+        let ps = List.map parameter ps and result = recurse r in
+        require at
+          ((not (contains_permission result))
+          && List.for_all
+               (function
+                 | Storage _ | Capability (Declared _) -> true | t -> not (contains_permission t))
+               ps)
+          "affine arguments and results require a named function";
+        let row = translate_row env at row in
+        match arrow with
+        | Syntax.AffineFunction _ -> AffineFunction (ps, result, row)
+        | _ -> Function (ps, result, row))
     | Syntax.Ranked (callback, ranks) ->
         let ranks =
           List.map
@@ -1110,8 +1331,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         Symbol (b.uid, name)
     | _ ->
         error e.span "shape expressions currently require a constant or a Nat dimension parameter"
-  in
-  let effect_type env parameters at kind arguments =
+  and effect_type env parameters at kind arguments =
     require at
       (List.for_all (fun argument -> not (contains_permission argument)) arguments)
       "effect type arguments cannot contain resource permissions";
@@ -1144,6 +1364,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 borrowed_type at (fresh ()) family (translate_type ~parameters env at scalar)
             | source -> translate_type ~parameters env at source
           in
+          require at
+            (match request with Storage _ -> true | _ -> not (contains_permission request))
+            "an effect request cannot contain an affine value";
           let response = Option.map (translate_type ~parameters env at) op.response in
           require at
             (List.for_all (fun t -> not (contains_permission t)) (Option.to_list response))
@@ -1280,10 +1503,19 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   in
   let parameter ~parameters env at name source =
     match source with
+    | Syntax.Borrowed ("value", element) ->
+        let t = translate_type ~parameters env at element in
+        require at (not (contains_permission t)) "cannot borrow a nested permission";
+        let b = bind name t in
+        Hashtbl.add loans b.uid ();
+        b
     | Syntax.Borrowed (family, element) ->
         let b = bind name unit in
         { b with typ = borrowed_type at b.uid family (translate_type ~parameters env at element) }
-    | _ -> bind name (translate_type ~parameters env at source)
+    | _ ->
+        let p = bind name (translate_type ~parameters env at source) in
+        (match p.typ with Capability (Store _) -> Hashtbl.add owned_stores p.uid () | _ -> ());
+        p
   in
   let protocols = Syntax.prelude.protocols @ syntax.protocols in
   unique nowhere (List.map (fun p -> p.Syntax.capability_name) protocols);
@@ -1391,8 +1623,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             in
             let subject = bound.subject in
             let label_kind =
-              if List.exists (fun p -> p.Syntax.capability_name = label) protocols then
-                Kind.Constraint
+              if label = "Copy" || List.exists (fun p -> p.Syntax.capability_name = label) protocols
+              then Kind.Constraint
               else Effect
             in
             let subject_kind =
@@ -1407,6 +1639,12 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               Hashtbl.replace table id ((value, bound.lacks) :: previous)
             in
             match (List.assoc_opt subject type_parameters, List.assoc_opt subject rows) with
+            | Some (TypeParameter (id, _)), _ when label = "Copy" ->
+                require source.span
+                  ((not bound.lacks) && args = [])
+                  "Copy requires a positive type bound";
+                add type_bounds id label;
+                Hashtbl.replace copy_parameters id ()
             | Some (TypeParameter (id, _) as t), _ ->
                 Kind.apply source.span
                   { inputs = [ Type ]; output = Constraint }
@@ -1435,7 +1673,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     Effect_row.assume_absent static row
                 | None -> (
                     match List.assoc_opt label env_with_instances with
-                    | Some { typ = Capability _; uid; _ } when args = [] ->
+                    | Some { typ = Capability (Declared _); uid; _ } when args = [] ->
                         add effect_bounds id (`Instance uid)
                     | _ ->
                         let arguments =
@@ -1465,7 +1703,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                  || List.exists
                       (fun ty ->
                         let rec mentions = function
-                          | Syntax.Function (ps, r, row) ->
+                          | Syntax.AffineFunction (ps, r, row) | Syntax.Function (ps, r, row) ->
                               List.mem n row.labels || mentions r || List.exists mentions ps
                           | Product ts -> List.exists mentions ts
                           | Result (a, b) -> mentions a || mentions b
@@ -1745,7 +1983,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     let resources =
       List.filter_map
         (fun (typ, (argument : term)) ->
-          if contains_permission typ then
+          if match typ with Capability (Declared _) -> false | _ -> contains_permission typ then
             match argument.node with
             | Variable b -> Some b
             | _ -> error argument.span "borrowed argument must be a direct resource binding"
@@ -1783,7 +2021,18 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                  row.labels;
                row)
              argument.typ))
-      (args @ callbacks);
+      (* Store contents have latent effects. Check the row of the invoked
+         callback and the effect instances of the callee at this call. *)
+      (List.filter
+         (fun (x : term) ->
+           match x.typ with
+           | Capability (Store _) -> false
+           | AffineFunction _ ->
+               List.exists
+                 (fun (b : binding) -> match b.typ with Storage _ -> true | _ -> false)
+                 resources
+           | _ -> true)
+         (args @ callbacks));
     resource_calls := (at, resources, instances @ !callback_instances) :: !resource_calls
   in
 
@@ -1802,6 +2051,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         shapes_established t u
         && List.length ds = List.length es
         && List.for_all2 (fun d e -> d = e || match d with Dynamic _ -> true | _ -> false) ds es
+    | Capability (Store t), Capability (Store u) -> shapes_established t u
+    | ( (AffineFunction (ps, r, _) | Function (ps, r, _)),
+        (AffineFunction (qs, s, _) | Function (qs, s, _)) ) ->
+        List.for_all2 shapes_established qs ps && shapes_established r s
     | Record (_, _, ds, []), Record (_, _, es, []) ->
         shapes_established (Array (unit, ds)) (Array (unit, es))
     | Record (_, _, _, ts), Record (_, _, _, us) ->
@@ -1861,7 +2114,11 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             | None, None -> ()
             | _ -> assert false)
           variants branches
-    | Function (ps, r, row), Function (qs, s, actual) when List.length ps = List.length qs ->
+    | AffineFunction _, Function (qs, s, row) when expression ->
+        unify_type ~widen at expected (AffineFunction (qs, s, row))
+    | AffineFunction (ps, r, row), AffineFunction (qs, s, actual)
+    | Function (ps, r, row), Function (qs, s, actual)
+      when List.length ps = List.length qs ->
         List.iter2 (unify_type at) ps qs;
         unify_type at r s;
         unify_rows ~widen at row actual;
@@ -1871,6 +2128,12 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             && shapes_established (resolve_type r) (resolve_type s))
             "safe arrow requires established argument and result shapes"
     | Ranked (rs, t), Ranked (ss, u) when rs = ss -> unify_type ~widen at t u
+    | Capability (Store a), Capability (Store b) ->
+        unify_type at a b;
+        let a, b = (resolve_type a, resolve_type b) in
+        require at
+          (shapes_established a b && shapes_established b a)
+          "mutable stores require matching element shapes"
     | Capability (Declared a), Capability (Declared b) when a.family = b.family ->
         List.iter2 (unify_type at) a.arguments b.arguments
     | Storage (s, Owner), Storage (t, Owner) | Storage (s, Interval _), Storage (t, Interval _) ->
@@ -2359,9 +2622,15 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           (not (Hashtbl.mem packages b.uid || Hashtbl.mem loan_functions b.uid))
           "a lexical loan must be projected or invoked in its scope";
         require e.span
-          (not (Hashtbl.mem continuations b.uid))
-          "affine continuations can only be consumed by resume";
+          ((not !specification) || unrestricted b.typ
+          || match b.typ with Storage _ -> true | _ -> false)
+          "an affine value cannot be consumed in a specification";
         (match b.typ with
+        | Capability (Store _) ->
+            require e.span (not !specification) "a store cannot be used in a specification";
+            require e.span
+              (match expected with Some (Capability (Store _)) -> true | _ -> false)
+              "a store requires a store parameter"
         | Capability _ -> error e.span "effect instances are used only as operation qualifiers"
         | _ -> ());
         let b = local_instance b in
@@ -2533,7 +2802,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           | _ -> List.for_all stable (children t)
         in
         let premises = List.filter stable context in
-        let body, _ = check_block caller premises (fun () -> !result) register env premises body in
+        let body, _ =
+          check_block ~outer:env caller premises (fun () -> !result) register env premises body
+        in
         let typ =
           if cannot_fall_through body then if !returned then Option.get !result else Bottom
           else (
@@ -2562,8 +2833,10 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     (Option.is_some binder = Option.is_some payload)
                     "constructor pattern has the wrong payload arity";
                   let b = Option.map (fun n -> bind n (Option.get payload)) binder in
+                  Option.iter (fun b -> inherit_roots b x) b;
                   let env = List.map (fun (b : binding) -> (b.name, b)) (Option.to_list b) @ env in
                   let body = elaborate_expr env context caller ?expected:!result body in
+                  Option.iter (fun b -> check_owner b body) b;
                   (match !result with
                   | None when body.typ <> Bottom -> result := Some body.typ
                   | Some t -> compatible body.span t body.typ
@@ -2585,7 +2858,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             | Some (kind, result) ->
                 (match kind with
                 | Scalar_index -> guard e.span "index bounds"
-                | Index_array _ -> guard e.span "gather bounds and allocation"
+                | Index_array _ ->
+                    need_copy e.span result;
+                    guard e.span "gather bounds and allocation"
                 | Coordinate 0 -> ()
                 | Coordinate _ -> guard e.span "multidimensional index bounds");
                 make result (Index (x, i))
@@ -2604,18 +2879,44 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         in
         let x = elaborate_expr entry_env [] caller ?expected x in
         make x.typ (Old x)
-    | Syntax.Resume value ->
-        require e.span (not !specification) "resume cannot occur in a specification";
-        let continuation =
-          match List.assoc_opt "$resume" env with
-          | Some continuation -> continuation
-          | None ->
-              error e.span "resume requires an enclosing operation clause that does not return !"
+    | Syntax.Call
+        ( { node = Name (("storePush" | "storeTake" | "storeSize") as op); _ },
+          { node = Name name; _ } :: args )
+      when not (has_function caller op) -> (
+        require e.span (not !specification) "a store operation cannot occur in a specification";
+        let q = lookup e.span env name in
+        let item =
+          match q.typ with Capability (Store t) -> t | _ -> error e.span "expected a store"
         in
-        let response, result = Hashtbl.find continuations continuation.uid in
-        let value = recurse ~expected:response value in
-        compatible value.span response value.typ;
-        make result (Resume (continuation, value))
+        let source = make q.typ (Variable q) in
+        match (op, args, item) with
+        | "storeSize", [], _ -> make (Scalar Nat) (Primitive (`StoreSize, [ source ]))
+        | "storeTake", [ index ], _ ->
+            let i = check_expr env context caller (Scalar Nat) index in
+            guard e.span "store index bounds";
+            let pop = make item (Primitive (`StoreTake, [ source; i ])) in
+            Hashtbl.add from_store pop.id q;
+            pop
+        | "storePush", [ x ], Capability (Store _) ->
+            let child = check_expr env context caller item x in
+            move_store child;
+            make unit (Primitive (`StorePush, [ source; child ]))
+        | "storePush", [ x ], _ when not (contains_permission item) ->
+            let x = check_expr env context caller item x in
+            transfer e.span q x;
+            make unit (Primitive (`StorePush, [ source; x ]))
+        | _ -> error e.span "invalid store operation or element")
+    | Syntax.Call ({ node = Name "drop"; _ }, [ { node = Name name; _ } ])
+      when List.mem_assoc name env && not (has_function caller "drop") ->
+        let k = lookup e.span env name in
+        let x = make k.typ (Variable k) in
+        require e.span
+          ((not !specification)
+          && (not (unrestricted k.typ))
+          && (not (contains_permission k.typ))
+          && List.for_all (fun q -> Hashtbl.mem store_env q.uid) (sources x))
+          "drop requires an owned affine value";
+        make unit (Primitive (`DropOwned, [ x ]))
     | Syntax.Perform (name, operation, args) -> (
         require e.span (not !specification) "effect operations cannot occur in a specification";
         if
@@ -2718,7 +3019,16 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               in
               (match request with
               | Storage _ -> check_resource_call env e.span [ request ] arguments [] []
-              | _ -> ());
+              | _ ->
+                  List.iter
+                    (fun arg ->
+                      List.iter
+                        (fun (root : binding) ->
+                          require arg.span (Hashtbl.mem incoming root.uid)
+                            "a scoped value cannot escape through an effect request";
+                          need_copy arg.span root.typ)
+                        (sources arg))
+                    arguments);
               let result =
                 match response with
                 | Abort -> Bottom
@@ -2770,23 +3080,60 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               elaborate_expr ((name, instance) :: env) context caller ?expected:body_expected body)
         in
         let result = bind result body.typ in
+        inherit_roots result body;
         let returned =
           elaborate_expr ((result.name, result) :: local) context caller ?expected returned
+        in
+        check_owner result returned;
+        (* The response runs the remainder of the computation and the return
+           arm. Keep the ambient effects on the continuation, including a
+           polymorphic callback tail. Inner delimiters own their local labels. *)
+        let captured =
+          let ambient (id, _) = id < 0 || List.exists (fun (_, b) -> b.uid = id) env in
+          let rec collect row term =
+            let more =
+              match term.node with
+              | Perform (b, _, _) -> Effect_row.make [ (b.uid, b.name) ]
+              | Call _ ->
+                  Option.value (List.assoc_opt term.id !call_effects) ~default:Effect_row.empty
+              | Primitive
+                  (`Apply, { typ = Function (_, _, row) | AffineFunction (_, _, row); _ } :: _) ->
+                  row
+              | Variable { typ = Capability (Declared _); uid; name; _ } ->
+                  Effect_row.make [ (uid, name) ]
+              | _ -> Effect_row.empty
+            in
+            let more = Effect_row.normalize more in
+            let row = Effect_row.union row { more with labels = List.filter ambient more.labels } in
+            match term.node with Lambda _ -> row | _ -> List.fold_left collect row (children term)
+          in
+          row_check e.span (fun () -> collect (collect Effect_row.empty body) returned)
         in
         let result_type = ref returned.typ in
         let clauses =
           List.map
-            (fun (operation, argument, clause) ->
+            (fun (operation, argument, (clause : Syntax.expr)) ->
               let request, response = Option.get (effect_signature typ operation) in
               require e.span
-                (Option.is_some argument || request = unit)
+                (argument <> [] || request = unit)
                 "handler clause needs its request binder";
+              let argument, named =
+                match (argument, request, response) with
+                | [], ty, Abort when ty = unit -> (None, None)
+                | [ name ], ty, Once _ when ty = unit -> (None, Some name)
+                | [ name ], _, Abort -> (Some name, None)
+                | [ name; k ], _, Once _ ->
+                    require clause.span (name <> k) "duplicate handler binder";
+                    (Some name, Some k)
+                | _, _, Abort -> error clause.span "abortive operation has no continuation"
+                | _ -> error clause.span "expected a request and one continuation binder"
+              in
               let argument = Option.map (fun name -> bind name request) argument in
               (* Each operation clause starts a new lexical resume scope, including
                  abortive clauses: they must not expose an outer continuation. *)
               let clause_env =
                 List.map (fun b -> (b.name, b)) (Option.to_list argument)
-                @ List.remove_assoc "$resume" local
+                @ List.filter (fun (_, b) -> not (Hashtbl.mem continuations b.uid)) local
               in
               let continuation =
                 match response with
@@ -2796,12 +3143,15 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                       if !result_type = Bottom then Option.value expected ~default:Bottom
                       else !result_type
                     in
-                    let k = bind "$resume" (Function ([ response ], result, Effect_row.empty)) in
-                    Hashtbl.add continuations k.uid (response, result);
+                    let k =
+                      bind (Option.get named) (AffineFunction ([ response ], result, captured))
+                    in
+                    Hashtbl.add continuations k.uid !lambda_depth;
+                    Hashtbl.add origins k.uid [ k ];
                     Some k
               in
               let clause_env =
-                List.map (fun b -> (b.name, b)) (Option.to_list continuation) @ clause_env
+                match continuation with None -> clause_env | Some b -> (b.name, b) :: clause_env
               in
               let clause_expected = if !result_type = Bottom then expected else Some !result_type in
               let clause =
@@ -2893,7 +3243,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                                (Effect_row.has_no_requests
                                   (Hashtbl.find function_rows callee.spelling)) ->
                        error term.span "operation clause exceeds its declared resource footprint"
-                   | Primitive (`Apply, { typ = Function (_, _, row); _ } :: args)
+                   | Primitive
+                       ( `Apply,
+                         { typ = Function (_, _, row) | AffineFunction (_, _, row); _ } :: args )
                      when passes_protected_resource args || not (Effect_row.has_no_requests row) ->
                        error term.span "operation clause exceeds its declared resource footprint"
                    | Primitive (op, args) when passes_protected_resource args -> (
@@ -2906,14 +3258,39 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                    List.iter check_footprint (children term)
                  in
                  check_footprint clause);
+              Option.iter
+                (fun (b : binding) ->
+                  match b.typ with Storage _ -> () | _ -> check_owner b clause)
+                argument;
               Option.iter (fun typ -> compatible clause.span typ clause.typ) clause_expected;
               if !result_type = Bottom then result_type := clause.typ;
               let clause =
                 match continuation with
                 | None -> clause
                 | Some k ->
-                    check_affine k clause;
-                    term clause.span clause.typ (ResumeScope (k, clause))
+                    check_owner k clause;
+                    require clause.span
+                      (not (List.exists (fun b -> b.uid = k.uid) (sources clause)))
+                      "a handler cannot return its own suspended activation";
+                    let rec indirect t =
+                      match t.node with
+                      | Variable b -> b.uid = k.uid
+                      | _ -> List.exists indirect (children t)
+                    in
+                    let protocol =
+                      List.find
+                        (fun (op : Syntax.effect_operation) -> op.operation = operation)
+                        declaration.operations
+                    in
+                    if
+                      protocol.response_condition <> None
+                      || state <> None || spec.handler_invariants <> []
+                      || spec.answer_condition <> None
+                    then
+                      require clause.span
+                        (not (indirect clause))
+                        "a handler protocol requires a direct continuation call";
+                    term clause.span clause.typ (ResumeScope (k, Hashtbl.mem moving k.uid, clause))
               in
               (operation, argument, clause))
             clauses
@@ -2957,6 +3334,97 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             (instance.uid, { private_state; handler_invariants; answer_condition })
             :: !handler_contracts;
         let handler = make !result_type (Handle (instance, body, result, returned, clauses)) in
+        (* A detached delimiter can outlive the invocation that created it.
+           Only immutable data and capabilities live at the queue boundary may
+           cross it. Local storage inside the delimiter moves with its frames. *)
+        let destinations =
+          List.concat_map
+            (fun (_, _, (cl : term)) ->
+              match cl.node with ResumeScope (k, _, _) -> Hashtbl.find_all moving k.uid | _ -> [])
+            clauses
+        in
+        (* An indirect invocation leaves a resumer frame on the live
+           delimiter. A subsequent transfer cannot detach that frame. *)
+        if destinations <> [] then
+          List.iter
+            (fun (_, _, clause) ->
+              match clause.node with
+              | ResumeScope (k, _, body) ->
+                  let depends arg = List.exists (fun root -> root.uid = k.uid) (sources arg) in
+                  let rec inspect t =
+                    match t.node with
+                    | Lambda _ -> ()
+                    | (Primitive (`Apply, args) | Call (_, args))
+                      when List.exists depends args
+                           && not
+                                (List.exists
+                                   (fun (a : term) ->
+                                     match a.typ with Capability (Store _) -> true | _ -> false)
+                                   args) ->
+                        error t.span
+                          "a transferable handler requires direct tail calls for immediate \
+                           resumption"
+                    | _ -> List.iter inspect (children t)
+                  in
+                  inspect body
+              | _ -> ())
+            clauses;
+        List.iter
+          (fun (q : binding) ->
+            require e.span
+              (List.exists (fun (_, b) -> b.uid = q.uid) env)
+              "a continuation must move to an enclosing region";
+            require e.span
+              (List.for_all
+                 (fun (op : Syntax.effect_operation) -> op.response_condition = None)
+                 declaration.operations)
+              "a delayed response requires an unconstrained response protocol";
+            require e.span
+              (state = None && handler_invariants = [] && answer_condition = None)
+              "a transferable handler cannot export a private protocol state";
+            let outer = Hashtbl.find store_env q.uid in
+            let live uid = uid = q.uid || List.exists (fun (_, b) -> b.uid = uid) outer in
+            List.iter
+              (fun (id, _) ->
+                require e.span (id < 0 || live id) "effect does not outlive the continuation region")
+              captured.labels;
+            let check (b : binding) =
+              if List.exists (fun (_, v) -> v.uid = b.uid) env then (
+                require e.span
+                  ((not b.mutable_)
+                  && (not (Hashtbl.mem loans b.uid))
+                  && List.for_all (fun source -> Hashtbl.mem incoming source.uid) (roots b))
+                  "a movable continuation cannot capture a mutable binding or another continuation";
+                (match b.typ with
+                | (Storage _ | Capability (Store _)) when b.uid <> q.uid ->
+                    error e.span "cannot transfer an external borrow with a continuation"
+                | Capability _ ->
+                    require e.span (live b.uid)
+                      "capability does not outlive the continuation region"
+                | _ -> ());
+                ignore
+                  (map_effect_rows
+                     (fun row ->
+                       List.iter
+                         (fun (id, _) ->
+                           require e.span
+                             (id < 0 || live id)
+                             "callback capability does not outlive the continuation region")
+                         (Effect_row.normalize row).labels;
+                       row)
+                     b.typ))
+            in
+            let rec visit t =
+              (match t.node with
+              | Variable b | Perform (b, _, _) | Resume (b, _) -> check b
+              | Call _ ->
+                  List.iter check (Option.value (List.assoc_opt t.id !instance_calls) ~default:[])
+              | Block xs -> List.iter check (block_writes xs)
+              | _ -> ());
+              List.iter visit (children t)
+            in
+            visit handler)
+          destinations;
         match state with
         | None -> handler
         | Some (cell, init) ->
@@ -2974,6 +3442,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           | _ -> error domain.span "quantifier domain must be a vector"
         in
         let binding = bind name s in
+        inherit_roots binding domain;
         let previous = !specification_binders in
         if !specification then specification_binders := binding :: previous;
         let body =
@@ -2982,9 +3451,14 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             (fun () -> elaborate_expr ((name, binding) :: env) context caller ~expected:bool body)
         in
         compatible body.span bool body.typ;
+        check_owner binding body;
         make bool (Quantify (q, binding, domain, body))
     | Syntax.Lambda _ | Syntax.Name _ ->
-        let hints = match expected with Some (Function (ps, _, _)) -> Some ps | _ -> parameters in
+        let hints =
+          match expected with
+          | Some (Function (ps, _, _) | AffineFunction (ps, _, _)) -> Some ps
+          | _ -> parameters
+        in
         let params, build_body =
           match e.node with
           | Syntax.Name name ->
@@ -3031,7 +3505,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                                 name
                         in
                         require e.span
-                          (not (contains_permission typ))
+                          (match typ with
+                          | Capability (Declared _) -> true
+                          | _ -> not (contains_permission typ))
                           "borrowed parameters need explicit types";
                         ignore
                           (map_type_parameters
@@ -3050,14 +3526,37 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                             borrowed_type e.span b.uid family
                               (translate_local caller env e.span scalar);
                         }
+                    | Some (Syntax.Named (family, args))
+                      when List.exists
+                             (fun (d : Syntax.effect_decl) -> d.effect_name = family)
+                             (Syntax.standard_effects () @ syntax.effect_declarations) ->
+                        let args =
+                          List.map
+                            (function
+                              | Syntax.TypeArgument ty -> translate_local caller env e.span ty
+                              | _ -> error e.span "an effect parameter needs type arguments")
+                            args
+                        in
+                        bind name
+                          (effect_type env
+                             (Hashtbl.find type_environments caller)
+                             e.span family args)
                     | Some ty -> bind name (translate_local caller env e.span ty))
                   params,
                 fun env expected -> elaborate_expr env context caller ?expected body )
           | _ -> assert false
         in
+        List.iter
+          (fun (p : binding) ->
+            match p.typ with
+            | Capability (Store _) -> error e.span "store parameters require a named function"
+            | Capability _ | Storage _ -> ()
+            | _ -> mark_input p)
+          params;
         let result_context =
           match expected with
-          | Some (Function (ps, r, _)) when List.length ps = List.length params ->
+          | Some (Function (ps, r, _) | AffineFunction (ps, r, _))
+            when List.length ps = List.length params ->
               List.iter2 (fun (p : binding) t -> compatible e.span p.typ t) params ps;
               Some r
           | _ -> None
@@ -3079,9 +3578,11 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         let effects = ref [] in
         effect_sink := Some effects;
         handled_effects := [];
+        incr lambda_depth;
         let body =
           Fun.protect
             ~finally:(fun () ->
+              decr lambda_depth;
               effect_sink := previous_sink;
               handled_effects := previous_handled)
             (fun () ->
@@ -3097,6 +3598,19 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               List.fold_left Effect_row.union Effect_row.empty
                 (List.map Effect_row.requests !effects))
         in
+        let row =
+          List.fold_left
+            (fun row (b : binding) ->
+              match b.typ with
+              | Capability (Declared _) ->
+                  require e.span
+                    (not (type_uses_instance b.uid body.typ))
+                    "callback instance escapes in the result type";
+                  effect_escape_checks := (e.span, b.uid, body.typ) :: !effect_escape_checks;
+                  Effect_row.remove b.uid row
+              | _ -> row)
+            row params
+        in
         let trap =
           List.exists
             (fun row -> List.mem Effect_row.trap (Effect_row.normalize row).labels)
@@ -3106,7 +3620,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           trap
           &&
           match expected with
-          | Some (Function (_, _, row)) -> Effect_row.excludes Effect_row.trap row
+          | Some (Function (_, _, row) | AffineFunction (_, _, row)) ->
+              Effect_row.excludes Effect_row.trap row
           | _ -> false
         in
         let row =
@@ -3143,7 +3658,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                (List.sort_uniq compare (List.map (fun (b : binding) -> (b.uid, b.name)) scoped)))
         in
         let outer_resource (b : binding) =
-          (match b.typ with Storage _ -> true | _ -> false)
+          (match b.typ with Storage _ | Capability (Store _) -> true | _ -> false)
           && List.exists (fun (_, outer) -> outer.uid = b.uid) env
         in
         let resources =
@@ -3222,6 +3737,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 ( n,
                   List.map hide_local_dimensions args,
                   List.map (fun (n, t) -> (n, Option.map hide_local_dimensions t)) variants )
+          | AffineFunction (ps, r, row) ->
+              AffineFunction (List.map hide_local_dimensions ps, hide_local_dimensions r, row)
           | Function (ps, r, row) ->
               Function (List.map hide_local_dimensions ps, hide_local_dimensions r, row)
           | Ranked (rs, t) -> Ranked (rs, hide_local_dimensions t)
@@ -3233,10 +3750,31 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           | _, None -> (result_at result_context body.typ, Effect_row.open_inferred row)
           | _ -> (result_at result_context body.typ, row)
         in
+        List.iter
+          (fun (b : binding) ->
+            match b.typ with Storage _ | Capability _ -> () | _ -> check_owner b body)
+          params;
+        (* Array combinators supply parameter hints even when their result
+           type is unknown. They can call the same closure for many cells. *)
+        let reusable =
+          Option.is_some parameters || match expected with Some (Function _) -> true | _ -> false
+        in
+        let affine = ref (match expected with Some (AffineFunction _) -> true | _ -> false) in
+        let rec capture t =
+          (match t.node with
+          | Variable b when List.exists (fun (_, outer) -> outer.uid = b.uid) env ->
+              require t.span (not (Hashtbl.mem loans b.uid)) "cannot capture a borrowed value";
+              if not (contains_permission b.typ || copyable (Hashtbl.mem copy_parameters) b.typ)
+              then if reusable then need_copy t.span b.typ else affine := true
+          | _ -> ());
+          List.iter capture (children t)
+        in
+        capture body;
+        let inputs = List.map (fun (b : binding) -> b.typ) params
+        and result = hide_local_dimensions result in
         let closure =
           make
-            (Function
-               (List.map (fun (b : binding) -> b.typ) params, hide_local_dimensions result, row))
+            (if !affine then AffineFunction (inputs, result, row) else Function (inputs, result, row))
             (Lambda (params, body))
         in
         if check_trap then checked_closures := closure.id :: !checked_closures;
@@ -3415,14 +3953,31 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             in
             let callback = term fn.span callback_type (Primitive (`RankCallback, [ fn ])) in
             ranked_application env e ranks callback arguments
-        | _, Function (ts, out, row) ->
-            use_row e.span caller row;
+        | _, (Function (ts, out, row) | AffineFunction (ts, out, row)) -> (
+            let direct =
+              match fn.node with
+              | Variable b -> Hashtbl.find_opt continuations b.uid = Some !lambda_depth
+              | _ -> false
+            in
+            if not direct then use_row e.span caller row;
             let explicit = List.filteri (fun i _ -> i >= List.length loans) ts in
             require e.span
               (List.length explicit = List.length args)
               "lambda argument count mismatch";
             let args =
-              loans @ List.map2 (fun expected argument -> recurse ~expected argument) explicit args
+              loans
+              @ List.map2
+                  (fun expected (argument : Syntax.expr) ->
+                    match (expected, argument.node) with
+                    | Capability (Declared _), Syntax.Name n ->
+                        let actual = lookup argument.span env n in
+                        compatible argument.span expected actual.typ;
+                        use_row argument.span caller (Effect_row.make [ (actual.uid, actual.name) ]);
+                        if resumable_effect actual.typ then
+                          record_resumptions argument.span caller [ actual ];
+                        term argument.span actual.typ (Variable actual)
+                    | _ -> recurse ~expected argument)
+                  explicit args
             in
             List.iter2 (fun t (a : term) -> compatible e.span t a.typ) ts args;
             check_resource_call env e.span ts args [] [ fn ];
@@ -3438,7 +3993,16 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             in
             record_resumptions e.span caller
               (List.filter (fun (b : binding) -> resumable_effect b.typ) instances);
-            make out (Primitive (`Apply, fn :: args))
+            (match fn.typ with
+            | AffineFunction _ ->
+                require e.span
+                  ((not !specification) && (direct || Hashtbl.length frozen = 0))
+                  "cannot consume an affine function in a specification or an exclusive borrow"
+            | _ -> ());
+            match (fn.node, args) with
+            | Variable b, [ x ] when Hashtbl.find_opt continuations b.uid = Some !lambda_depth ->
+                make out (Resume (b, x))
+            | _ -> make out (Primitive (`Apply, fn :: args)))
         | _ -> error e.span "only direct functions and explicit lambdas are callable in this subset"
         )
   and pointwise env context caller (e : Syntax.expr) label method_name args lower =
@@ -3555,7 +4119,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     | _ -> lookup a.span env name
                   in
                   require a.span
-                    (match b.typ with Capability _ -> true | _ -> false)
+                    (match b.typ with Capability (Declared _) -> true | _ -> false)
                     "instance argument must name an effect instance";
                   Some b
               | _ -> error a.span "instance argument must name an effect instance")
@@ -3703,14 +4267,14 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         List.map2
           (fun expected (a : Syntax.expr) ->
             match (a.node, resolve_type expected) with
-            | Name n, Function (ps, r, _) when (not (List.mem_assoc n env)) && unresolved expected
-              -> (
+            | Name n, (Function (ps, r, _) | AffineFunction (ps, r, _))
+              when (not (List.mem_assoc n env)) && unresolved expected -> (
                 match runtime_function caller n with
                 | Some (source, _, _, _, _) ->
                     constrain_callback a.span source.name ps r;
                     lazy (check expected a)
                 | None -> Lazy.from_val (check expected a))
-            | Lambda (params, _), Function (inputs, _, _)
+            | Lambda (params, _), (Function (inputs, _, _) | AffineFunction (inputs, _, _))
               when List.length params = List.length inputs
                    && List.exists2
                         (fun (_, ty) input -> ty = None && unresolved input)
@@ -3784,6 +4348,14 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     let execution_row = instantiate_row (Hashtbl.find function_rows name) in
     use_row e.span caller execution_row;
     check_resource_call ~observation:true env e.span formal_types args supplied_instances [];
+    List.iter2
+      (fun (formal : binding) arg ->
+        if Hashtbl.mem loans formal.uid then
+          match arg.node with
+          | Variable _ -> Hashtbl.replace reads arg.id ()
+          | _ -> error arg.span "a borrowed argument needs a direct binding"
+        else if Hashtbl.mem owned_stores formal.uid then move_store arg)
+      parameters args;
     record_resumptions e.span caller
       (List.filter_map
          (fun ((_formal : binding), (actual : binding)) ->
@@ -3841,6 +4413,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             ( n,
               List.map instantiate args,
               List.map (fun (n, t) -> (n, Option.map instantiate t)) variants )
+      | AffineFunction (ps, r, row) -> AffineFunction (List.map instantiate ps, instantiate r, row)
       | Function (ps, r, row) -> Function (List.map instantiate ps, instantiate r, row)
       | Ranked (rs, t) -> Ranked (rs, instantiate t)
       | t -> t
@@ -3897,6 +4470,21 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             "total specification call requires established argument shapes")
         expected_arguments args;
     let call = make out (if proof then ProofApply (name, args) else Call (symbol name, args)) in
+    let stores =
+      List.filter_map
+        (fun arg ->
+          match (arg.node, arg.typ) with Variable q, Capability (Store _) -> Some q | _ -> None)
+        args
+    in
+    (match stores with
+    | [ q ] ->
+        List.iter (fun arg -> if not (Hashtbl.mem reads arg.id) then transfer e.span q arg) args;
+        if not (definitely_copy out) then Hashtbl.add from_store call.id q
+    | [] -> ()
+    | _ ->
+        require e.span
+          (List.for_all (fun x -> sources x = []) args && definitely_copy out)
+          "ambiguous store for a scoped value");
     if not proof then call_effects := (call.id, execution_row) :: !call_effects;
     if (not proof) && ((not !specification) || !entry_condition) then
       calls :=
@@ -3938,6 +4526,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             before))
         [] cells_and_frames
     in
+    if frame <> [] then
+      List.iter (function cell, [] -> need_copy e.span cell | _ -> ()) cells_and_frames;
     let parameter_types = List.map fst cells_and_frames in
     let parameters =
       match callback.typ with
@@ -4352,6 +4942,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           if name = `Scanl then Option.bind expected array_element else expected
         in
         let seed = infer_arg ?expected:seed_expected (List.nth args 1) in
+        if name = `Scanl then need_copy e.span seed.typ;
         let x =
           let expected =
             Option.map
@@ -4443,7 +5034,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             List.iter2 (compatible at) ps parameters;
             f
         | _ -> error at "function argument has incompatible type")
-  and check_block caller requires return_type register_result =
+  and check_block ?(outer = []) caller requires return_type register_result =
     let rec check env context stmts =
       match stmts with
       | [] -> ([], env)
@@ -4474,22 +5065,47 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 Hashtbl.add loan_functions b.uid !loan;
                 (Bind (b, x), (name, b) :: env, requires)
             | Syntax.Loan _ -> error s.span "a loan requires a tuple of permissions or a lambda"
-            | Syntax.Let (mutable_, name, annotation, x) ->
+            | Syntax.Let (mutable_, name, annotation, x) -> (
                 let expected = Option.map (translate_local caller env s.span) annotation in
-                let x = contextual env context caller expected x in
-                require s.span
-                  (not (contains_permission x.typ))
-                  "borrowed permissions cannot be copied into a value";
-                let generalize = (not mutable_) && annotation = None && generalizable x in
-                let b = bind ~mutable_ name (close_rows (Option.value expected ~default:x.typ)) in
-                if generalize then Hashtbl.add row_schemes b.uid ();
-                let context =
-                  if term_has_effects x then requires
-                  else if mutable_ then context
-                  else
-                    term s.span bool (Binary (`Equal, term s.span b.typ (Variable b), x)) :: context
+                let x =
+                  match x.node with
+                  | Syntax.Name n
+                    when match List.assoc_opt n env with
+                         | Some q -> Hashtbl.mem owned_stores q.uid
+                         | _ -> false ->
+                      let q = lookup x.span env n in
+                      Option.iter (fun t -> compatible x.span t q.typ) expected;
+                      let value = term x.span q.typ (Variable q) in
+                      move_store value;
+                      value
+                  | _ -> contextual env context caller expected x
                 in
-                (Bind (b, x), (name, b) :: env, context)
+                match (x.typ, Hashtbl.find_opt from_store x.id) with
+                | Capability (Store _), _
+                  when Hashtbl.mem store_moves x.id || Hashtbl.mem from_store x.id ->
+                    require s.span (not mutable_) "an affine binding must be immutable";
+                    let b = bind name x.typ in
+                    Hashtbl.add owned_stores b.uid ();
+                    (Bind (b, x), (name, b) :: env, requires)
+                | _ ->
+                    require s.span
+                      (not (contains_permission x.typ))
+                      "borrowed permissions cannot be copied into a value";
+                    let generalize = (not mutable_) && annotation = None && generalizable x in
+                    let b =
+                      bind ~mutable_ name (close_rows (Option.value expected ~default:x.typ))
+                    in
+                    if mutable_ then need_copy s.span b.typ;
+                    inherit_roots b x;
+                    if generalize then Hashtbl.add row_schemes b.uid ();
+                    let context =
+                      if term_has_effects x then requires
+                      else if mutable_ then context
+                      else
+                        term s.span bool (Binary (`Equal, term s.span b.typ (Variable b), x))
+                        :: context
+                    in
+                    (Bind (b, x), (name, b) :: env, context))
             | Syntax.Unpack (witness, name, x) ->
                 require s.span (witness <> name)
                   "existential witness and value must have distinct names";
@@ -4501,6 +5117,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 in
                 let witness = bind witness (Scalar Syntax.Nat) in
                 let value = bind name (Array (scalar, [ Symbol (witness.uid, witness.name) ])) in
+                inherit_roots value x;
                 ( Unpack (witness, value, x),
                   (value.name, value) :: (witness.name, witness) :: env,
                   context )
@@ -4518,6 +5135,13 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 require s.span
                   (not (contains_permission x.typ))
                   "borrowed permissions cannot escape through a return value";
+                List.iter
+                  (fun b ->
+                    require s.span
+                      (List.exists (fun (_, owner) -> owner.uid = b.uid) outer
+                      || not (Hashtbl.mem store_env b.uid || Hashtbl.mem continuations b.uid))
+                      "scoped affine value cannot escape its owner")
+                  (sources x);
                 register_result x.typ;
                 (Return x, env, context)
             | Syntax.Assert x ->
@@ -4796,9 +5420,32 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     (fun () -> check ((view.name, view) :: env) context body)
                 in
                 (Lend (parent, Storage.Whole view, body), env, requires)
-            | Syntax.Region (name, body) ->
-                let region = bind name (Capability RegionScope) in
-                let body, _ = check env context body in
+            | Syntax.Region (name, kind, body) ->
+                let cap =
+                  match kind with
+                  | None -> RegionScope
+                  | Some t ->
+                      let item = translate_local caller env s.span t in
+                      (match item with
+                      | _ when not (contains_permission item) -> ()
+                      | _ ->
+                          require s.span (transferable item)
+                            "a store cannot own a borrowed permission");
+                      Store item
+                in
+                let region = bind name (Capability cap) in
+                let local =
+                  if kind = None then env
+                  else (
+                    Hashtbl.add store_env region.uid env;
+                    (match cap with
+                    | Store item when transferable item -> Hashtbl.add owned_stores region.uid ()
+                    | _ -> ());
+                    (name, region) :: env)
+                in
+                let body, _ = check local context body in
+                if Hashtbl.mem owned_stores region.uid then
+                  check_owner ~moves:store_moves region (term s.span unit (Block body));
                 (Region (region, None, body), env, requires)
             | Syntax.Buffer (name, scalar, capacity, body) ->
                 require s.span
@@ -4814,6 +5461,14 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 (Region (buffer, Some capacity, body), env, requires)
           in
           let rest, env'' = check env' context' rest in
+          (match operation with
+          | Bind (q, _) when Hashtbl.mem owned_stores q.uid ->
+              check_owner ~moves:store_moves q (term s.span unit (Block rest))
+          | Bind (b, _) | Unpack (_, b, _) -> (
+              match b.typ with
+              | Capability _ | Storage _ -> ()
+              | _ -> check_owner b (term s.span unit (Block rest)))
+          | _ -> ());
           ({ operation; span = s.span } :: rest, env'')
     in
     check
@@ -4980,9 +5635,22 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       compatible t.span bool formula.typ;
       Hashtbl.add proof_templates t.theorem_name (parameters, dims, formula))
     syntax.theorems;
-  let check_function (source, dims, params, result, witness) =
+  let check_function (source, dims, params, (result : binding), witness) =
     let instances = Hashtbl.find effect_environments source.Syntax.name in
     let env = List.map (fun b -> (b.name, b)) (instances @ params @ dims) in
+    List.iter
+      (fun (p : binding) ->
+        match p.typ with
+        | Capability (Store _) | Storage _ -> ()
+        | t ->
+            require source.span
+              (not (contains_permission t))
+              "affine values cannot be nested inside copyable parameters")
+      params;
+    require source.span
+      (not (contains_permission result.typ))
+      "affine resources cannot escape through a result";
+    List.iter (fun (p : binding) -> if not (contains_permission p.typ) then mark_input p) params;
     let resource_model =
       List.mem source.name syntax.models
       && List.exists (fun (p : binding) -> contains_permission p.typ) params
@@ -5061,6 +5729,17 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         env requires source_body
     in
     let body, _ = if resource_model then in_specification check_body else check_body () in
+    List.iter
+      (fun (b : binding) ->
+        match b.typ with
+        | Storage _ | Capability _ -> ()
+        | _ -> check_owner b (term source.span unit (Block body)))
+      params;
+    List.iter
+      (fun q ->
+        if Hashtbl.mem owned_stores q.uid then
+          check_owner ~moves:store_moves q (term source.span unit (Block body)))
+      params;
     if
       (not interface_only)
       && (not (List.mem source.name syntax.externals))
@@ -5083,6 +5762,26 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     }
   in
   let checked_functions = List.map check_function interfaces in
+  (* Propagate inferred Copy constraints through generic calls, including
+     recursive groups, after all bodies have been checked. *)
+  let rec propagate () =
+    let before = Hashtbl.length copy_parameters in
+    List.iter
+      (fun (site, (types, _)) ->
+        List.iter
+          (fun (formal, arg) ->
+            if Hashtbl.mem copy_parameters formal then
+              let at =
+                match List.find_opt (fun c -> c.call_id = site) !calls with
+                | Some c -> c.at
+                | None -> nowhere
+              in
+              need_copy at (resolve_type arg))
+          types)
+      !call_substitutions;
+    if Hashtbl.length copy_parameters <> before then propagate ()
+  in
+  propagate ();
   let rec reader_captures visiting (instance : binding) =
     if instance.uid < 0 then Some []
     else if List.mem instance.uid visiting then None
@@ -5100,7 +5799,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     let descend xs = combine (List.map (captures visiting) xs) in
     match t.node with
     | Variable b ->
-        Some (if match b.typ with Storage _ -> true | _ -> b.mutable_ then [ b ] else [])
+        Some
+          (if match b.typ with Storage _ | Capability (Store _) -> true | _ -> b.mutable_ then [ b ]
+           else [])
     | Block body ->
         let writes = block_writes body in
         combine [ Some writes; descend (statement_terms body) ]
@@ -5243,6 +5944,22 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       !theorem_calls
   in
   {
+    inferred_copy =
+      List.concat_map
+        (fun fn ->
+          List.filter_map
+            (function
+              | param, TypeParameter (id, _)
+                when Hashtbl.mem copy_parameters id
+                     && not
+                          (List.exists
+                             (fun (b : Syntax.bound) ->
+                               b.subject = param && b.label = Syntax.Named ("Copy", []))
+                             fn.source.bounds) ->
+                  Some (fn.source.name, param)
+              | _ -> None)
+            (Hashtbl.find type_environments fn.source.name))
+        checked_functions;
     callback_contracts = List.sort_uniq compare !callback_contracts;
     functions = Array.of_list functions;
     handler_contracts =
@@ -5321,8 +6038,8 @@ let rec print_term ~ids ~value fmt t =
   | Quantify (q, b, d, p) ->
       fprintf fmt "%s %s in %a. %a" (Operator.name q) b.name format_term d format_term p
   | Old x -> fprintf fmt "old(%a)" format_term x
-  | Resume (_, x) -> fprintf fmt "resume(%a)" format_term x
-  | ResumeScope (_, x) -> format_term fmt x
+  | Resume (k, x) -> fprintf fmt "%s(%a)" k.name format_term x
+  | ResumeScope (_, _, x) -> format_term fmt x
   | Perform (b, op, args) ->
       let name =
         match op with

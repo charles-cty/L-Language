@@ -54,6 +54,15 @@ let returns_version projection owner version = List.mem version (returns project
 
 let () =
   analyze
+    "fun main() => (r:Nat) do store q:affine fn(Nat)->Nat do let first=handle a:Reader[Nat] in \
+     perform a.get() with return x=>x get(k)=>do storePush(q,k) return 0 end end let \
+     next=storeTake(q,0) return next(5) end end" (fun projection derived ->
+      let main = symbol projection "function" "main" in
+      let store = symbol projection "region" "q" in
+      ensure (List.mem [ main; store ] (derived "MayWrite")) "store write missing from summary";
+      ensure (List.mem [ main; store ] (derived "MayRead")) "store read missing from summary";
+      ensure (List.mem [ main ] (derived "UnknownEffect")) "wake requires conservative effects");
+  analyze
     {|import "../stdlib/ordering.l" as Ordering
     fun main() => (r:Array[I64,3]) do var a=[3,1,2] let order=Ordering::grade(a) return a[order] end|}
     (fun projection derived ->
@@ -176,7 +185,7 @@ let () =
         "recursive call closure must terminate on the finite function domain");
   analyze
     "fun main() => (r:I64) do return handle config:Reader[I64] in perform config.get() with return \
-     value=>value get() =>resume(5) end end" (fun projection derived ->
+     value=>value get(k) =>k(5) end end" (fun projection derived ->
       ensure
         (tuples "EffectRequest" projection.facts <> [])
         "handler body requests must be recorded";

@@ -21,7 +21,7 @@ fun main() => (r:(Nat,Bytes)) do
     borrow splitMut(xs,2) as (left,right) do
         result:=handle e:Mix[Nat] in forward[e](left)+100 with
             return v=>v+1000
-            ask(x) =>resume(x+1)
+            ask(x, k) =>k(x+1)
             stop(v)=>v+1
         end
         fill(right,19)
@@ -38,36 +38,36 @@ end
        numeric(v)=>v+7 textual(v)=>if v==\"bad\" then 23 else 0 end end return (a,b) end",
       "(26,23)" );
     ( "effect Shapes[A] do first:() -> Nat second:A -> Nat end fun main() => (r:Nat) do return \
-       handle s:Shapes[Array[Nat,2]] in perform s.second([7,19]) with return x=>x second(v) \
-       =>resume(v[1]-v[0]) first() =>resume(99) end end",
+       handle s:Shapes[Array[Nat,2]] in perform s.second([7,19]) with return x=>x second(v, k) \
+       =>k(v[1]-v[0]) first(k) =>k(99) end end",
       "12" );
     ( "effect State[A] do get:() -> A put:A -> () end fun main() => (r:(Nat,Bytes)) do buffer \
        b:Nat capacity 1 do assert tryAppend(b,[7]) borrow bufferView(b) as view do let \
        observed:Nat=handle s:State[Nat] in (perform s.put(19),perform s.get()).1 with return x=>x \
-       put(v) =>resume(viewWrite(view,0,v)) get() =>resume(view[0]) end return \
+       put(v, k) =>k(viewWrite(view,0,v)) get(k) =>k(view[0]) end return \
        (observed,values(view)) end end end",
       "(19,[19])" );
     ( "effect Mixed[A] do ask:A -> A stop:A -> ! end fun forward[s:Mixed[Bytes]]() => (r:Bytes) \
        effects {s} do region scratch do buffer b:Nat capacity 3 do assert tryAppend(b,[19,7,23]) \
        borrow bufferView(b) as view do return perform s.stop(values(view)) end end end end fun \
        main() => (r:Bytes) do return handle s:Mixed[Bytes] in forward[s]() with return x=>x \
-       stop(v)=>v ask(v) =>resume(v) end end",
+       stop(v)=>v ask(v, k) =>k(v) end end",
       "[19,7,23]" );
     ( "effect Mixed[A] do value:A -> A stop:A -> ! end fun sum[a:Mixed[Nat],b:Mixed[Nat]](x:Nat) \
        => (r:Nat) effects {a,b} do return perform a.value(x)+perform b.value(x) end fun main() => \
        (r:Nat) do return handle a:Mixed[Nat] in handle b:Mixed[Nat] in sum[a,b](2)+sum[a,a](3) \
-       with return x=>x value(v) =>resume(v+10) stop(v)=>v end with return x=>x stop(v)=>v \
-       value(v) =>resume(v+1) end end",
+       with return x=>x value(v, k) =>k(v+10) stop(v)=>v end with return x=>x stop(v)=>v \
+       value(v, k) =>k(v+1) end end",
       "23" );
     ( "effect Mixed[A] do get:() -> A first:A -> ! second:A -> ! end fun abort[s:Mixed[Nat]]() => \
        (r:Nat) effects {s} do return perform s.second(19) end fun main() => (r:Nat) do return \
-       handle s:Mixed[Nat] in abort[s]()+100 with return x=>0 second(v)=>v+3 first(v)=>v+7 get() \
-       =>resume(23) end end",
+       handle s:Mixed[Nat] in abort[s]()+100 with return x=>0 second(v)=>v+3 first(v)=>v+7 get(k) \
+       =>k(23) end end",
       "22" );
     ( "effect State[A] do get:() -> A put:A -> () end fun change[s:State[Nat]](x:Nat) => (r:Nat) \
        effects {s} do let saved=perform s.get() perform s.put(x) return saved+perform s.get() end \
-       fun main() => (r:Nat) do return handle s:State[Nat] in change[s](7) with return x=>x put(v) \
-       =>resume(()) get() =>resume(19) end end",
+       fun main() => (r:Nat) do return handle s:State[Nat] in change[s](7) with return x=>x put(v, k) \
+       =>k(()) get(k) =>k(19) end end",
       "38" );
     ( "effect Choice[A] do left:A -> ! right:A -> ! end fun choose[e:Choice[Nat]](x:Nat) => \
        (r:Nat) effects {e} ensures false on e.left(error) ensures error==x on e.right(error) ensures error==x do return if x>0 then \
@@ -78,45 +78,45 @@ end
       "(107,200)" );
     ( "effect Mixed[A] do get:() -> A stop:A -> ! end fun request[s:Mixed[Nat]](x:Nat) => (r:Nat) \
        effects {s} do let saved=perform s.get() return perform s.stop(saved+x) end fun main() => \
-       (r:Nat) do return handle s:Mixed[Nat] in request[s](7) with return x=>0 get() =>resume(19) \
+       (r:Nat) do return handle s:Mixed[Nat] in request[s](7) with return x=>0 get(k) =>k(19) \
        stop(v)=>v+1 end end",
       "27" );
     ( "effect Query[A] do ask:A -> A stop:A -> ! end fun main() => (r:Nat) do return handle \
        outer:Query[Nat] in handle inner:Query[Nat] in perform inner.ask(7)+100 with return x=>x \
-       ask(v) =>resume(perform outer.stop(v)) stop(v)=>v+1 end with return x=>x stop(v)=>v+3 \
-       ask(v) =>resume(v+2) end end",
+       ask(v, k) =>k(perform outer.stop(v)) stop(v)=>v+1 end with return x=>x stop(v)=>v+3 \
+       ask(v, k) =>k(v+2) end end",
       "10" );
     ( "effect Mixed[A] do get:() -> A stop:A -> ! end fun abort[e:Mixed[Nat]](b:borrow \
        Buffer[Nat],x:Nat) effects {e} requires bufferLength(b)<bufferCapacity(b) ensures false \
        on e.stop(error) ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do \
        assert tryAppend(b,[x]) perform e.stop(x) end fun main() => (r:Bytes) do buffer b:Nat \
-       capacity 1 do return handle e:Mixed[Nat] in abort[e](b,19) with return value=>[] get() \
-       =>resume(7) stop(error)=>bufferValues(b) end end end",
+       capacity 1 do return handle e:Mixed[Nat] in abort[e](b,19) with return value=>[] get(k) \
+       =>k(7) stop(error)=>bufferValues(b) end end end",
       "[19]" );
     ( "effect Types[A] do text:A -> Nat number:Nat -> A end fun main() => (r:String) do return \
        handle s:Types[String] in perform s.number(perform s.text(\"request\")) with return \
-       value=>value text(value) =>resume(19) number(value) =>resume(\"response\") end end",
+       value=>value text(value, k) =>k(19) number(value, k) =>k(\"response\") end end",
       "\"response\"" );
   ]
 
 let bad =
   [
     "effect Mixed[A] do get:() -> A stop:A -> ! end fun main() => (r:Nat) do return handle \
-     s:Mixed[Nat] in perform s.get() with return x=>x get() =>resume(19) stop(v) =>resume(v) end \
+     s:Mixed[Nat] in perform s.get() with return x=>x get(k) =>k(19) stop(v) =>k(v) end \
      end";
     "effect State[A] do get:() -> A put:A -> () end fun main() => (r:Nat) do return handle \
-     s:State[Nat] in perform s.get() with return x=>x get() =>resume(19) put(v) =>resume(v) end \
+     s:State[Nat] in perform s.get() with return x=>x get(k) =>k(19) put(v, k) =>k(v) end \
      end";
     "effect State[A] do get:() -> A get:A -> () end";
     "effect Empty[A] do end";
     "effect State[A] do get:() -> A put:A -> () end fun main() => (r:Nat) do return handle \
-     s:State[Nat] in perform s.get() with return x=>x get() =>resume(19) end end";
+     s:State[Nat] in perform s.get() with return x=>x get(k) =>k(19) end end";
     "effect State[A] do get:() -> A put:A -> () end fun main() => (r:Nat) do return handle \
-     s:State[Nat] in perform s.get() with return x=>x get() =>resume(19) get() =>resume(7) end end";
+     s:State[Nat] in perform s.get() with return x=>x get(k) =>k(19) get(k) =>k(7) end end";
     "effect State[A] do get:() -> A put:A -> () end fun use[s:State[Nat]](b:borrow Buffer[Nat]) => \
      (r:Nat) effects {s} do return perform s.get() end fun main() => (r:Nat) do buffer b:Nat \
-     capacity 1 do return handle s:State[Nat] in use[s](b) with return x=>x get() =>resume(19) \
-     put(v) =>resume(if bufferLength(b)>0 then () else () end) end end end";
+     capacity 1 do return handle s:State[Nat] in use[s](b) with return x=>x get(k) =>k(19) \
+     put(v, k) =>k(if bufferLength(b)>0 then () else () end) end end end";
   ]
 
 let () =
@@ -173,20 +173,20 @@ let () =
     [
       ( "effect Shapes[A] do first:() -> Nat second:A -> Nat end fun main() => (r:Nat) do let \
          short:Bytes=[7] return handle s:Shapes[Array[Nat,2]] in perform s.second(short) with \
-         return x=>x second(v) =>resume(19) first() =>resume(99) end end",
+         return x=>x second(v, k) =>k(19) first(k) =>k(99) end end",
         "ShapeMismatch" );
       ( "effect Shapes[A] do first:() -> Nat second:Nat -> A end fun main() => (r:Array[Nat,2]) do \
          let short:Bytes=[7] return handle s:Shapes[Array[Nat,2]] in perform s.second(0) with \
-         return x=>x second(v) =>resume(short) first() =>resume(99) end end",
+         return x=>x second(v, k) =>k(short) first(k) =>k(99) end end",
         "ShapeMismatch" );
       ( "effect Shapes[A] do first:() -> Nat second:Nat -> A end fun main() => (r:Array[Nat,2]) do \
          let short:Bytes=[7] let empty:Array[Nat,0]=[] return handle s:Shapes[Array[Nat,2]] in \
-         perform s.second(empty[0]) with return x=>x second(v) =>resume(short) first() \
-         =>resume(99) end end",
+         perform s.second(empty[0]) with return x=>x second(v, k) =>k(short) first(k) \
+         =>k(99) end end",
         "BoundsError" );
       ( "effect Shapes[A] do first:() -> Nat second:A -> ! end fun main() => (r:Nat) do let \
          short:Bytes=[7] return handle s:Shapes[Array[Nat,2]] in perform s.second(short) with \
-         return x=>0 second(v)=>19 first() =>resume(99) end end",
+         return x=>0 second(v)=>19 first(k) =>k(99) end end",
         "ShapeMismatch" );
     ];
   List.iter
@@ -196,8 +196,8 @@ let () =
         "operation confusion established a false contract")
     [
       "effect Routes[A] do add:A -> A multiply:A -> A end fun main() => (r:Nat) ensures r==26 do \
-       return handle s:Routes[Nat] in perform s.multiply(19) with return x=>x multiply(v) \
-       =>resume(v*3) add(v) =>resume(v+7) end end";
+       return handle s:Routes[Nat] in perform s.multiply(19) with return x=>x multiply(v, k) \
+       =>k(v*3) add(v, k) =>k(v+7) end end";
       "effect Routes[A] do first:A -> ! second:A -> ! end fun abort[e:Routes[Nat]]() => (r:Nat) \
        effects {e} ensures false on e.first(error) ensures error==19 on e.second(error) ensures error==19 do return perform e.second(19) \
        end fun main() => (r:Nat) ensures r==26 do return handle s:Routes[Nat] in abort[s]() with \
@@ -210,7 +210,7 @@ let () =
     checked
       "effect Routes[A] do add:A -> A multiply:A -> A end fun route(x:I64,y:I64) => (r:I64) do \
        return handle s:Routes[I64] in perform s.add(x)-perform s.multiply(y) with return \
-       value=>value multiply(v) =>resume(v*3) add(v) =>resume(v+7) end end"
+       value=>value multiply(v, k) =>k(v*3) add(v, k) =>k(v+7) end end"
     |> Prove.admit
   in
   let random = Random.State.make [| 0x4d554c54; 0x494f5053 |] in
@@ -243,8 +243,8 @@ let () =
             "import \"service.l\" as S fun base() => (r:Nat) do return 19 end fun \
              adjust(value:Nat) => (r:Nat) do return value*3 end fun finish(value:Nat) => (r:Nat) \
              do return value+1 end fun main() => (r:Nat) do return handle service:S::Mixed[Nat] in \
-             S::query[service](7) with return x=>x stop(v)=>finish(v) adjust(v) \
-             =>resume(adjust(v)) get() =>resume(base()) end end";
+             S::query[service](7) with return x=>x stop(v)=>finish(v) adjust(v, k) \
+             =>k(adjust(v)) get(k) =>k(base()) end end";
           let program = L_language.Modules.load ~file:application |> Elaborate.check in
           let projection = Facts.project program in
           let requests =

@@ -108,6 +108,7 @@
 | TYPE-11 | 类型兼容规则 | 检查器双向核对值类型和箭头，允许底类型出现在表达式结果位置，为动态形状生成 guards，并统一潜在 effect 行。闭合箭头的内建标签可按 EFF-13 放宽。 |
 | TYPE-12 | 类型别名与等式 | 已实现模块层 `alias type`、manifest equation 和 sharing；不是一般高阶类型函数或高阶种类（higher-kinded type）系统。 |
 | TYPE-13 | 种类与能力约束 | 类型参数取完全应用的类型，维度和 effect 行参数分别具有 Nat 和 Effect 种类。能力头与参数化字典使用一阶匹配。正约束要求方法证据，负约束要求证明能力缺失。 |
+| TYPE-14 | Structural `Copy` | The checker infers copy requirements and checks explicit `T:Copy` bounds. Separate interfaces must publish the required bounds. |
 
 依据：[泛型函数](generic-functions.md)、[双向检查](../lib/checked.ml)、[隐式证据](implicit-evidence.md)、[effect row 实现](../lib/effect_row.ml)、[rank](rank.md)、[模块](separate-modules.md)。测试：[generic_functions](../tests/generic_functions.ml)、[effect_rows](../tests/effect_rows.ml)、[ranked_values](../tests/ranked_values.ml)、[separate_modules](../tests/separate_modules.ml)。
 
@@ -127,6 +128,7 @@
 | FUN-10 | 直接递归的终止证明 | 部分实现。检查器以标量 Nat 参数的声明顺序构造字典序下降度量。 |
 | FUN-11 | 尾调用与构造器下尾调用 | 部分实现；支持直接/相互/间接尾调用、部分构造/concat 目标传递；有活跃 handler 等条件限制，非全语言无条件保证。 |
 | FUN-12 | 严格求值顺序 | 已实现；函数位置和参数、字段、操作数左到右；短路/选中分支例外来自明确控制语义。 |
+| FUN-13 | [Affine functions](affine-values.md) | An `affine fn` can be called once on each path. Capturing an affine value makes the closure affine. |
 
 依据：[闭包](closures.md)、[块](value-blocks.md)、[VC](vcgen.md)、[effect row 与尾执行](effect-rows.md)。测试：[closures](../tests/closures.ml)、[proper_tail](../tests/proper_tail.ml)、[function_blocks](../tests/function_blocks.ml)。
 
@@ -169,7 +171,7 @@
 | EFF-06 | 深处理器（deep handler） | 已实现；恢复时保留对应 handler，其他实例请求传播；包含 return clause。 |
 | EFF-07 | 终止型操作（abortive operation） | 已实现；响应 `!`，没有续延；可以将失败转为普通结果并触发清理。 |
 | EFF-08 | 仿射恢复（affine resumption） | 已实现；普通响应最多 resume 一次，可丢弃；允许非尾 resume 和不同 handler answer type。 |
-| EFF-09 | `resume(value)` 的词法作用域 | 已实现；指向最近操作子句；不是可保存/别名/传递的函数值；abortive 子句屏蔽外层恢复。 |
+| EFF-09 | Explicit affine continuations | `get(k)` and `put(x,k)` bind the continuation. `k(value)` consumes it. [Async](async.md) uses scoped storage for delayed resumption. |
 | EFF-10 | 潜在 effect 行 | 箭头记录潜在的实例请求、发散 `div` 和源级故障 `trap`。省略函数或箭头注解时允许 `div` 和 `trap`，实例请求须由接口声明。lambda 的行可结合函数体和上下文推断。 |
 | EFF-11 | 开放/闭合行及行参数 | 支持 `effects {e}`、`effects {e\|r}` 和 `[r:Effect]`。行参数在定义处刚性，在调用处实例化。约束可要求或排除实例、指定家族，或排除内建标签 `div`、`trap`。 |
 | EFF-12 | 行身份、重复和消去 | 已实现；保留 scoped label 身份与重复层，handler 消去一层；实例别名替换有合并规则。 |
@@ -186,7 +188,7 @@
 | 编号 | 特性 | 状态与具体边界 |
 |---|---|---|
 | RES-01 | SCI 非干涉纪律（Syntactic Control of Interference） | 部分实现；专用资源身份、读写/捕获冲突与独占借用；不是一般可声明的线性/共效应类型系统。 |
-| RES-02 | 词法区域（lexical region） | 已实现；`region name do ... end`；源码 region 名主要用于静态身份/元数据，非一等区域值。 |
+| RES-02 | Lexical regions | Blocks and iterations have implicit regions. `region name do ... end` adds an explicit region. `store q:T do ... end` owns its elements. |
 | RES-03 | 值跨区域转移 | 已实现；返回结果和向外层赋值通过目标区域复制/提升（promotion）；复制含闭包环境、嵌套值和 shape metadata。 |
 | RES-04 | 顺序清理与失败退出 | 已实现；正常退出、return、abort、丢弃续延和 terminal failure 清理；不是通用用户析构器/defer 协议。 |
 | RES-05 | `splitMut` | 已实现作用域构造；可变向量或既有 slice 分成半开区间子权限；切点合法性必须静态准入；0/n 边界可产生空片。 |
@@ -206,6 +208,7 @@
 | RES-19 | 通用权限/coeffect 抽象 | 设计尚未形成完整实现；当前信息分布在类型、借用树、作用域、捕获及分析中，不能算作已有用户级 coeffect 多态。 |
 | RES-20 | `splitMutChecked` | 已实现；形成视图前动态检查切点，可直接拆分 buffer 的已初始化前缀，也接受可变向量/slice；与 `splitMut` 的静态准入要求不同。 |
 | RES-21 | 所有可执行程序的内存安全 | 语言设计的强制保证；当前以静态规则、准入、运行时检查及清理共同实现受支持片段；尚无覆盖全部实现的机械化安全定理。 |
+| RES-22 | Read-only arguments | A named parameter of type `borrow T` can observe a direct binding. An affine borrowed value cannot be consumed or captured. |
 
 依据：[regions](regions.md)、[buffers](buffers.md)、[buffer views](buffer-views.md)、[reuse](buffer-reuse.md)、[borrowed parameters](borrowed-parameters.md)、[借用箭头](borrowed-arrows.md)、[Core](../lib/core.ml)。测试见对应资源类文件。
 
@@ -358,6 +361,7 @@
 | LIB-09 | 高阶契约示例库 | 已实现 callbacks/callback_folds/callback_grids/callback_rank；展示普通模块接口承载受支持的高阶行为前提。 |
 | LIB-10 | 数组化领域表示与案例 | 示例与基准覆盖 parent/depth vector、prefix balance、stable selection 和森林求根。 |
 | LIB-11 | prelude 能力与泛型运算 | 标准库声明算术、顺序、相等与转换能力，提供标准标量实例及逐点或结构派生。向量归约和排序提供普通 L 泛型实现，标准实例可使用共享原语。 |
+| LIB-12 | [Stackless tasks](async.md) | The Async effect and a generic FIFO queue support cooperative scheduling, yield, await and cancellation on scope exit. |
 
 依据：[数学模型](math-models.md)、[CSV](csv.md)、[stdlib](../stdlib/dune)、[examples](language-examples.md)。库与编译器内建操作分别列出，避免把二者混成一个 builtin 列表。
 
@@ -646,6 +650,8 @@
 | 测试文件 | 主要分类 |
 |---|---|
 | [affine_effects.ml](../tests/affine_effects.ml) | EFF |
+| [affine_values.ml](../tests/affine_values.ml) | FUN, TYPE, RES |
+| [async.ml](../tests/async.ml) | LIB, EFF, RES |
 | [allocation_faults.ml](../tests/allocation_faults.ml) | HOST / RES / IMPL |
 | [analysis.ml](../tests/analysis.ml) | IMPL |
 | [arithmetic.ml](../tests/arithmetic.ml) | VAL / AUTO |
@@ -748,6 +754,7 @@ C 故障注入辅助另见 [allocation_tracker.c](../tests/allocation_tracker.c)
 | 源文件 | 定义/定理名称 |
 |---|---|
 | [array_laws.l](../stdlib/array_laws.l) | `positiveSum`, `sumAppend`, `sumPrefixStep`, `positivePrefixStep`、`distributeTwice`、`mapComposition` |
+| [async.l](../stdlib/async.l) | `Future`, `Async`, `yield`, `await`, `runAll` |
 | [array_rank_laws.l](../stdlib/array_rank_laws.l) | `shiftRows` |
 | [axis_laws.l](../stdlib/axis_laws.l) | `cycleInverse`, `transposeOrder` |
 | [callback_folds.l](../stdlib/callback_folds.l) | `left`, `right`, `prefixes` |
@@ -763,6 +770,7 @@ C 故障注入辅助另见 [allocation_tracker.c](../tests/allocation_tracker.c)
 | [ordering_laws.l](../stdlib/ordering_laws.l) | `definition`, `selected` |
 | [ordering.l](../stdlib/ordering.l) | `grade`, `sort` |
 | [prelude.l](../stdlib/prelude.l) | `Result`, `Reader`, `Fail`, `FileSystem`, `Add`, `Sub`, `Mul`, `Div`, `Neg`, `Ord`, `Eq`, `FromInteger`, `ToInteger`, `sum`, `product`, `sums`, `minimum`, `maximum`, `sorted`, `lawfulOrder`, `add`, `sub`, `mul`, `min`, `max`, `eq`, `toInteger`, `boolNot`, `boolAnd`, `boolOr`, `all`, `any`, `select`, `map`, `reverse` |
+| [queue.l](../stdlib/queue.l) | `push`, `pop` |
 | [parent_vectors.l](../stdlib/parent_vectors.l) | `walkRange`, `origin`, `nextStep`, `stepRange`, `composeSteps`, `renameSteps`, `strictlyBelow`, `pigeonhole`, `boundedPower`, `visitsPower` |
 | [rank_laws.l](../stdlib/rank_laws.l) | `rowSums` |
 | [reduction_laws.l](../stdlib/reduction_laws.l) | `sumDefinition`, `productDefinition`, `allDefinition`, `anyDefinition`, `minimumDefinition`, `maximumDefinition`, `prefixDefinition`, `minimumLeFirst`, `maximumGeFirst`, `minimumLeItem`, `maximumGeItem` |

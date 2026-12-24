@@ -55,8 +55,8 @@ let cases =
     ( "resumption",
       "effect Ask do ask:() -> Nat end fun walk[e:Ask](n:Nat,acc:Nat) => (r:Nat) effects {e} do if \
        n==0 then return acc else let v=perform e.ask() return walk[e](n-1,acc+v) end end fun \
-       main() => (r:Nat) do return handle e:Ask in walk[e](100000,0) with return x=>x ask()=>do \
-       let v:Nat=1 let result=resume(v) return result end end end",
+       main() => (r:Nat) do return handle e:Ask in walk[e](100000,0) with return x=>x ask(k)=>do \
+       let v:Nat=1 let result=k(v) return result end end end",
       "100000" );
     ( "cons order",
       "fun walk(n:Nat) => (r:Bytes) do if n==0 then return [] else return concat([n],walk(n-1)) \

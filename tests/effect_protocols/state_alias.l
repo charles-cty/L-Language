@@ -11,7 +11,7 @@ end
 fun main() => (r:Nat) effects {} do
     return handle s:Cell state n=0 in alias[s,s]() with
         return x => x
-        put(x) => do n:=x return resume(()) end
-        get() => resume(n)
+        put(x, k) => do n:=x return k(()) end
+        get(k) => k(n)
     end
 end

@@ -75,7 +75,7 @@ let cases =
       {|fun main() => (r:Nat) do
          return handle e:Fail[Nat] in
            handle r:Reader[Nat] in perform e.fail(perform r.get()) with
-             return x=>x get()=>resume(7)
+             return x=>x get(k)=>k(7)
            end
          with return x=>0 fail(n)=>n end
        end|},
@@ -87,10 +87,10 @@ let cases =
        fun main() => (r:Bytes) do
          return handle files:FileSystem in fetch[files]() with
            return x=>x
-           read(path)=>resume([7])
-           write(request)=>resume(())
-           tryRead(path)=>resume(Ok([7]))
-           tryWrite(request)=>resume(Ok(()))
+           read(path, k)=>k([7])
+           write(request, k)=>k(())
+           tryRead(path, k)=>k(Ok([7]))
+           tryWrite(request, k)=>k(Ok(()))
          end
        end|},
       "[7]" );
@@ -100,7 +100,7 @@ let cases =
           let result:Result[(),String]=handle request:Reader[(String,Bytes)] in
               perform files.tryWrite(perform request.get())
             with return x=>x
-              get()=>do count:=count+1 return resume(("",[7])) end
+              get(k)=>do count:=count+1 return k(("",[7])) end
             end
           return count
         end|},
@@ -116,10 +116,10 @@ let cases =
       {|fun main() => (r:()) do
          return handle files:FileSystem in perform files.write("ignored",[7]) with
            return x=>x
-           read(path)=>resume([7])
-           write(request)=>resume(())
-           tryRead(path)=>resume(Ok([7]))
-           tryWrite(request)=>resume(Ok(()))
+           read(path, k)=>k([7])
+           write(request, k)=>k(())
+           tryRead(path, k)=>k(Ok([7]))
+           tryWrite(request, k)=>k(Ok(()))
          end
        end|},
       "()" );
@@ -129,10 +129,10 @@ fun relay() => (r:Bytes) effects {files,div,trap} do return fetch() end
 fun main() => (r:Bytes) effects {div,trap} do
  return handle files:FileSystem in relay() with
  return x=>x
- read(path)=>resume([7])
- write(request)=>resume(())
- tryRead(path)=>resume(Ok([7]))
- tryWrite(request)=>resume(Ok(()))
+ read(path, k)=>k([7])
+ write(request, k)=>k(())
+ tryRead(path, k)=>k(Ok([7]))
+ tryWrite(request, k)=>k(Ok(()))
  end
 end
 |},
@@ -143,16 +143,16 @@ fun main() => (r:Bytes) effects {div,trap} do
  return handle files:FileSystem in do let f=fetch()
  return handle files:FileSystem in f() with
  return x=>x
- read(path)=>resume([8])
- write(request)=>resume(())
- tryRead(path)=>resume(Ok([8]))
- tryWrite(request)=>resume(Ok(()))
+ read(path, k)=>k([8])
+ write(request, k)=>k(())
+ tryRead(path, k)=>k(Ok([8]))
+ tryWrite(request, k)=>k(Ok(()))
  end end with
  return x=>x
- read(path)=>resume([7])
- write(request)=>resume(())
- tryRead(path)=>resume(Ok([7]))
- tryWrite(request)=>resume(Ok(()))
+ read(path, k)=>k([7])
+ write(request, k)=>k(())
+ tryRead(path, k)=>k(Ok([7]))
+ tryWrite(request, k)=>k(Ok(()))
  end
 end
 |},
@@ -161,10 +161,10 @@ end
       {|fun put() effects {files,div,trap} do perform files.write("ignored",[5]) end
 fun main() => (r:Nat) effects {div,trap} do
  return handle files:FileSystem in put() with return x=>0
- read(path)=>resume([7])
- write(request)=>request.1[0]
- tryRead(path)=>resume(Ok([7]))
- tryWrite(request)=>resume(Ok(()))
+ read(path, k)=>k([7])
+ write(request, k)=>request.1[0]
+ tryRead(path, k)=>k(Ok([7]))
+ tryWrite(request, k)=>k(Ok(()))
  end end|},
       "5" );
   ]
@@ -178,10 +178,10 @@ let rejected =
          return handle files:FileSystem in do
           borrow bufferView(b) as v do return fetch() end
          end with return x=>x
-         read(path)=>resume(bufferValues(b))
-         write(request)=>resume(())
-         tryRead(path)=>resume(Ok([7]))
-         tryWrite(request)=>resume(Ok(()))
+         read(path, k)=>k(bufferValues(b))
+         write(request, k)=>k(())
+         tryRead(path, k)=>k(Ok([7]))
+         tryWrite(request, k)=>k(Ok(()))
          end
         end
       end|}
@@ -191,8 +191,8 @@ let rejected =
       return fun()=>perform files.read("ignored") end
       fun main() => (r:fn()->Bytes effects {files,div,trap}) do
        return handle files:FileSystem in fetch() with
-         return x=>x read(path)=>resume([7]) write(request)=>resume(())
-         tryRead(path)=>resume(Ok([7])) tryWrite(request)=>resume(Ok(()))
+         return x=>x read(path, k)=>k([7]) write(request, k)=>k(())
+         tryRead(path, k)=>k(Ok([7])) tryWrite(request, k)=>k(Ok(()))
        end end|}
     );
     ( "unchecked total assertion",
@@ -230,7 +230,7 @@ let rejected =
       {|fun main() do buffer b:Nat capacity 1 do
          let n:Nat=handle e:Reader[Nat] in do
            let f=fun()=>perform e.get() return f()
-         end with return x=>x get()=>resume(bufferLength(b)) end
+         end with return x=>x get(k)=>k(bufferLength(b)) end
        end end|}
     );
     ("mutable location capture", {|fun main() do var x:Nat=0 let f=fun()=>x end|});
@@ -239,7 +239,7 @@ let rejected =
          let xs:Array[Nat,1]=[0]
          return handle e:Reader[Nat] in do
            let f=fun(x:Nat)=>perform e.get() return map(f,xs)
-         end with return x=>x get()=>resume(7) end
+         end with return x=>x get(k)=>k(7) end
        end|}
     );
   ]

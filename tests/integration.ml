@@ -189,8 +189,8 @@ let () =
   let effects =
     source
       "fun pick(x:I64) => (r:I64) do return handle config:Reader[I64] in perform config.get() with \
-       return value=>value get() =>resume(x) end end fun main() => (r:Bool) ensures r==true do \
-       return pick(1)==pick(2) end"
+       return value=>value get(k) =>k(x) end end fun main() => (r:Bool) ensures r==true do return \
+       pick(1)==pick(2) end"
   in
   check (not (Prove.success (Prove.run effects))) "unsupported effect results were conflated";
   let undefined = source "fun unchanged(x:I64) => (r:I64) ensures x+1>x do return x end" in

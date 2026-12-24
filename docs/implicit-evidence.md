@@ -93,7 +93,7 @@ fun main() => (r:Nat) do
     return handle cfg:Reader[Nat] in ask()
     with
         return x=>x
-        get()=>resume(17)
+        get(k)=>k(17)
     end
 end
 ```

@@ -55,7 +55,7 @@ L 保留 APL 的数组值、整体运算、秩提升、索引代数、高阶组�
 | 逻辑 | `true`、`false`、`not`、`and`、`or`、`implies`、`iff`、`forall`、`exists`；数组布尔组合用 `rank` 应用 `boolNot`、`boolAnd` 和 `boolOr`，用 `all` 和 `any` 归约 |
 | 契约 | `requires P`、`ensures Q`、`on instance.operation(payload) ensures R`、`effects {...}`、`where r: !div`、`old(e)`、`assert P`、`invariant P`、`decreases e` |
 | 规格关系 | `independent(a,b)` |
-| 效应 | `effects { ... }`、`effect`、`perform`、`handle`、`resume` |
+| 效应 | `effects { ... }`、`effect`、`perform`、`handle`、`k(value)` |
 | 证明 | `theorem`、`proof`、`calc`、`by`、`assume`、`have`、`show`、`induct`、`case`、`witness`、`end` |
 | 注释 | `//` 到行末 |
 
@@ -301,7 +301,11 @@ end
 
 尾部恢复必须保证 proper tail resume；非尾部恢复返回整个 handler 的结果后可以继续计算。丢弃续延时必须清理其拥有的资源。
 
-处理器安装使用 `handle`，恢复使用 `resume`。循环的基本形式见 §9.3。
+A resumable operation binds its affine continuation last. A clause such as
+`get(k)=>k(5)` supplies a response directly. Passing `k` by value can
+transfer it to a [scoped store](regions.md) for [delayed resumption](async.md).
+The suspended computation owns the cleanup obligations of its local regions.
+The effect row records the ambient permissions needed when it runs again.
 
 相关：Plotkin–Pretnar algebraic effects；Koka；Prism；Soundly Handling Linearity。[R1,R8,R12]
 

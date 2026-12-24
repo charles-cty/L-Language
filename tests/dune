@@ -45,6 +45,8 @@
   effect_instances
   custom_effects
   affine_effects
+  affine_values
+  async
   proper_tail
   effect_rows
   effect_protocols

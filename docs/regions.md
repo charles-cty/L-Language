@@ -1,5 +1,8 @@
 # Lexical regions
 
+Function bodies, value blocks and loop iterations have implicit lexical
+regions. A loop releases iteration-local storage before its next iteration.
+A block promotes its result to the surrounding region before exit.
 `region name do ... end` gives a statement block a fresh allocation region.
 The name identifies the region in Core and analysis output. Its use is limited
 to region metadata. Bindings declared in the block leave scope at its end.
@@ -54,10 +57,58 @@ Native closure conversion copies captured values into owned arena storage;
 see [closures](closures.md). The source exposes no raw region reference or reset
 operation.
 
-Regions are statement blocks. A handler expression operates inside its
-enclosing statement region. Its abortive clause completes that expression;
-the region remains active until the block exits. General handlers whose
-continuations capture region blocks still require further implementation.
+## Scoped stores
+
+`store q:T do ... end` creates an empty store with one owner. A direct
+`borrow Store[T]` parameter gives a helper temporary access to the store.
+The checker rejects overlapping arguments, closure capture, and escape
+through ordinary return values.
+
+| Expression | Effect |
+|---|---|
+| `storePush(q,value)` | Append an element. Ordinary values get store-owned storage. An affine argument transfers ownership. |
+| `storeSize(q)` | Read the number of available elements. |
+| `storeTake(q,i)` | Remove the element at zero-based index `i` and shift later indices down. An invalid index raises `BoundsError`. |
+
+An owned `Store[T]` parameter consumes the caller's binding. A local
+`let next=previous` transfers the same ownership. The checker rejects a
+later read, write, borrow, or second transfer through the old binding.
+A branch that returns early can consume a value that the other path still
+needs. A loop cannot consume the same outer owner on a back edge.
+
+A store can own other stores of ordinary data. The following program moves
+a child across a lexical boundary. The native runtime relinks the child's
+elements and their arenas. The move takes constant time.
+
+```text
+fun put[T](outer:borrow Store[Store[T]],child:Store[T]) do
+    storePush(outer,child)
+end
+
+fun main() => (r:Bytes) do
+    store table:Store[Bytes] do
+        store q:Bytes do
+            storePush(q,[7,8])
+            put(table,q)
+        end
+        let child=storeTake(table,0)
+        return storeTake(child,0)
+    end
+end
+```
+
+A store containing continuations stays in its original region. This keeps
+the lifetime of captured effect instances fixed. An enclosing store also
+retains cleanup responsibility for removed children until it exits.
+
+[Queue](../stdlib/queue.l) implements FIFO order by removing index zero.
+The same store operations support regular data and affine continuations.
+A helper can take a continuation from the caller's borrowed store or
+receive it as an [affine argument](affine-values.md). Calling the function
+consumes it. Leaving the owning scope cancels all
+remaining continuations, including tokens removed but left unused.
+[Delayed resumption](async.md) describes how a suspended computation owns
+its local regions and their cleanup actions.
 
 ## Budgets and evidence
 

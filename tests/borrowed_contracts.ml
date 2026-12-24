@@ -91,8 +91,8 @@ let bad =
      old(bufferValues(b)[0])==old(bufferValues(b)[0]) do bufferReserve(b,1) assert \
      tryAppend(b,[7]) end";
     "fun wrong(xs:borrow MutSlice[Nat]) do let one=handle c:Reader[Nat] in perform c.get() with \
-     return x=>x get() =>resume((fill(xs,17),viewLength(xs)).1) end let saved=values(xs) \
-     let two=handle c:Reader[Nat] in perform c.get() with return x=>x get() =>resume((fill(xs,19),viewLength(xs)).1) end assert values(xs)==saved end";
+     return x=>x get(k) =>k((fill(xs,17),viewLength(xs)).1) end let saved=values(xs) \
+     let two=handle c:Reader[Nat] in perform c.get() with return x=>x get(k) =>k((fill(xs,19),viewLength(xs)).1) end assert values(xs)==saved end";
     "fun wrong(b:borrow Buffer[Nat]) ensures bufferLength(b)==0 do end fun main() => (r:Nat) \
      ensures r==0 do buffer b:Nat capacity 1 do assert tryAppend(b,[7]) wrong(b) return \
      bufferLength(b) end end";

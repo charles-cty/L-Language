@@ -8,6 +8,7 @@ type typ =
   | Product of typ list
   | Record of string * typ list * dim list * (string * typ) list
   | Sum of string * typ list * (string * typ option) list
+  | AffineFunction of typ list * typ * Effect_row.t
   | Function of typ list * typ * Effect_row.t
   | Ranked of int list * typ
   | Storage of typ * Storage.authority
@@ -16,6 +17,7 @@ type typ =
 
 and capability =
   | RegionScope
+  | Store of typ
   | Declared of {
       family : string;
       arguments : typ list;
@@ -50,7 +52,7 @@ and node = private
   | Quantify of Operator.quantifier * binding * term * term
   | Old of term
   | Resume of binding * term
-  | ResumeScope of binding * term
+  | ResumeScope of binding * bool * term
   | Perform of binding * operation_ref * term list
   | Handle of binding * term * binding * term * (string * binding option * term) list
   | Projection of term * int
@@ -163,6 +165,7 @@ val reachable : t -> entry:string -> function_decl list
 val linked : t -> function_decl list
 val function_by_id : t -> function_id -> function_decl
 val syntax : t -> Syntax.program
+val check_copy_exports : t -> unit
 val guards : t -> guard list
 val calls : t -> call_obligation list
 val callback_contracts : t -> (Diagnostic.span * function_id) list
@@ -235,7 +238,11 @@ module Normal : sig
     | External of Host.operation
     | Scoped of { ordinal : int; request : typ; protocol : resumption }
 
-  type value_type = Data of typ | U of typ list * computation_type * Effect_row.t
+  type value_type =
+    | Data of typ
+    | U of typ list * computation_type * Effect_row.t
+    | U1 of typ list * computation_type * Effect_row.t
+
   and computation_type = F of value_type
 
   type value = private {
@@ -269,7 +276,7 @@ module Normal : sig
     | MatchSum of value * (string * binding option * computation) list
     | Quantify of Operator.quantifier * binding * value * computation
     | Block of computation Block.statement list
-    | ResumeScope of binding * computation
+    | ResumeScope of binding * bool * computation
     | Snapshot of computation
     | Handle of
         binding * computation * binding * computation * (string * binding option * computation) list
@@ -341,6 +348,8 @@ module Normal : sig
   val find : t -> term -> computation
   val format : Format.formatter -> computation -> unit
   val captures : ?types:typ list -> binding list -> computation -> (int * typ) list
+  val transfers : computation -> bool
+  val indirect_resumption : computation -> bool
   val tail_response : computation -> computation option
   val tail_resumptions : computation list -> int list
   val protocol : binding -> dispatch -> int * typ * resumption * Host.operation option

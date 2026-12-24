@@ -18,7 +18,7 @@ fun main() => (result:Nat) do
     with
         return value=>value
         stop(error)=>error+1
-        adjust(value) =>resume(value+7)
-        read() =>resume(19)
+        adjust(value, k) =>k(value+7)
+        read(k) =>k(19)
     end
 end

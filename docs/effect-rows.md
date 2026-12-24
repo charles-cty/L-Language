@@ -5,14 +5,15 @@ provides no continuation. Every other response type permits zero or one resume;
 it never permits copying or reusing the continuation. Operation declarations
 can add request and response predicates and a resource footprint. A family
 may declare [per-instance protocol state](handler-contracts.md).
-The only resumption expression is `resume(value)`, bound to the lexically nearest
-operation clause. An operation returning `!` masks any outer continuation.
+A resumable operation binds the continuation last. In `k(value)`,
+`value` has the operation's response type. The expression has the handler's
+answer type. An abortive operation has no continuation binder.
 
-An operation's response type is the argument type of `resume`; the expression
-itself returns the handler's answer type. Dropping the continuation returns the
-operation clause's answer directly. After a nested handler expression finishes,
-the surrounding operation clause's resume scope is available again. `resume`
-is a language construct, not a function value that can be aliased or passed on.
+A callback such as `fn(Async[A])->A effects {|r}` takes an instance scoped to
+the call. The callback can perform requests on that parameter. The caller
+supplies the identity and accounts for it at the call site. Other requests
+remain in `r`. The result cannot retain the local identity. A stored
+continuation retains the ambient effect row under its [owner](async.md).
 
 An arrow can carry a closed or open effect row:
 
@@ -53,7 +54,7 @@ fun main() => (out:Nat) do
         apply(fun()=>perform e.ask())+2
     with
         return x=>x*3
-        ask()=>resume(5)+1
+        ask(k)=>k(5)+1
     end
 end
 ```
@@ -86,7 +87,7 @@ fun main() => (out:Nat) do
         first+both(alias,fun()=>perform e.get())
     with
         return x=>x
-        get()=>resume(5)
+        get(k)=>k(5)
     end
 end
 ```
@@ -139,9 +140,9 @@ Functions can also request [implicit instance evidence](implicit-evidence.md#eff
 or exclude an instance or family with a lack constraint. Source-level row
 variables must be declared in function headers. Each call gets its own row
 variables.
-Mutable-resource captures and escaping continuation values remain unsupported.
-Handler clauses can still access their enclosing live bindings and resources;
-the capture restriction applies to ordinary value closures.
+A closure that captures a continuation has an [affine function type](affine-values.md).
+Closures cannot capture mutable resources. A handler clause can access
+its enclosing live bindings and resources while the handler is active.
 
 The shared-row rule and the use of fresh tails follow Leijen's
 [Koka paper](https://arxiv.org/abs/1406.2061) (§§2.3–2.4 and 3.2). L limits
@@ -152,8 +153,8 @@ permissions and captures separately through its [borrow rules](borrowed-arrows.m
 ## Execution and verification
 
 The interpreter, native backend, and verifier consume the shared CBPV core.
-Non-tail `resume` returns the handled computation's answer to the operation
-clause. Tail `resume` transfers control directly. Native calls use explicit
+Non-tail `k(value)` returns the handled computation's answer to the operation
+clause. Tail `k(value)` transfers control directly. Native calls use explicit
 activation records; direct, mutual, and indirect tail calls can release the
 caller. Builders cover arrays, tuples, records, Result and sum payloads, nested
 constructor chains, and concat. Concat accumulates output pieces before
@@ -168,7 +169,7 @@ control-flow and constructor patterns. The native backend retains a caller
 that owns a live handler delimiter. Constructor builders require one result
 position and available values for the remaining fields; unsupported patterns
 use ordinary continuations. These mechanisms do not yet constitute a
-language-wide proper-tail-call-modulo-constructors guarantee. Tail `resume`
+language-wide proper-tail-call-modulo-constructors guarantee. Tail `k(value)`
 uses its own direct control-transfer path, without a source grade annotation.
 
 The verifier handles direct resumptions and conservatively approximates unknown

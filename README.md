@@ -46,6 +46,7 @@ Run these commands from the repository root:
 ```sh
 dune exec lc -- check examples/positive_sorted.l
 dune exec lc -- run examples/positive_sorted.l
+dune exec lc -- run examples/async.l
 dune exec lc -- run examples/positive_sorted.l --entry positiveSorted --arg '[3,-1,3,0,2]'
 dune exec lc -- prove examples/positive_sum.l --json _build/positive-sum.json
 dune exec lc -- replay examples/positive_sum.l -o _build/positive-sum.json
@@ -144,7 +145,7 @@ the runtime header and Souffle rules.
 | Arrays | General value elements, scalar lifting, fixed-rank cell/frame lifting with explicit cell ranks, tabulate, value update/scatter, eager select, map, folds/scanl, right-fold sum/sums, stable selection, grade, gather, sorting, slices, concat, reshape, shape/rankOf, transpose, and static axis permutations |
 | Verification | Deterministic array laws, explicit contract/domain goals, established callee contracts, scalar linear arithmetic through cvc5, loop initialization/preservation/exit and decreasing measures, straight-line split/fill framing, calc-step checking, JSON records, and replay |
 | Relations | Node/binder tables, state versions, closure targets and captures, actual/formal flow, function-relative read/write summaries, lexical regions, unknown effects, and array properties; see [analysis schema](docs/analysis.md) |
-| SCI and regions | Explicit lexical regions, promotion of values assigned outward, ordered cleanup, scoped buffers with append/reserve/snapshot, initialized-prefix views, nested split borrows and checked split/index bounds, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
+| SCI and regions | Implicit block regions, explicit regions, scoped stores, promotion of values assigned outward, ordered cleanup, scoped buffers with append/reserve/snapshot, initialized-prefix views, nested split borrows and checked split/index bounds, parent suspension, disjoint child permissions, fill, and conservative escape/capture rejection |
 | Effects subset | Reader/Fail and declared multi-operation families, explicit instances and polymorphic arrow effect rows, typed requests/responses, fresh runtime identities, affine non-tail/abortive clauses, cross-call forwarding and cleanup, nested instances, return clauses, and abortive result transformation |
 | External operations | Explicit `effects {files,div,trap}`, regular-file byte reads/writes, recoverable Result operations, checked paths and byte ranges, and file close on failure |
 | Native backend | Explicit C statement AST, left-to-right temporaries, checked fixed-rank arrays, shape metadata and bounds, strings, products, records, generic sums, Result, immutable closures and dynamic calls, explicit control machine, array loops, regions/borrows, fixed handlers, caller result arenas, and cleanup |
@@ -154,8 +155,13 @@ parsed by the ordinary frontend. Effects support explicit instances and
 declared row parameters. Callback types use [row unification](docs/effect-rows.md#unifying-callback-rows).
 Scoped instance identities and label multiplicities must match. A closed
 interface may widen static `div` and `trap` permissions. Unannotated immutable lambdas and their
-direct aliases can instantiate an inferred outer row per use. The expression `resume(value)` targets the nearest
-operation clause. See [effect rows](docs/effect-rows.md) for non-tail
+direct aliases can instantiate an inferred outer row per use. [Affine functions](docs/affine-values.md) support single use, generic
+`Copy` bounds and read-only `borrow T` arguments. A resumable operation
+binds its continuation last,
+as in `get(k)` or `put(x,k)`. Use `k(value)` once or transfer the
+continuation by value to a scoped store. [Stackless tasks](docs/async.md)
+use these operations in [the standard library](stdlib/async.l).
+See [effect rows](docs/effect-rows.md) for non-tail
 resumption, row-polymorphic callbacks and the limits of tail-call elimination.
 [affine_effects.l](examples/affine_effects.l) shows these features in use.
 [Handler contracts](docs/handler-contracts.md) specify per-instance state

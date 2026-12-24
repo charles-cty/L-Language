@@ -209,7 +209,10 @@ let write ~expression ~statement ~runtime fmt program =
                   Id dispatcher;
                   Id (factory target);
                 ] )
-        | Call ("l_machine_continuation", _) -> Id "((LValue){.continuation=f->continuation})"
+        | Call ("l_machine_continuation", _) ->
+            Id "((LValue){.tag=L_RESUMPTION,.continuation=f->continuation})"
+        | Call ("l_machine_store", _) -> Call ("lm_open_store", [ Id "f" ])
+        | Call ("l_machine_close_store", [ x ]) -> Call ("lm_close_store", [ Id "f"; rename x ])
         | Call (n, args) -> Call (n, List.map rename args)
         | Field (x, n) -> Field (rename x, n)
         | Subscript (a, b) -> Subscript (rename a, rename b)
@@ -487,6 +490,9 @@ let write ~expression ~statement ~runtime fmt program =
             fprintf fmt "LValue target=%a,argument=%a;@\n" expr target expr arg;
             fprintf fmt
               "if(target.tag==L_EFFECT)return lm_request(ctx,f,%a,%a,target,argument,false);@\n"
+              expr arena expression slot;
+            fprintf fmt
+              "if(target.tag==L_RESUMPTION)return lm_apply_once(ctx,f,%a,%a,target,argument);@\n"
               expr arena expression slot;
             fprintf fmt "l_check_call(target,argument);LValue args[]={target,argument};";
             if Option.is_some tail then

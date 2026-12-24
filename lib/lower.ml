@@ -106,6 +106,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
   let rec general_continuation (c : Cbpv.computation) =
     (match c.operation with
     | ResumeScope _ -> Option.is_none (Cbpv.tail_response c)
+    | Return { typ = Capability (Store _); _ } -> true
+    | Execute (Primitive ((`StorePush | `StoreTake | `StoreSize | `DropOwned), _)) -> true
     | Return { form = Thunk (_, body); _ } -> general_continuation body
     | Execute ins ->
         List.exists
@@ -178,10 +180,11 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           List.iter (fun (_, t) -> check (depth + 1) t) fields
       | Sum (_, args, variants) ->
           List.iter (check (depth + 1)) (args @ List.filter_map snd variants)
-      | Function (ps, result, _) ->
+      | AffineFunction (ps, result, _) | Function (ps, result, _) ->
           List.iter (check (depth + 1)) ps;
           check (depth + 1) result
       | Ranked (_, callback) -> check (depth + 1) callback
+      | Capability (Store _ as c) -> List.iter (check (depth + 1)) (Core.capability_types c)
       | Capability c when Core.effect_operations ty <> [] ->
           List.iter (check (depth + 1)) (Core.capability_types c)
       | Bottom | TypeParameter _ -> ()
@@ -316,6 +319,23 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
   let lifted = ref [] and closures = Hashtbl.create 16 in
   let closure_count = ref 0 in
   let effect_count = ref 0 in
+  let isolated = Hashtbl.create 8 in
+  let lexical_region generate =
+    let name = temporary "local" in
+    let local = Address (id name) in
+    let outer = !arena and stack = !scope_cleanups in
+    let cleanup = Eval (call "l_arena_clear" [ local ]) in
+    arena := local;
+    scope_cleanups := cleanup :: stack;
+    let body = generate () in
+    arena := outer;
+    scope_cleanups := stack;
+    [
+      Scope
+        ([ Declare ("LArena", name, None); Eval (call "l_arena_open" [ local ]) ]
+        @ body @ [ cleanup ]);
+    ]
+  in
   let rec operand (v : Cbpv.value) =
     match v.form with
     | Number n ->
@@ -371,7 +391,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                List.filter_map
                  (fun (ordinal, (b : binding)) ->
                    match b.typ with
-                   | Storage _ ->
+                   | Storage _ | Capability (Declared _) ->
                        Some
                          (Eval
                             (call "l_machine_argument"
@@ -622,14 +642,56 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             @ [ Assign (out, result) ]
             @ cleanups !scope_cleanups @ [ Goto finished ]
           in
-          let body = statements ~return body in
-          (declaration @ [ Scope body; Goto finished; Label finished ], out)
-      | ResumeScope (binder, body) ->
+          let body = lexical_region (fun () -> statements ~return body) in
+          (declaration @ body @ [ Goto finished; Label finished ], out)
+      | ResumeScope (binder, _, body) ->
           let code, result = compute body in
           ( Declare ("LValue", binding_name binder, Some (call "l_machine_continuation" [ ctx ]))
             :: code,
             result )
       | Snapshot _ -> Diagnostic.error t.span "old is restricted to specifications in native code"
+      | Handle (_, _, _, _, clauses)
+        when (not (Hashtbl.mem isolated t.source))
+             && List.exists (fun (_, _, c) -> Cbpv.transfers c) clauses ->
+          (* A movable delimiter owns a separate activation. Nothing outside
+             this activation is needed to resume its program counter. *)
+          Hashtbl.add isolated t.source ();
+          let name = temporary "l_region" in
+          let captures = Cbpv.captures [] t in
+          let parameters = List.map (fun (uid, _) -> "v" ^ string_of_int uid) captures in
+          let saved_arena = !arena and saved_stack = !scope_cleanups in
+          let saved_handlers = !handlers and saved_temps = !temporaries in
+          arena := function_arena;
+          scope_cleanups := [ function_cleanup ];
+          handlers := [];
+          temporaries := [];
+          let body, result = compute t in
+          let copy, out = value (call "l_copy" [ ctx; id "dst"; result ]) in
+          let inputs =
+            List.map2
+              (fun n (_, ty) ->
+                let x = id n in
+                match ty with
+                | Capability _ -> Eval (Void x)
+                | _ -> Assign (x, call "l_copy" [ ctx; function_arena; x ]))
+              parameters captures
+          in
+          lifted :=
+            {
+              name;
+              parameters;
+              body =
+                [
+                  Declare ("LArena", "scratch", None); Eval (call "l_arena_open" [ function_arena ]);
+                ]
+                @ inputs @ body @ copy @ [ function_cleanup; Return out ];
+            }
+            :: !lifted;
+          arena := saved_arena;
+          scope_cleanups := saved_stack;
+          handlers := saved_handlers;
+          temporaries := saved_temps;
+          value (call name (ctx :: !arena :: List.map id parameters))
       | Handle (instance, body, result, returned, clauses) ->
           let declaration, out = value unit in
           let finished = temporary "effectDone" in
@@ -833,7 +895,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                [ ctx; !arena; id (binding_name binder); argument ])
         in
         let response =
-          match binder.typ with Function ([ response ], _, _) -> response | _ -> assert false
+          match binder.typ with
+          | AffineFunction ([ response ], _, _) -> response
+          | _ -> assert false
         in
         (before @ shape_check response argument @ after, result)
     | Read b -> value (id (binding_name b))
@@ -1075,6 +1139,14 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
       (before @ after, out)
     in
     match (name, args) with
+    | `StorePush, [ ({ typ = Capability (Store item); _ } as q); v ] ->
+        let before, q = operand q in
+        let code, v = operand v in
+        let after, out = value (call "lm_push" [ ctx; !arena; q; v ]) in
+        (before @ code @ shape_check item v @ after, out)
+    | `StoreTake, _ -> allocated "lm_take" args
+    | `StoreSize, _ -> allocated "lm_size" args
+    | `DropOwned, _ -> allocated "lm_drop_owned" args
     | (`RankValue | `RankCallback), [ callback ] -> operand callback
     | `Rank, ({ Cbpv.typ = Function (parameter_types, cell_result, _); _ } as callback) :: arguments
       ->
@@ -1258,7 +1330,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, fn = operand callback in
         let arguments_code, values = operands arguments in
         let types, result_type =
-          match callback.typ with Function (ps, r, _) -> (ps, r) | _ -> assert false
+          match callback.typ with
+          | AffineFunction (ps, r, _) | Function (ps, r, _) -> (ps, r)
+          | _ -> assert false
         in
         let checks = List.concat (List.map2 shape_check types values) in
         let code, result = apply_values fn values in
@@ -1383,7 +1457,24 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             let code, c = compute c in
             [
               While
-                (id "true", code @ [ If (Not (truth c), [ Break ], []) ] @ statements ~return body);
+                ( id "true",
+                  code
+                  @ [ If (Not (truth c), [ Break ], []) ]
+                  @ lexical_region (fun () -> statements ~return body) );
+            ]
+        | Region ({ typ = Capability (Store _); _ }, None, body) when not machine ->
+            (* An unused store has no observable allocation. *)
+            lexical_region (fun () -> statements ~return body)
+        | Region (({ typ = Capability (Store _); _ } as b), None, body) ->
+            let stack = !scope_cleanups in
+            let clear = Eval (call "l_machine_close_store" [ id (binding_name b) ]) in
+            scope_cleanups := clear :: stack;
+            let code = lexical_region (fun () -> statements ~return body) in
+            scope_cleanups := stack;
+            [
+              Scope
+                ([ Declare ("LValue", binding_name b, Some (call "l_machine_store" [])) ]
+                @ code @ [ clear ]);
             ]
         | Region (region, capacity, body) ->
             let name = "region" ^ string_of_int region.uid in
@@ -1439,7 +1530,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             in
             let stack = !scope_cleanups in
             scope_cleanups := cleanup @ stack;
-            let body = statements ~return body in
+            let body = lexical_region (fun () -> statements ~return body) in
             scope_cleanups := stack;
             let bind b expr = Declare ("LValue", binding_name b, Some expr) in
             let views =

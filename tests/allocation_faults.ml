@@ -279,10 +279,18 @@ let () =
             [
               "effect Ask do ask:() -> Nat end fun get[e:Ask]() => (r:Nat) effects {e} do buffer \
                b:Nat capacity 3 do return perform e.ask()+2 end end fun main() => (r:Nat) do \
-               return handle e:Ask in get[e]() with return x=>x*3 ask()=>resume(5)+1 end end";
+               return handle e:Ask in get[e]() with return x=>x*3 ask(k)=>k(5)+1 end end";
               "effect Ask do ask:() -> Nat end fun get[e:Ask]() => (r:Nat) effects {e} do buffer \
                b:Nat capacity 3 do return perform e.ask()+2 end end fun main() => (r:Nat) do \
-               return handle e:Ask in get[e]() with return x=>x ask()=>7 end end";
+               return handle e:Ask in get[e]() with return x=>x ask(k)=>7 end end";
+              {|fun main() => (r:Bytes) do
+                  store ready:affine fn(Bytes)->Bytes do
+                    let first:Bytes=handle a:Reader[Bytes] in do
+                      buffer b:Nat capacity 2 do return perform a.get() end
+                    end with return x=>x get(k)=>do storePush(ready,k) return [] end end
+                    let next=storeTake(ready,0)
+                    return next([1,2])
+                  end end|};
               "fun copy(n:Nat) => (r:Bytes) do if n==0 then return [] else return \
                concat([n],copy(n-1)) end end fun main() => (r:Bytes) do return copy(3) end";
               {|fun apply(f:fn(borrow MutSlice[Nat])->(),v:borrow MutSlice[Nat]) do return f(v) end

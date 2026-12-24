@@ -41,7 +41,17 @@ type builtin =
   | `ViewWrite ]
 
 type primitive =
-  [ builtin | `ToInteger | `CheckedNat | `Apply | `RankValue | `RankCallback | `ViewAt ]
+  [ builtin
+  | `ToInteger
+  | `CheckedNat
+  | `Apply
+  | `RankValue
+  | `RankCallback
+  | `ViewAt
+  | `StorePush
+  | `StoreTake
+  | `StoreSize
+  | `DropOwned ]
 
 type t = [ binary | unary | quantifier | primitive ]
 
@@ -128,6 +138,10 @@ let name : [< t ] -> string = function
   | `RankValue -> "rankValue"
   | `RankCallback -> "rankCallback"
   | `ViewAt -> "viewAt"
+  | `StorePush -> "storePush"
+  | `StoreTake -> "storeTake"
+  | `StoreSize -> "storeSize"
+  | `DropOwned -> "drop"
 
 (* Every builtin reachable from source spelling. *)
 let builtins : builtin list =

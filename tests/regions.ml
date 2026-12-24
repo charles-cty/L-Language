@@ -123,5 +123,14 @@ let () =
         | Unix.WEXITED 0, output, "" -> String.trim output = "2560000"
         | _ -> false)
         "lexical regions must reclaim temporary storage under a 64 MiB address-space limit");
+  let implicit =
+    parse_and_check
+      "fun main() => (r:Nat) do var i:Nat=0 var count:Nat=0 while i<128 do let values=iota(20000) \
+       count:=count+size(values) i:=i+1 end return count end"
+    |> Prove.admit
+  in
+  expected_native
+    ~limits:{ Interpret.steps = 5_000_000; elements = 2_560_000 }
+    ~sanitize:false ~address_space:67_108_864 ~expected:(Ok "2560000") implicit;
   Printf.printf "%d lexical-region, lifetime, cleanup, and native reclamation checks passed\n"
     !checks

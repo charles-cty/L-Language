@@ -19,7 +19,7 @@ let cases =
     ( "fun read[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c,trap} do return \
        view[0]+perform c.get() end fun main() => (r:Nat) do buffer b:Nat capacity 2 do assert \
        tryAppend(b,[3,7]) borrow splitMutChecked(b,1) as (left,right) do return handle \
-       c:Reader[Nat] in read[c](left) with return x=>x get() =>resume(right[0]) end end end end",
+       c:Reader[Nat] in read[c](left) with return x=>x get(k) =>k(right[0]) end end end end",
       Ok "10" );
     ( "fun clear(view:borrow MutSlice[Nat]) do fill(view,0) end fun main() => (r:Array[Nat,0]) do \
        buffer b:Nat capacity 0 do borrow bufferView(b) as view do clear(view) end return \
@@ -88,15 +88,15 @@ let cases =
     ( "fun read[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c,trap} do return \
        view[0]+perform c.get() end fun main() => (r:Nat) do buffer b:Nat capacity 1 do assert \
        tryAppend(b,[3]) borrow bufferView(b) as view do return handle c:Reader[Nat] in \
-       read[c](view) with return x=>x get() =>resume(7) end end end end",
+       read[c](view) with return x=>x get(k) =>k(7) end end end end",
       Ok "10" );
     ( "fun snap(b:borrow Buffer[Nat]) => (r:Bytes) do return bufferValues(b) end fun main() => \
        (r:Array[Nat,2]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) let saved=snap(b) \
        borrow bufferView(b) as view do fill(view,11) end return saved end end",
       Ok "[3,7]" );
     ( "fun closure(b:borrow Buffer[Nat]) => (r:Nat) do let x=handle c:Reader[Nat] in perform \
-       c.get() with return x=>x get() =>resume((bufferReserve(b,5),bufferCapacity(b)).1) end \
-       return x end fun main() => (r:Nat) do buffer b:Nat capacity 0 do return closure(b) end end",
+       c.get() with return x=>x get(k) =>k((bufferReserve(b,5),bufferCapacity(b)).1) end return x \
+       end fun main() => (r:Nat) do buffer b:Nat capacity 0 do return closure(b) end end",
       Ok "5" );
     ( "fun first(view:borrow MutSlice[Nat]) => (r:Nat) do return view[0] end fun main() => (r:Nat) \
        do buffer b:Nat capacity 2 do borrow bufferView(b) as view do return first(view) end end \
@@ -145,10 +145,10 @@ let rejected =
     "fun use[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c} do return perform \
      c.get() end fun main() => (r:Nat) do buffer b:Nat capacity 1 do assert tryAppend(b,[3]) \
      borrow bufferView(b) as view do return handle c:Reader[Nat] in use[c](view) with return x=>x \
-     get() =>resume(view[0]) end end end end";
+     get(k) =>k(view[0]) end end end end";
     "fun use[c:Reader[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {c} do return perform c.get() \
      end fun main() => (r:Nat) do buffer b:Nat capacity 1 do return handle c:Reader[Nat] in \
-     use[c](b) with return x=>x get() =>resume(bufferLength(b)) end end end";
+     use[c](b) with return x=>x get(k) =>k(bufferLength(b)) end end end";
     "fun use[c:Reader[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {c} do return perform c.get() \
      end fun forward[c:Reader[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {c} do return \
      use[c](b) end";

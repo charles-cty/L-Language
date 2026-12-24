@@ -81,35 +81,35 @@ let cases =
         fun main() => (r:(I64,I64)) do
           let f=fun()=>7
           return handle e:Reader[I64] in (use[e](fun()=>7),use[e](f))
-          with return x=>x get()=>resume(0) end
+          with return x=>x get(k)=>k(0) end
         end|},
       "(7,7)" );
     ( "returned callback row",
       "fun id[r:Effect](f:fn() -> Nat effects {|r}) => (out:fn() -> Nat effects {|r}) do return f \
        end fun main() => (r:Nat) do return handle e:Reader[Nat] in id(fun()=>perform e.get())() \
-       with return x=>x get()=>resume(7)+1 end end",
+       with return x=>x get(k)=>k(7)+1 end end",
       "8" );
     ( "two instances shared row",
       both
       ^ "fun main() => (r:Nat) do return handle a:Reader[Nat] in handle b:Reader[Nat] in \
-         both(fun()=>perform a.get(),fun()=>perform b.get()) with return x=>x get()=>resume(7)+1 \
-         end with return x=>x get()=>resume(3)+2 end end",
+         both(fun()=>perform a.get(),fun()=>perform b.get()) with return x=>x get(k)=>k(7)+1 end \
+         with return x=>x get(k)=>k(3)+2 end end",
       "13" );
     ("closed pure", apply ^ "fun main() => (r:Nat) do return apply(fun()=>7) end", "7");
     ( "open row",
       "effect Ask do ask:() -> Nat end " ^ apply
       ^ "fun main() => (r:Nat) do return handle e:Ask in apply(fun()=>perform e.ask())+2 with \
-         return x=>x*3 ask()=>resume(5)+1 end end",
+         return x=>x*3 ask(k)=>k(5)+1 end end",
       "22" );
     ( "independent instantiation",
       "effect Ask do ask:() -> Nat end " ^ apply
       ^ "fun main() => (r:Nat) do return handle e:Ask in apply(fun()=>7)+apply(fun()=>perform \
-         e.ask()) with return x=>x ask()=>resume(5)+1 end end",
+         e.ask()) with return x=>x ask(k)=>k(5)+1 end end",
       "13" );
     ( "shared row unification",
       "effect Ask do ask:() -> Nat end " ^ both
       ^ "fun main() => (r:Nat) do return handle e:Ask in both(fun()=>7,fun()=>perform e.ask()) \
-         with return x=>x ask()=>resume(5)+1 end end",
+         with return x=>x ask(k)=>k(5)+1 end end",
       "13" );
     ( "local lambda and alias instantiate independently",
       closed ^ apply
@@ -119,8 +119,8 @@ let cases =
           let g=f
           return handle a:Reader[Nat] in
             handle b:Reader[Nat] in run[a](g)+run[b](g)+apply(g)+f()
-            with return y=>y get()=>resume(8) end
-          with return x=>x get()=>resume(9) end
+            with return y=>y get(k)=>k(8) end
+          with return x=>x get(k)=>k(9) end
         end|},
       "16" );
     ( "shared row retains captures in either order",
@@ -130,8 +130,8 @@ let cases =
             let f=fun()=>perform a.get()
             let g=fun()=>perform b.get()
             return both(f,g)+both(g,f)+run[a](f)+run[b](g)
-          end with return y=>y get()=>resume(5) end
-          with return x=>x get()=>resume(2) end
+          end with return y=>y get(k)=>k(5) end
+          with return x=>x get(k)=>k(2) end
         end|},
       "21" );
     ( "eta adapter for fixed pure parameter",
@@ -141,7 +141,7 @@ let cases =
         end
         fun main() => (n:Nat) do
           return handle a:Reader[Nat] in adapt[a](fun()=>9)
-          with return x=>x get()=>resume(5) end
+          with return x=>x get(k)=>k(5) end
         end|},
       "9" );
     ( "closed and inferred rows can unify",
@@ -152,7 +152,7 @@ let cases =
             let n:Nat=3
             let g=fun()=>n
             return both(f,g)+both(g,f)
-          end with return y=>y get()=>resume(4) end
+          end with return y=>y get(k)=>k(4) end
         end|},
       "14" );
     ( "open row forwards rigid caller tail",
@@ -164,7 +164,7 @@ let cases =
         end
         fun main() => (n:Nat) do
           return handle a:Reader[Nat] in forward(fun()=>perform a.get())
-          with return x=>x get()=>resume(8) end
+          with return x=>x get(k)=>k(8) end
         end|},
       "12" );
     ( "nested callback result participates in shared row in either order",
@@ -176,7 +176,7 @@ let cases =
           return handle a:Reader[Nat] in do
             let f=fun()=>perform a.get()
             return both(same(fun()=>3),f)+both(f,same(fun()=>3))
-          end with return x=>x get()=>resume(5) end
+          end with return x=>x get(k)=>k(5) end
         end|},
       "16" );
     ( "generic callback has minimal footprint at borrow boundary",
@@ -198,12 +198,12 @@ let cases =
       "effect Ask do ask:() -> Nat end fun first[e:Ask]() => (r:Nat) effects {e} do return \
        second[e]() end fun second[service:Ask]() => (r:Nat) effects {service} do return perform \
        service.ask() end fun main() => (r:Nat) do return handle e:Ask in first[e]() with return \
-       x=>x ask()=>resume(7)+1 end end",
+       x=>x ask(k)=>k(7)+1 end end",
       "8" );
     ( "explicit closed callback",
       "effect Ask do ask:() -> Nat end fun apply[e:Ask](f:fn() -> Nat effects {e}) => (r:Nat) \
        effects {e} do return f() end fun main() => (r:Nat) do return handle e:Ask in \
-       apply[e](fun()=>perform e.ask()) with return x=>x ask()=>resume(7)+1 end end",
+       apply[e](fun()=>perform e.ask()) with return x=>x ask(k)=>k(7)+1 end end",
       "8" );
   ]
 
@@ -270,19 +270,19 @@ let bad =
     {|fun test(f:fn(Nat)->Nat) => (n:fn(!)->Nat) do return f end|};
     "effect Ask do ask:() -> Nat end fun erase[A](x:A) => (r:A) do return x end fun main() => \
      (r:fn() -> Nat) do return handle e:Ask in erase(fun()=>perform e.ask()) with return x=>x \
-     ask()=>resume(7) end end";
+     ask(k)=>k(7) end end";
     "effect Ask do ask:() -> Nat end fun forget[e:Ask]() => (r:Nat) do return 1 end fun main() => \
-     (r:fn() -> Nat) do return handle e:Ask in fun()=>forget[e]() with return x=>x \
-     ask()=>resume(7) end end";
+     (r:fn() -> Nat) do return handle e:Ask in fun()=>forget[e]() with return x=>x ask(k)=>k(7) \
+     end end";
     "effect Ask do ask:() -> Nat end fun get[e:Ask]() => (r:Nat) effects {} do return perform \
      e.ask() end";
     "fun apply[r:Effect](f:fn() -> Nat effects {|r}) => (r:Nat) effects {} do return f() end";
     "fun apply(f:fn() -> Nat effects {|missing}) => (r:Nat) do return f() end";
     "effect Ask do ask:() -> Nat end fun main() => (r:fn() -> Nat) do return handle e:Ask in \
-     fun()=>perform e.ask() with return x=>x ask()=>resume(7) end end";
+     fun()=>perform e.ask() with return x=>x ask(k)=>k(7) end end";
     "effect Ask do ask:() -> Nat end fun pure(f:fn() -> Nat) => (r:Nat) do return f() end fun \
      main() => (r:Nat) do return handle e:Ask in pure(fun()=>perform e.ask()) with return x=>x \
-     ask()=>resume(7) end end";
+     ask(k)=>k(7) end end";
   ]
 
 (* Compare both judgments against counts for two scoped labels with up to
@@ -386,20 +386,20 @@ let () =
       ( "summarized non-tail handler transforms answer",
         "fun get[e:Reader[Nat]]() => (r:Nat) effects {e} do return perform e.get() end fun main() \
          => (r:Nat) ensures r==0 do return handle e:Reader[Nat] in get[e]() with return x=>0 \
-         get()=>resume(5)+1 end end" );
+         get(k)=>k(5)+1 end end" );
       ( "effectful calls are not referentially transparent",
         apply
         ^ "fun main() => (r:Bool) ensures r do var count:Nat=0 return handle e:Reader[Nat] in do \
-           let f=fun()=>perform e.get() return apply(f)==apply(f) end with return x=>x get()=>do \
-           count:=count+1 return resume(count) end end end" );
+           let f=fun()=>perform e.get() return apply(f)==apply(f) end with return x=>x get(k)=>do \
+           count:=count+1 return k(count) end end end" );
       ( "opaque callback discard is not normal completion",
         apply
         ^ "fun main() => (r:Nat) ensures r==0 do return handle e:Reader[Nat] in do let \
-           ignored=apply(fun()=>perform e.get()) return 0 end with return x=>x get()=>7 end end" );
+           ignored=apply(fun()=>perform e.get()) return 0 end with return x=>x get(k)=>7 end end" );
       ( "opaque callback invalidates mutable state",
         apply
         ^ "fun main() => (r:Nat) ensures r==0 do var x:Nat=0 let ignored=handle e:Reader[Nat] in \
-           apply(fun()=>perform e.get()) with return v=>v get()=>do x:=1 return resume(0) end end \
+           apply(fun()=>perform e.get()) with return v=>v get(k)=>do x:=1 return k(0) end end \
            return x end" );
     ];
   Printf.printf "%d effect row checks passed\n" !checks

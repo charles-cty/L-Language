@@ -65,7 +65,7 @@ let cases =
           return handle e:Reader[Nat] in do
             let g:fn(fn()->Nat effects {e})->Nat effects {e}=run
             return g(fun()=>perform e.get())
-          end with return x=>x get()=>resume(5) end
+          end with return x=>x get(k)=>k(5) end
         end|},
       Ok "5" );
     ( {|fun len[A](b:borrow Buffer[A]) => (r:Nat) do return bufferLength(b) end

@@ -71,7 +71,7 @@ let cases =
              let n=perform r.get() fill(v,n) return n
            end
            borrow bufferView(b) as v do return f(v) end
-         end with return x=>x get()=>resume(23) end
+         end with return x=>x get(k)=>k(23) end
          return bufferValues(b)
        end end|},
       "[23,23]" );
@@ -117,7 +117,7 @@ let rejected =
         let n=handle r:Reader[Nat] in do
           let f=fun(x:borrow Buffer[Nat])=>perform r.get()
           return f(b)
-        end with return x=>x get()=>resume(bufferLength(b)) end
+        end with return x=>x get(k)=>k(bufferLength(b)) end
       end end|};
     {|fun forward[r:Reader[Nat]](f:fn(borrow Buffer[Nat])->Nat effects {r},b:borrow Buffer[Nat])
         effects {r} do f(b) end|};

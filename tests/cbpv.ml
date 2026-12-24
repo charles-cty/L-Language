@@ -34,11 +34,11 @@ let cases =
       Error "DivisionByZero",
       0 );
     ( "fun main() => (r:I64) do return handle config:Reader[I64] in perform \
-       config.get()-2*perform config.get() with return value=>value+1 get() =>resume(2+3) end end",
+       config.get()-2*perform config.get() with return value=>value+1 get(k) =>k(2+3) end end",
       Ok "-4",
       0 );
     ( "fun main() => (r:I64) do return handle outer:Reader[I64] in (handle inner:Reader[I64] \
-       in perform outer.get()-perform inner.get() with return value=>value*3 get() =>resume(2) end) with return value=>value+1 get() =>resume(7) end end",
+       in perform outer.get()-perform inner.get() with return value=>value*3 get(k) =>k(2) end) with return value=>value+1 get(k) =>k(7) end end",
       Ok "16",
       0 );
     ( "fun main() => (r:I64) do var x:I64=2 var i:Nat=0 while i<4 do x:=x*2-1 i:=i+1 end \

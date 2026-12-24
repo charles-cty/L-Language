@@ -36,8 +36,8 @@ handle s:Store state current = 0
     ensures (answer) answer <= 100
 in roundTrip[s](7) with
     return x => x
-    put(n) => do current := n return resume(()) end
-    get() => resume(current)
+    put(n, k) => do current := n return k(()) end
+    get(k) => k(current)
 end
 ```
 
@@ -65,7 +65,7 @@ private variable.
 | Installation | Prove each invariant for the initial state. |
 | Request | Prove `requires` after evaluating the operands. For an escaping request also prove every matching function `on` clause. |
 | Abstract dispatch | Consider an arbitrary legal request, assume the invariant and use established request facts. Check the selected clause even if the operation has no predicates. |
-| Each `resume(b)` | Prove the invariant and `resumes` for the payload, the state at dispatch, `b` and the current state. Resume with the handler reinstalled. |
+| Each `k(b)` | Prove the invariant and `resumes` for the payload, the state at dispatch, `b` and the current state. Resume with the handler reinstalled. |
 | Normal return | Check the return clause. Its result must establish the invariant and the answer predicate. |
 | Abortive operation or discarded continuation | Check the operation clause's own answer. There is no response obligation on this path. |
 | Non-tail resumption | Check the suffix after the continuation returns. The suffix must establish the invariant and answer predicate again. |
@@ -75,8 +75,9 @@ Each predicate has definedness obligations. In an operation's `resumes`,
 All response promises are conditional on resumption. An operation with result
 `!` has no response path. A resumable clause can also discard the continuation.
 
-The argument of `resume` has the operation's response type. The result of
-`resume` has the **handler's answer type**. For an explicit continuation the
+In `k(value)`, the argument has the operation's response type. The call
+returns the **handler's answer type**. A response predicate, private state,
+invariant or answer predicate requires a direct call to the binder. The
 verifier follows it through the return or operation clause. At an abstract
 non-tail resumption it uses a fresh answer and fresh mutable state. The suffix
 can assume the invariant and answer predicate because every way to produce

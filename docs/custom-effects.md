@@ -109,7 +109,7 @@ fun main() => (result:Nat) do
         request[service](19)
     with
         return value=>value
-        ask(input)=>resume(input+7)
+        ask(input, k)=>k(input+7)
     end
 end
 ```
@@ -134,8 +134,9 @@ end
 ```
 
 The result is 20. The rest of the suspended computation and its return clause
-are skipped. A unit request can use `operation()` or bind the unit value
-explicitly.
+are skipped. For a unit request, an abortive clause can use `operation()`
+or `operation(unit)`. A resumable clause uses `operation(k)` or
+`operation(unit,k)`.
 
 An installation covers every declared operation exactly once. Clause order
 can differ from declaration order. Each operation has its own request binder,
@@ -149,24 +150,22 @@ handle service:Service[Nat] in
 with
     return value=>value
     stop(error)=>error+1
-    adjust(value)=>resume(value+7)
-    read()=>resume(19)
+    adjust(value, k)=>k(value+7)
+    read(k)=>k(19)
 end
 ```
 
 The result is 27. The abortive `stop` clause skips the return clause. A resumable
 clause and an abortive clause both return the handler's result type.
-The argument to `resume` has the operation's declared response type. Sibling
+The argument to `k` has the declared response type. Sibling
 clauses and the return clause have separate local binders. The installed
 instance is available only in the handled body.
 
 The parser and checker reject empty families, duplicate operations, missing
 or duplicate clauses, the wrong operation, a missing non-unit request binder,
-wrong request or response types, explicit continuation names, and resumption
-from an abortive clause. Continuations cannot be saved, duplicated, returned,
-or consumed more than once on an execution path. Non-tail resumption is
-supported. Operations and handler installation remain unavailable in
-specifications.
+wrong request or response types, and incorrect continuation binders.
+A resumable clause must bind its continuation last. An abortive clause
+takes only its request. Operations and handlers are unavailable in specifications.
 
 ## Non-tail and discarded resumptions
 
@@ -175,23 +174,19 @@ effect Ask do ask: () -> Nat end
 fun main() => (r:Nat) do
     return handle e:Ask in perform e.ask()+2 with
         return x=>x*3
-        ask()=>resume(5)+1
+        ask(k)=>k(5)+1
     end
 end
 ```
 
-This returns 22: `resume(5)` runs the rest of the handled computation and its
-return clause, producing 21; the operation clause then adds 1. Replacing the
-operation clause with `ask()=>7` discards the continuation and returns 7.
-`!` supplies no continuation. A different result type does not promise that
-a value will be returned: its continuation may be discarded or execution may fail.
-`resume(value)` is the only resumption syntax. It refers to the lexically nearest
-operation clause, and is unavailable if that clause's operation returns `!`;
-an abortive clause cannot access an outer continuation. Nested operation clauses
-have their own resume scope. Continuations cannot be named or used as ordinary
-function values. Both named handler binders and named resumptions are rejected.
-Operation declarations have no resumption clause; the old grade syntax is also
-rejected.
+This returns 22. The expression `k(5)` runs the rest of the handled
+computation and its return clause to get 21. The operation clause adds 1.
+Replacing the clause with `ask(k)=>7` discards the continuation and returns 7.
+
+Use `k(value)` to consume a named continuation. Each operation clause
+has its own binders. A nested operation clause hides the outer clause's
+continuation. A continuation can move to an enclosing store and resume after
+the clause returns. See [delayed resumption](async.md) for a complete example.
 
 Tail resumptions are identified from control position, including branches and
 return statements. They transfer control to the captured computation and discard
@@ -207,7 +202,7 @@ effect Edit do put:borrow Buffer[Nat] -> () end
 fun clear(b:borrow Buffer[Nat]) do
     handle e:Edit in perform e.put(b) with
         return x=>x
-        put(x)=>resume(bufferTruncate(x,0))
+        put(x, k)=>k(bufferTruncate(x,0))
     end
 end
 ```
@@ -239,10 +234,10 @@ end
 fun main() => (r:Bytes) do
     return handle files:FileSystem in fetch() with
         return x=>x
-        read(path)=>resume([7])
-        write(request)=>resume(())
-        tryRead(path)=>resume(Ok([7]))
-        tryWrite(request)=>resume(Ok(()))
+        read(path, k)=>k([7])
+        write(request, k)=>k(())
+        tryRead(path, k)=>k(Ok([7]))
+        tryWrite(request, k)=>k(Ok(()))
     end
 end
 ```
@@ -345,6 +340,6 @@ asymmetric routing models. [generic_effects.ml](../tests/generic_effects.ml)
 checks nullary and multiple-parameter declarations, generic forwarding,
 nominal and unused-argument identity, mixed requests/failures, empty and fixed
 shapes, wrong contracts, module renaming/visibility, replay, and ASan/UBSan.
-Region parameters and escaping continuations are unsupported. Multi-shot
+A saved continuation must stay within its owning store. Multi-shot
 resumption is rejected by the affine discipline. See [effect rows](effect-rows.md)
 for polymorphic arrow effects and per-call instantiation.

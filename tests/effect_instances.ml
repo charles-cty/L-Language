@@ -11,11 +11,11 @@ let cases =
   [
     ( "fun get[files:Reader[I64]]() => (r:I64) effects {files,div,trap} do return perform files.get() end \
        fun main() => (r:I64) do return handle files:Reader[I64] in get[files]() with return x=>x \
-       get()=>resume(7) end end",
+       get(k)=>k(7) end end",
       Ok "7" );
     ( reader
-      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x get() \
-         =>resume(7) end end",
+      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x get(k) \
+         =>k(7) end end",
       Ok "7" );
     ( "fun stop[e:Fail[Array[Nat,2]]]() => (r:Nat) effects {e,trap} do return perform \
        e.fail(compress([true,false],[3,7])) end fun main() => (r:Nat) do return handle \
@@ -23,39 +23,39 @@ let cases =
       Error "ShapeMismatch" );
     ( "fun get[A,config:Reader[A]]() => (r:A) effects { config } do return perform config.get() \
        end fun main() => (r:Array[Nat,2]) do return handle c:Reader[Array[Nat,2]] in get[c]() with \
-       return x=>x get() =>resume([3,7]) end end",
+       return x=>x get(k) =>k([3,7]) end end",
       Ok "[3,7]" );
     ( reader
       ^ "fun twice[c:Reader[I64]]() => (r:I64) effects {c,trap} do return get[c]()+get[c]() end fun \
-         main() => (r:I64) do return handle c:Reader[I64] in twice[c]() with return x=>x get() \
-         =>resume(7) end end",
+         main() => (r:I64) do return handle c:Reader[I64] in twice[c]() with return x=>x get(k) \
+         =>k(7) end end",
       Ok "14" );
     ( "fun diff[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b,trap} do return perform \
        a.get()-perform b.get() end fun main() => (r:I64) do return handle a:Reader[I64] in handle \
-       b:Reader[I64] in diff[a,b]() with return x=>x get() =>resume(11) end with return x=>x get() \
-       =>resume(3) end end",
+       b:Reader[I64] in diff[a,b]() with return x=>x get(k) =>k(11) end with return x=>x get(k) \
+       =>k(3) end end",
       Ok "-8" );
     ( "fun diff[a:Reader[I64],b:Reader[I64]]() => (r:I64) effects {a,b,trap} do return perform \
        a.get()-perform b.get() end fun main() => (r:I64) do return handle a:Reader[I64] in \
-       diff[a,a]() with return x=>x get() =>resume(11) end end",
+       diff[a,a]() with return x=>x get(k) =>k(11) end end",
       Ok "0" );
     ( reader
       ^ "fun main() => (r:I64) do return handle config:Reader[I64] in handle config:Reader[I64] in \
-         get[config]() with return x=>x get() =>resume(perform config.get()+1) end with return \
-         x=>x get() =>resume(7) end end",
+         get[config]() with return x=>x get(k) =>k(perform config.get()+1) end with return \
+         x=>x get(k) =>k(7) end end",
       Ok "8" );
     ( "fun walk[outer:Reader[I64]](n:Nat) => (r:I64) effects {outer,trap} do return handle \
        local:Reader[I64] in if n==0 then perform outer.get() else walk[local](n-1) end with return \
-       x=>x get() =>resume(perform outer.get()+1) end end fun main() => (r:I64) do return handle \
-       seed:Reader[I64] in walk[seed](3) with return x=>x get() =>resume(10) end end",
+       x=>x get(k) =>k(perform outer.get()+1) end end fun main() => (r:I64) do return handle \
+       seed:Reader[I64] in walk[seed](3) with return x=>x get(k) =>k(10) end end",
       Ok "13" );
     ( reader
-      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x+1 get() \
-         =>resume(7) end end",
+      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x+1 get(k) \
+         =>k(7) end end",
       Ok "8" );
     ( reader
       ^ "fun main() => (r:Result[I64,String]) do return handle c:Reader[I64] in get[c]() with \
-         return x=>Ok(x) get() =>resume(7) end end",
+         return x=>Ok(x) get(k) =>k(7) end end",
       Ok "Ok(7)" );
     ( "fun stop[errors:Fail[I64]](x:I64) => (r:I64) effects {errors} do return perform \
        errors.fail(x) end fun main() => (r:I64) do return handle e:Fail[I64] in stop[e](7)+1/0 \
@@ -85,43 +85,43 @@ let cases =
       Ok "18" );
     ( reader
       ^ "fun main() => (r:I64) do return handle e:Fail[I64] in handle c:Reader[I64] in \
-         get[c]()+1/0 with return x=>x get() =>resume(perform e.fail(7)) end with return x=>x \
+         get[c]()+1/0 with return x=>x get(k) =>k(perform e.fail(7)) end with return x=>x \
          fail(code)=>code end end",
       Ok "7" );
     ( reader
-      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x get() \
-         =>resume(handle e:Fail[I64] in perform e.fail(3) with return v=>v fail(code)=>code+1 end) \
+      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x get(k) \
+         =>k(handle e:Fail[I64] in perform e.fail(3) with return v=>v fail(code)=>code+1 end) \
          end end",
       Ok "4" );
     ( "fun pair[c:Reader[Nat]]() => (r:(Nat,Nat)) effects {c} do return (perform c.get(),perform \
        c.get()) end fun main() => (r:(Nat,Nat)) do buffer b:Nat capacity 2 do return handle \
-       c:Reader[Nat] in pair[c]() with return x=>x get() =>resume(if tryAppend(b,[7]) then \
+       c:Reader[Nat] in pair[c]() with return x=>x get(k) =>k(if tryAppend(b,[7]) then \
        bufferLength(b) else 0 end) end end end",
       Ok "(1,2)" );
     ( "fun get[c:Reader[Nat]]() => (r:Nat) effects {c} do return perform c.get() end fun main() => \
        (r:Nat) do buffer b:Nat capacity 0 do return handle c:Reader[Nat] in get[c]() with return \
-       x=>x get() =>resume((bufferReserve(b,3),bufferCapacity(b)).1) end end end",
+       x=>x get(k) =>k((bufferReserve(b,3),bufferCapacity(b)).1) end end end",
       Ok "3" );
     ( "fun clear[c:Reader[()]]() => (r:()) effects {c} do return perform c.get() end fun main() => \
        (r:Array[Nat,3]) do var xs:Array[Nat,3]=[3,7,11] borrow splitMut(xs,1) as (left,right) do \
-       let applied=handle c:Reader[()] in clear[c]() with return x=>x get() =>resume(fill(left,0)) \
+       let applied=handle c:Reader[()] in clear[c]() with return x=>x get(k) =>k(fill(left,0)) \
        end end return xs end",
       Ok "[0,7,11]" );
     ( "fun get[c:Reader[Array[Nat,2]]]() => (r:Array[Nat,2]) effects {c} do return perform c.get() \
        end fun main() => (r:Array[Nat,2]) do return handle c:Reader[Bytes] in get[c]() with return \
-       x=>x get() =>resume(iota(1)) end end",
+       x=>x get(k) =>k(iota(1)) end end",
       Error "ShapeMismatch" );
     ( "fun get[c:Reader[Bytes]]() => (r:Bytes) effects {c} do return perform c.get() end fun \
        main() => (r:Bytes) do return handle c:Reader[Array[Nat,2]] in get[c]() with return x=>x \
-       get() =>resume(compress([true,false],[3,7])) end end",
+       get(k) =>k(compress([true,false],[3,7])) end end",
       Error "ShapeMismatch" );
     ( "fun stop[e:Fail[Bytes]]() => (r:Nat) effects {e} do return perform e.fail(iota(1)) end fun \
        main() => (r:Nat) do return handle e:Fail[Array[Nat,2]] in stop[e]() with return x=>x \
        fail(bytes)=>size(bytes) end end",
       Error "ShapeMismatch" );
     ( reader
-      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x get() \
-         =>resume(1/0) end end",
+      ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c]() with return x=>x get(k) \
+         =>k(1/0) end end",
       Error "DivisionByZero" );
     ( "fun stop[e:Fail[I64]](x:I64) => (r:I64) effects {e} do return perform e.fail(x) end fun \
        main() => (r:I64) do return handle e:Fail[I64] in stop[e](1/0) with return x=>x \
@@ -129,20 +129,20 @@ let cases =
       Error "DivisionByZero" );
     ( reader
       ^ "fun main() => (r:I64) do var sum:I64=0 var i:Nat=0 while i<10 do sum:=sum+(handle \
-         c:Reader[I64] in get[c]() with return x=>x get() =>resume(sum+1) end) i:=i+1 end return \
+         c:Reader[I64] in get[c]() with return x=>x get(k) =>k(sum+1) end) i:=i+1 end return \
          sum end",
       Ok "1023" );
     ( "fun get[c:Reader[Bytes]]() => (r:Bytes) effects {c} do return perform c.get() end fun \
        main() => (r:Bytes) do let n:Nat=2 return handle c:Reader[Array[Nat,n]] in get[c]() with \
-       return x=>x get() =>resume(compress([true,true,false],[3,7,11])) end end",
+       return x=>x get(k) =>k(compress([true,true,false],[3,7,11])) end end",
       Ok "[3,7]" );
     ( "fun get[c:Reader[Bytes]]() => (r:Bytes) effects {c} do return perform c.get() end fun \
        main() => (r:Bytes) do let n:Nat=2 return handle c:Reader[Array[Nat,n]] in get[c]() with \
-       return x=>x get() =>resume(compress([true,false],[3,7])) end end",
+       return x=>x get(k) =>k(compress([true,false],[3,7])) end end",
       Error "ShapeMismatch" );
     ( "fun get[n:Nat,c:Reader[Array[Nat,n]]](xs:Array[Nat,n]) => (r:Array[Nat,n]) effects {c} do \
        return perform c.get() end fun main() => (r:Bytes) do return handle c:Reader[Bytes] in \
-       get[c]([3,7,11]) with return x=>x get() =>resume(iota(2)) end end",
+       get[c]([3,7,11]) with return x=>x get(k) =>k(iota(2)) end end",
       Error "ShapeMismatch" );
     ( "fun stop[e:Fail[fn() -> Nat]](f:fn() -> Nat) => (r:Nat) effects {e} do return perform \
        e.fail(f) end fun main() => (r:Nat) do let xs:Array[Nat,2]=[3,7] let callback=fun()=>xs[1] \
@@ -165,11 +165,11 @@ let rejected =
     reader ^ "fun forward[c:Reader[I64]]() => (r:I64) effects {} do return get[c]() end";
     reader ^ "fun main() => (r:I64) do let c=7 return get[c]() end";
     reader
-    ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c+1]() with return x=>x get() \
-       =>resume(7) end end";
+    ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c+1]() with return x=>x get(k) \
+       =>k(7) end end";
     reader
-    ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c,c]() with return x=>x get() \
-       =>resume(7) end end";
+    ^ "fun main() => (r:I64) do return handle c:Reader[I64] in get[c,c]() with return x=>x get(k) \
+       =>k(7) end end";
     "fun leak[c:Reader[I64]]() => (r:I64) do let alias=c return 0 end";
     "fun leak[c:Reader[I64]]() => (r:fn() -> I64) do return fun()=>perform c.get() end";
     "fun bad[c:Reader[I64]]() => (r:I64) effects {c} requires perform c.get()==7 do return 7 end";
@@ -218,7 +218,7 @@ let () =
        a.get()-perform b.get() end fun failAt[e:Fail[I64]](n:Nat,value:I64) => (r:I64) effects {e} \
        do if n==0 then return perform e.fail(value) else return failAt[e](n-1,value) end end fun \
        requests(x:I64,y:I64) => (r:I64) do return handle a:Reader[I64] in handle b:Reader[I64] in \
-       difference[a,b]() with return z=>z get() =>resume(y) end with return z=>z get() =>resume(x) \
+       difference[a,b]() with return z=>z get(k) =>k(y) end with return z=>z get(k) =>k(x) \
        end end fun errors(n:Nat,x:I64) => (r:I64) do return handle e:Fail[I64] in failAt[e](n,x) \
        with return z=>z fail(code)=>code+1 end end"
     |> Prove.admit
@@ -354,8 +354,8 @@ let () =
              {settings} do return perform settings.get() end";
           write application
             "import \"configuration.l\" as C fun main() => (r:Array[Nat,2]) do return handle \
-             config:Reader[Array[Nat,2]] in C::get[config]([0,0]) with return x=>x get() \
-             =>resume([3,7]) end end";
+             config:Reader[Array[Nat,2]] in C::get[config]([0,0]) with return x=>x get(k) \
+             =>k([3,7]) end end";
           let load () = L_language.Modules.load ~file:application |> Elaborate.check in
           let program = load () |> Prove.admit in
           ensure

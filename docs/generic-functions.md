@@ -29,6 +29,12 @@ It cannot add, compare, index, or take the size of an arbitrary `A` value.
 Declare [capability constraints](implicit-evidence.md) for overloaded operations,
 or supply an explicit typed callback.
 
+Use `T:Copy` when a function duplicates a value of type `T`. The checker
+also infers this requirement from the body and propagates it through calls.
+[Affine values](affine-values.md) can pass through unconstrained functions
+such as `identity`. A parameter of type `borrow T` can observe a binding
+without taking ownership.
+
 Each direct call gets fresh inference variables. The declared result context
 constrains them first. Arguments then contribute type information in source
 order. A callback parameter can determine the numeric type of later literal
