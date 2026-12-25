@@ -18,6 +18,73 @@ let rec address_taken = function
   | Subscript (a, b) | Binary (_, a, b) -> Names.union (address_taken a) (address_taken b)
   | Id _ | Int _ | Text _ -> Names.empty
 
+(* Source scalar bindings can stay in registers unless a handler takes
+   their address. Keep the boxed ABI at captures and function boundaries. *)
+let simplify_function (fn:Lower.fn) =
+  let pinned=ref Names.empty and used=ref Names.empty in
+  let inspect x =
+    pinned:=Names.union !pinned (address_taken x);
+    used:=Names.union !used (names x)
+  in
+  let rec visit body = List.iter (function
+    | Declare(_,_,Some x) | Eval x | Return x -> inspect x
+    | Assign(a,b) -> inspect a;inspect b
+    | While(c,b) | For(_,c,b) -> inspect c;visit b
+    | Scope b -> visit b
+    | If(c,a,b) -> inspect c;visit a;visit b
+    | _ -> ()) body
+  in
+  visit fn.body;
+  let locals=Hashtbl.create 16 in
+  let rec rewrite = function
+    | Id n as x -> (match Hashtbl.find_opt locals n with Some ty->Specialize.box ty x | None -> x)
+    | Field(Id n,"number") when Hashtbl.mem locals n -> Id n
+    | Call(n,args) -> Call(n,List.map rewrite args)
+    | Field(x,n) -> Field(rewrite x,n)
+    | Address x -> Address(rewrite x)
+    | Subscript(a,b) -> Subscript(rewrite a,rewrite b)
+    | Binary(op,a,b) -> Binary(op,rewrite a,rewrite b)
+    | Not x -> Not(rewrite x)
+    | Void x -> Void(rewrite x)
+    | x -> x
+  in
+  let raw x = match rewrite x with
+    | Call("l_bool",[v]) | Call("l_number",[Id "L_I64";v]) -> v
+    | Call("l_number",[Id "L_NAT";v]) -> Specialize.checked (Core.Scalar Nat) v
+    | x -> Field(x,"number")
+  in
+  let rec block body = List.map (function
+    | Declare("LValue",n,Some (Call(("l_bool"|"l_number"),_) as x))
+      when String.starts_with ~prefix:"v" n && not (Names.mem n !pinned) ->
+        let ty=match x with
+        | Call("l_bool",_) -> Core.Scalar Bool
+        | Call("l_number",[Id "L_NAT";_]) -> Core.Scalar Nat
+        | _ -> Core.Scalar I64
+        in
+        Hashtbl.replace locals n ty;
+        Declare(Specialize.ctype ty,n,Some(raw x))
+    | Declare(ty,n,x) -> Declare(ty,n,Option.map rewrite x)
+    | Assign(Id n,x) when Hashtbl.mem locals n -> Assign(Id n,raw x)
+    | Assign(a,b) -> Assign(rewrite a,rewrite b)
+    | Eval x -> Eval(rewrite x)
+    | Return x -> Return(rewrite x)
+    | While(c,b) -> While(rewrite c,block b)
+    | For(n,c,b) -> For(n,rewrite c,block b)
+    | If(c,a,b) -> If(rewrite c,block a,block b)
+    | Scope ((Declare("LArena",n,None) as decl)::(Eval(Call("l_arena_open",[Address(Id opened)])) as start)::rest)
+      when n=opened ->
+        let body=block rest in
+        (match List.rev body with
+        | Eval(Call("l_arena_clear",[Address(Id closed)]))::rev when n=closed ->
+            used:=Names.empty; visit rev;
+            if Names.mem n !used then Scope(decl::start::body)
+            else Scope(List.rev rev)
+        | _ -> Scope(decl::start::body))
+    | Scope b -> Scope(block b)
+    | s -> s) body
+  in
+  {fn with body=block fn.body}
+
 type node = { uses : Names.t; defs : Names.t; mutable successors : int list }
 
 (* Source names and compiler temporaries share value slots only when neither

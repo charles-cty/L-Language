@@ -11,6 +11,7 @@ let usage ?(status = 64) () =
   print_endline "       lc compile FILE [--use NAME=FILE.lmi]... -o FILE.lmo";
   print_endline "       lc link FILE.lmo ... -o PATH";
   print_endline "Options: --entry NAME --arg EXPR --steps N --elements N --json FILE";
+  print_endline "         --profile debug|release|performance|native (build)";
   print_endline "         -o PATH --development --sanitize --runtime HEADER --rules FILE";
   print_endline "         --certificates DIRECTORY (prove or replay)";
   print_endline "         --proof-cache DIRECTORY (prove; recheck cached SMT proofs)";
@@ -44,6 +45,7 @@ let () =
     let steps = ref Interpret.default_limits.steps
     and elements = ref Interpret.default_limits.elements in
     let json = ref None and arguments = ref [] and sanitize = ref false in
+    let profile = ref None in
     let certificates = ref None in
     let proof_cache = ref None in
     let owner = ref "" and signature = ref "" and uses = ref [] and objects = ref [ file ] in
@@ -71,6 +73,10 @@ let () =
           debug := true;
           verbose := true
       | "--reachable-only" -> reachable_only := true
+      | "--profile" when command="build" ->
+          profile := Some (match parameter () with
+            | "debug" -> `Debug | "release" -> `Release
+            | "performance" -> `Performance | "native" -> `Native | _ -> usage ())
       | "--sanitize" -> sanitize := true
       | "--runtime" -> runtime := parameter ()
       | "--rules" -> rules := parameter ()
@@ -344,7 +350,7 @@ let () =
             prerr_endline (Diagnostic.render (f.at, f.message));
             exit 2)
     | "build" ->
-        Emit_c.build ~reachable_only:!reachable_only ~runtime:!runtime ~output:!output
+        Emit_c.build ?profile:!profile ~reachable_only:!reachable_only ~runtime:!runtime ~output:!output
           ~sanitize:!sanitize ~limits admitted ~entry:!entry
     | "dump-core" ->
         let normalized = Prove.Admission.normalized admitted in

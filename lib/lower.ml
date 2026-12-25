@@ -98,6 +98,228 @@ let capture_references captures body =
   in
   List.map statement body
 
+(* Resolve small, first-order computations and known dictionaries at the call
+   site. Keep the original CBPV nodes for ticks and failure order. A dynamic
+   target, aggregate, effect or recursive expansion uses ordinary lowering. *)
+module Specialize = struct
+  exception Dynamic
+  let require b = if not b then raise Dynamic
+  type argument =
+    | ScalarValue of typ * expression
+    | VectorValue of typ * expression
+    | Range of expression
+    | Filtered of typ * expression * expression * expression
+    | Singleton of expression
+    | Callback of binding list * Cbpv.computation * (int * argument) list
+
+  let scalar = function ScalarValue (t,x) -> (t,x) | _ -> raise Dynamic
+  let lookup key env = match List.assoc_opt key env with Some x -> x | None -> raise Dynamic
+  let bind params args =
+    require (List.length params=List.length args);
+    List.map2 (fun (p:binding) arg -> (p.uid,arg)) params args
+
+  let binary (operator:Operator.eager) x y =
+    match operator with
+    | `Plus -> call "l_add64" [x;y]
+    | `Minus -> call "l_sub64" [x;y]
+    | `Times -> call "l_mul64" [x;y]
+    | `Divide -> call "l_div64" [x;y]
+    | `Lt -> Binary(`Lt,x,y)
+    | `Gt -> Binary(`Gt,x,y)
+    | `Le -> Not(Binary(`Gt,x,y))
+    | `Ge -> Not(Binary(`Lt,x,y))
+    | `Equal | `Iff -> Binary(`Equal,x,y)
+    | `NotEqual -> Not(Binary(`Equal,x,y))
+
+  let box typ x = if typ=Scalar Bool then call "l_bool" [x] else call "l_number" [lane typ;x]
+  let ctype typ = if typ=Scalar Bool then "bool" else "int64_t"
+  let checked typ x = if typ=Scalar Nat then call "l_nat64" [x] else x
+
+  (* Track values only while the callee's complete scalar computation is
+     visible. A vector can be read by index or streamed into a fold. *)
+  let lower ?producer ~temporary ~tick ~functions ~operand ~arena ~shape_check
+      (t:Cbpv.computation) name types args =
+    let fuel=ref 64 in
+    let find name =
+      match List.find_opt (fun (fn:Cbpv.function_decl)->fn.symbol=name) functions with
+      | Some fn when fn.instances=[] && fn.witness=None -> fn
+      | _ -> raise Dynamic
+    in
+    let temp typ expr =
+      require (Native_access.scalar typ);
+      let n=temporary "lane" in
+      ([Declare(ctype typ,n,Some(checked typ expr))],ScalarValue(typ,id n))
+    in
+    let arg env temps (v:Cbpv.value) =
+      match v.form with
+      | Number n when Z.fits_int64 n && Native_access.scalar v.typ -> ScalarValue(v.typ,Int n)
+      | Boolean b -> ScalarValue(Scalar Bool,int (Bool.to_int b))
+      | Variable b -> (match List.assoc_opt b.uid env with
+          | Some a -> a
+          | None when not b.mutable_ && Native_access.scalar b.typ ->
+              ScalarValue(b.typ,Field(id(binding_name b),"number"))
+          | None -> raise Dynamic)
+      | Temporary k -> lookup k temps
+      | Thunk(ps,body) -> Callback(ps,body,env)
+      | _ -> raise Dynamic
+    in
+    let extent = function
+      | VectorValue(_,x) -> length x
+      | Range n | Filtered(_,_,_,n) -> n
+      | _ -> raise Dynamic
+    in
+    let index xs i =
+      match xs with
+      | Range n -> temp (Scalar Nat) (call "l_range_at" [n;i])
+      | VectorValue(ty,x) -> temp ty (call "l_checked_lane" [x;i])
+      | _ -> raise Dynamic
+    in
+    let rec invoke callback values =
+      match callback with
+      | Callback(ps,body,env) -> compute (bind ps values @ env) [] body
+      | _ -> raise Dynamic
+    and compute env temps (c:Cbpv.computation) =
+      decr fuel; require (!fuel>=0);
+      let get=arg env temps in
+      let code,x = match c.operation with
+      | Return v -> ([],get v)
+      | Bind(k,a,b) ->
+          let before,x=compute env temps a in
+          let after,y=compute env ((k,x)::temps) b in
+          (before@after,y)
+      | Case(_,cond,a,b) ->
+          let yes,x=compute env temps a and no,y=compute env temps b in
+          let ty,x=scalar x and other,y=scalar y in
+          require (ty=other);
+          let n=temporary "choice" in
+          ([Declare(ctype ty,n,Some(int 0));If(snd(scalar(get cond)),
+            yes@[Assign(id n,x)],no@[Assign(id n,y)])],ScalarValue(ty,id n))
+      | Execute (Binary(op,a,b)) ->
+          let ty,x=scalar(get a) and _,y=scalar(get b) in
+          let result=match op with `Plus|`Minus|`Times|`Divide -> ty | _ -> Scalar Bool in
+          temp result (binary op x y)
+      | Execute (Unary(`Not,x)) -> temp (Scalar Bool) (Not(snd(scalar(get x))))
+      | Execute (Unary(`Minus,x)) ->
+          let ty,x=scalar(get x) in temp ty (binary `Minus (int 0) x)
+      | Execute (Primitive(`CheckedNat,[x])) -> temp (Scalar Nat) (snd(scalar(get x)))
+      | Execute (Call(symbol,[],_,vs)) ->
+          let fn=find symbol in
+          require (fn.dimensions=[]);
+          let values=List.map get vs in
+          List.iter (function ScalarValue _ | Callback _ -> () | _ -> raise Dynamic) values;
+          block (bind fn.parameters values) fn.body
+      | Execute (Force(f,vs)) -> invoke (get f) (List.map get vs)
+      | Execute (Index(xs,i)) -> index (get xs) (snd(scalar(get i)))
+      | Execute (Primitive(`Size,[xs])) -> temp (Scalar Nat) (extent(get xs))
+      | Execute (Vector [x]) ->
+          let ty,n=scalar(get x) in require (ty=Scalar Nat);
+          ([Eval(call "l_charge" [ctx;int 1])],Singleton n)
+      | Execute (Primitive(`Tabulate,[shape;f])) ->
+          let size=match get shape with Singleton n->n | _->raise Dynamic in
+          let i=temporary "index" and out=temporary "vector" in
+          let code,v=invoke (get f) [ScalarValue(Scalar Nat,call "l_coordinate" [id i])] in
+          let ty,x=scalar v in
+          ([Declare("LValue",out,Some(call "l_vector" [ctx;arena;call "l_extent" [size];id "true";lane ty]));
+            For(i,length(id out),code@[put (id out) (id i) (box ty x)])],VectorValue(ty,id out))
+      | Execute (Primitive(((`Foldr|`Foldl|`Scanl) as op),[f;seed;xs])) ->
+          let xs=get xs and ty,start=scalar(get seed) in
+          let n=extent xs and acc=temporary "acc" and i=temporary "index" in
+          let right=op=`Foldr in
+          let offset=if right then Binary(`Minus,Binary(`Minus,n,int 1),id i) else id i in
+          let setup,load,item=match xs with
+            | VectorValue(ty,x) -> ([],[],ScalarValue(ty,call "l_lane_at" [x;offset]))
+            | Range _ -> ([],[],ScalarValue(Scalar Nat,call "l_coordinate" [offset]))
+            | Filtered(ty,mask,x,_) ->
+                let cursor=temporary "cursor" and item=temporary "item" in
+                ([Declare("size_t",cursor,Some(if right then length x else int 0))],
+                 [Declare("int64_t",item,Some(call "l_selected_lane" [mask;x;Address(id cursor);int(Bool.to_int right)]))],
+                 ScalarValue(ty,id item))
+            | _ -> raise Dynamic
+          in
+          let b=ScalarValue(ty,id acc) in
+          let code,v=invoke (get f) (if right then [item;b] else [b;item]) in
+          let other,x=scalar v in require(other=ty);
+          let alloc,store,out=if op=`Scanl then
+            let out=temporary "scan" in
+            ([Declare("LValue",out,Some(call "l_vector" [ctx;arena;Binary(`Plus,n,int 1);id "true";lane ty]));
+              put (id out) (int 0) (box ty (id acc))],
+             [put (id out) (Binary(`Plus,id i,int 1)) (box ty (id acc))],VectorValue(ty,id out))
+          else ([],[],b) in
+          (setup @ [Declare(ctype ty,acc,Some start)] @ alloc @
+            [For(i,n,load@code@[Assign(id acc,x)]@store)],out)
+      | _ -> raise Dynamic
+      in (tick c::code,x)
+    and block env (body:Cbpv.statement list) =
+      match body with
+      | [{operation=Return x;_}] -> compute env [] x
+      | {operation=Bind(b,x);_}::rest when not b.mutable_ &&
+          (match b.typ with Scalar _ | TypeParameter _ -> true | _ -> false) ->
+          let before,v=compute env [] x in
+          let after,y=block ((b.uid,v)::env) rest in (before@after,y)
+      | _ -> raise Dynamic
+    in
+    require(args<>[]);
+    let fn=find name in
+    let prefix,temps=match producer with
+      | None -> ([],[])
+      | Some(k,(p:Cbpv.computation)) ->
+          require(List.exists (fun (v:Cbpv.value)->match v.form with Temporary uid -> uid=k | _ -> false) args);
+          let n=temporary "extent" in
+          let code,x=match p.operation with
+            | Execute(Primitive(`Iota,[nval])) ->
+                let code,v=operand nval in
+                (code@[Declare("size_t",n,Some(call "l_iota_extent" [ctx;v]))],Range(id n))
+            | Execute(Construct({source=`Compress;_},[mask;xs])) when Native_access.vector xs.typ ->
+                let m,mask=operand mask and v,x=operand xs in
+                (m@v@[Declare("size_t",n,Some(call "l_selected_count" [ctx;mask;x]))],
+                 Filtered(Option.get(Core.array_element xs.typ),mask,x,id n))
+            | _ -> raise Dynamic
+          in (tick p::code@[tick t],[(k,x)])
+    in
+    let checks=ref [] in
+    let actual expected (v:Cbpv.value) =
+      match v.form with
+      | Temporary k when List.mem_assoc k temps -> lookup k temps
+      | _ when Native_access.vector v.typ ->
+          let code,x=operand v in require(code=[]);
+          checks:= !checks @ shape_check expected x;
+          VectorValue(Option.get(Core.array_element v.typ),x)
+      | Temporary _ when Native_access.scalar v.typ ->
+          let code,x=operand v in require(code=[]);ScalarValue(v.typ,Field(x,"number"))
+      | _ -> arg [] [] v
+    in
+    let env=bind fn.parameters (List.map2 actual types args) in
+    (* Only independent vector dimensions need no equality check between
+       arguments. Keep constrained or repeated dimensions on the general path. *)
+    let dimensions=ref [] in
+    List.iter (fun (b:binding)->match lookup b.uid env,b.typ with
+      | (VectorValue _ | Range _ | Filtered _ as v),Array(_,[Symbol(uid,_)]) ->
+          require(not(List.mem_assoc uid !dimensions));
+          dimensions:=(uid,ScalarValue(Scalar Nat,call "l_coordinate" [extent v])):: !dimensions
+      | (VectorValue _ | Range _ | Filtered _),_ -> raise Dynamic
+      | _ -> ()) fn.parameters;
+    require(List.for_all (fun (b:binding)->List.mem_assoc b.uid !dimensions) fn.dimensions);
+    let code,v=block (!dimensions@env) fn.body in
+    let result=Cbpv.result_type t in
+    let out=match v with
+      | ScalarValue(ty,x) when result=ty -> box ty x
+      | VectorValue(ty,x) when Native_access.vector result && Core.array_element result=Some ty ->
+          (* A borrowed input must never escape as an owned result. *)
+          require(not(List.exists (function _,VectorValue(_,y)->x=y | _->false) env));
+          (match fn.result.typ with
+          | Array(_,[Symbol _]) -> ()
+          | _ -> raise Dynamic);
+          x
+      | _ -> raise Dynamic
+    in
+    let result_checks=match fn.result.typ,v with
+      | Array(_,[Symbol(uid,_)]),VectorValue _ ->
+          [Eval(call "l_check_axis" [out;int 0;snd(scalar(lookup uid !dimensions))])]
+      | _ -> []
+    in
+    (prefix @ !checks @ code @ result_checks,out)
+end
+
 let lower ?(reachable_only = false) ?owner admitted ~entry =
   let p =
     match owner with
@@ -222,6 +444,14 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     let name = temporary "t" in
     ([ Declare ("LValue", name, Some expr) ], id name)
   in
+  let scalar_value typ expr =
+    let name = temporary "scalar" in
+    ([Declare (Specialize.ctype typ,name,Some (Specialize.checked typ expr))],Specialize.box typ (id name))
+  in
+  let raw = function
+    | Call("l_bool",[x]) | Call("l_number",[_;x]) -> x
+    | x -> Field(x,"number")
+  in
   let handlers = ref [] in
   let result_type = ref Core.unit in
   let machine_shape_checks typ value =
@@ -342,6 +572,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         ([ Declare ("LArena", name, None); Eval (call "l_arena_open" [ local ]) ]
         @ body @ [ cleanup ]);
     ]
+  in
+  let tick (t:Cbpv.computation) =
+    Eval (call "l_tick_at" [ctx;Text (Diagnostic.location t.span ^ Cbpv.function_at p t.span)])
   in
   let rec operand (v : Cbpv.value) =
     match v.form with
@@ -616,24 +849,42 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
       ([], []) xs
   and compute ?destination ?(plan = Native_access.Copy) ?(observe = false) (t : Cbpv.computation) =
     ensure_type t.span (Cbpv.result_type t);
-    let site = Diagnostic.location t.span ^ Cbpv.function_at p t.span in
-    let tick = Eval (call "l_tick_at" [ ctx; Text site ]) in
     let stmts, result =
       match t.operation with
       | Return v -> operand v
+      | Bind (uid, ({operation=Execute (Vector [item]);_} as vector),
+          ({operation=Execute (Access ({source=`TryAppend;_},[handle;{form=Temporary arg;_}]));_} as append))
+        when uid=arg && Native_access.scalar item.typ ->
+          let before,item=operand item in
+          let code,handle=operand handle in
+          let after,result=value (call "l_append_one" [handle;item]) in
+          (tick vector :: before @ [Eval(call "l_charge" [ctx;int 1]);tick append] @ code @ after,result)
       | Bind (uid, producer, body) ->
+          (try
+            match body.operation with
+            | Execute(Call(name,[],types,args)) ->
+                List.iter (ensure_type t.span) types;
+                let code,out=Specialize.lower ~producer:(uid,producer) ~temporary ~tick ~functions ~operand ~arena:!arena ~shape_check body name types args in
+                (code @ shape_check (Cbpv.result_type body) out,out)
+            | _ -> raise Specialize.Dynamic
+          with Specialize.Dynamic ->
           let observe = Native_access.observes uid body in
           let before, produced =
             match plan with
             | Consume _ -> compute ?destination ~plan ~observe producer
             | _ -> compute ~observe producer
           in
-          let declaration, captured = value produced in
+          let ty=Cbpv.result_type producer in
+          (* Keep call aliases visible to the tail-constructor analysis. *)
+          let declaration,captured=match producer.operation with
+          | Execute (Call _ | Force _) -> value produced
+          | _ when Native_access.scalar ty -> scalar_value ty (raw produced)
+          | _ -> value produced in
           let outer = !temporaries in
           temporaries := (uid, captured) :: outer;
           let code, result = compute ?destination ~plan body in
           temporaries := outer;
-          (before @ declaration @ code, result)
+          (before @ declaration @ code, result))
       | Block body ->
           let declaration, out = value unit in
           let finished = temporary "blockDone" in
@@ -873,7 +1124,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           execute ?destination ~plan t instruction
       | Execute instruction -> execute t instruction
     in
-    (tick :: stmts, result)
+    (tick t :: stmts, result)
   and execute ?destination ?(plan = Native_access.Copy) (t : Cbpv.computation)
       (instruction : Cbpv.instruction) =
     let target = Option.value destination ~default:!arena in
@@ -921,6 +1172,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           | _ -> assert false
         in
         (before @ shape_check response argument @ after, result)
+    | Read b when Native_access.scalar b.typ -> scalar_value b.typ (Field(id(binding_name b),"number"))
     | Read b -> value (id (binding_name b))
     | Text text -> value (call "l_string" [ ctx; !arena; Text text; int (String.length text) ])
     | Perform (instance, dispatch, args) -> (
@@ -989,6 +1241,17 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, x = operand x in
         let after, out = value (call "l_negate" [ ctx; !arena; x ]) in
         (before @ after, out)
+    | Binary (operator,a,b) when Native_access.scalar a.typ && a.typ=b.typ ->
+        let scalar (v:Cbpv.value) = match v.form with
+          | Number n when Z.fits_int64 n -> ([],Int n)
+          | Boolean b -> ([],int(Bool.to_int b))
+          | _ -> let code,x=operand v in (code,raw x)
+        in
+        let left,x=scalar a in let right,y=scalar b in
+        let before=left@right in
+        let expr=Specialize.binary operator x y in
+        let code,out=scalar_value (Cbpv.result_type t) expr in
+        (before@code,out)
     | Binary (((`Equal | `NotEqual | `Iff) as op), a, b) ->
         let before, xs = operands [ a; b ] in
         let expr = call "l_equal" xs in
@@ -1001,6 +1264,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
           value (call "l_binary" (ctx :: !arena :: id (op (operator :> Operator.lifted)) :: xs))
         in
         (before @ after, out)
+    | Index (x,i) when Native_access.vector x.typ && Native_access.scalar i.typ ->
+        let before,xs=operands [x;i] in
+        let after,out=value(call "l_index_one" xs) in (before@after,out)
     | Index (x, i) ->
         let before, xs = operands [ x; i ] in
         let after, out = value (call "l_index" (ctx :: !arena :: xs)) in
@@ -1151,13 +1417,18 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     | Rank (ranks, f, args) -> primitive ~ranks t `Rank (f :: args)
     | Call (name, instances, types, args) ->
         List.iter (ensure_type t.span) (Cbpv.result_type t :: types);
+        (try
+          if instances<>[] then raise Specialize.Dynamic;
+          let code,out=Specialize.lower ~temporary ~tick ~functions ~operand ~arena:!arena ~shape_check t name types args in
+          (code @ shape_check (Cbpv.result_type t) out,out)
+        with Specialize.Dynamic ->
         let before, xs = operands args in
         let checks = List.concat (List.map2 shape_check types xs) in
         let evidence =
           List.map (fun (b : binding) -> if b.uid < 0 then unit else id (binding_name b)) instances
         in
         let after, out = value (call (native_name name) ((ctx :: !arena :: evidence) @ xs)) in
-        (before @ checks @ after @ propagate () @ shape_check (Cbpv.result_type t) out, out)
+        (before @ checks @ after @ propagate () @ shape_check (Cbpv.result_type t) out, out))
   and primitive ?(target = !arena) ?(ranks = []) t name args =
     let allocated helper args =
       let before, xs = operands args in
@@ -1383,7 +1654,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let alloc, out =
           value (call "l_vector" [ ctx; target; Field (n, "number"); id "true"; id "L_NAT" ])
         in
-        let i = temporary "i" in
+        let i = temporary "kernel" in
         ( before @ alloc
           @ [ For (i, length out, [ put out (id i) (call "l_number" [ id "L_NAT"; id i ]) ]) ],
           out )
@@ -1439,7 +1710,15 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             ],
           out )
     | _ -> Diagnostic.error t.span "native primitive %s is unsupported" (Operator.name name)
-  and function_return x =
+  and function_return (x:Cbpv.computation) =
+    match x.operation with
+    | Execute (Access ({source=`BufferValues;_},[{form=Variable b;_}]))
+      when Native_access.vector !result_type &&
+        (match Hashtbl.find_opt binding_arenas b.uid with Some(Address(Id _))->true | _->false) ->
+        let code,result=value(call "l_finish_buffer" [ctx;id "dst";id(binding_name b)]) in
+        tick x :: code @ shape_check !result_type result @ !scope_cleanups
+        @ [Eval(call "l_leave" [ctx]); Return result]
+    | _ ->
     let direct =
       Native_access.vector !result_type && Native_access.producer x = Native_access.Initialize
     in
@@ -1470,6 +1749,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             let code, x = compute x in
             let checks = shape_check b.typ x in
             let init = if copy then call "l_copy" [ ctx; !arena; x ] else x in
+            let init=if Native_access.scalar b.typ then Specialize.box b.typ (raw init) else init in
             code @ checks @ [ Declare ("LValue", binding_name b, Some init) ]
         | Unpack (witness, b, x) ->
             let code, x = compute x in
@@ -1497,7 +1777,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             in
             let checks = shape_check b.typ x in
             let promote, x =
-              if plan <> Copy || ((not managed) && home b = !arena) then ([], x)
+              if Native_access.scalar b.typ || plan <> Copy || ((not managed) && home b = !arena) then ([], x)
               else value (call "l_copy" [ ctx; home b; x ])
             in
             let target = id (binding_name b) in
@@ -1515,17 +1795,18 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             let code, c = compute c in
             code @ [ If (truth c, statements ~return a, statements ~return b) ]
         | Loop (c, _, _, body) ->
-            let declare, condition = value unit in
+            let name=temporary "condition" in
+            let declare=[Declare("bool",name,Some(int 0))] and condition=id name in
             let code =
               lexical_region (fun () ->
                   let before, result = compute c in
-                  before @ [ Assign (condition, result) ])
+                  before @ [ Assign (condition, raw result) ])
             in
             [
               While
                 ( id "true",
                   declare @ code
-                  @ [ If (Not (truth condition), [ Break ], []) ]
+                  @ [ If (Not condition, [ Break ], []) ]
                   @ lexical_region (fun () -> statements ~return body) );
             ]
         | Region ({ typ = Capability (Store _); _ }, None, body) when not machine ->

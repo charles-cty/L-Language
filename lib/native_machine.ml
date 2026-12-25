@@ -34,6 +34,32 @@ type compiled = {
   labels : (string, int) Hashtbl.t;
 }
 
+(* A loop with only local arithmetic and bounded runtime operations cannot
+   suspend. Keep its temporaries on the C stack within one machine step. *)
+let local_loop body =
+  let slots=ref 0 in
+  let rec safe = function
+    | Call (("l_tick_at"|"l_charge"|"l_fail"|"l_nat64"|"l_number"|"l_bool"|"l_truth"
+      |"l_add64"|"l_sub64"|"l_mul64"|"l_div64"|"l_coordinate"|"l_index_one"
+      |"l_lane_at"|"l_put"|"l_append_one"|"l_selected_lane"|"l_checked_lane"|"l_range_at"),args) ->
+        List.for_all safe args
+    | Id _ | Int _ | Text _ -> true
+    | Field(x,_) | Not x | Void x | Address x -> safe x
+    | Binary(_,x,y) | Subscript(x,y) -> safe x && safe y
+    | Call _ -> false
+  in
+  let rec local = function
+    | Declare(( "int64_t" | "size_t" | "bool" | "LValue" as ty),name,Some x) ->
+        slots:= !slots + (if ty="LValue" then 16 else 1);
+        not(String.starts_with ~prefix:"v" name) && safe x
+    | Assign(a,b) -> safe a && safe b
+    | Eval x -> safe x
+    | If(c,a,b) -> safe c && List.for_all local a && List.for_all local b
+    | Scope b -> List.for_all local b
+    | Break -> true
+    | _ -> false
+  in List.for_all local body && !slots<=96
+
 let compile code fn =
   let fields = ref (List.map (fun n -> ("LValue", n, None)) fn.parameters) in
   let add ty name count =
@@ -58,6 +84,8 @@ let compile code fn =
     match s with
     | Scope body -> block body next break_to
     | If (c, a, b) -> emit (Branch (c, block a next break_to, block b next break_to))
+    | (While (Id "true",body) | For (_,_,body)) when local_loop body ->
+        emit (Action(s,next))
     | While (c, b) ->
         let header = reserve () in
         let body = block b header next in
@@ -223,15 +251,18 @@ let write ~expression ~statement ~runtime fmt program =
         | x -> x
       in
       let expr fmt x = expression fmt (rename x) in
-      let emit s =
-        let s =
-          match s with
+      let rec local_statement = function
+          | Declare(ty,n,value) -> Declare(ty,n,Option.map rename value)
+          | If(c,a,b) -> If(rename c,List.map local_statement a,List.map local_statement b)
+          | While(c,b) -> While(rename c,List.map local_statement b)
+          | Scope b -> Scope(List.map local_statement b)
+          | Break -> Break
+          | For(n,limit,body) -> For(n,rename limit,List.map local_statement body)
           | Assign (a, b) -> Assign (rename a, rename b)
           | Eval x -> Eval (rename x)
           | _ -> assert false
-        in
-        statement fmt s
       in
+      let emit s = statement fmt (local_statement s) in
       let jump next = fprintf fmt "f->pc=%d;return f;@\n" next in
       let tail_result value next =
         let constants = Hashtbl.create 8 in

@@ -109,8 +109,9 @@ let write ~runtime ~output ?(limits = Interpret.default_limits) program =
           program.entry);
       pp_print_flush fmt ())
 
-let build ?owner ~runtime ~output ?(sanitize = false) ?limits ?reachable_only admitted ~entry =
+let build ?profile ?owner ~runtime ~output ?(sanitize = false) ?limits ?reachable_only admitted ~entry =
   let program = Lower.lower ?owner ?reachable_only admitted ~entry in
+  let program = {program with functions=List.map Native_slots.simplify_function program.functions} in
   let program =
     if Native_machine.required program then program else Native_slots.allocate program
   in
@@ -120,12 +121,16 @@ let build ?owner ~runtime ~output ?(sanitize = false) ?limits ?reachable_only ad
     (fun () ->
       write ~runtime ~output:source ?limits program;
       let cc = Option.value (Sys.getenv_opt "CC") ~default:"cc" in
+      let flags = match profile with
+        | Some `Debug -> ["-Og"]
+        | Some `Release -> ["-O2"]
+        | Some `Performance -> ["-O3"]
+        | Some `Native -> ["-O3";"-march=native"]
+        | None -> ["-O1"]
+      in
       let args =
         Array.of_list
-          ([
-             cc;
-             "-std=c11";
-             "-O1";
+          ([cc;"-std=c11"] @ flags @ [
              "-g";
              "-Wall";
              "-Wextra";
