@@ -2,7 +2,7 @@
 
 These examples illustrate the [language design](language-design.md) with
 supported source and proof syntax. See [examples/](../examples/) for complete
-programs and the [README](../README.md#implemented-scope) for compiler support.
+programs and the [README](../README.md#language-features) for compiler support.
 
 ## Reading conventions
 

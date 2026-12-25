@@ -1,6 +1,6 @@
 # L 编译器与演绎验证器
 
-[语言设计](language-design.md)（下称 D）定义源语言语义。本文说明编译器的架构和正确性条件。文中的中间表示和推理规则使用示意记法，具体接口见相应模块。可执行范围、构建和命令行用法见 [README](../README.md#implemented-scope)。
+[语言设计](language-design.md)（下称 D）定义源语言语义。本文说明编译器的架构和正确性条件。文中的中间表示和推理规则使用示意记法，具体接口见相应模块。可执行范围、构建和命令行用法见 [README](../README.md#language-features)。
 
 ## 1. 实现原则
 
