@@ -10,22 +10,22 @@ let checked source =
 
 let good =
   [
-    "fun reserve(b:borrow Buffer[Nat])ensures bufferValues(b)==old(bufferValues(b)) do var i:Nat=0 \
+    "fun reserve(b:borrow mut Buffer[Nat])ensures bufferValues(b)==old(bufferValues(b)) do var i:Nat=0 \
      while i<2 do bufferReserve(b,i) i:=i+1 end end";
-    "fun sizeAfterAppend(b:borrow Buffer[Nat])ensures bufferCapacity(b)==old(bufferCapacity(b)) do \
+    "fun sizeAfterAppend(b:borrow mut Buffer[Nat])ensures bufferCapacity(b)==old(bufferCapacity(b)) do \
      var i:Nat=0 while i<2 do let ok=tryAppend(b,[i]) i:=i+1 end end";
-    "fun frame(b:borrow Buffer[Nat], other:borrow Buffer[Nat]) ensures \
+    "fun frame(b:borrow mut Buffer[Nat], other:borrow mut Buffer[Nat]) ensures \
      bufferValues(b)==old(bufferValues(b)) and bufferCapacity(b)==old(bufferCapacity(b)) do var \
      i:Nat=0 while i<3 do bufferReserve(other, i) i:=i+1 end end";
-    "fun frame(s:borrow MutSlice[Nat]) ensures values(s)==old(values(s)) do var i:Nat=0 while i<2 \
+    "fun frame(s:borrow mut MutSlice[Nat]) ensures values(s)==old(values(s)) do var i:Nat=0 while i<2 \
      do i:=i+1 end end";
     "fun select[n:Nat,m:Nat](x:Array[I64,n], ids:Array[Nat,m]) => (r:Array[I64,m])ensures \
      size(r)==m do return x[ids] end";
     "fun need(i:Nat)requires i==1 do end fun main()do var i:Nat=0 while i<1 invariant i<=1 do \
      i:=i+1 end need(i) end";
-    "fun checkOld(b:borrow Buffer[Nat])requires bufferLength(b)==0 do have \
+    "fun checkOld(b:borrow mut Buffer[Nat])requires bufferLength(b)==0 do have \
      bufferLength(b)==old(bufferLength(b))by arithmetic end";
-    "fun clear(xs:borrow MutSlice[Nat])ensures forall i in iota(viewLength(xs)). xs[i]==0 do \
+    "fun clear(xs:borrow mut MutSlice[Nat])ensures forall i in iota(viewLength(xs)). xs[i]==0 do \
      fill(xs,0) have forall i in iota(viewLength(xs)). xs[i]==0 by arithmetic end";
     "fun preserved() => (r:Nat)ensures r==3 do var i:Nat=0 while i<3 invariant i<=3 do have i<3 by \
      arithmetic i:=i+1 end return i end";
@@ -33,7 +33,7 @@ let good =
      size(input)>=1 by arithmetic borrow splitMut(input,1)as(left,right)do fill(left,0)end return \
      input end";
     "theorem same[n:Nat](x:Array[Nat,n]):x==x proof show x==x by reflexivity end fun \
-     snap(output:borrow Buffer[Nat])ensures bufferValues(output)==old(bufferValues(output))do have \
+     snap(output:borrow mut Buffer[Nat])ensures bufferValues(output)==old(bufferValues(output))do have \
      bufferValues(output)==bufferValues(output)by same(bufferValues(output))end";
     "theorem nonnegative(x:Nat):x>=0 proof show x>=0 by arithmetic end fun use(x:Nat) => (r:Nat) \
      ensures r>=0 do have x>=0 by nonnegative(x) return x end";
@@ -63,7 +63,7 @@ let good =
 
 let bad =
   [
-    {|fun wrong(b:borrow Buffer[Nat]) ensures bufferCapacity(b)==old(bufferCapacity(b)) do
+    {|fun wrong(b:borrow mut Buffer[Nat]) ensures bufferCapacity(b)==old(bufferCapacity(b)) do
     var i:Nat=0
     while i<1 do
         let value:()=handle s:Reader[()] in perform s.get() with
@@ -76,15 +76,15 @@ end
 |};
     "fun wrong[n:Nat,m:Nat,k:Nat](x:Array[I64,n],ids:Array[Nat,m,k]) => (r:Array[I64,m,k])ensures \
      shape(r)==[k,m]do return x[ids] end";
-    "fun wrong(s:borrow MutSlice[Nat])ensures values(s)==old(values(s))do borrow \
+    "fun wrong(s:borrow mut MutSlice[Nat])ensures values(s)==old(values(s))do borrow \
      splitMutChecked(s,1)as(a,b)do var i:Nat=0 while i<1 do fill(a,1) i:=i+1 end end end";
     "fun wrong() => (r:Array[Nat,3])ensures r==[2,3,5]do var xs:Array[Nat,3]=[2,3,5] borrow \
      splitMut(xs,1)as(a,b)do var i:Nat=0 while i<1 do fill(a,1) i:=i+1 end end return xs end";
     "fun wrong() => (r:Bool)ensures r do let xs:Array[I64,2]=[3,7] let a=map(fun(v:I64)=>true,xs) \
      return a[[0]]==a[[0,1]] end";
-    "fun wrong(b:borrow Buffer[Nat])ensures bufferCapacity(b)==old(bufferCapacity(b)) do var \
+    "fun wrong(b:borrow mut Buffer[Nat])ensures bufferCapacity(b)==old(bufferCapacity(b)) do var \
      i:Nat=0 while i<1 do bufferReserve(b,10) i:=i+1 end end";
-    "fun wrong(s:borrow MutSlice[Nat]) ensures values(s)==old(values(s)) do var i:Nat=0 while i<1 \
+    "fun wrong(s:borrow mut MutSlice[Nat]) ensures values(s)==old(values(s)) do var i:Nat=0 while i<1 \
      do fill(s,3) i:=i+1 end end";
     "theorem wrong(x:Nat):x>0 proof show x>0 by arithmetic end fun use(x:Nat) do have x>0 by \
      wrong(x) end";

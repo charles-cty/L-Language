@@ -576,6 +576,9 @@ let write ~expression ~statement ~runtime fmt program =
           when generated target || target = "l_dispatch" || target = "l_machine_resume"
                || target = "l_machine_tail_resume" ->
             call ~tail:(tail_result lhs next) target args (Address (rename lhs)) next
+        | Action (Eval (Call (("l_machine_reference" | "l_machine_cell_argument"), _)), next) ->
+            fprintf fmt "f->references=true;@\n";
+            jump next
         | Action
             ( Eval
                 (Call ("l_machine_handle", [ _; delimiter; operations; count; result; Text label ])),

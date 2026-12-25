@@ -63,11 +63,12 @@ bound on a separately compiled interface if the implementation needs it.
 For example, `identity` accepts a single-use function. Passing the same
 function to `duplicate` fails during type checking.
 
-A named function can take a direct binding as a read-only `borrow T`
+Named functions and lambdas can take a location as a read-only `borrow T`
 argument. The owner can use it again after the call. An affine borrowed
-value cannot be consumed, returned, or captured in a closure. The existing
-[storage borrow rules](borrowed-arrows.md) govern exclusive access to
-mutable storage.
+value cannot be consumed, returned, or captured in an escaping closure.
+[Values and downward references](values-and-references.md) define the shared
+borrow model. `borrow mut T` permits mutation of copyable values, including
+records and arrays. References stay within their call or inner block.
 
 ## Effect handlers
 

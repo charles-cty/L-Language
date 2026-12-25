@@ -29,7 +29,7 @@ let empty = Index.empty
 let value_head : Proof_symbol.t -> bool = function
   | `Forall | `Exists | `Old | `Apply | `RankCallback | `RankValue | `BufferCapacity | `BufferLength
   | `BufferReserve | `BufferTruncate | `BufferValues | `Fill | `TryAppend | `Values | `ViewLength
-  | `ViewWrite | `Independent ->
+  | `ViewWrite | `Independent | `RefRead | `RefWrite | `RefBorrow ->
       false
   | `Call (_, -1, _) -> true
   | #Operator.t

@@ -67,6 +67,7 @@ and stmt_node =
   | Let of bool * string * typ option * expr
   | Assign of string * expr
   | IndexAssign of string * expr * expr
+  | PlaceAssign of expr * expr
   | Return of expr
   | Assert of expr
   | HaveProof of expr * proof_reference
@@ -76,6 +77,7 @@ and stmt_node =
   | Borrow of bool * string * expr * string * string * stmt list
   | BufferView of string * string * stmt list
   | MutView of string * string * stmt list
+  | Reference of bool * expr * string * stmt list
   | Region of string * typ option * stmt list
   | Buffer of string * scalar * expr * stmt list
   | Unpack of string * string * expr
@@ -555,6 +557,8 @@ let rec yield_tail = function
       [ { statement = BufferView (parent, view, yield_tail body); span } ]
   | [ { statement = MutView (parent, view, body); span } ] ->
       [ { statement = MutView (parent, view, yield_tail body); span } ]
+  | [ { statement = Reference (mut, parent, view, body); span } ] ->
+      [ { statement = Reference (mut, parent, view, yield_tail body); span } ]
   | first :: rest -> first :: yield_tail rest
 
 let rec logical_block = function
@@ -773,12 +777,16 @@ and parse_type p =
     let row = if accept p "effects" then effect_row p else unspecified_row in
     if affine then AffineFunction (parameters, result, row) else Function (parameters, result, row))
   else if accept p "borrow" then
-    if List.mem (peek p) [ "MutSlice"; "Buffer"; "Store" ] then (
-      let family = identifier p in
-      expect p "[";
-      let element = parse_type p in
-      expect p "]";
-      Borrowed (family, element))
+    if accept p "mut" then
+      if List.mem (peek p) [ "Buffer"; "MutSlice"; "Store" ] then (
+        let family = identifier p in
+        expect p "[";
+        let element = parse_type p in
+        expect p "]";
+        Borrowed (family, element))
+      else Borrowed ("mut", parse_type p)
+    else if List.mem (peek p) [ "MutSlice"; "Buffer"; "Store" ] then
+      error (current p).at "container parameters require borrow mut"
     else Borrowed ("value", parse_type p)
   else if accept p "Ranked" then (
     expect p "[";
@@ -1018,36 +1026,47 @@ and statement p =
         Branch (c, yes, no)
     | "borrow" ->
         ignore (take p);
-        let operation = (take p).text in
-        if operation = "bufferView" || operation = "mutView" then (
-          expect p "(";
-          let parent = identifier p in
-          expect p ")";
+        let legacy = List.mem (peek p) [ "bufferView"; "mutView"; "splitMut"; "splitMutChecked" ] in
+        if not legacy then (
+          let mut = accept p "mut" in
+          let parent = expression p 0 in
           expect p "as";
           let view = identifier p in
           expect p "do";
           let body = statements p [ "end" ] in
           expect p "end";
-          if operation = "mutView" then MutView (parent, view, body)
-          else BufferView (parent, view, body))
-        else (
-          if operation <> "splitMut" && operation <> "splitMutChecked" then
-            error at "borrow requires mutView, bufferView, splitMut, or splitMutChecked";
-          expect p "(";
-          let parent = identifier p in
-          expect p ",";
-          let cut = expression p 0 in
-          expect p ")";
-          expect p "as";
-          expect p "(";
-          let left = identifier p in
-          expect p ",";
-          let right = identifier p in
-          expect p ")";
-          expect p "do";
-          let body = statements p [ "end" ] in
-          expect p "end";
-          Borrow (operation = "splitMutChecked", parent, cut, left, right, body))
+          Reference (mut, parent, view, body))
+        else
+          let operation = (take p).text in
+          if operation = "bufferView" || operation = "mutView" then (
+            expect p "(";
+            let parent = identifier p in
+            expect p ")";
+            expect p "as";
+            let view = identifier p in
+            expect p "do";
+            let body = statements p [ "end" ] in
+            expect p "end";
+            if operation = "mutView" then MutView (parent, view, body)
+            else BufferView (parent, view, body))
+          else (
+            if operation <> "splitMut" && operation <> "splitMutChecked" then
+              error at "borrow requires mutView, bufferView, splitMut, or splitMutChecked";
+            expect p "(";
+            let parent = identifier p in
+            expect p ",";
+            let cut = expression p 0 in
+            expect p ")";
+            expect p "as";
+            expect p "(";
+            let left = identifier p in
+            expect p ",";
+            let right = identifier p in
+            expect p ")";
+            expect p "do";
+            let body = statements p [ "end" ] in
+            expect p "end";
+            Borrow (operation = "splitMutChecked", parent, cut, left, right, body))
     | ("region" | "store") as keyword ->
         ignore (take p);
         let name = identifier p in
@@ -1084,9 +1103,9 @@ and statement p =
         let target = expression p 0 in
         if accept p ":=" then (
           match target.node with
-          | Index ({ node = Name name; _ }, index) ->
-              IndexAssign (name, index, expression p 0)
-          | _ -> error target.span "indexed assignment requires a direct slice binding")
+          | Index ({ node = Name name; _ }, index) -> IndexAssign (name, index, expression p 0)
+          | Field _ | Projection _ | Index _ -> PlaceAssign (target, expression p 0)
+          | _ -> error target.span "assignment requires a variable, field, or array element")
         else Eval target
   in
   { statement; span = at }

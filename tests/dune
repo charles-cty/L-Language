@@ -55,6 +55,7 @@
   generic_effects
   buffer_views
   mutable_views
+  second_class_references
   native_ticks
   buffer_contracts
   borrowed_parameters

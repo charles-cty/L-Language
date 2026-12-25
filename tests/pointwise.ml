@@ -87,13 +87,13 @@ let good =
     "fun matrix[m:Nat,n:Nat](x:Array[Nat,m,n]) ensures x*2==x+x do end";
     "fun zero(x:Array[Nat]) ensures x*2==x+x do end";
     "fun shapes[n:Nat,m:Nat](x:Array[Nat,n],y:Array[Nat,m]) requires n==m ensures x+y==y+x do end";
-    "fun oldValues(view:borrow MutSlice[Nat]) ensures forall i in iota(viewLength(view)). \
+    "fun oldValues(view:borrow mut MutSlice[Nat]) ensures forall i in iota(viewLength(view)). \
      old(view[i])==view[i] do end";
-    "fun fillAll(view:borrow MutSlice[Nat]) ensures all(rank(eq,(0,0))(values(view),17)) do \
+    "fun fillAll(view:borrow mut MutSlice[Nat]) ensures all(rank(eq,(0,0))(values(view),17)) do \
      fill(view,17) end";
-    "fun booleans(view:borrow MutSlice[Bool]) ensures forall i in iota(viewLength(view)). view[i] \
+    "fun booleans(view:borrow mut MutSlice[Bool]) ensures forall i in iota(viewLength(view)). view[i] \
      do fill(view,true) end";
-    "fun grow(b:borrow Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures forall i in \
+    "fun grow(b:borrow mut Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures forall i in \
      iota(old(bufferLength(b))). bufferValues(b)[i]==old(bufferValues(b)[i]) do assert \
      tryAppend(b,[7]) end";
     "fun changed[n:Nat](input:Array[Nat,n],index:Nat,value:Nat) => (r:Array[Nat,n]) requires \
@@ -103,7 +103,7 @@ let good =
      forall i in iota(n). r[i]==(if i<cut then 0 else input[i] end) do buffer b:Nat capacity n do \
      assert tryAppend(b,input) borrow splitMutChecked(b,cut) as (left,right) do fill(left,0) end \
      return bufferValues(b) end end";
-    "fun recurse(b:borrow Buffer[Nat],n:Nat) requires bufferLength(b)+n<=bufferCapacity(b) do if \
+    "fun recurse(b:borrow mut Buffer[Nat],n:Nat) requires bufferLength(b)+n<=bufferCapacity(b) do if \
      n>0 then assert tryAppend(b,[n]) recurse(b,n-1) end end fun main() => (r:Array[Nat,3]) do \
      buffer b:Nat capacity 3 do recurse(b,3) return bufferValues(b) end end";
     "fun recurse(n:Nat) => (r:Nat) requires n<=3 do if n>0 then return recurse(n-1) else return 0 \
@@ -153,13 +153,13 @@ let bad =
     "fun wrong(x:Array[Nat,0,2],y:Array[Nat,0,3]) ensures x==y do end";
     "fun wrong[n:Nat](x:Array[I64,n],index:Nat) => (r:I64) requires index<n requires forall i in \
      iota(n). x[i]>=0 ensures r>0 do return x[index] end";
-    "fun wrong(view:borrow MutSlice[Nat]) requires viewLength(view)>0 requires view[0]!=17 ensures \
+    "fun wrong(view:borrow mut MutSlice[Nat]) requires viewLength(view)>0 requires view[0]!=17 ensures \
      forall i in iota(viewLength(view)). old(view[i])==view[i] do fill(view,17) end";
     "fun wrong() ensures exists i in [0,1]. 1/i==0 do end";
     "fun wrong() ensures forall i in [1,0]. 1/i>0 do end";
     "fun wrong(x:Array[Nat,1]) ensures size(update(x,1,7))==size(x) do end";
     "fun wrong[n:Nat](x:Array[I64,n],k:Nat) requires k<n ensures (x[k]+1)-(x[k]+1)==0 do end";
-    "fun wrong(b:borrow Buffer[Nat]) requires bufferLength(b)==0 requires bufferCapacity(b)>0 \
+    "fun wrong(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 requires bufferCapacity(b)>0 \
      ensures forall i in iota(bufferLength(b)). old(bufferValues(b)[i])==old(bufferValues(b)[i]) \
      do assert tryAppend(b,[7]) end";
   ]
@@ -327,7 +327,7 @@ let () =
       ("fun main() => (r:Bool) ensures r do return exists i in [0,1]. i==0 or 1/(i-1)>0 end", "true");
       ( "fun main() => (r:Bool) ensures not r do return forall i in [0,1]. i!=0 and 1/(i-1)>0 end",
         "false" );
-      ( "fun truth(view:borrow MutSlice[Bool]) ensures forall i in iota(viewLength(view)). view[i] \
+      ( "fun truth(view:borrow mut MutSlice[Bool]) ensures forall i in iota(viewLength(view)). view[i] \
          do fill(view,true) end fun main() => (r:Array[Bool,2]) ensures all(r) do buffer b:Bool \
          capacity 2 do assert tryAppend(b,[false,false]) borrow bufferView(b) as view do \
          truth(view) end return bufferValues(b) end end",

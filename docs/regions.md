@@ -63,7 +63,7 @@ operation.
 ## Scoped stores
 
 `store q:T do ... end` creates an empty store with one owner. A direct
-`borrow Store[T]` parameter gives a helper temporary access to the store.
+`borrow mut Store[T]` parameter gives a helper temporary access to the store.
 The checker rejects overlapping arguments, closure capture, and escape
 through ordinary return values.
 
@@ -84,7 +84,7 @@ a child across a lexical boundary. The native runtime relinks the child's
 elements and their arenas. The move takes constant time.
 
 ```text
-fun put[T](outer:borrow Store[Store[T]],child:Store[T]) do
+fun put[T](outer:borrow mut Store[Store[T]],child:Store[T]) do
     storePush(outer,child)
 end
 

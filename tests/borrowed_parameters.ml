@@ -6,111 +6,111 @@ let describe = function Ok value -> value | Error message -> message
 
 let cases =
   [
-    ( "fun fail[e:Fail[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {e} do borrow bufferView(b) \
+    ( "fun fail[e:Fail[Nat]](b:borrow mut Buffer[Nat]) => (r:Nat) effects {e} do borrow bufferView(b) \
        as view do fill(view,17) return perform e.fail(7) end end fun main() => (r:Array[Nat,3]) do \
        buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) let code=handle e:Fail[Nat] in \
        fail[e](b) with return x=>x fail(code)=>(bufferReserve(b,5),code).1 end assert \
        tryAppend(b,[code]) return bufferValues(b) end end",
       Ok "[17,17,7]" );
-    ( "fun write(view:borrow MutSlice[Nat]) do fill(view,11) end fun main() => (r:Array[Nat,2]) do \
+    ( "fun write(view:borrow mut MutSlice[Nat]) do fill(view,11) end fun main() => (r:Array[Nat,2]) do \
        var xs:Array[Nat,2]=[3,7] let snapshot=xs borrow splitMut(xs,0) as (left,right) do \
        write(right) end assert snapshot==[3,7] return xs end",
       Ok "[11,11]" );
-    ( "fun read[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c,trap} do return \
+    ( "fun read[c:Reader[Nat]](view:borrow mut MutSlice[Nat]) => (r:Nat) effects {c,trap} do return \
        view[0]+perform c.get() end fun main() => (r:Nat) do buffer b:Nat capacity 2 do assert \
        tryAppend(b,[3,7]) borrow splitMutChecked(b,1) as (left,right) do return handle \
        c:Reader[Nat] in read[c](left) with return x=>x get(k) =>k(right[0]) end end end end",
       Ok "10" );
-    ( "fun clear(view:borrow MutSlice[Nat]) do fill(view,0) end fun main() => (r:Array[Nat,0]) do \
+    ( "fun clear(view:borrow mut MutSlice[Nat]) do fill(view,0) end fun main() => (r:Array[Nat,0]) do \
        buffer b:Nat capacity 0 do borrow bufferView(b) as view do clear(view) end return \
        bufferValues(b) end end",
       Ok "[]" );
-    ( "fun clear(xs:borrow MutSlice[Nat]) do fill(xs,0) end fun main() => (r:Array[Nat,3]) do var \
+    ( "fun clear(xs:borrow mut MutSlice[Nat]) do fill(xs,0) end fun main() => (r:Array[Nat,3]) do var \
        xs:Array[Nat,3]=[3,7,11] borrow splitMut(xs,1) as (left,right) do clear(left) end return xs \
        end",
       Ok "[0,7,11]" );
-    ( "fun put(xs:borrow MutSlice[Nat],i:Nat,x:Nat) do viewWrite(xs,i,x) end fun main() => \
+    ( "fun put(xs:borrow mut MutSlice[Nat],i:Nat,x:Nat) do viewWrite(xs,i,x) end fun main() => \
        (r:Array[Nat,3]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11]) borrow \
        bufferView(b) as view do put(view,1,17) end return bufferValues(b) end end",
       Ok "[3,17,11]" );
-    ( "fun pair(left:borrow MutSlice[Nat],right:borrow MutSlice[Nat]) do fill(left,17) \
+    ( "fun pair(left:borrow mut MutSlice[Nat],right:borrow mut MutSlice[Nat]) do fill(left,17) \
        fill(right,19) end fun main() => (r:Array[Nat,3]) do var xs:Array[Nat,3]=[3,7,11] borrow \
        splitMut(xs,1) as (left,right) do pair(left,right) end return xs end",
       Ok "[17,19,19]" );
-    ( "fun pair(left:borrow MutSlice[Nat],right:borrow MutSlice[Nat]) do fill(left,17) \
+    ( "fun pair(left:borrow mut MutSlice[Nat],right:borrow mut MutSlice[Nat]) do fill(left,17) \
        fill(right,19) end fun main() => (r:Array[Nat,4]) do buffer b:Nat capacity 4 do assert \
        tryAppend(b,[3,7,11,13]) borrow splitMutChecked(b,3) as (left,right) do borrow \
        splitMutChecked(left,1) as (a,c) do pair(a,right) fill(c,23) end end return bufferValues(b) \
        end end",
       Ok "[17,23,23,19]" );
-    ( "fun grow(b:borrow Buffer[Nat]) do bufferReserve(b,5) assert tryAppend(b,[11]) end fun \
+    ( "fun grow(b:borrow mut Buffer[Nat]) do bufferReserve(b,5) assert tryAppend(b,[11]) end fun \
        main() => (r:Array[Nat,3]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) region \
        work do grow(b) end return bufferValues(b) end end",
       Ok "[3,7,11]" );
-    ( "fun grow(b:borrow Buffer[Nat]) do bufferReserve(b,5) assert tryAppend(b,[11]) end fun \
-       forward(b:borrow Buffer[Nat]) do grow(b) end fun main() => (r:Array[Nat,3]) do buffer b:Nat \
+    ( "fun grow(b:borrow mut Buffer[Nat]) do bufferReserve(b,5) assert tryAppend(b,[11]) end fun \
+       forward(b:borrow mut Buffer[Nat]) do grow(b) end fun main() => (r:Array[Nat,3]) do buffer b:Nat \
        capacity 2 do assert tryAppend(b,[3,7]) forward(b) return bufferValues(b) end end",
       Ok "[3,7,11]" );
-    ( "fun append(b:borrow Buffer[Nat],n:Nat) do if n>0 then assert tryAppend(b,[n]) append(b,n-1) \
+    ( "fun append(b:borrow mut Buffer[Nat],n:Nat) do if n>0 then assert tryAppend(b,[n]) append(b,n-1) \
        end end fun main() => (r:Array[Nat,4]) do buffer b:Nat capacity 4 do append(b,4) return \
        bufferValues(b) end end",
       Ok "[4,3,2,1]" );
-    ( "fun clear(xs:borrow MutSlice[Nat],n:Nat) do if n>0 then viewWrite(xs,n-1,11) clear(xs,n-1) \
+    ( "fun clear(xs:borrow mut MutSlice[Nat],n:Nat) do if n>0 then viewWrite(xs,n-1,11) clear(xs,n-1) \
        end end fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 3 do assert \
        tryAppend(b,[3,7,13]) borrow bufferView(b) as view do clear(view,3) end return \
        bufferValues(b) end end",
       Ok "[11,11,11]" );
-    ( "fun edit(xs:borrow MutSlice[Nat]) do borrow splitMutChecked(xs,1) as (left,right) do \
+    ( "fun edit(xs:borrow mut MutSlice[Nat]) do borrow splitMutChecked(xs,1) as (left,right) do \
        fill(left,17) fill(right,19) end end fun main() => (r:Array[Nat,3]) do buffer b:Nat \
        capacity 3 do assert tryAppend(b,[3,7,11]) borrow bufferView(b) as view do edit(view) end \
        return bufferValues(b) end end",
       Ok "[17,19,19]" );
-    ( "fun edit(b:borrow Buffer[Nat]) do borrow bufferView(b) as view do viewWrite(view,1,17) end \
+    ( "fun edit(b:borrow mut Buffer[Nat]) do borrow bufferView(b) as view do viewWrite(view,1,17) end \
        bufferReserve(b,5) end fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 2 do assert \
        tryAppend(b,[3,7]) edit(b) assert tryAppend(b,[19]) return bufferValues(b) end end",
       Ok "[3,17,19]" );
-    ( "fun move(a:borrow Buffer[Nat],b:borrow Buffer[Nat]) do assert tryAppend(b,bufferValues(a)) \
+    ( "fun move(a:borrow mut Buffer[Nat],b:borrow mut Buffer[Nat]) do assert tryAppend(b,bufferValues(a)) \
        end fun main() => (r:Array[Nat,2]) do buffer a:Nat capacity 2 do buffer b:Nat capacity 2 do \
        assert tryAppend(a,[3,7]) move(a,b) return bufferValues(b) end end end",
       Ok "[3,7]" );
-    ( "fun stop[e:Fail[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {e} do bufferReserve(b,5) \
+    ( "fun stop[e:Fail[Nat]](b:borrow mut Buffer[Nat]) => (r:Nat) effects {e} do bufferReserve(b,5) \
        borrow bufferView(b) as view do fill(view,17) return perform e.fail(7) end end fun main() \
        => (r:Array[Nat,3]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) let code=handle \
        e:Fail[Nat] in stop[e](b) with return x=>x fail(code)=>code end assert tryAppend(b,[code]) \
        return bufferValues(b) end end",
       Ok "[17,17,7]" );
-    ( "fun stop[e:Fail[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {e,trap} do borrow \
+    ( "fun stop[e:Fail[Nat]](view:borrow mut MutSlice[Nat]) => (r:Nat) effects {e,trap} do borrow \
        splitMutChecked(view,1) as (left,right) do fill(left,17) return perform e.fail(7) end end \
        fun main() => (r:Array[Nat,3]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11]) \
        borrow bufferView(b) as view do let code=handle e:Fail[Nat] in stop[e](view) with return \
        x=>x fail(code)=>code end viewWrite(view,1,code) end return bufferValues(b) end end",
       Ok "[17,7,11]" );
-    ( "fun read[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c,trap} do return \
+    ( "fun read[c:Reader[Nat]](view:borrow mut MutSlice[Nat]) => (r:Nat) effects {c,trap} do return \
        view[0]+perform c.get() end fun main() => (r:Nat) do buffer b:Nat capacity 1 do assert \
        tryAppend(b,[3]) borrow bufferView(b) as view do return handle c:Reader[Nat] in \
        read[c](view) with return x=>x get(k) =>k(7) end end end end",
       Ok "10" );
-    ( "fun snap(b:borrow Buffer[Nat]) => (r:Bytes) do return bufferValues(b) end fun main() => \
+    ( "fun snap(b:borrow mut Buffer[Nat]) => (r:Bytes) do return bufferValues(b) end fun main() => \
        (r:Array[Nat,2]) do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7]) let saved=snap(b) \
        borrow bufferView(b) as view do fill(view,11) end return saved end end",
       Ok "[3,7]" );
-    ( "fun closure(b:borrow Buffer[Nat]) => (r:Nat) do let x=handle c:Reader[Nat] in perform \
+    ( "fun closure(b:borrow mut Buffer[Nat]) => (r:Nat) do let x=handle c:Reader[Nat] in perform \
        c.get() with return x=>x get(k) =>k((bufferReserve(b,5),bufferCapacity(b)).1) end return x \
        end fun main() => (r:Nat) do buffer b:Nat capacity 0 do return closure(b) end end",
       Ok "5" );
-    ( "fun first(view:borrow MutSlice[Nat]) => (r:Nat) do return view[0] end fun main() => (r:Nat) \
+    ( "fun first(view:borrow mut MutSlice[Nat]) => (r:Nat) do return view[0] end fun main() => (r:Nat) \
        do buffer b:Nat capacity 2 do borrow bufferView(b) as view do return first(view) end end \
        end",
       Error "BoundsError" );
-    ( "fun write(view:borrow MutSlice[Nat]) do viewWrite(view,1,7) end fun main() do buffer b:Nat \
+    ( "fun write(view:borrow mut MutSlice[Nat]) do viewWrite(view,1,7) end fun main() do buffer b:Nat \
        capacity 1 do assert tryAppend(b,[3]) borrow bufferView(b) as view do write(view) end end \
        end",
       Error "BoundsError" );
-    ( "fun read(view:borrow MutSlice[Bool]) => (r:Bool) do return view[0] end fun main() => \
+    ( "fun read(view:borrow mut MutSlice[Bool]) => (r:Bool) do return view[0] end fun main() => \
        (r:Bool) do buffer b:Bool capacity 1 do assert tryAppend(b,[true]) borrow bufferView(b) as \
        view do return read(view) end end end",
       Ok "true" );
-    ( "fun consume(view:borrow MutSlice[Nat],value:Nat) => (r:Nat) do return view[0]+value end fun \
+    ( "fun consume(view:borrow mut MutSlice[Nat],value:Nat) => (r:Nat) do return view[0]+value end fun \
        main() => (r:Nat) do buffer b:Nat capacity 1 do assert tryAppend(b,[3]) let value:Nat=7 \
        borrow bufferView(b) as view do return consume(view,(fill(view,11),value).1) end end end",
       Ok "18" );
@@ -118,39 +118,39 @@ let cases =
 
 let rejected =
   [
-    "fun use(a:borrow Buffer[Nat],b:borrow Buffer[Nat]) do return () end fun main() do buffer \
+    "fun use(a:borrow mut Buffer[Nat],b:borrow mut Buffer[Nat]) do return () end fun main() do buffer \
      b:Nat capacity 1 do let result=rank(use,(0,0))(b,b) end end";
-    "fun clear(view:borrow MutSlice[Nat]) do fill(view,0) end fun main() do buffer b:Nat capacity \
+    "fun clear(view:borrow mut MutSlice[Nat]) do fill(view,0) end fun main() do buffer b:Nat capacity \
      1 do borrow bufferView(b) as view do let result=rank(clear,0)(view) end end end";
-    "fun pair(a:borrow Buffer[Nat],b:borrow Buffer[Nat]) do return () end fun main() do buffer \
+    "fun pair(a:borrow mut Buffer[Nat],b:borrow mut Buffer[Nat]) do return () end fun main() do buffer \
      b:Nat capacity 1 do pair(b,b) end end";
-    "fun pair(a:borrow MutSlice[Nat],b:borrow MutSlice[Nat]) do return () end fun main() do buffer \
+    "fun pair(a:borrow mut MutSlice[Nat],b:borrow mut MutSlice[Nat]) do return () end fun main() do buffer \
      b:Nat capacity 1 do borrow bufferView(b) as view do pair(view,view) end end end";
-    "fun pair(a:borrow Buffer[Nat],b:borrow MutSlice[Nat]) do return () end fun main() do buffer \
+    "fun pair(a:borrow mut Buffer[Nat],b:borrow mut MutSlice[Nat]) do return () end fun main() do buffer \
      b:Nat capacity 1 do borrow bufferView(b) as view do pair(b,view) end end end";
-    "fun leak(b:borrow Buffer[Nat]) => (r:borrow Buffer[Nat]) do return b end";
-    "fun leak(b:borrow Buffer[Nat]) do let copy=b end";
-    "fun leak(view:borrow MutSlice[Nat]) do let f=fun()=>view[0] end";
-    "fun leak(view:borrow MutSlice[Nat]) => (r:(borrow MutSlice[Nat],Nat)) do return (view,7) end";
-    "fun wrong(b:Array[borrow Buffer[Nat],1]) do return () end";
-    "fun wrong(b:borrow Buffer[String]) do return () end";
-    "fun wrong(b:borrow Buffer[Array[Nat,2]]) do return () end";
+    "fun leak(b:borrow mut Buffer[Nat]) => (r:borrow mut Buffer[Nat]) do return b end";
+    "fun leak(b:borrow mut Buffer[Nat]) do let copy=b end";
+    "fun leak(view:borrow mut MutSlice[Nat]) do let f=fun()=>view[0] end";
+    "fun leak(view:borrow mut MutSlice[Nat]) => (r:(borrow mut MutSlice[Nat],Nat)) do return (view,7) end";
+    "fun wrong(b:Array[borrow mut Buffer[Nat],1]) do return () end";
+    "fun wrong(b:borrow mut Buffer[String]) do return () end";
+    "fun wrong(b:borrow mut Buffer[Array[Nat,2]]) do return () end";
     "fun wrong(b:borrow State[Nat]) do return () end";
-    "fun use(view:borrow MutSlice[Nat]) do fill(view,7) end fun main() do var \
+    "fun use(view:borrow mut MutSlice[Nat]) do fill(view,7) end fun main() do var \
      xs:Array[Nat,2]=[3,7] use(xs) end";
-    "fun use(b:borrow Buffer[Nat]) do return () end fun main() do buffer b:I64 capacity 1 do \
+    "fun use(b:borrow mut Buffer[Nat]) do return () end fun main() do buffer b:I64 capacity 1 do \
      use(b) end end";
-    "fun use(b:borrow Buffer[Nat]) => (r:Nat) do return bufferLength(b) end fun main() do buffer \
+    "fun use(b:borrow mut Buffer[Nat]) => (r:Nat) do return bufferLength(b) end fun main() do buffer \
      b:Nat capacity 1 do while false invariant use(b)==0 do end end end";
-    "fun use[c:Reader[Nat]](view:borrow MutSlice[Nat]) => (r:Nat) effects {c} do return perform \
+    "fun use[c:Reader[Nat]](view:borrow mut MutSlice[Nat]) => (r:Nat) effects {c} do return perform \
      c.get() end fun main() => (r:Nat) do buffer b:Nat capacity 1 do assert tryAppend(b,[3]) \
      borrow bufferView(b) as view do return handle c:Reader[Nat] in use[c](view) with return x=>x \
      get(k) =>k(view[0]) end end end end";
-    "fun use[c:Reader[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {c} do return perform c.get() \
+    "fun use[c:Reader[Nat]](b:borrow mut Buffer[Nat]) => (r:Nat) effects {c} do return perform c.get() \
      end fun main() => (r:Nat) do buffer b:Nat capacity 1 do return handle c:Reader[Nat] in \
      use[c](b) with return x=>x get(k) =>k(bufferLength(b)) end end end";
-    "fun use[c:Reader[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {c} do return perform c.get() \
-     end fun forward[c:Reader[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {c} do return \
+    "fun use[c:Reader[Nat]](b:borrow mut Buffer[Nat]) => (r:Nat) effects {c} do return perform c.get() \
+     end fun forward[c:Reader[Nat]](b:borrow mut Buffer[Nat]) => (r:Nat) effects {c} do return \
      use[c](b) end";
   ]
 
@@ -178,8 +178,8 @@ let () =
     rejected;
   let model =
     checked
-      "fun edit(view:borrow MutSlice[I64],i:Nat,value:I64) => (r:I64) do let before=view[i] \
-       viewWrite(view,i,value) return before end fun append(b:borrow Buffer[I64],xs:Array[I64,2]) \
+      "fun edit(view:borrow mut MutSlice[I64],i:Nat,value:I64) => (r:I64) do let before=view[i] \
+       viewWrite(view,i,value) return before end fun append(b:borrow mut Buffer[I64],xs:Array[I64,2]) \
        => (r:Bool) do return tryAppend(b,xs) end"
     |> Prove.admit
   in
@@ -236,7 +236,7 @@ let () =
       "borrowed append changed unpublished or rejected storage"
   done;
   let pair =
-    checked "fun use(a:borrow MutSlice[Nat],b:borrow MutSlice[Nat]) do fill(a,7) fill(b,11) end"
+    checked "fun use(a:borrow mut MutSlice[Nat],b:borrow mut MutSlice[Nat]) do fill(a,7) fill(b,11) end"
     |> Prove.admit
   in
   let storage = Array.init 3 (fun n -> Interpret.Num (Syntax.Nat, Z.of_int n)) in
@@ -247,7 +247,7 @@ let () =
     | _ -> false)
     "host adapter admitted overlapping mutable slices";
   let buffers =
-    checked "fun use(a:borrow Buffer[Nat],b:borrow Buffer[Nat]) do return () end" |> Prove.admit
+    checked "fun use(a:borrow mut Buffer[Nat],b:borrow mut Buffer[Nat]) do return () end" |> Prove.admit
   in
   let owned =
     Interpret.Buffer
@@ -259,7 +259,7 @@ let () =
     | _ -> false)
     "host adapter admitted duplicate exclusive buffer";
   let native_integer =
-    checked "fun use(xs:borrow MutSlice[Integer]) do fill(xs,0) end fun main() do return () end"
+    checked "fun use(xs:borrow mut MutSlice[Integer]) do fill(xs,0) end fun main() do return () end"
     |> Prove.admit
   in
   ensure
@@ -271,7 +271,7 @@ let () =
     "unused Integer slice parameter bypassed native type restriction";
   let growth =
     checked
-      "fun grow(b:borrow Buffer[Nat]) do bufferReserve(b,5) assert tryAppend(b,[11]) end fun \
+      "fun grow(b:borrow mut Buffer[Nat]) do bufferReserve(b,5) assert tryAppend(b,[11]) end fun \
        main() => (r:Array[Nat,3]) do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) grow(b) \
        return bufferValues(b) end end"
     |> Prove.admit
@@ -288,8 +288,8 @@ let () =
   done;
   let proof =
     checked
-      "fun count(view:borrow MutSlice[Nat]) => (r:Nat) ensures r>=0 do return viewLength(view) end \
-       fun capacity(b:borrow Buffer[Nat]) => (r:Nat) ensures r>=0 do return bufferCapacity(b) end"
+      "fun count(view:borrow mut MutSlice[Nat]) => (r:Nat) ensures r>=0 do return viewLength(view) end \
+       fun capacity(b:borrow mut Buffer[Nat]) => (r:Nat) ensures r>=0 do return bufferCapacity(b) end"
   in
   let report = Prove.run proof in
   ensure (Prove.success report) "borrowed scalar observation proof";
@@ -308,7 +308,7 @@ let () =
   ensure (not (Prove.replay proof stale)) "pre-borrow rules replayed";
   let wrong =
     checked
-      "fun grow(b:borrow Buffer[Nat]) do let ok=tryAppend(b,[11]) end fun main() => (r:Nat) \
+      "fun grow(b:borrow mut Buffer[Nat]) do let ok=tryAppend(b,[11]) end fun main() => (r:Nat) \
        ensures r==0 do buffer b:Nat capacity 1 do grow(b) return bufferLength(b) end end"
   in
   ensure
@@ -330,10 +330,10 @@ let () =
             write library
               (Printf.sprintf
                  {|module Borrow
-signature fun edit(view:borrow MutSlice[Nat]) end
-signature fun grow(output:borrow Buffer[Nat]) %s end
-fun edit(xs:borrow MutSlice[Nat]) do fill(xs,17) end
-fun grow(target:borrow Buffer[Nat]) %s do
+signature fun edit(view:borrow mut MutSlice[Nat]) end
+signature fun grow(output:borrow mut Buffer[Nat]) %s end
+fun edit(xs:borrow mut MutSlice[Nat]) do fill(xs,17) end
+fun grow(target:borrow mut Buffer[Nat]) %s do
     bufferReserve(target,5)
     assert tryAppend(target,[19])
 end|}
@@ -367,7 +367,7 @@ end|}
             (status = Unix.WEXITED 0 && String.trim output = "[17,17,19]" && errors = "")
             ("borrowed module CLI: " ^ errors);
           write library
-            "module Borrow signature fun edit(view:borrow MutSlice[Nat]) end fun edit(view:borrow \
+            "module Borrow signature fun edit(view:borrow mut MutSlice[Nat]) end fun edit(view:borrow mut \
              MutSlice[I64]) do fill(view,0) end";
           ensure (rejects (fun () -> load ())) "borrowed interface scalar mismatch accepted"));
   with_file ".facts" (fun directory ->
@@ -382,9 +382,9 @@ end|}
         (fun () ->
           let program =
             checked
-              "fun write(view:borrow MutSlice[Nat]) do borrow splitMutChecked(view,0) as (a,b) do \
-               fill(b,17) end end fun read(view:borrow MutSlice[Nat]) => (r:Nat) do return view[0] \
-               end fun forward(view:borrow MutSlice[Nat]) do write(view) end fun main() => (r:Nat) \
+              "fun write(view:borrow mut MutSlice[Nat]) do borrow splitMutChecked(view,0) as (a,b) do \
+               fill(b,17) end end fun read(view:borrow mut MutSlice[Nat]) => (r:Nat) do return view[0] \
+               end fun forward(view:borrow mut MutSlice[Nat]) do write(view) end fun main() => (r:Nat) \
                do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow splitMutChecked(b,1) \
                as (left,right) do forward(left) return read(right) end end end"
           in
@@ -410,7 +410,7 @@ end|}
             (not (actual "MayWrite" "main" "right"))
             "borrowed write footprint spread across sibling"));
   with_file ".l" (fun file ->
-      write file "fun use(b:borrow Buffer[Nat]) => (r:Nat) do return bufferLength(b) end";
+      write file "fun use(b:borrow mut Buffer[Nat]) => (r:Nat) do return bufferLength(b) end";
       let status, _, errors = execute "../bin/main.exe" [ "run"; file; "--entry"; "use" ] in
       ensure
         (status = Unix.WEXITED 1

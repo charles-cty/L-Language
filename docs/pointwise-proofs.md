@@ -11,7 +11,7 @@ do
     return 2*input
 end
 
-fun clear(view:borrow MutSlice[Nat])
+fun clear(view:borrow mut MutSlice[Nat])
     ensures forall i in iota(viewLength(view)). view[i]==0
 do
     fill(view,0)

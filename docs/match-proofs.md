@@ -7,7 +7,7 @@ Reader/Fail handlers. The source match syntax is unchanged:
 ```text
 type Request = Keep | Put(Nat)
 
-fun append(output:borrow Buffer[Nat],request:Request) => (accepted:Bool)
+fun append(output:borrow mut Buffer[Nat],request:Request) => (accepted:Bool)
     requires bufferLength(output)<bufferCapacity(output)
     ensures match request with
         Keep=>not accepted and bufferValues(output)==old(bufferValues(output))

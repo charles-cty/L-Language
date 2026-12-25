@@ -51,7 +51,9 @@ let project program =
   in
   let function_regions = Hashtbl.create (List.length functions) in
   List.iter (fun (fn, scope) -> Hashtbl.add function_regions fn.symbol scope) functions;
+  let declared_resources = Hashtbl.create 32 in
   let resource kind base region id =
+    Hashtbl.replace declared_resources id ();
     add "Resource" [ id; kind ];
     add "ResourceBase" [ id; base ];
     add "ResourceRegion" [ id; region ]
@@ -76,20 +78,30 @@ let project program =
     | _ -> { state with values = IntMap.add b.uid b.uid state.values }
   in
   let view_bindings = ref [] in
-  let record_view (b : binding) =
-    (match b.typ with
+  let record_view uid typ =
+    (match typ with
+    | Storage (_, Cell (_, root, path)) ->
+        List.iter
+          (fun (other_uid, other_typ) ->
+            match other_typ with
+            | Storage (_, Cell (_, other_root, other_path))
+              when root = other_root && Storage.separate_cells path other_path ->
+                add "Disjoint" [ uid; other_uid ];
+                add "Disjoint" [ other_uid; uid ]
+            | _ -> ())
+          !view_bindings
     | Storage (_, Interval (root, path)) ->
         List.iter
-          (fun (other : binding) ->
-            match other.typ with
+          (fun (other_uid, other_typ) ->
+            match other_typ with
             | Storage (_, Interval (other_root, other_path))
               when root = other_root && Storage.separate path other_path ->
-                add "Disjoint" [ b.uid; other.uid ];
-                add "Disjoint" [ other.uid; b.uid ]
+                add "Disjoint" [ uid; other_uid ];
+                add "Disjoint" [ other_uid; uid ]
             | _ -> ())
           !view_bindings
     | _ -> assert false);
-    view_bindings := b :: !view_bindings
+    view_bindings := (uid, typ) :: !view_bindings
   in
   resource 2 (-1) (-1) (-1);
   let point scope id kind span =
@@ -212,6 +224,12 @@ let project program =
           | Lend (p, Storage.Whole b, body) ->
               ( IntSet.union (IntSet.diff (IntSet.singleton p.uid) bound) (free_block (add b) body),
                 bound )
+          | Lend (p, Storage.Focus (path, b), body) ->
+              ( IntSet.union (free path)
+                  (IntSet.union
+                     (IntSet.diff (IntSet.singleton p.uid) bound)
+                     (free_block (add b) body)),
+                bound )
           | Have _ | HaveBlock _ -> (IntSet.empty, bound)
         in
         IntSet.union used (free_block next rest)
@@ -230,7 +248,7 @@ let project program =
         let used =
           match statement.operation with
           | Set (b, x) -> IntSet.add b.uid (assigned_term x)
-          | Lend (b, Storage.Split (c, _, _), body) ->
+          | Lend (b, Storage.Split (c, _, _), body) | Lend (b, Storage.Focus (c, _), body) ->
               IntSet.add b.uid (IntSet.union (assigned_term c) (assigned body))
           | Lend (b, Storage.Whole _, body) -> IntSet.add b.uid (assigned body)
           | Branch (c, a, b) ->
@@ -461,6 +479,15 @@ let project program =
     | _ ->
         let state, values = List.fold_left_map (visit scope) state (children term) in
         (match (term.node, values) with
+        | Primitive (`RefBorrow, { node = Variable b; _ } :: _), _ ->
+            let root = match term.typ with Storage (_, Cell (_, root, _)) -> root | _ -> b.uid in
+            if not (Hashtbl.mem declared_resources root) then (
+              resource 0 root scope.region root;
+              Hashtbl.replace resource_owners root scope.owner);
+            resource 0 root scope.region term.id;
+            Hashtbl.replace resource_owners term.id scope.owner;
+            add "ResourceValue" [ term.id; term.id ];
+            record_view term.id term.typ
         | Primitive ((`RankValue | `RankCallback), _), [ callback ] ->
             add "ValueFlow" [ term.id; callback ]
         | Primitive (`Compress, _), [ mask; x ] -> add "Filter" [ term.id; x; mask ]
@@ -491,6 +518,10 @@ let project program =
         | Index (_, index), [ x; i ] when match index.typ with Array _ -> true | _ -> false ->
             add "Gather" [ term.id; x; i ]
         | Resume (b, _), _ -> add "Use" [ term.id; b.uid ]
+        | Primitive (`RefRead, _), [ target ] -> add "ReadValue" [ scope.owner; target ]
+        | Primitive (`RefWrite, _), target :: _ ->
+            add "WriteValue" [ scope.owner; target ];
+            add "ReadValue" [ scope.owner; target ]
         | Primitive (`StoreSize, _), [ target ] -> add "ReadValue" [ scope.owner; target ]
         | Primitive ((`StorePush | `StoreTake), _), target :: _ ->
             add "WriteValue" [ scope.owner; target ];
@@ -630,16 +661,39 @@ let project program =
               in
               let after = block ?yield_to { scope with region } inner body in
               merge state after
+          | Lend (parent, Storage.Focus (path, view), body) ->
+              let state, _ = visit scope state path in
+              read scope parent.uid;
+              binding view;
+              let root =
+                match view.typ with Storage (_, Cell (_, root, _)) -> root | _ -> parent.uid
+              in
+              if not (Hashtbl.mem declared_resources root) then (
+                resource 0 root scope.region root;
+                Hashtbl.replace resource_owners root scope.owner);
+              resource 0 root scope.region view.uid;
+              Hashtbl.replace resource_owners view.uid scope.owner;
+              add "ResourceValue" [ view.uid; view.uid ];
+              record_view view.uid view.typ;
+              let inner =
+                {
+                  resources = IntMap.add view.uid view.uid state.resources;
+                  values = IntMap.add view.uid view.uid state.values;
+                }
+              in
+              let after = block ?yield_to scope inner body in
+              let state = merge state after in
+              write scope parent.uid;
+              version scope state statement.span parent
+                (fresh "value" "borrow result" statement.span)
           | Lend (parent, Storage.Whole view, body) ->
               read scope parent.uid;
               let region = fresh "region" (parent.name ^ ".view") statement.span in
               add "RegionParent" [ region; scope.region ];
               binding view;
-              record_view view;
+              record_view view.uid view.typ;
               let root =
-                match parent.typ with
-                | Storage (_, Interval (root, _)) -> root
-                | _ -> parent.uid
+                match parent.typ with Storage (_, Interval (root, _)) -> root | _ -> parent.uid
               in
               resource 0 root region view.uid;
               Hashtbl.replace resource_owners view.uid scope.owner;
@@ -664,7 +718,7 @@ let project program =
               List.iter
                 (fun b ->
                   binding b;
-                  record_view b;
+                  record_view b.uid b.typ;
                   let root =
                     match parent.typ with
                     | Storage (_, Interval (root, _)) -> root

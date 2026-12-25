@@ -82,5 +82,8 @@ let rec observes uid (body : computation) =
   | Execute (Index (v, _)), _ when source v ->
       scalar (result_type step)
       || Option.fold ~none:false ~some:(fun (child, rest) -> observes child rest) rest
+  | Execute (Projection (v, _)), _ when source v ->
+      scalar (result_type step)
+      || Option.fold ~none:false ~some:(fun (child, rest) -> observes child rest) rest
   | Execute (Read _), Some (_, rest) when scalar (result_type step) -> observes uid rest
   | _ -> false

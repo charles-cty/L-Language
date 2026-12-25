@@ -196,8 +196,8 @@
 | RES-07 | 嵌套 split 与身份 | 已实现；路径携带 root 和 split identity，不同借用代次不混同。 |
 | RES-08 | `independent` | 部分实现；识别同一 split 树上分叉的不相交路径；不是任意资源、任意数学区间的独立性判定。 |
 | RES-09 | slice 访问与修改 | 已实现；相对索引、viewLength、viewWrite、fill、values 快照；边界检查与根存储身份关联。 |
-| RES-10 | 命名函数 borrowed 参数 | 已实现；`borrow Buffer[T]`、`borrow MutSlice[T]` 直接参数、转发与递归；别名/重叠在调用时检查。 |
-| RES-11 | 借用箭头与局部权限包 | 支持 `fn(borrow Buffer[A])->()` 等一等函数接口，元素可用标量类型参数。调用时借入，返回函数不携带权限。`let borrow` 可局部打包不相交权限或创建带隐藏借用参数的函数，二者均不可逃逸。 |
+| RES-10 | 命名函数 borrowed 参数 | 已实现；`borrow mut Buffer[T]`、`borrow mut MutSlice[T]` 直接参数、转发与递归；别名/重叠在调用时检查。 |
+| RES-11 | 借用箭头与局部权限包 | 支持 `fn(borrow mut Buffer[A])->()` 等一等函数接口，元素可用标量类型参数。调用时借入，返回函数不携带权限。`let borrow` 可局部打包不相交权限或创建带隐藏借用参数的函数，二者均不可逃逸。 |
 | RES-12 | scoped buffer | 容量与已初始化前缀分开。具体元素为 Bool、Nat、I64 或 Integer，Integer 仅解释执行。局部位置、所有者和区间共用[存储机制](../lib/storage.ml)，[容器操作](../lib/container.ml)按其定义展开。 |
 | RES-13 | append 与容量不足 | 已实现；tryAppend 接受向量，成功发布完整新增前缀；容量不足返回 false 且不修改内容；其他失败另有规则。 |
 | RES-14 | reserve 与 truncate | 已实现；reserve 保留内容并扩容；truncate 只缩短已初始化前缀，保留容量供复用；不自动暴露旧尾部。 |

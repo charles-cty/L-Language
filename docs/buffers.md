@@ -1,5 +1,8 @@
 # Scoped buffers
 
+Buffers use the [downward borrow model](values-and-references.md). Their
+additional state is capacity and initialized length.
+
 A buffer owns private vector storage with separate capacity and initialized
 length. It has one lexical resource binding. Its contents have the same scalar
 element types as ordinary arrays: Bool, Nat, I64, or Integer. Integer remains an

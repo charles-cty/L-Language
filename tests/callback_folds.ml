@@ -217,12 +217,12 @@ let state_domains () =
         (not (Prove.success (Prove.run (Elaborate.check { syntax with functions }))))
         "fold postcondition domains made reachable exit inconsistent")
     [
-      "fun wipe(b:borrow Buffer[Nat],f:fn(Nat,Nat)->Nat)requires f(0,3)==7 requires \
+      "fun wipe(b:borrow mut Buffer[Nat],f:fn(Nat,Nat)->Nat)requires f(0,3)==7 requires \
        bufferLength(b)==1 ensures bufferLength(b)==0 ensures foldl(f,size(iota(0)),[3])==7 and \
        old(bufferValues(b))[0]==old(bufferValues(b))[0]do bufferTruncate(b,0)end fun \
        main() => (r:Nat)ensures r==0 do let f=fun(a:Nat,x:Nat)=>a+x+4 buffer b:Nat capacity 1 do \
        assert tryAppend(b,[3]) wipe(b,f) return bufferLength(b)end end";
-      "fun wipe[e:Fail[Nat]](b:borrow Buffer[Nat],f:fn(Nat,Nat)->Nat) => (r:Nat)effects {e} \
+      "fun wipe[e:Fail[Nat]](b:borrow mut Buffer[Nat],f:fn(Nat,Nat)->Nat) => (r:Nat)effects {e} \
        requires f(0,3)==7 requires bufferLength(b)==1 ensures false on e.fail(code) ensures \
        foldl(f,size(iota(0)),[3])==7 and code==7 and bufferLength(b)==0 and \
        old(bufferValues(b))[0]==old(bufferValues(b))[0]do bufferTruncate(b,0)return perform \

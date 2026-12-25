@@ -15,7 +15,7 @@ for commands and examples.
 ## Language features
 
 - [Arrays, shape and rank](#arrays-shape-and-rank)
-- [Mutable value semantics and borrowing](#mutable-value-semantics-and-borrowing)
+- [Mutable value semantics and downward references](#mutable-value-semantics-and-downward-references)
 - [Generic and affine functions](#generic-and-affine-functions)
 - [Algebraic effects and affine effect handlers](#algebraic-effects-and-affine-effect-handlers)
 - [Modules and modular implicits](#modules-and-modular-implicits)
@@ -55,44 +55,27 @@ Native tabulation accepts pure function values.
 [Coordinate scatter](docs/scatter.md) accepts fixed-rank arrays
 of unit, Nat, or product coordinates and preserves the target shape.
 
-### Mutable value semantics and borrowing
+### Mutable value semantics and downward references
 
-After `var b=a` copies an array value, `b:=update(b,0,42)` changes only `b`.
-The [split example](examples/split_mut.l) saves a copy before it modifies
-one slice and checks that the copy still has its original contents.
+Values are independent. References pass access down to a call or inner block.
+Owned values return up. This model applies to scalars, records, products, sums,
+and arrays. See [values and references](docs/values-and-references.md).
 
-Blocks and loop iterations create implicit [lexical regions](docs/regions.md).
-Use `region` to set an explicit lifetime. Before cleanup, the runtime
-promotes values assigned to outer variables to the enclosing region.
-The compiler rejects captures that let scoped resources escape.
+`borrow T` permits reading. `borrow mut T` permits reading and writing.
+An explicit `borrow mut pair.left as value do ... end` lends one field.
+References cannot escape through results, ordinary aggregates, closures, or
+outer continuation stores. Reading a reference produces an owned value.
 
-Use `borrow mutView(a) as view do ... end` to borrow a complete mutable scalar
-vector, a buffer's initialized prefix, or an existing slice. Read an element
-with `view[i]` and write it with `view[i]:=value`. The parent stays suspended
-until the view scope ends. The [mutable-view example](examples/mutable_view.l)
-passes the view to a helper and preserves an earlier array snapshot.
+[Borrowed parameters](docs/borrowed-parameters.md) and
+[function values](docs/borrowed-arrows.md) use the same access rules.
+[Buffers](docs/buffers.md) add capacity and initialized length;
+[slices](docs/buffer-views.md) expose and split initialized intervals.
+[Buffer reuse](docs/buffer-reuse.md) retains capacity after truncation.
+[Lexical regions](docs/regions.md) bound storage and cleanup.
 
-L uses Syntactic Control of Interference (SCI) to check mutable borrows.
-`splitMut` checks the split point and lends exclusive access to two disjoint
-slices. The parent stays suspended until both borrows end. Index checks
-still apply.
-
-[Borrowed parameters](docs/borrowed-parameters.md) let named helpers receive
-exclusive slices and buffers. Calls require disjoint resource footprints and
-check Reader captures. Buffer growth in a callee retains the caller's owner
-arena. See [borrowed_parameters.l](examples/borrowed_parameters.l).
-
-[Borrowed arrows](docs/borrowed-arrows.md) allow ordinary function values to accept
-exclusive buffer/slice parameters, with shared alias, handler and state checks.
-
-[Buffers](docs/buffers.md) support append, reserve and snapshot operations.
-[Buffer views](docs/buffer-views.md) lend access to the initialized prefix.
-[buffer_views.l](examples/buffer_views.l) shows nested splits, fills and
-relative writes to disjoint slices.
-
-[Buffer reuse](docs/buffer-reuse.md) uses `bufferTruncate(b,n)` to keep an
-initialized prefix and reuse its remaining capacity. It preserves snapshots
-and checks SCI permissions and runtime boundaries.
+The [reference example](examples/second_class_references.l) changes a record
+through a borrowed parameter and preserves an earlier copy. Runtime bounds,
+shape, arithmetic, and allocation checks remain enabled.
 
 ### Generic and affine functions
 

@@ -406,7 +406,9 @@ let rec for_all_roots ~bind term body =
       | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> term x
       | Branch (c, a, b) -> term c && block a && block b
       | Loop (c, _, _, body) -> term c && block body
-      | Lend (_, Storage.Split (cut, _, _), body) | Region (_, Some cut, body) ->
+      | Lend (_, Storage.Split (cut, _, _), body)
+      | Lend (_, Storage.Focus (cut, _), body)
+      | Region (_, Some cut, body) ->
           term cut && block body
       | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> block body)
     body

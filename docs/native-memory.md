@@ -7,6 +7,20 @@ or a suspended computation that retains an old value must still see that
 value. The interpreter uses the OCaml heap and serves as a reference for
 observable results.
 
+## Value references
+
+[Values and references](values-and-references.md) define the source model.
+A native value reference identifies an owner location and an evaluated field
+or element path. Reborrows retain that owner. Mutable acquisition separates
+existing value copies before the first write. A scalar observation reads the
+location directly; an escaping value read uses normal value copying.
+
+References are passed down through checked arguments. Native control frames
+that own reference locations stay alive while lower calls use them. Tail-frame
+reuse is disabled for those frames. Reference descriptors cannot be copied
+into owned results or detached continuations. Writes check the value's shape
+before publication and retain the owner's arena across nested regions.
+
 ## Layout and ownership
 
 [The C runtime](../runtime/l_runtime.h) stores Nat and I64 in 64-bit lanes and

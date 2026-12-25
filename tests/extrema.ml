@@ -97,12 +97,12 @@ let good =
           have minimum(xs)<=xs[i] and maximum(xs)>=xs[i] by Extrema::i64Bounds(xs,i)
       end
 
-      fun current(b:borrow Buffer[Nat])
+      fun current(b:borrow mut Buffer[Nat])
           requires bufferLength(b)>0
           ensures minimum(bufferValues(b))>=0
       do end
 
-      fun fillValues(xs:borrow MutSlice[Nat])
+      fun fillValues(xs:borrow mut MutSlice[Nat])
           requires viewLength(xs)>0
           ensures minimum(values(xs))==7 and maximum(values(xs))==7
       do
@@ -118,7 +118,7 @@ let good =
           show minimum(take(k+1,xs))<=xs[k] by arithmetic
       end
 
-      fun snapshot(xs:borrow MutSlice[Nat])
+      fun snapshot(xs:borrow mut MutSlice[Nat])
           requires viewLength(xs)>0
           requires minimum(values(xs))==3
           ensures minimum(old(values(xs)))==3
@@ -147,9 +147,9 @@ let bad =
      do end";
     "fun literalOverflow()ensures minimum([9223372036854775807]+1)==-9223372036854775808 do end";
     "fun prefixOverflow()ensures minimum(concat([0],sums([9223372036854775807,1,-1])))<=0 do end";
-    "fun stale(b:borrow Buffer[Nat])requires bufferLength(b)>0 do have minimum(bufferValues(b))>=0 \
+    "fun stale(b:borrow mut Buffer[Nat])requires bufferLength(b)>0 do have minimum(bufferValues(b))>=0 \
      by arithmetic bufferTruncate(b,0)have minimum(bufferValues(b))>=0 by arithmetic end";
-    "fun changed(xs:borrow MutSlice[Nat])requires viewLength(xs)>0 requires minimum(values(xs))==3 \
+    "fun changed(xs:borrow mut MutSlice[Nat])requires viewLength(xs)>0 requires minimum(values(xs))==3 \
      ensures minimum(values(xs))==3 do fill(xs,7)end";
     "fun unused[n:Nat](xs:Array[Integer,n])requires n>0 do have minimum(xs)>=0 implies \
      maximum(xs)>=0 proof assume minimum(xs)>=0 show maximum(xs)>=0 by arithmetic end have \

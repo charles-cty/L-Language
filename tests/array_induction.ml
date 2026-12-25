@@ -69,7 +69,7 @@ let good =
     "fun alias[n:Nat](xs:Array[Nat,n]) do let count=size(xs) have count==n proof induct xs do case \
      empty do show count==n by arithmetic end case append do show count==n by arithmetic end end \
      end end";
-    "fun withResource[n:Nat](xs:Array[Nat,n],view:borrow MutSlice[Nat]) do have size(xs)==n proof \
+    "fun withResource[n:Nat](xs:Array[Nat,n],view:borrow mut MutSlice[Nat]) do have size(xs)==n proof \
      induct xs do case empty do have viewLength(view)==viewLength(view) by reflexivity show \
      size(xs)==n by arithmetic end case append do show size(xs)==n by arithmetic end end end end";
   ]

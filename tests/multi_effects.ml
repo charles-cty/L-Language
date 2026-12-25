@@ -9,7 +9,7 @@ let interpreted program = unwrap (Harness.interpreted program)
 let good =
   [
     ( {|effect Mix[A] do ask:A -> A stop:A -> ! end
-fun forward[e:Mix[Nat]](s:borrow MutSlice[Nat]) => (r:Nat) effects {e} do
+fun forward[e:Mix[Nat]](s:borrow mut MutSlice[Nat]) => (r:Nat) effects {e} do
     region tmp do
         fill(s,perform e.ask(6))
         return perform e.stop(11)
@@ -86,7 +86,7 @@ end
        ask(v, k) =>k(perform outer.stop(v)) stop(v)=>v+1 end with return x=>x stop(v)=>v+3 \
        ask(v, k) =>k(v+2) end end",
       "10" );
-    ( "effect Mixed[A] do get:() -> A stop:A -> ! end fun abort[e:Mixed[Nat]](b:borrow \
+    ( "effect Mixed[A] do get:() -> A stop:A -> ! end fun abort[e:Mixed[Nat]](b:borrow mut \
        Buffer[Nat],x:Nat) effects {e} requires bufferLength(b)<bufferCapacity(b) ensures false \
        on e.stop(error) ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do \
        assert tryAppend(b,[x]) perform e.stop(x) end fun main() => (r:Bytes) do buffer b:Nat \
@@ -113,7 +113,7 @@ let bad =
      s:State[Nat] in perform s.get() with return x=>x get(k) =>k(19) end end";
     "effect State[A] do get:() -> A put:A -> () end fun main() => (r:Nat) do return handle \
      s:State[Nat] in perform s.get() with return x=>x get(k) =>k(19) get(k) =>k(7) end end";
-    "effect State[A] do get:() -> A put:A -> () end fun use[s:State[Nat]](b:borrow Buffer[Nat]) => \
+    "effect State[A] do get:() -> A put:A -> () end fun use[s:State[Nat]](b:borrow mut Buffer[Nat]) => \
      (r:Nat) effects {s} do return perform s.get() end fun main() => (r:Nat) do buffer b:Nat \
      capacity 1 do return handle s:State[Nat] in use[s](b) with return x=>x get(k) =>k(19) \
      put(v, k) =>k(if bufferLength(b)>0 then () else () end) end end end";

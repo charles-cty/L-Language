@@ -62,7 +62,7 @@ do return f(x) end
 rewrite theorem applyLaw(f:fn(Nat)->Nat effects {},x:Nat):use(f,x)==f(x)
 proof show use(f,x)==f(x) by auto end
 
-fun len(b:borrow Buffer[Nat]) => (r:Nat)
+fun len(b:borrow mut Buffer[Nat]) => (r:Nat)
     effects {} ensures r==bufferLength(b)
 do return bufferLength(b) end
 ```

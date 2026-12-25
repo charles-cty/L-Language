@@ -11,7 +11,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 
-typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_STRING, L_MATRIX, L_STORAGE, L_CLOSURE, L_RECORD, L_SUM, L_EFFECT, L_STORE, L_RESUMPTION } LTag;
+typedef enum { L_UNIT, L_BOOL, L_I64, L_NAT, L_VECTOR, L_PRODUCT, L_STRING, L_MATRIX, L_STORAGE, L_CLOSURE, L_RECORD, L_SUM, L_EFFECT, L_STORE, L_RESUMPTION, L_REFERENCE } LTag;
 typedef struct LHandler LHandler;
 typedef struct LArena LArena;
 typedef struct LValue LValue;
@@ -286,7 +286,7 @@ static LValue l_copy_depth(LContext *ctx, LArena *dst, LValue value, size_t dept
   /* Relocate the handle only. The unique frame remains with the delimiter
      or its owning store. The checker enforces single use of the handle. */
   if(value.tag==L_RESUMPTION) return value;
-  if (value.tag==L_STORAGE || value.tag==L_EFFECT || value.tag==L_STORE) l_fail("resource permission cannot be copied");
+  if (value.tag==L_STORAGE || value.tag==L_EFFECT || value.tag==L_STORE || value.tag==L_REFERENCE) l_fail("resource permission cannot be copied");
   if (value.tag != L_VECTOR && value.tag != L_PRODUCT && value.tag!=L_STRING && value.tag!=L_MATRIX && value.tag!=L_CLOSURE && value.tag!=L_RECORD && value.tag!=L_SUM) return value;
   LValue result = l_vector(ctx,dst,value.length,false,value.packed);
   result.tag=value.tag; result.number=value.number;result.rank=value.rank;
@@ -928,6 +928,76 @@ static LValue l_overlay(LContext *ctx,LArena *arena,LValue values,LValue indices
                         LValue replacements,bool batch) {
   return l_overlay_impl(ctx,arena,values,indices,replacements,batch,false);
 }
+typedef struct LReference LReference;
+struct LReference {
+  LValue *root;
+  LArena *owner;
+  LReference *parent;
+  LValue coordinate;
+  bool field, writable;
+};
+static LReference *l_reference_descriptor(LValue value) {
+  if(value.tag!=L_REFERENCE || !value.continuation) l_fail("invalid reference");
+  return value.continuation;
+}
+static LValue l_reference_get_at(LReference *ref,size_t depth) {
+  if(depth>32) l_fail("ResourceExhausted: reference nesting");
+  if(!ref->parent) return *ref->root;
+  LValue parent=l_reference_get_at(ref->parent,depth+1);
+  if(ref->field) {
+    if(ref->coordinate.number<0 || (uint64_t)ref->coordinate.number>=parent.length)
+      l_fail("BoundsError");
+    return l_get(parent,(size_t)ref->coordinate.number);
+  }
+  return l_get(parent,l_update_offset(parent,ref->coordinate));
+}
+static LValue l_reference_get(LValue ref) {
+  return l_reference_get_at(l_reference_descriptor(ref),0);
+}
+static LValue l_reference_allocate(LContext *ctx,LArena *arena,LReference ref) {
+  size_t count=(sizeof(LReference)+sizeof(LValue)-1)/sizeof(LValue);
+  LValue storage=l_array(ctx,arena,count,false);
+  LReference *result=(LReference*)storage.items;
+  *result=ref;
+  return (LValue){.tag=L_REFERENCE,.continuation=result};
+}
+static LValue l_reference_new(LContext *ctx,LArena *arena,LValue *root,LArena *owner,bool writable) {
+  if(writable) {
+    LValue copy=l_copy(ctx,owner,*root);
+    *root=copy;
+  }
+  return l_reference_allocate(ctx,arena,(LReference){.root=root,.owner=owner,.writable=writable});
+}
+static LValue l_reference_focus(LContext *ctx,LArena *arena,LValue source,LValue path,bool writable) {
+  LReference *parent=l_reference_descriptor(source);
+  if(writable && !parent->writable) l_fail("write through read-only reference");
+  LValue result=l_reference_allocate(ctx,arena,(LReference){.parent=parent,.owner=parent->owner,
+    .coordinate=l_number(L_NAT,0),.field=false,.writable=writable});
+  /* An empty path aliases the same location without an extra projection. */
+  LReference *alias=l_reference_descriptor(result);
+  *alias=*parent;alias->writable=writable;
+  for(size_t i=0;i<path.length;i++) {
+    LValue step=l_get(path,i);
+    LReference next={.parent=l_reference_descriptor(result),.owner=parent->owner,
+      .field=l_truth(l_get(step,0)),.coordinate=l_copy(ctx,arena,l_get(step,1)),.writable=writable};
+    result=l_reference_allocate(ctx,arena,next);
+    (void)l_reference_get(result);
+  }
+  return result;
+}
+static void l_reference_set(LContext *ctx,LValue reference,LValue value) {
+  LReference *ref=l_reference_descriptor(reference);
+  if(!ref->writable) l_fail("write through read-only reference");
+  LValue current=l_reference_get(reference);
+  if(l_is_array(current) && (!l_is_array(value) || !l_same_shape(current,value))) l_fail("ShapeMismatch");
+  LValue copy=l_copy(ctx,ref->owner,value);
+  if(!ref->parent) {*ref->root=copy;return;}
+  LValue parent=l_reference_get_at(ref->parent,0);
+  size_t index=ref->field ? (size_t)ref->coordinate.number : l_update_offset(parent,ref->coordinate);
+  l_put(parent,index,copy);
+}
+static void l_machine_reference(void) {}
+static void l_machine_cell_argument(LValue value) {(void)value;}
 /* Matrix shape metadata always consists of descriptors. */
 static LValue *l_dimensions(LContext *ctx,LArena *arena,LValue shape) {
   if(!shape.packed) return shape.items;
@@ -1085,6 +1155,7 @@ static LValue l_concat(LContext *ctx, LArena *arena, LValue a, LValue b) {
 }
 static void l_print(LValue v) {
   switch(v.tag) {
+  case L_REFERENCE: l_fail("a reference cannot be published"); break;
   case L_STORAGE: l_fail("buffer permission cannot be published"); break;
   case L_CLOSURE: fputs("<function>",stdout);break;
   case L_STORE: case L_RESUMPTION: case L_EFFECT: l_fail("effect permission cannot be printed");break;

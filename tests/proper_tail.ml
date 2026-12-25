@@ -6,7 +6,7 @@ let limits = { Interpret.steps = 20_000_000; elements = 20_000_000 }
 let cases =
   [
     ( "borrowed tail",
-      "fun walk(xs:borrow MutSlice[Nat],n:Nat) => (r:Nat) do if n==0 then return xs[0] else borrow \
+      "fun walk(xs:borrow mut MutSlice[Nat],n:Nat) => (r:Nat) do if n==0 then return xs[0] else borrow \
        splitMut(xs,0) as (left,right) do return walk(right,n-1) end end end fun main() => (r:Nat) \
        do var xs:Bytes=[7] borrow splitMut(xs,0) as (left,right) do return walk(right,100000) end \
        end",

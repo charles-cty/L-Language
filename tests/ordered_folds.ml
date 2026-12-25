@@ -50,7 +50,7 @@ let bad =
     "fun capture(n:Integer,m:Integer)ensures \
      foldl(fun(acc:Integer,item:Integer)=>acc+n,toInteger(0),[toInteger(1)])==foldl(fun(acc:Integer,item:Integer)=>acc+m,toInteger(0),[toInteger(1)])do \
      end";
-    "fun current(xs:borrow MutSlice[Nat],seed:Nat)requires viewLength(xs)>0 requires seed==0 \
+    "fun current(xs:borrow mut MutSlice[Nat],seed:Nat)requires viewLength(xs)>0 requires seed==0 \
      ensures foldl(add,seed,old(values(xs)))==foldl(add,seed,values(xs))do fill(xs,7)end";
     "fun overflow()ensures foldl(add,0,[9223372036854775807,1,-1])==9223372036854775807 do end";
     "fun overflow()ensures scanl(add,0,[9223372036854775807,1,-1])[3]==9223372036854775807 do end";

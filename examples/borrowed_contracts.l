@@ -1,4 +1,4 @@
-fun appendOne(output:borrow Buffer[Nat],value:Nat)
+fun appendOne(output:borrow mut Buffer[Nat],value:Nat)
     requires bufferLength(output)<bufferCapacity(output)
     ensures bufferValues(output)==concat(old(bufferValues(output)),[value])
     ensures bufferCapacity(output)==old(bufferCapacity(output))
@@ -6,7 +6,7 @@ do
     assert tryAppend(output,[value])
 end
 
-fun put(view:borrow MutSlice[Nat],index:Nat,value:Nat)
+fun put(view:borrow mut MutSlice[Nat],index:Nat,value:Nat)
     requires index<viewLength(view)
     ensures values(view)==update(old(values(view)),index,value)
 do

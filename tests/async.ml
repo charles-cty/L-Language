@@ -114,7 +114,7 @@ end
     end end|});
   both "[7,8]"
     (parse_and_check
-       {|fun put[T](outer:borrow Store[Store[T]],child:Store[T]) do
+       {|fun put[T](outer:borrow mut Store[Store[T]],child:Store[T]) do
   storePush(outer,child)
 end
 fun main() => (r:Bytes) do
@@ -260,14 +260,14 @@ end
     end end|};
   List.iter invalid
     [
-      "fun bad(s:borrow Store[Nat]) do let other=s end";
-      "fun use(s:Store[Nat]) do end fun bad(s:borrow Store[Nat]) do use(s) end";
+      "fun bad(s:borrow mut Store[Nat]) do let other=s end";
+      "fun use(s:Store[Nat]) do end fun bad(s:borrow mut Store[Nat]) do use(s) end";
       "fun bad(s:Store[Nat]) do let other=s storePush(s,0) end";
       "fun bad(s:Store[Nat]) do while true do let other=s end end";
       "fun bad(s:Store[Nat]) do storePush(s,do let other=s return 1 end) end";
       "fun bad(s:Store[Nat]) do store parent:Store[Nat] do storePush(parent,s) storePush(parent,s) \
        end end";
-      "fun bad(s:borrow Store[Nat],t:borrow Store[Nat]) do end fun main() do store q:Nat do \
+      "fun bad(s:borrow mut Store[Nat],t:borrow mut Store[Nat]) do end fun main() do store q:Nat do \
        bad(q,q) end end";
     ];
   both "42"

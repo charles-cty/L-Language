@@ -305,6 +305,8 @@ let scalar_name = function
 (* Dimension binders need a witness that exists in every value of the type.
    A sum branch and a function signature cannot supply such a witness. *)
 let rec dimension_path uid = function
+  | Storage (t, Cell _) ->
+      Option.map (fun (path, axis) -> (-1 :: path, axis)) (dimension_path uid t)
   | Array (_, ds) ->
       List.find_mapi
         (fun axis -> function Symbol (id, _) when id = uid -> Some ([], axis) | _ -> None)
@@ -321,6 +323,7 @@ and dimension_member uid ts =
     ts
 
 let rec map_dimensions f = function
+  | Storage (t, a) -> Storage (map_dimensions f t, a)
   | Array (s, ds) -> Array (map_dimensions f s, List.map f ds)
   | Product ts -> Product (List.map (map_dimensions f) ts)
   | Record (name, args, ds, fields) ->
@@ -388,6 +391,7 @@ let source_type at typ =
         Syntax.Ranked (reify t, List.map (fun n -> Syntax.expr at (Syntax.Number (Z.of_int n))) rs)
     | Storage (scalar, Interval (_, _)) -> Syntax.Borrowed ("MutSlice", reify scalar)
     | Storage (scalar, Owner) -> Syntax.Borrowed ("Buffer", reify scalar)
+    | Storage (t, Cell (mut, _, _)) -> Syntax.Borrowed ((if mut then "mut" else "value"), reify t)
     | Bottom -> Syntax.Never
     | _ -> error at "result cannot be represented as a source value type"
   in
@@ -439,6 +443,7 @@ let rec type_name = function
   | AffineFunction (ps, r, row) -> "affine " ^ type_name (Function (ps, r, row))
   | Bottom -> "!"
   | Storage (s, Owner) -> "Buffer[" ^ type_name s ^ "]"
+  | Storage (t, Cell (mut, _, _)) -> (if mut then "borrow mut " else "borrow ") ^ type_name t
 
 let numeric = function Syntax.Nat | I64 | Integer -> true | _ -> false
 let element = function Scalar s | Array (Scalar s, _) -> Some s | _ -> None
@@ -469,7 +474,9 @@ let disjoint_resources (a : binding) (b : binding) =
   let address (b : binding) =
     match b.typ with Storage (_, right) -> Storage.address b.uid right | _ -> (b.uid, [])
   in
-  Storage.disjoint (address a) (address b)
+  match (a.typ, b.typ) with
+  | Storage (_, Cell (_, r, p)), Storage (_, Cell (_, s, q)) -> r <> s || Storage.separate_cells p q
+  | _ -> Storage.disjoint (address a) (address b)
 
 let rec map_type_parameters f = function
   | Storage (t, a) -> Storage (map_type_parameters f t, a)
@@ -496,6 +503,7 @@ let rec map_type_parameters f = function
   | t -> t
 
 let rec map_effect_rows f = function
+  | Storage (t, a) -> Storage (map_effect_rows f t, a)
   | Function (ps, r, row) -> Function (List.map (map_effect_rows f) ps, map_effect_rows f r, f row)
   | Array (t, ds) -> Array (map_effect_rows f t, ds)
   | Product ts -> Product (List.map (map_effect_rows f) ts)
@@ -629,6 +637,8 @@ and map_block ~call_site transform statements =
         | Region (b, Some capacity, body) -> Region (binding b, Some (term capacity), block body)
         | Lend (parent, Storage.Whole view, body) ->
             Lend (binding parent, Storage.Whole (binding view), block body)
+        | Lend (parent, Storage.Focus (path, view), body) ->
+            Lend (binding parent, Storage.Focus (term path, binding view), block body)
       in
       { s with operation })
     statements
@@ -646,7 +656,9 @@ let rec statement_terms statements =
       | HaveBlock (x, proof) -> x :: List.map snd proof.formulas
       | Branch (c, yes, no) -> c :: (statement_terms yes @ statement_terms no)
       | Loop (c, invs, measure, body) -> (c :: invs) @ Option.to_list measure @ statement_terms body
-      | Lend (_, Storage.Split (cut, _, _), body) | Region (_, Some cut, body) ->
+      | Lend (_, Storage.Split (cut, _, _), body)
+      | Lend (_, Storage.Focus (cut, _), body)
+      | Region (_, Some cut, body) ->
           cut :: statement_terms body
       | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> statement_terms body)
     statements
@@ -683,13 +695,23 @@ let linked p =
   in
   link p ~edges
 
-let rec block_writes statements =
+let rec term_writes t =
+  match t.node with
+  | Block body -> block_writes body
+  | Primitive (`RefWrite, { node = Variable b; _ } :: _) ->
+      b :: List.concat_map term_writes (children t)
+  | _ -> List.concat_map term_writes (children t)
+
+and block_writes statements =
   List.concat_map
     (fun s ->
       match s.operation with
       | Set (b, _) -> [ b ]
+      | Bind (_, x) | Eval x | Return x | Assert x | Unpack (_, _, x) -> term_writes x
       | Branch (_, a, b) -> block_writes a @ block_writes b
-      | Lend (b, Storage.Split (_, _, _), body) | Lend (b, Storage.Whole _, body) ->
+      | Lend (b, Storage.Split (_, _, _), body)
+      | Lend (b, Storage.Focus (_, _), body)
+      | Lend (b, Storage.Whole _, body) ->
           b :: block_writes body
       | Loop (_, _, _, body) | Region (_, None, body) | Region (_, Some _, body) ->
           block_writes body
@@ -705,6 +727,8 @@ let observes_storage (fn : function_decl) =
   in
   let rec safe t =
     match t.node with
+    | Primitive (`RefRead, [ { node = Variable b; _ } ]) when input b -> (
+        match b.typ with Storage (_, Cell (false, _, _)) -> true | _ -> false)
     | Primitive (op, { node = Variable b; _ } :: args) when input b -> (
         match Container.find op with
         | Some { program = Storage.Return _; _ } -> List.for_all safe args
@@ -735,7 +759,7 @@ let rec term_has_effects term =
               parameters ->
       true
   | Primitive (`Apply, { typ = AffineFunction _; _ } :: _)
-  | Primitive ((`StorePush | `StoreTake | `StoreSize | `DropOwned), _)
+  | Primitive ((`StorePush | `StoreTake | `StoreSize | `DropOwned | `RefRead | `RefWrite), _)
   | Resume _ | ResumeScope _ | Perform _ | Handle _ | Call _
   | Primitive
       ( ( `Fill | `ViewAt | `ViewWrite | `TryAppend | `BufferReserve | `BufferTruncate
@@ -753,13 +777,21 @@ let rec cannot_fall_through = function
       true
   | { operation = Branch (c, a, b); _ } :: rest ->
       c.typ = Bottom || (cannot_fall_through a && cannot_fall_through b) || cannot_fall_through rest
-  | { operation = Lend (_, Storage.Split (x, _, _), _) | Region (_, Some x, _); _ } :: _
+  | {
+      operation =
+        ( Lend (_, Storage.Split (x, _, _), _)
+        | Lend (_, Storage.Focus (x, _), _)
+        | Region (_, Some x, _) );
+      _;
+    }
+    :: _
     when x.typ = Bottom ->
       true
   | {
       operation =
         ( Region (_, None, body)
         | Lend (_, Storage.Split (_, _, _), body)
+        | Lend (_, Storage.Focus (_, _), body)
         | Region (_, Some _, body)
         | Lend (_, Storage.Whole _, body) );
       _;
@@ -809,7 +841,8 @@ let check_affine ?moves ~reads ~duplicate owner body =
         Borrowed
     | Index ({ node = Variable b; _ }, i) when b.uid = owner.uid && definitely_copy t.typ ->
         add t.span Borrowed (count i)
-    | Call (_, args) | Primitive ((`StorePush | `StoreTake), args) ->
+    | Primitive (`RefBorrow, [ source; path ]) -> add t.span (count path) (count source)
+    | Call (_, args) | Primitive ((`Apply | `StorePush | `StoreTake), args) ->
         let use = sequence args in
         if
           use = Consumed
@@ -817,6 +850,7 @@ let check_affine ?moves ~reads ~duplicate owner body =
                (fun x ->
                  match x.node with
                  | Variable b when b.uid = owner.uid -> count x = Borrowed
+                 | Primitive (`RefBorrow, _) -> count x = Borrowed
                  | _ -> false)
                args
         then duplicate t.span;
@@ -870,7 +904,9 @@ let check_affine ?moves ~reads ~duplicate owner body =
               if repeated = Consumed then duplicate s.span;
               (Some repeated, exits)
           | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> block body
-          | Region (_, Some c, body) | Lend (_, Storage.Split (c, _, _), body) ->
+          | Region (_, Some c, body)
+          | Lend (_, Storage.Split (c, _, _), body)
+          | Lend (_, Storage.Focus (c, _), body) ->
               prepend (count c) (block body)
           | _ ->
               let uses =
@@ -932,7 +968,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let effect_sink = ref None in
   let handled_effects = ref [] in
   let continuations = Hashtbl.create 16 in
-  let reads = Hashtbl.create 16 and loans = Hashtbl.create 16 in
+  let reads = Hashtbl.create 16 in
+  let observed_values = Hashtbl.create 16 in
   let copy_parameters = Hashtbl.create 16 in
   let incoming = Hashtbl.create 16 in
   let lambda_depth = ref 0 in
@@ -947,6 +984,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let store_env = Hashtbl.create 16 in
   let from_store = Hashtbl.create 16 in
   let obligations = ref [] and frozen = Hashtbl.create 16 in
+  let shared = Hashtbl.create 16 and active_cells = ref [] in
+  let reference_scopes = Hashtbl.create 16 in
   let resumptions = ref [] in
   let proof_obligations = ref [] in
   let constructions = ref [] in
@@ -989,8 +1028,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let check_owner ?moves (b : binding) body =
     if not (definitely_copy b.typ) then
       let duplicate at = need_copy at b.typ in
-      let usage = check_affine ?moves ~reads ~duplicate b body in
-      if usage = Consumed && Hashtbl.mem loans b.uid then duplicate body.span
+      ignore (check_affine ?moves ~reads ~duplicate b body)
   in
   (* Preserve the lexical owner through aliases, aggregates and closures.
      Ordinary owned functions have no region dependency. *)
@@ -1179,7 +1217,13 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             Effect_row.check_allowed (Effect_row.requests actual) (Effect_row.requests allowed))
   in
   let borrowed_type at root family scalar =
-    if family = "value" then error at "value borrows require a named parameter"
+    if family = "mut" then (
+      require at (not (contains_permission scalar)) "a reference must borrow an owned value";
+      need_copy at scalar;
+      Storage (scalar, Cell (true, root, [])))
+    else if family = "value" then (
+      require at (not (contains_permission scalar)) "a reference must borrow an owned value";
+      Storage (scalar, Cell (false, root, [])))
     else if family = "Store" then Capability (Store scalar)
     else (
       require at
@@ -1492,8 +1536,13 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   in
   let effect_environments = Hashtbl.create 16 in
   let record_resumptions at caller instances =
-    if Hashtbl.length frozen <> 0 then
-      let suspended = Hashtbl.fold (fun uid () ids -> uid :: ids) frozen [] in
+    if Hashtbl.length frozen <> 0 || Hashtbl.length shared <> 0 then
+      let suspended =
+        Hashtbl.fold
+          (fun uid () ids -> uid :: ids)
+          frozen
+          (Hashtbl.fold (fun uid () ids -> uid :: ids) shared [])
+      in
       let parameters = Hashtbl.find effect_environments caller in
       List.iter
         (fun (instance : binding) ->
@@ -1503,12 +1552,6 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   in
   let parameter ~parameters env at name source =
     match source with
-    | Syntax.Borrowed ("value", element) ->
-        let t = translate_type ~parameters env at element in
-        require at (not (contains_permission t)) "cannot borrow a nested permission";
-        let b = bind name t in
-        Hashtbl.add loans b.uid ();
-        b
     | Syntax.Borrowed (family, element) ->
         let b = bind name unit in
         { b with typ = borrowed_type at b.uid family (translate_type ~parameters env at element) }
@@ -1985,18 +2028,28 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         (fun (typ, (argument : term)) ->
           if match typ with Capability (Declared _) -> false | _ -> contains_permission typ then
             match argument.node with
+            | Variable ({ typ = Storage (t, Cell (_, root, path)); _ } as b) -> (
+                match typ with
+                | Storage (_, Cell (mut, _, _)) ->
+                    Some { b with typ = Storage (t, Cell (mut, root, path)) }
+                | _ -> Some b)
             | Variable b -> Some b
+            | Primitive (`RefBorrow, { node = Variable b; _ } :: _) ->
+                Some { b with typ = argument.typ }
             | _ -> error argument.span "borrowed argument must be a direct resource binding"
           else None)
         (List.combine types args)
     in
     let rec distinct = function
       | [] -> ()
-      | resource :: rest ->
+      | (resource : binding) :: rest ->
           List.iter
-            (fun other ->
+            (fun (other : binding) ->
               require at
-                (disjoint_resources resource other)
+                ((match (resource.typ, other.typ) with
+                 | Storage (_, Cell (false, _, _)), Storage (_, Cell (false, _, _)) -> true
+                 | _ -> false)
+                || disjoint_resources resource other)
                 "borrowed arguments require distinct resources or disjoint view paths")
             rest;
           distinct rest
@@ -2047,6 +2100,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   in
   let rec shapes_established expected actual =
     match (expected, actual) with
+    | Storage (t, Cell _), Storage (u, Cell _) -> shapes_established t u
     | Array (t, ds), Array (u, es) ->
         shapes_established t u
         && List.length ds = List.length es
@@ -2137,6 +2191,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     | Capability (Declared a), Capability (Declared b) when a.family = b.family ->
         List.iter2 (unify_type at) a.arguments b.arguments
     | Storage (s, Owner), Storage (t, Owner) | Storage (s, Interval _), Storage (t, Interval _) ->
+        unify_type at s t
+    | Storage (s, Cell (mut, _, _)), Storage (t, Cell (other, _, _))
+      when mut = other || (expression && (not mut) && other) ->
         unify_type at s t
     | _ when expected = actual -> ()
     | _ -> error at "expected %s, found %s" (type_name expected) (type_name actual)
@@ -2239,6 +2296,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
   let rec match_dimensions at substitutions expected actual =
     let descend = match_dimensions at substitutions in
     match (expected, actual) with
+    | Storage (t, Cell _), Storage (u, Cell _) -> descend t u
     | Array (s, ds), Array (t, es) when List.length ds = List.length es ->
         descend s t;
         List.iter2
@@ -2482,12 +2540,21 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     match expected with
     | None -> synth env context caller e
     | Some typ -> check_expr env context caller typ e
-  and elaborate_expr env context caller ?loan ?parameters ?(lifted_operand = false) ?expected
-      (e : Syntax.expr) =
+  and elaborate_expr env context caller ?loan ?parameters ?(lifted_operand = false)
+      ?(observe = false) ?expected (e : Syntax.expr) =
     let expected = Option.map resolve_type expected in
+    match (expected, e.node) with
+    | Some (Storage (_, Cell (mut, _, _))), Syntax.Name name when List.mem_assoc name env ->
+        reference_argument env context caller e mut
+    | Some (Storage (_, Cell (mut, _, _))), (Syntax.Field _ | Syntax.Projection _ | Syntax.Index _)
+      ->
+        reference_argument env context caller e mut
+    | _ -> elaborate_value env context caller ?loan ?parameters ~lifted_operand ~observe ?expected e
+  and elaborate_value env context caller ?loan ?parameters ?(lifted_operand = false)
+      ?(observe = false) ?expected (e : Syntax.expr) =
     let make = term e.span in
-    let recurse ?lifted_operand ?expected x =
-      elaborate_expr env context caller ?lifted_operand ?expected x
+    let recurse ?lifted_operand ?(observe = false) ?expected x =
+      elaborate_expr env context caller ?lifted_operand ~observe ?expected x
     in
     let numeric_expected =
       match expected with
@@ -2574,7 +2641,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           constructions := (result.id, e.span) :: !constructions);
         result
     | Syntax.Field (x, name) ->
-        let x = recurse x in
+        let x = recurse ~observe:true x in
         let fields =
           match x.typ with
           | Record (record, _, _, fields) ->
@@ -2589,7 +2656,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           | Some i -> i
           | None -> error e.span "unknown record field %s" name
         in
-        make (snd (List.nth fields index)) (Projection (x, index))
+        let typ = snd (List.nth fields index) in
+        observed_projection observe e.span x (make typ (Projection (x, index)))
     | Syntax.StringLiteral value ->
         guard ~fault:false e.span "string allocation";
         make (Scalar Syntax.String) (StringLiteral value)
@@ -2616,7 +2684,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         | _ -> ());
         make ty (Number n)
     | Syntax.Boolean b -> make bool (Boolean b)
-    | Syntax.Name name when List.mem_assoc name env || not (has_function caller name) ->
+    | Syntax.Name name when List.mem_assoc name env || not (has_function caller name) -> (
         let b = lookup e.span env name in
         require e.span
           (not (Hashtbl.mem packages b.uid || Hashtbl.mem loan_functions b.uid))
@@ -2634,7 +2702,18 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         | Capability _ -> error e.span "effect instances are used only as operation qualifiers"
         | _ -> ());
         let b = local_instance b in
-        make b.typ (Variable b)
+        match (b.typ, expected) with
+        | Storage (t, Cell _), _ ->
+            if not observe then need_copy e.span t;
+            let value = make t (Primitive (`RefRead, [ make b.typ (Variable b) ])) in
+            Hashtbl.replace observed_values value.id ();
+            value
+        | _ ->
+            let value = make b.typ (Variable b) in
+            if Hashtbl.mem shared b.uid then (
+              Hashtbl.replace observed_values value.id ();
+              if not observe then need_copy e.span b.typ);
+            value)
     | Syntax.Vector xs ->
         let expected_element = match expected with Some (Array (s, _)) -> Some s | _ -> None in
         let xs =
@@ -2766,13 +2845,13 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         require e.span (index >= 0 && index < List.length fields) "loan projection out of bounds";
         active e.span (List.nth fields index)
     | Syntax.Projection (x, index) ->
-        let x = recurse x in
+        let x = recurse ~observe:true x in
         let typ =
           match x.typ with
           | Product ts when index < List.length ts -> List.nth ts index
           | _ -> error e.span "product projection is out of range or not a product"
         in
-        make typ (Projection (x, index))
+        observed_projection observe e.span x (make typ (Projection (x, index)))
     | Syntax.Block body ->
         require e.span
           ((not !specification) || Syntax.logical_block body)
@@ -2847,7 +2926,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             make (Option.value !result ~default:Bottom) (MatchSum (x, arms))
         | _ -> error e.span "match needs a sum value")
     | Syntax.Index (x, i) -> (
-        let x = recurse x in
+        let x = recurse ~observe:true x in
         let i = recurse ~expected:(Scalar Syntax.Nat) i in
         match (x.typ, i.typ) with
         | Storage (s, Interval (_, _)), Scalar Syntax.Nat ->
@@ -2863,7 +2942,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     guard e.span "gather bounds and allocation"
                 | Coordinate 0 -> ()
                 | Coordinate _ -> guard e.span "multidimensional index bounds");
-                make result (Index (x, i))
+                observed_projection observe e.span x (make result (Index (x, i)))
             | None ->
                 error e.span
                   "indexing needs a scalar, matching scalar coordinates, or a vector source and \
@@ -3392,7 +3471,6 @@ let elaborate ~interface_only (syntax : Syntax.program) =
               if List.exists (fun (_, v) -> v.uid = b.uid) env then (
                 require e.span
                   ((not b.mutable_)
-                  && (not (Hashtbl.mem loans b.uid))
                   && List.for_all (fun source -> Hashtbl.mem incoming source.uid) (roots b))
                   "a movable continuation cannot capture a mutable binding or another continuation";
                 (match b.typ with
@@ -3763,7 +3841,6 @@ let elaborate ~interface_only (syntax : Syntax.program) =
         let rec capture t =
           (match t.node with
           | Variable b when List.exists (fun (_, outer) -> outer.uid = b.uid) env ->
-              require t.span (not (Hashtbl.mem loans b.uid)) "cannot capture a borrowed value";
               if not (contains_permission b.typ || copyable (Hashtbl.mem copy_parameters) b.typ)
               then if reusable then need_copy t.span b.typ else affine := true
           | _ -> ());
@@ -4134,6 +4211,8 @@ let elaborate ~interface_only (syntax : Syntax.program) =
       let many xs ys = if List.length xs = List.length ys then List.iter2 anchor xs ys in
       match (formal, resolve_type actual) with
       | TypeParameter (id, _), t when t <> Bottom -> Hashtbl.replace anchors id t
+      | Storage (t, Cell _), Storage (u, Cell _) -> anchor t u
+      | Storage (t, Cell _), u -> anchor t u
       | Array (t, _), Array (u, _) -> anchor t u
       | (Record (n, xs, _, _), Record (m, ys, _, _) | Sum (n, xs, _), Sum (m, ys, _)) when n = m ->
           many xs ys
@@ -4349,12 +4428,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     use_row e.span caller execution_row;
     check_resource_call ~observation:true env e.span formal_types args supplied_instances [];
     List.iter2
-      (fun (formal : binding) arg ->
-        if Hashtbl.mem loans formal.uid then
-          match arg.node with
-          | Variable _ -> Hashtbl.replace reads arg.id ()
-          | _ -> error arg.span "a borrowed argument needs a direct binding"
-        else if Hashtbl.mem owned_stores formal.uid then move_store arg)
+      (fun (formal : binding) arg -> if Hashtbl.mem owned_stores formal.uid then move_store arg)
       parameters args;
     record_resumptions e.span caller
       (List.filter_map
@@ -4385,6 +4459,7 @@ let elaborate ~interface_only (syntax : Syntax.program) =
           "cannot infer an unused dimension parameter")
       dims;
     let rec instantiate = function
+      | Storage (t, a) -> Storage (instantiate t, a)
       | Array (s, ds) ->
           Array
             ( instantiate s,
@@ -4577,7 +4652,11 @@ let elaborate ~interface_only (syntax : Syntax.program) =
     let arity = (Operator.describe builtin).arity in
     if List.length args <> arity then error e.span "%s expects %d arguments" spelling arity;
     let make = term e.Syntax.span in
-    let infer_arg ?expected x = elaborate_expr env context caller ?expected x in
+    let infer_arg ?expected x =
+      elaborate_expr env context caller
+        ~observe:(List.mem name [ `Size; `Shape; `RankOf ])
+        ?expected x
+    in
     let vector_hint = function
       | Some (Array (item, [ _ ])) -> Some (Array (item, [ Dynamic (fresh ()) ]))
       | _ -> None
@@ -5034,6 +5113,155 @@ let elaborate ~interface_only (syntax : Syntax.program) =
             List.iter2 (compatible at) ps parameters;
             f
         | _ -> error at "function argument has incompatible type")
+  and observed_projection observe at source value =
+    if Hashtbl.mem observed_values source.id then (
+      Hashtbl.replace observed_values value.id ();
+      if not observe then need_copy at value.typ);
+    value
+  and reference_argument env context caller e mut =
+    let parent, steps, t, root, route, writable = place ~write:mut env context caller e in
+    require e.span ((not mut) || writable) "mutable argument requires a mutable location";
+    require e.span (not (contains_permission t)) "a reference must borrow an owned value";
+    if mut then need_copy e.span t;
+    let typ = Storage (t, Cell (mut, root, route)) in
+    let view = bind "$argument" typ in
+    List.iter
+      (fun (other : binding) ->
+        match other.typ with
+        | Storage (_, Cell (write, _, _)) ->
+            require e.span
+              (Hashtbl.mem frozen other.uid
+              || (not (mut || write))
+              || disjoint_resources view other || other.uid = parent.uid)
+              "argument overlaps an active mutable reference"
+        | _ -> ())
+      !active_cells;
+    let path =
+      term e.span
+        (if steps = [] then unit else Product (List.map (fun x -> x.typ) steps))
+        (Tuple steps)
+    in
+    let source = term e.span parent.typ (Variable parent) in
+    Hashtbl.replace reads source.id ();
+    guard ~fault:false e.span "reference argument metadata and private storage";
+    term e.span typ (Primitive (`RefBorrow, [ source; path ]))
+  and place ?(write = true) (env : (string * binding) list) context caller (e : Syntax.expr) =
+    let step field index =
+      term e.span (Product [ bool; index.typ ]) (Tuple [ term e.span bool (Boolean field); index ])
+    in
+    let project (parent, steps, t, root, path, writable) ordinal =
+      let fields =
+        match t with
+        | Product ts -> ts
+        | Record (name, _, _, fields) ->
+            require e.span
+              (representation_access caller name)
+              "opaque record fields require their module";
+            let declaration =
+              List.find (fun (r : Syntax.record_decl) -> r.record_name = name) syntax.records
+            in
+            require e.span
+              ((not write) || declaration.invariants = [])
+              "update an invariant-bearing record through its constructor";
+            List.map snd fields
+        | _ -> error e.span "field borrow requires a record or product"
+      in
+      require e.span (ordinal >= 0 && ordinal < List.length fields) "field index is out of range";
+      let index = term e.span (Scalar Syntax.Nat) (Number (Z.of_int ordinal)) in
+      ( parent,
+        steps @ [ step true index ],
+        List.nth fields ordinal,
+        root,
+        path @ [ "f" ^ string_of_int ordinal ],
+        writable )
+    in
+    match e.node with
+    | Syntax.Name name -> (
+        let b =
+          match List.assoc_opt name env with
+          | Some b -> b
+          | None -> error e.span "unbound name %s" name
+        in
+        require e.span
+          ((not (Hashtbl.mem frozen b.uid)) || Hashtbl.mem reference_scopes b.uid)
+          "parent permission is suspended by a borrow";
+        match b.typ with
+        | Storage (t, Cell (mut, root, path)) -> (b, [], t, root, path, mut)
+        | t -> (b, [], t, b.uid, [], b.mutable_))
+    | Syntax.Projection (source, ordinal) ->
+        project (place ~write env context caller source) ordinal
+    | Syntax.Field (source, name) ->
+        let location = place ~write env context caller source in
+        let _, _, t, _, _, _ = location in
+        let fields =
+          match t with
+          | Record (_, _, _, fields) -> fields
+          | _ -> error e.span "field borrow requires a record"
+        in
+        let ordinal =
+          match List.find_index (fun (n, _) -> n = name) fields with
+          | Some i -> i
+          | None -> error e.span "unknown field %s" name
+        in
+        project location ordinal
+    | Syntax.Index (source, index) ->
+        let parent, steps, t, root, path, writable = place ~write env context caller source in
+        let element, dimensions =
+          match t with
+          | Array (t, ds) -> (t, ds)
+          | _ -> error e.span "indexed borrow requires an array"
+        in
+        let expected =
+          match dimensions with
+          | [] -> unit
+          | [ _ ] -> Scalar Syntax.Nat
+          | ds -> Product (List.map (fun _ -> Scalar Syntax.Nat) ds)
+        in
+        let checked = check_expr env context caller expected index in
+        guard e.span "borrowed element bounds";
+        let key =
+          match index.node with
+          | Syntax.Number n -> "i" ^ Z.to_string n
+          | _ -> "?" ^ string_of_int checked.id
+        in
+        (parent, steps @ [ step false checked ], element, root, path @ [ key ], writable)
+    | _ -> error e.span "borrow requires a variable, field, or array element"
+  and place_assignment env context caller at target value =
+    require at (not !specification) "reference writes need an execution state";
+    let parent, steps, t, root, path, writable = place env context caller target in
+    require at writable "assignment requires a mutable location or mutable borrow";
+    let b = bind "$write" (Storage (t, Cell (true, root, path))) in
+    List.iter
+      (fun (other : binding) ->
+        require at
+          (other.uid = parent.uid || disjoint_resources b other)
+          "write overlaps an active reference")
+      !active_cells;
+    let x = check_expr env context caller t value in
+    let path =
+      term at (if steps = [] then unit else Product (List.map (fun x -> x.typ) steps)) (Tuple steps)
+    in
+    let saved_path = bind "$path" path.typ and saved_value = bind "$value" t in
+    let write =
+      term at unit
+        (Primitive (`RefWrite, [ term at b.typ (Variable b); term at t (Variable saved_value) ]))
+    in
+    Eval
+      (term at unit
+         (Block
+            [
+              { operation = Bind (saved_path, path); span = at };
+              { operation = Bind (saved_value, x); span = at };
+              {
+                operation =
+                  Lend
+                    ( parent,
+                      Storage.Focus (term at path.typ (Variable saved_path), b),
+                      [ { operation = Eval write; span = at } ] );
+                span = at;
+              };
+              { operation = Return (term at unit (Tuple [])); span = at };
+            ]))
   and check_block ?(outer = []) caller requires return_type register_result =
     let rec check env context stmts =
       match stmts with
@@ -5121,21 +5349,50 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 ( Unpack (witness, value, x),
                   (value.name, value) :: (witness.name, witness) :: env,
                   context )
-            | Syntax.Assign (name, x) ->
+            | Syntax.Assign (name, x) -> (
                 let b = lookup s.span env name in
-                require s.span b.mutable_ "assignment requires a mutable location";
-                let x = check_expr env context caller b.typ x in
-                (match b.typ with
-                | Array (_, [ Dynamic _ ]) -> guard s.span "assignment preserves vector length"
-                | _ -> ());
-                (Set (b, x), env, requires)
-            | Syntax.IndexAssign (name, index, value) ->
-                let view = Syntax.expr s.span (Syntax.Name name) in
-                let expression = Syntax.expr s.span (Syntax.Tuple []) in
-                let write =
-                  primitive env context caller expression "viewWrite" [ view; index; value ] None
-                in
-                (Eval write, env, requires)
+                match b.typ with
+                | Storage (t, Cell (mut, _, _)) ->
+                    require s.span (not !specification) "reference writes need an execution state";
+                    require s.span mut "assignment requires a mutable borrow";
+                    require s.span
+                      (not (Hashtbl.mem shared b.uid))
+                      "value has an active read-only borrow";
+                    let x = check_expr env context caller t x in
+                    ( Eval
+                        (term s.span unit
+                           (Primitive (`RefWrite, [ term s.span b.typ (Variable b); x ]))),
+                      env,
+                      requires )
+                | _ ->
+                    require s.span
+                      (not (Hashtbl.mem shared b.uid))
+                      "value has an active read-only borrow";
+                    require s.span b.mutable_ "assignment requires a mutable location";
+                    let x = check_expr env context caller b.typ x in
+                    (match b.typ with
+                    | Array (_, [ Dynamic _ ]) -> guard s.span "assignment preserves vector length"
+                    | _ -> ());
+                    (Set (b, x), env, requires))
+            | Syntax.IndexAssign (name, index, value) -> (
+                match Option.map (fun (b : binding) -> b.typ) (List.assoc_opt name env) with
+                | Some (Storage (_, Interval _)) ->
+                    let view = Syntax.expr s.span (Syntax.Name name) in
+                    let expression = Syntax.expr s.span (Syntax.Tuple []) in
+                    let write =
+                      primitive env context caller expression "viewWrite" [ view; index; value ]
+                        None
+                    in
+                    (Eval write, env, requires)
+                | _ ->
+                    let target =
+                      Syntax.expr s.span
+                        (Syntax.Index (Syntax.expr s.span (Syntax.Name name), index))
+                    in
+                    let operation = place_assignment env context caller s.span target value in
+                    (operation, env, requires))
+            | Syntax.PlaceAssign (target, value) ->
+                (place_assignment env context caller s.span target value, env, requires)
             | Syntax.Return x ->
                 let expected = return_type () in
                 let x = contextual env context caller expected x in
@@ -5363,6 +5620,9 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 (Branch (c, yes, no), env, requires)
             | Syntax.Borrow (checked, name, cut, left, right, body) ->
                 let parent = lookup s.span env name in
+                require s.span
+                  (not (Hashtbl.mem shared parent.uid))
+                  "value has an active read-only borrow";
                 let scalar, root, path, size =
                   match parent.typ with
                   | Array (Scalar scalar, [ _ ]) when parent.mutable_ ->
@@ -5411,18 +5671,65 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     (fun () -> check ((left.name, left) :: (right.name, right) :: env) context body)
                 in
                 (Lend (parent, Storage.Split (cut, left, right), body), env, requires)
-            | (Syntax.BufferView (name, view, body) | Syntax.MutView (name, view, body)) as borrow ->
+            | Syntax.Reference (mut, target, name, body) ->
+                require s.span (not !specification) "reference scopes need an execution state";
+                let parent, steps, t, root, path, writable =
+                  place ~write:mut env context caller target
+                in
+                require s.span (parent.name <> name) "borrow name must differ from its owner";
+                require s.span ((not mut) || writable) "mutable borrow requires a mutable location";
+                if mut then need_copy s.span t;
+                require s.span
+                  (not (contains_permission t))
+                  "borrow a value or use the container's view";
+                let view = bind name (Storage (t, Cell (mut, root, path))) in
+                List.iter
+                  (fun (other : binding) ->
+                    match other.typ with
+                    | Storage (_, Cell (write, _, _)) ->
+                        require s.span
+                          (Hashtbl.mem frozen other.uid
+                          || (not (mut || write))
+                          || disjoint_resources view other || other.uid = parent.uid)
+                          "borrow overlaps an active mutable reference"
+                    | _ -> ())
+                  !active_cells;
+                let table = if mut then frozen else shared in
+                Hashtbl.add table parent.uid ();
+                Hashtbl.add reference_scopes parent.uid ();
+                let before = !active_cells in
+                active_cells := view :: before;
+                let body, _ =
+                  Fun.protect
+                    ~finally:(fun () ->
+                      active_cells := before;
+                      Hashtbl.remove table parent.uid;
+                      Hashtbl.remove reference_scopes parent.uid)
+                    (fun () -> check ((name, view) :: env) context body)
+                in
+                guard ~fault:false s.span "reference metadata and private value storage";
+                let path =
+                  term s.span
+                    (if steps = [] then unit else Product (List.map (fun x -> x.typ) steps))
+                    (Tuple steps)
+                in
+                (Lend (parent, Storage.Focus (path, view), body), env, requires)
+            | (Syntax.BufferView (name, view, body) | Syntax.MutView (name, view, body)) as borrow
+              ->
                 let parent = lookup s.span env name in
+                require s.span
+                  (not (Hashtbl.mem shared parent.uid))
+                  "value has an active read-only borrow";
                 let scalar, root, path =
-                  match borrow, parent.typ with
+                  match (borrow, parent.typ) with
                   | _, Storage (scalar, Owner) -> (scalar, parent.uid, [])
                   | Syntax.MutView _, Array (Scalar scalar, [ _ ]) when parent.mutable_ ->
-                      require s.span (numeric scalar || scalar = Syntax.Bool)
+                      require s.span
+                        (numeric scalar || scalar = Syntax.Bool)
                         "mutView supports numeric and Bool elements";
                       guard ~fault:false s.span "borrow snapshot allocation";
                       (Scalar scalar, parent.uid, [])
-                  | Syntax.MutView _, Storage (scalar, Interval (root, path)) ->
-                      (scalar, root, path)
+                  | Syntax.MutView _, Storage (scalar, Interval (root, path)) -> (scalar, root, path)
                   | Syntax.BufferView _, _ -> error s.span "bufferView requires a scoped buffer"
                   | _ -> error s.span "mutView requires a mutable scalar vector, buffer, or slice"
                 in
@@ -6037,6 +6344,10 @@ let rec print_term ~ids ~value fmt t =
   | Tuple xs -> fprintf fmt "(%a)" terms xs
   | Unary (op, x) -> fprintf fmt "%s(%a)" (Operator.name op) format_term x
   | Binary (op, a, b) -> fprintf fmt "(%a %s %a)" format_term a (Operator.name op) format_term b
+  | Primitive (`RefRead, [ x ]) -> format_term fmt x
+  | Primitive (`RefBorrow, [ x; path ]) ->
+      fprintf fmt "borrow %a (%a)" format_term x format_term path
+  | Primitive (`RefWrite, [ x; value ]) -> fprintf fmt "%a := %a" format_term x format_term value
   | Primitive (n, xs) -> fprintf fmt "%s(%a)" (Operator.name n) terms xs
   | Call (n, xs) -> fprintf fmt "%s(%a)" n.spelling terms xs
   | ProofApply (n, xs) -> fprintf fmt "%s(%a)" n terms xs

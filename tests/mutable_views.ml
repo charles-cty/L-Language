@@ -18,7 +18,7 @@ let cases =
           return (xs,saved)
         end|},
       Ok "([3,13,17],[3,7,11])" );
-    ( {|fun edit(v:borrow MutSlice[I64]) do v[0]:=v[1]-10 end
+    ( {|fun edit(v:borrow mut MutSlice[I64]) do v[0]:=v[1]-10 end
         fun main() => (r:Array[I64,2]) do
           var xs:Array[I64,2]=[3,7]
           borrow mutView(xs) as v do edit(v) end
@@ -100,7 +100,7 @@ let cases =
           return xs
         end|},
       Ok "[3,11]" );
-    ( {|fun abort[e:Fail[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects {e,trap} do
+    ( {|fun abort[e:Fail[Nat]](b:borrow mut Buffer[Nat]) => (r:Nat) effects {e,trap} do
           borrow mutView(b) as v do v[0]:=11 return perform e.fail(v[0]) end
         end
         fun main() => (r:Array[Nat,2]) do
@@ -117,7 +117,6 @@ let cases =
 let rejected =
   [
     "fun main() do let xs:Array[Nat,1]=[3] borrow mutView(xs) as v do end end";
-    "fun main() do var xs:Array[Nat,1]=[3] xs[0]:=7 end";
     "fun main() do buffer b:Nat capacity 1 do b[0]:=7 end end";
     "fun main() do var xs:Array[Nat,1]=[3] borrow mutView(xs) as v do xs:= [7] end end";
     "fun main() do var xs:Array[Nat,1]=[3] borrow mutView(xs) as v do let x=xs[0] end end";
@@ -183,7 +182,7 @@ let () =
           write library
             {|module Editor
               signature fun main() => (r:Array[Nat,2]) end
-              fun edit(v:borrow MutSlice[Nat]) do
+              fun edit(v:borrow mut MutSlice[Nat]) do
                 borrow mutView(v) as w do w[0]:=17 end
               end
               fun main() => (r:Array[Nat,2]) do

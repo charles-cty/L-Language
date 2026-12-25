@@ -5,56 +5,56 @@ let checked = parse_and_check ~file:"borrowed-contracts.l"
 
 let good =
   [
-    "fun reserve(b:borrow Buffer[Nat],n:Nat) ensures bufferValues(b)==old(bufferValues(b)) ensures \
+    "fun reserve(b:borrow mut Buffer[Nat],n:Nat) ensures bufferValues(b)==old(bufferValues(b)) ensures \
      bufferCapacity(b)>=n ensures bufferCapacity(b)>=old(bufferCapacity(b)) do bufferReserve(b,n) \
      end";
-    "fun append[n:Nat](b:borrow Buffer[Nat],xs:Array[Nat,n]) => (ok:Bool) ensures ok implies \
+    "fun append[n:Nat](b:borrow mut Buffer[Nat],xs:Array[Nat,n]) => (ok:Bool) ensures ok implies \
      bufferValues(b)==concat(old(bufferValues(b)),xs) ensures not ok implies \
      bufferValues(b)==old(bufferValues(b)) ensures bufferCapacity(b)==old(bufferCapacity(b)) do \
      return tryAppend(b,xs) end";
-    "fun put(xs:borrow MutSlice[Nat],i:Nat,x:Nat) requires i<viewLength(xs) ensures \
+    "fun put(xs:borrow mut MutSlice[Nat],i:Nat,x:Nat) requires i<viewLength(xs) ensures \
      values(xs)==update(old(values(xs)),i,x) ensures viewLength(xs)==old(viewLength(xs)) do \
      viewWrite(xs,i,x) end";
-    "fun observe(xs:borrow MutSlice[Nat],i:Nat) => (r:Nat) requires i<viewLength(xs) ensures \
+    "fun observe(xs:borrow mut MutSlice[Nat],i:Nat) => (r:Nat) requires i<viewLength(xs) ensures \
      r==old(xs[i]) ensures values(xs)==old(values(xs)) do return xs[i] end";
-    "fun snapshot(b:borrow Buffer[Nat]) => (r:Bytes) ensures r==old(bufferValues(b)) ensures \
+    "fun snapshot(b:borrow mut Buffer[Nat]) => (r:Bytes) ensures r==old(bufferValues(b)) ensures \
      bufferValues(b)==old(bufferValues(b)) do return bufferValues(b) end";
-    "fun keep(b:borrow Buffer[Nat]) ensures bufferValues(b)==old(bufferValues(b)) do end fun \
-     forward(b:borrow Buffer[Nat]) ensures bufferValues(b)==old(bufferValues(b)) do keep(b) end";
-    "fun set(xs:borrow MutSlice[Nat]) ensures values(xs)==update(old(values(xs)),0,17) requires \
+    "fun keep(b:borrow mut Buffer[Nat]) ensures bufferValues(b)==old(bufferValues(b)) do end fun \
+     forward(b:borrow mut Buffer[Nat]) ensures bufferValues(b)==old(bufferValues(b)) do keep(b) end";
+    "fun set(xs:borrow mut MutSlice[Nat]) ensures values(xs)==update(old(values(xs)),0,17) requires \
      viewLength(xs)>0 do viewWrite(xs,0,17) end fun main() => (r:Array[Nat,3]) ensures r==[3,17,11] \
      do var xs:Array[Nat,3]=[3,7,11] borrow splitMut(xs,1) as (left,right) do set(right) assert \
      values(left)==[3] end return xs end";
-    "fun change(b:borrow Buffer[Nat]) do let ok=tryAppend(b,[11]) end fun main() => (r:Array[Nat,1]) \
+    "fun change(b:borrow mut Buffer[Nat]) do let ok=tryAppend(b,[11]) end fun main() => (r:Array[Nat,1]) \
      ensures r==[7] do buffer a:Nat capacity 1 do buffer b:Nat capacity 1 do assert \
      tryAppend(a,[7]) change(b) return bufferValues(a) end end end";
-    "fun change(xs:borrow MutSlice[Nat]) do fill(xs,17) end fun main() => (r:Array[Nat,1]) ensures \
+    "fun change(xs:borrow mut MutSlice[Nat]) do fill(xs,17) end fun main() => (r:Array[Nat,1]) ensures \
      r==[3] do buffer b:Nat capacity 2 do assert tryAppend(b,[3,7]) borrow splitMutChecked(b,1) as \
      (left,right) do change(right) return values(left) end end end";
-    "fun change(xs:borrow MutSlice[Nat]) do fill(xs,17) end fun frame[n:Nat](input:Array[Nat,n],k:Nat) \
+    "fun change(xs:borrow mut MutSlice[Nat]) do fill(xs,17) end fun frame[n:Nat](input:Array[Nat,n],k:Nat) \
      requires k<=n do buffer b:Nat capacity n do assert tryAppend(b,input) borrow \
      splitMutChecked(b,k) as (left,right) do let saved=values(left) change(right) assert \
      values(left)==saved end end end";
-    "fun empty(xs:borrow MutSlice[Nat]) ensures values(xs)==old(values(xs)) requires \
+    "fun empty(xs:borrow mut MutSlice[Nat]) ensures values(xs)==old(values(xs)) requires \
      viewLength(xs)==0 do fill(xs,17) end";
-    "fun append(b:borrow Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures \
+    "fun append(b:borrow mut Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures \
      bufferLength(b)==old(bufferLength(b))+1 ensures \
      bufferValues(b)==concat(old(bufferValues(b)),[11]) ensures \
-     bufferCapacity(b)==old(bufferCapacity(b)) do assert tryAppend(b,[11]) end fun forward(b:borrow \
+     bufferCapacity(b)==old(bufferCapacity(b)) do assert tryAppend(b,[11]) end fun forward(b:borrow mut \
      Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures \
      bufferValues(b)==concat(old(bufferValues(b)),[11]) ensures \
      bufferCapacity(b)==old(bufferCapacity(b)) do append(b) end fun main() => (r:Array[Nat,2]) \
      ensures r==[11,11] do buffer b:Nat capacity 2 do forward(b) forward(b) return bufferValues(b) \
      end end";
-    "fun before(b:borrow Buffer[Nat]) => (r:Nat) ensures r==old(bufferLength(b)) ensures \
+    "fun before(b:borrow mut Buffer[Nat]) => (r:Nat) ensures r==old(bufferLength(b)) ensures \
      bufferValues(b)==old(bufferValues(b)) ensures bufferCapacity(b)==old(bufferCapacity(b)) do \
      return bufferLength(b) end fun main() => (r:(Nat,Nat)) ensures r==(0,1) do buffer b:Nat \
      capacity 1 do return (before(b),(tryAppend(b,[7]),bufferLength(b)).1) end end";
-    "fun first(xs:borrow MutSlice[Nat],ignored:Nat) => (r:Nat) requires viewLength(xs)>0 \
+    "fun first(xs:borrow mut MutSlice[Nat],ignored:Nat) => (r:Nat) requires viewLength(xs)>0 \
      ensures r==old(xs[0]) do return xs[0] end fun main() => (r:Nat) ensures r==17 do buffer \
      b:Nat capacity 1 do assert tryAppend(b,[3]) let ignored:Nat=0 borrow bufferView(b) as view do \
      return first(view,(viewWrite(view,0,17),ignored).1) end end end";
-    "fun move(a:borrow Buffer[Nat],b:borrow Buffer[Nat]) requires \
+    "fun move(a:borrow mut Buffer[Nat],b:borrow mut Buffer[Nat]) requires \
      bufferLength(a)+bufferLength(b)<=bufferCapacity(b) ensures \
      bufferValues(a)==old(bufferValues(a)) ensures \
      bufferValues(b)==concat(old(bufferValues(b)),old(bufferValues(a))) do assert \
@@ -62,14 +62,14 @@ let good =
      r==([3,7],[11,3,7]) do buffer a:Nat capacity 2 do buffer b:Nat capacity 3 do assert \
      tryAppend(a,[3,7]) assert tryAppend(b,[11]) move(a,b) return \
      (bufferValues(a),bufferValues(b)) end end end";
-    "fun swap(a:borrow MutSlice[Nat],b:borrow MutSlice[Nat]) requires viewLength(a)>0 requires \
+    "fun swap(a:borrow mut MutSlice[Nat],b:borrow mut MutSlice[Nat]) requires viewLength(a)>0 requires \
      viewLength(b)>0 ensures values(a)==update(old(values(a)),0,old(b[0])) ensures \
      values(b)==update(old(values(b)),0,old(a[0])) do let x=a[0] let y=b[0] viewWrite(a,0,y) \
      viewWrite(b,0,x) end fun main() => (r:Array[Nat,3]) ensures r==[7,3,11] do var \
      xs:Array[Nat,3]=[3,7,11] borrow splitMut(xs,1) as (a,b) do swap(a,b) end return xs end";
-    "fun nonempty(b:borrow Buffer[Nat]) requires bufferLength(b)>0 do end fun main() do buffer b:Nat \
+    "fun nonempty(b:borrow mut Buffer[Nat]) requires bufferLength(b)>0 do end fun main() do buffer b:Nat \
      capacity 0 do if false then nonempty(b) end end end";
-    "fun three(b:borrow Buffer[Nat]) requires bufferLength(b)==0 ensures bufferLength(b)==3 ensures \
+    "fun three(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 ensures bufferLength(b)==3 ensures \
      bufferCapacity(b)>=old(bufferCapacity(b)) do bufferReserve(b,3) var i:Nat=0 while i<3 \
      invariant i<=3 invariant bufferLength(b)==i invariant bufferCapacity(b)>=3 invariant \
      bufferCapacity(b)>=old(bufferCapacity(b)) do assert tryAppend(b,[7]) i:=i+1 end end";
@@ -77,53 +77,53 @@ let good =
 
 let bad =
   [
-    "fun wrong(b:borrow Buffer[Nat]) ensures bufferLength(b)==old(bufferLength(b)) requires \
+    "fun wrong(b:borrow mut Buffer[Nat]) ensures bufferLength(b)==old(bufferLength(b)) requires \
      bufferLength(b)<bufferCapacity(b) do assert tryAppend(b,[7]) end";
-    "fun wrong(b:borrow Buffer[Nat]) ensures bufferCapacity(b)==old(bufferCapacity(b)) requires \
+    "fun wrong(b:borrow mut Buffer[Nat]) ensures bufferCapacity(b)==old(bufferCapacity(b)) requires \
      bufferCapacity(b)<7 do bufferReserve(b,7) end";
-    "fun wrong(xs:borrow MutSlice[Nat]) ensures values(xs)==old(values(xs)) requires \
+    "fun wrong(xs:borrow mut MutSlice[Nat]) ensures values(xs)==old(values(xs)) requires \
      viewLength(xs)>0 requires xs[0]!=17 do viewWrite(xs,0,17) end";
-    "fun wrong(b:borrow Buffer[Nat]) ensures false do end";
-    "fun wrong(xs:borrow MutSlice[Nat]) ensures old(xs[0])==old(xs[0]) do end";
-    "fun wrong(xs:borrow MutSlice[Nat]) ensures size(update(old(values(xs)),viewLength(xs),7)) \
+    "fun wrong(b:borrow mut Buffer[Nat]) ensures false do end";
+    "fun wrong(xs:borrow mut MutSlice[Nat]) ensures old(xs[0])==old(xs[0]) do end";
+    "fun wrong(xs:borrow mut MutSlice[Nat]) ensures size(update(old(values(xs)),viewLength(xs),7)) \
      ==viewLength(xs) do end";
-    "fun wrong(b:borrow Buffer[Nat]) requires bufferLength(b)==0 ensures \
+    "fun wrong(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 ensures \
      old(bufferValues(b)[0])==old(bufferValues(b)[0]) do bufferReserve(b,1) assert \
      tryAppend(b,[7]) end";
-    "fun wrong(xs:borrow MutSlice[Nat]) do let one=handle c:Reader[Nat] in perform c.get() with \
+    "fun wrong(xs:borrow mut MutSlice[Nat]) do let one=handle c:Reader[Nat] in perform c.get() with \
      return x=>x get(k) =>k((fill(xs,17),viewLength(xs)).1) end let saved=values(xs) \
      let two=handle c:Reader[Nat] in perform c.get() with return x=>x get(k) =>k((fill(xs,19),viewLength(xs)).1) end assert values(xs)==saved end";
-    "fun wrong(b:borrow Buffer[Nat]) ensures bufferLength(b)==0 do end fun main() => (r:Nat) \
+    "fun wrong(b:borrow mut Buffer[Nat]) ensures bufferLength(b)==0 do end fun main() => (r:Nat) \
      ensures r==0 do buffer b:Nat capacity 1 do assert tryAppend(b,[7]) wrong(b) return \
      bufferLength(b) end end";
-    "fun change(b:borrow Buffer[Nat]) do let ok=tryAppend(b,[7]) end fun main() => (r:Nat) \
+    "fun change(b:borrow mut Buffer[Nat]) do let ok=tryAppend(b,[7]) end fun main() => (r:Nat) \
      ensures r==0 do buffer b:Nat capacity 1 do change(b) return bufferLength(b) end end";
-    "fun change(xs:borrow MutSlice[Nat]) do fill(xs,17) end fun main() => (r:Array[Nat,1]) ensures \
+    "fun change(xs:borrow mut MutSlice[Nat]) do fill(xs,17) end fun main() => (r:Array[Nat,1]) ensures \
      r==[7] do buffer b:Nat capacity 1 do assert tryAppend(b,[7]) borrow bufferView(b) as view do \
      change(view) end return bufferValues(b) end end";
-    "fun wrong(b:borrow Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures \
-     bufferLength(b)==old(bufferLength(b))+1 do assert tryAppend(b,[7]) end fun caller(b:borrow \
+    "fun wrong(b:borrow mut Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures \
+     bufferLength(b)==old(bufferLength(b))+1 do assert tryAppend(b,[7]) end fun caller(b:borrow mut \
      Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures \
      bufferLength(b)==old(bufferLength(b)) do wrong(b) end";
   ]
 
 let inadmissible =
   [
-    "fun first(xs:borrow MutSlice[Nat]) => (r:Nat) requires viewLength(xs)>0 do return xs[0] \
+    "fun first(xs:borrow mut MutSlice[Nat]) => (r:Nat) requires viewLength(xs)>0 do return xs[0] \
      end fun main() => (r:Nat) do buffer b:Nat capacity 0 do borrow bufferView(b) as v do \
      return first(v) end end end";
-    "fun empty(b:borrow Buffer[Nat]) requires bufferLength(b)==0 do end fun main() do buffer b:Nat \
+    "fun empty(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 do end fun main() do buffer b:Nat \
      capacity 1 do assert bufferLength(b)==0 assert tryAppend(b,[7]) empty(b) end end";
-    "fun append(b:borrow Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures \
+    "fun append(b:borrow mut Buffer[Nat]) requires bufferLength(b)<bufferCapacity(b) ensures \
      bufferValues(b)==concat(old(bufferValues(b)),[7]) ensures \
      bufferCapacity(b)==old(bufferCapacity(b)) do assert tryAppend(b,[7]) end fun main() do buffer \
      b:Nat capacity 1 do append(b) append(b) end end";
-    "fun read(xs:borrow MutSlice[Nat]) requires xs[0]==xs[0] do end fun main() do buffer b:Nat \
+    "fun read(xs:borrow mut MutSlice[Nat]) requires xs[0]==xs[0] do end fun main() do buffer b:Nat \
      capacity 0 do borrow bufferView(b) as v do read(v) end end end";
-    "fun empty(b:borrow Buffer[Nat]) requires bufferLength(b)==0 do end fun caller(b:borrow \
+    "fun empty(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 do end fun caller(b:borrow mut \
      Buffer[Nat]) requires bufferLength(b)==0 do bufferReserve(b,1) assert tryAppend(b,[7]) \
      empty(b) end";
-    "fun put(xs:borrow MutSlice[Nat],i:Nat) requires i<viewLength(xs) do viewWrite(xs,i,7) end fun \
+    "fun put(xs:borrow mut MutSlice[Nat],i:Nat) requires i<viewLength(xs) do viewWrite(xs,i,7) end fun \
      main() do buffer b:Nat capacity 3 do assert tryAppend(b,[3,7,11]) borrow bufferView(b) as v \
      do put(v,3) end end end";
   ]
@@ -152,7 +152,7 @@ let () =
     (try
        ignore
          (Elaborate.parse_and_check ~file:"specification-mutation.l"
-            "fun bad(xs:borrow MutSlice[Nat]) ensures (fill(xs,17),true).1 do end");
+            "fun bad(xs:borrow mut MutSlice[Nat]) ensures (fill(xs,17),true).1 do end");
        false
      with Diagnostic.Error (_, message) -> message = "view writes need an execution state")
     "fill accepted in a specification";
@@ -221,10 +221,10 @@ let () =
           Unix.rmdir directory)
         (fun () ->
           write library
-            "module State signature fun add(b:borrow Buffer[Nat],x:Nat) requires \
+            "module State signature fun add(b:borrow mut Buffer[Nat],x:Nat) requires \
              bufferLength(b)<bufferCapacity(b) ensures \
              bufferValues(b)==concat(old(bufferValues(b)),[x]) ensures \
-             bufferCapacity(b)==old(bufferCapacity(b)) end fun add(output:borrow \
+             bufferCapacity(b)==old(bufferCapacity(b)) end fun add(output:borrow mut \
              Buffer[Nat],value:Nat) requires bufferLength(output)<bufferCapacity(output) ensures \
              bufferValues(output)==concat(old(bufferValues(output)),[value]) ensures \
              bufferCapacity(output)==old(bufferCapacity(output)) do assert \
@@ -245,10 +245,10 @@ let () =
                 (status = Unix.WEXITED 0 && String.trim output = "[7]" && errors = "")
                 "module state native result");
           write library
-            "module State signature fun add(b:borrow Buffer[Nat],x:Nat) requires \
+            "module State signature fun add(b:borrow mut Buffer[Nat],x:Nat) requires \
              bufferLength(b)<bufferCapacity(b) ensures \
              bufferValues(b)==concat(old(bufferValues(b)),[x]) ensures \
-             bufferCapacity(b)==old(bufferCapacity(b)) end fun add(output:borrow \
+             bufferCapacity(b)==old(bufferCapacity(b)) end fun add(output:borrow mut \
              Buffer[Nat],value:Nat) requires bufferLength(output)<bufferCapacity(output) ensures \
              bufferValues(output)==concat(old(bufferValues(output)),[value]) ensures \
              bufferCapacity(output)==old(bufferCapacity(output)) do end";
@@ -262,7 +262,7 @@ let () =
           ensure (not (Prove.replay changed record)) "changed module state contract replayed"));
   let model =
     checked
-      "fun put(xs:borrow MutSlice[Nat],i:Nat,x:Nat) requires i<viewLength(xs) ensures \
+      "fun put(xs:borrow mut MutSlice[Nat],i:Nat,x:Nat) requires i<viewLength(xs) ensures \
        values(xs)==update(old(values(xs)),i,x) do viewWrite(xs,i,x) end"
   in
   ensure (Prove.success (Prove.run model)) "independent update model contract";

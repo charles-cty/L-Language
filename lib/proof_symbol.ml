@@ -51,6 +51,8 @@ type t =
   | `Variant
   | `Vector
   | `ViewState
+  | `ReferenceState
+  | `ReferenceValue
   | `ViewValue
   | `WriteRange
   | `Pointwise of Operator.comparison * lifting
@@ -109,6 +111,8 @@ let name : t -> string = function
   | `Variant -> "variant"
   | `Vector -> "vector"
   | `ViewState -> "view-state"
+  | `ReferenceState -> "reference-state"
+  | `ReferenceValue -> "reference-value"
   | `ViewValue -> "view-value"
   | `WriteRange -> "writeRange"
   | `Pointwise (op, lifting) ->

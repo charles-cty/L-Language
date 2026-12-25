@@ -61,11 +61,11 @@ let good =
      arithmetic end";
     "fun use[n:Nat](xs:Array[I64,n]) requires exists v in xs. v>0 do have exists i in iota(n). xs[i]>0 by \
      arithmetic end";
-    "fun use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures viewLength(xs)>0 \
+    "fun use(xs:borrow mut MutSlice[Nat]) requires exists v in values(xs). v>0 ensures viewLength(xs)>0 \
      do fill(xs,0) end";
-    "fun use(b:borrow Buffer[Nat]) requires exists v in bufferValues(b). v>0 ensures \
+    "fun use(b:borrow mut Buffer[Nat]) requires exists v in bufferValues(b). v>0 ensures \
      bufferLength(b)>0 do end";
-    "fun use(b:borrow Buffer[Nat]) requires exists v in bufferValues(b). v>0 ensures exists v in \
+    "fun use(b:borrow mut Buffer[Nat]) requires exists v in bufferValues(b). v>0 ensures exists v in \
      old(bufferValues(b)). v>0 do end";
   ]
 
@@ -100,11 +100,11 @@ let bad =
      by arithmetic end end";
     "fun use[n:Nat](xs:Array[I64,n]) do if exists v in xs. v>0 then have n>0 by arithmetic end have n>0 \
      by arithmetic end";
-    "fun use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures exists v in \
+    "fun use(xs:borrow mut MutSlice[Nat]) requires exists v in values(xs). v>0 ensures exists v in \
      values(xs). v>0 do fill(xs,0) end";
-    "fun use(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures forall v in \
+    "fun use(xs:borrow mut MutSlice[Nat]) requires exists v in values(xs). v>0 ensures forall v in \
      values(xs). v>0 do end";
-    "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 ensures \
+    "fun use(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 ensures \
      exists v in old(bufferValues(b)). v>0 do assert tryAppend(b,[7]) end";
     "fun use[n:Nat](xs:Array[I64,n]) requires exists i in iota(n). xs[i]>0 do have xs[n]==xs[n] by \
      reflexivity end";
@@ -234,7 +234,7 @@ let () =
       ensure (status = Unix.WEXITED 0 && result = "-3" && errors = "") "existential example native");
   let resource =
     good_program
-      "fun clear(xs:borrow MutSlice[Nat]) requires exists v in values(xs). v>0 ensures exists v in \
+      "fun clear(xs:borrow mut MutSlice[Nat]) requires exists v in values(xs). v>0 ensures exists v in \
        old(values(xs)). v>0 ensures viewLength(xs)>0 ensures forall v in values(xs). v==0 do have \
        viewLength(xs)>0 by arithmetic fill(xs,0) end fun main() => (r:Array[Nat,2]) do buffer b:Nat \
        capacity 2 do assert tryAppend(b,[0,7]) borrow bufferView(b) as xs do clear(xs) end return \

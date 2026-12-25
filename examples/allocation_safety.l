@@ -36,7 +36,7 @@ fun bufferGrowth() => (result:Array[Nat,3]) do
     end
 end
 
-fun stop[errors:Fail[Array[Nat,2]]](output:borrow Buffer[Nat])
+fun stop[errors:Fail[Array[Nat,2]]](output:borrow mut Buffer[Nat])
     => (result:Array[Nat,2]) effects {errors}
     requires bufferLength(output)==0
     requires bufferCapacity(output)>=3

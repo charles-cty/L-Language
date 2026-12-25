@@ -60,14 +60,14 @@ let good =
      Value(Nat) fun choose(x:Input) => (r:Nat) requires match x with Zero=>true Value(n)=>n>0 end \
      ensures r==(match x with Zero=>0 Value(n)=>n end) do return match x with \
      Value(n)=>positive(n) Zero=>0 end end";
-    "type Request=Keep | Put(Nat) fun update(b:borrow Buffer[Nat],request:Request) => (r:Bool) \
+    "type Request=Keep | Put(Nat) fun update(b:borrow mut Buffer[Nat],request:Request) => (r:Bool) \
      requires bufferLength(b)<bufferCapacity(b) ensures match request with Keep=>not r and \
      bufferValues(b)==old(bufferValues(b)) Put(value)=>r and \
      bufferValues(b)==concat(old(bufferValues(b)),[value]) end do return match request with \
      Put(n)=>tryAppend(b,[n]) Keep=>false end end";
-    "fun write(view:borrow MutSlice[Nat],i:Nat,n:Nat) requires i<viewLength(view) ensures \
+    "fun write(view:borrow mut MutSlice[Nat],i:Nat,n:Nat) requires i<viewLength(view) ensures \
      values(view)==update(old(values(view)),i,n) do viewWrite(view,i,n) end type Request=Keep | \
-     Put(Nat) fun use(view:borrow MutSlice[Nat],request:Request) requires viewLength(view)>0 \
+     Put(Nat) fun use(view:borrow mut MutSlice[Nat],request:Request) requires viewLength(view)>0 \
      ensures match request with Keep=>values(view)==old(values(view)) \
      Put(n)=>values(view)==update(old(values(view)),0,n) end do match request with Keep=>() \
      Put(n)=>write(view,0,n) end end";
@@ -104,10 +104,10 @@ let bad =
      Some(row)=>row[0]-row[0] None=>0 end)==0 do return 0 end";
     "fun payload(x:Result[Nat,Nat]) => (r:Nat) ensures (match x with Ok(value)=>1/0 Err(value)=>0 \
      end)==0 do return 0 end";
-    "fun stale(b:borrow Buffer[Nat],x:Result[Nat,Nat]) ensures \
+    "fun stale(b:borrow mut Buffer[Nat],x:Result[Nat,Nat]) ensures \
      bufferValues(b)==old(bufferValues(b)) do match x with Ok(n)=>tryAppend(b,[n]) Err(n)=>false \
      end end";
-    "type Request=Keep | Put(Nat) fun stale(b:borrow Buffer[Nat],request:Request) ensures \
+    "type Request=Keep | Put(Nat) fun stale(b:borrow mut Buffer[Nat],request:Request) ensures \
      bufferValues(b)==old(bufferValues(b)) do match request with Keep=>false \
      Put(n)=>tryAppend(b,[n]) end end";
     "type Request=Good(Nat) | Bad(Nat) fun fail[e:Fail[Nat]](request:Request) => (r:Nat) effects \
@@ -122,8 +122,8 @@ let unsafe =
      Ok(n)=>positive(n) Err(n)=>positive(n) end end";
     "fun positive(n:Nat) => (r:Nat) requires n>0 do return n end type Input=Zero | Value(Nat) fun \
      choose(x:Input) => (r:Nat) do return match x with Value(n)=>positive(n) Zero=>0 end end";
-    "fun put(view:borrow MutSlice[Nat],i:Nat,n:Nat) requires i<viewLength(view) do \
-     viewWrite(view,i,n) end fun use(view:borrow MutSlice[Nat],x:Result[Nat,Nat]) do match x with \
+    "fun put(view:borrow mut MutSlice[Nat],i:Nat,n:Nat) requires i<viewLength(view) do \
+     viewWrite(view,i,n) end fun use(view:borrow mut MutSlice[Nat],x:Result[Nat,Nat]) do match x with \
      Ok(n)=>put(view,0,n) Err(n)=>() end end";
     "type Choice=A | B fun main(x:Choice) do have (match x with A=>true B=>false end) by \
      reflexivity end";

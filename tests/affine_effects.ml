@@ -41,8 +41,8 @@ let cases =
        x=>concat(x,[9]) get(k)=>k([3,7]) end end",
       "[3,7,9]" );
     ( "borrowed tail forwarding",
-      "fun set(xs:borrow MutSlice[Nat]) => (r:Nat) do fill(xs,9) return 1 end fun \
-       forward(xs:borrow MutSlice[Nat]) => (r:Nat) do return set(xs) end fun main() => (r:Bytes) \
+      "fun set(xs:borrow mut MutSlice[Nat]) => (r:Nat) do fill(xs,9) return 1 end fun \
+       forward(xs:borrow mut MutSlice[Nat]) => (r:Nat) do return set(xs) end fun main() => (r:Bytes) \
        do var xs:Bytes=[1,2] borrow splitMut(xs,1) as (a,b) do let ignored=forward(a) end return \
        xs end",
       "[9,2]" );

@@ -16,11 +16,11 @@ let good =
      r==iota(n) do return x end";
     "fun reversed(x:Bytes,y:Bytes,n:Nat) => (r:Bytes) requires iota(n)==y requires y==x \
      ensures r==iota(n) do return x end";
-    "fun length(b:borrow Buffer[Nat],n:Nat) => (r:Nat) requires bufferValues(b)==iota(n) \
+    "fun length(b:borrow mut Buffer[Nat],n:Nat) => (r:Nat) requires bufferValues(b)==iota(n) \
      ensures r==n do return bufferLength(b) end";
-    "fun append(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) requires \
+    "fun append(b:borrow mut Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) requires \
      n<bufferCapacity(b) ensures bufferValues(b)==iota(n+1) do assert tryAppend(b,[n]) end";
-    "fun replace(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
+    "fun replace(b:borrow mut Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
      bufferValues(b)==iota(n) do bufferReserve(b,n+1) end";
     "fun step[n:Nat](input:Array[Nat,n],k:Nat) => exists j:Nat. (r:Array[Nat,j]) requires k<=n ensures \
      j==k ensures r==take(k,input) do return take(k,input) end";
@@ -38,7 +38,7 @@ let good =
      bufferValues(b)==iota(i) do let input:Result[Nat,Nat]=Ok(i) assert match input with \
      Ok(value)=>tryAppend(b,[value]) Err(value)=>false end i:=i+1 end return bufferValues(b) end \
      end";
-    "fun fail[e:Fail[Nat]](n:Nat,b:borrow Buffer[Nat]) effects {e} requires \
+    "fun fail[e:Fail[Nat]](n:Nat,b:borrow mut Buffer[Nat]) effects {e} requires \
      bufferValues(b)==iota(n) requires n<bufferCapacity(b) ensures false on e.fail(error) ensures \
      bufferValues(b)==iota(n+1) and error==n do assert tryAppend(b,[n]) perform e.fail(n) end";
     "fun cycle(x:Bytes,y:Bytes) => (r:Bytes) requires x==y requires y==x ensures r==y do \
@@ -53,7 +53,7 @@ let bad =
      concat(take(k,input),[input[0]])==take(k+1,input) do return input end";
     "fun unsafePrefix[n:Nat](input:Array[I64,n],k:Nat) => (r:Array[I64,n]) requires k<=n ensures \
      concat(take(k,input),[input[k]])==take(k+1,input) do return input end";
-    "fun shrink(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
+    "fun shrink(b:borrow mut Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
      bufferLength(b)==n+1 do bufferReserve(b,n+1) end";
     "fun wrong(n:Nat) => (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do var \
      i:Nat=0 while i<n invariant i<=n invariant bufferCapacity(b)==n invariant \
@@ -65,7 +65,7 @@ let bad =
     "fun uninitialized(n:Nat) => (r:Bytes) ensures r==iota(n) do buffer b:Nat capacity n do \
      var i:Nat=1 while i<n invariant i<=n invariant bufferCapacity(b)==n invariant \
      bufferValues(b)==iota(i) do assert tryAppend(b,[i]) i:=i+1 end return bufferValues(b) end end";
-    "fun stale(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
+    "fun stale(b:borrow mut Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) ensures \
      bufferValues(b)==iota(n) do tryAppend(b,[n]) end";
     "fun alias(x:Bytes,y:Bytes) => (r:Bytes) requires x==y requires y==x ensures r==[0] do \
      return x end";
@@ -73,7 +73,7 @@ let bad =
      r==iota(n) do return x end";
     "fun domain(n:Nat) => (r:Bytes) ensures r==iota(n/0) do return iota(n) end";
     "fun bounds(x:Bytes) => (r:Nat) requires x==iota(0) ensures r==x[0]-x[0] do return 0 end";
-    "fun oldState(b:borrow Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) requires \
+    "fun oldState(b:borrow mut Buffer[Nat],n:Nat) requires bufferValues(b)==iota(n) requires \
      n<bufferCapacity(b) ensures old(bufferValues(b))==iota(n+1) do assert tryAppend(b,[n]) end";
     "fun wrongPrefix[n:Nat](input:Array[I64,n],k:Nat) => (r:Array[I64,n]) requires k<n ensures \
      concat(take(k,input),[input[k]+1])==take(k+1,input) do return input end";
@@ -171,7 +171,7 @@ let () =
   done;
   let slices =
     checked
-      "fun copySlice(xs:borrow MutSlice[Nat]) => exists k:Nat.(r:Array[Nat,k]) ensures \
+      "fun copySlice(xs:borrow mut MutSlice[Nat]) => exists k:Nat.(r:Array[Nat,k]) ensures \
        r==old(values(xs)) ensures values(xs)==old(values(xs)) do let n=viewLength(xs) buffer b:Nat \
        capacity n do var i:Nat=0 while i<n invariant i<=n invariant \
        bufferValues(b)==take(i,values(xs)) invariant values(xs)==old(values(xs)) invariant \

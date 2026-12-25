@@ -5,7 +5,7 @@ slice parameters. The checker uses the existing `requires`, `ensures`, and
 `old(...)` syntax:
 
 ```text
-fun appendOne(output:borrow Buffer[Nat],value:Nat)
+fun appendOne(output:borrow mut Buffer[Nat],value:Nat)
     requires bufferLength(output)<bufferCapacity(output)
     ensures bufferValues(output)==concat(old(bufferValues(output)),[value])
     ensures bufferCapacity(output)==old(bufferCapacity(output))
@@ -13,7 +13,7 @@ do
     assert tryAppend(output,[value])
 end
 
-fun put(view:borrow MutSlice[Nat],index:Nat,value:Nat)
+fun put(view:borrow mut MutSlice[Nat],index:Nat,value:Nat)
     requires index<viewLength(view)
     ensures values(view)==update(old(values(view)),index,value)
 do
@@ -95,7 +95,7 @@ resources through ordinary value parameters; declared effects still apply.
 
 General handler protocols, exceptional external protocols, resource transfer,
 escaping resource captures, region/interval binders and general array
-induction need further rules. [Borrowed arrows](borrowed-arrows.md#proofs-and-analysis)
+induction need further rules. [Borrowed arrows](borrowed-arrows.md#effects-and-verification)
 support known pure lambdas. Unknown callbacks preserve the disjoint frame
 without promising specific updates.
 

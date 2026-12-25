@@ -385,6 +385,10 @@ let () =
               | Lend (parent, Storage.Whole view, body) ->
                   Printf.printf "%sborrow bufferView(%s) as %s\n" prefix parent.name view.name;
                   block (depth + 2) body
+              | Lend (parent, Storage.Focus (path, view), body) ->
+                  Printf.printf "%sborrow %s (%s) as %s\n" prefix parent.name (term_string path)
+                    view.name;
+                  block (depth + 2) body
               | Region (region, None, body) ->
                   Printf.printf "%sregion %s#%d\n" prefix region.name region.uid;
                   block (depth + 2) body

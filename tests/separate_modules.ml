@@ -39,6 +39,18 @@ let () =
       Array.iter (fun name -> Sys.remove (path name)) (Sys.readdir directory);
       Unix.rmdir directory)
     (fun () ->
+      publish "Edit"
+        "signature S do fun bump(x:borrow mut Nat) end fun read(x:borrow Nat) => (r:Nat) end end";
+      run
+        (compile ~uses:[ "Edit" ] "edit"
+           "module Edit fun bump(x:borrow mut Nat) do x:=x+1 end fun read(x:borrow Nat) => (r:Nat) \
+            do return x end");
+      run
+        (compile ~uses:[ "Edit" ] "edit-client"
+           "import Edit as E record Pair do left:Nat,right:Nat end fun main() => (r:Nat) do var \
+            p=Pair{left=3,right=7} E::bump(p.left) return E::read(p.left)+p.right end");
+      run (link [ "edit-client"; "edit" ]);
+      execute "11";
       let structure =
         "signature Leaf do type T fun create() => (r:T) end fun read(x:T) => (r:Nat) end end\n\
         \      module Outer do\n\
@@ -80,7 +92,7 @@ let () =
         end|}
       in
       let load_header =
-        {|fun load[e:Input](out:borrow Buffer[Nat], bad:Bool) => (data:Bytes) effects {e}
+        {|fun load[e:Input](out:borrow mut Buffer[Nat], bad:Bool) => (data:Bytes) effects {e}
           requires bufferLength(out)==0 and bufferCapacity(out)>0
           ensures not bad and size(data)==1
           on e.read(n) ensures n==1 and not bad
@@ -352,8 +364,8 @@ let () =
       execute "9";
       publish "Service"
         {|signature S do
-            fun push[A,B](items:borrow Store[affine fn(A)->B],item:affine fn(A)->B) end
-            fun pop[A,B](items:borrow Store[affine fn(A)->B]) => (k:affine fn(A)->B) end
+            fun push[A,B](items:borrow mut Store[affine fn(A)->B],item:affine fn(A)->B) end
+            fun pop[A,B](items:borrow mut Store[affine fn(A)->B]) => (k:affine fn(A)->B) end
           end|};
       run
         (compile "client.lmo"
@@ -371,10 +383,10 @@ let () =
       run
         (compile "service.lmo"
            {|module Service
-             fun push[A,B](items:borrow Store[affine fn(A)->B],item:affine fn(A)->B) do
+             fun push[A,B](items:borrow mut Store[affine fn(A)->B],item:affine fn(A)->B) do
                storePush(items,item)
              end
-             fun pop[A,B](items:borrow Store[affine fn(A)->B]) => (k:affine fn(A)->B) do
+             fun pop[A,B](items:borrow mut Store[affine fn(A)->B]) => (k:affine fn(A)->B) do
                return storeTake(items,0)
              end|});
       run (link [ "client.lmo"; "service.lmo" ]);

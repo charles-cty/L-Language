@@ -1,6 +1,6 @@
 type Input = Missing | Value(Nat) | Invalid(String)
 
-fun appendInput(output:borrow Buffer[Nat],input:Input) => (accepted:Bool)
+fun appendInput(output:borrow mut Buffer[Nat],input:Input) => (accepted:Bool)
     requires bufferLength(output)<bufferCapacity(output)
     ensures bufferCapacity(output)==old(bufferCapacity(output))
     ensures match input with

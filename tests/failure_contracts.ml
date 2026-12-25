@@ -10,10 +10,10 @@ let good =
      e.fail(n/0) end";
     "fun nested[e:Fail[Nat]](n:Nat) effects {e} on e.fail(error) ensures error==n do perform \
      e.fail(perform e.fail(n)) end";
-    "fun forwarded[e:Fail[Nat]](b:borrow Buffer[Nat],value:Nat) effects {e} requires \
+    "fun forwarded[e:Fail[Nat]](b:borrow mut Buffer[Nat],value:Nat) effects {e} requires \
      bufferLength(b)<bufferCapacity(b) on e.fail(error) ensures \
      bufferValues(b)==concat(old(bufferValues(b)),[value]) do assert tryAppend(b,[value]) perform \
-     e.fail(value) end fun caller[e:Fail[Nat]](b:borrow Buffer[Nat],value:Nat) effects {e} requires \
+     e.fail(value) end fun caller[e:Fail[Nat]](b:borrow mut Buffer[Nat],value:Nat) effects {e} requires \
      bufferLength(b)<bufferCapacity(b) on e.fail(error) ensures \
      bufferValues(b)==concat(old(bufferValues(b)),[value]) do forwarded[e](b,value) end";
     "fun generic[A,e:Fail[A]](value:A) => (r:A) effects {e} on e.fail(error) ensures true do \
@@ -26,11 +26,11 @@ let good =
      let error:Nat=n return perform e.fail(error) end";
     "fun entry[e:Fail[Nat]](n:Nat) => (r:Nat) effects {e} on e.fail(error) ensures \
      error==old(n) do var value=n value:=n+1 return perform e.fail(n) end";
-    "fun snap[e:Fail[Nat]](b:borrow Buffer[Nat],n:Nat) effects {e} requires \
+    "fun snap[e:Fail[Nat]](b:borrow mut Buffer[Nat],n:Nat) effects {e} requires \
      bufferLength(b)<bufferCapacity(b) on e.fail(error) ensures error==n and \
      bufferValues(b)==concat(old(bufferValues(b)),[n]) do assert tryAppend(b,[n]) perform \
      e.fail(n) end";
-    "fun put[e:Fail[Nat]](xs:borrow MutSlice[Nat],i:Nat,n:Nat) effects {e} requires \
+    "fun put[e:Fail[Nat]](xs:borrow mut MutSlice[Nat],i:Nat,n:Nat) effects {e} requires \
      i<viewLength(xs) on e.fail(error) ensures values(xs)==update(old(values(xs)),i,n) and error==n \
      do viewWrite(xs,i,n) perform e.fail(n) end";
     "fun payload[e:Fail[Bytes]](n:Nat) effects {e} on e.fail(error) ensures size(error)==n do \
@@ -88,7 +88,7 @@ let bad =
      error[0]==error[0] do perform e.fail(values) end";
     "fun oldBounds[e:Fail[Nat],n:Nat](values:Array[Nat,n]) effects {e} on e.fail(error) ensures \
      old(values[0])==old(values[0]) do perform e.fail(0) end";
-    "fun stale[e:Fail[Nat]](b:borrow Buffer[Nat],n:Nat) effects {e} on e.fail(error) ensures \
+    "fun stale[e:Fail[Nat]](b:borrow mut Buffer[Nat],n:Nat) effects {e} on e.fail(error) ensures \
      bufferValues(b)==old(bufferValues(b)) do tryAppend(b,[n]) perform e.fail(n) end";
     "fun negative[e:Fail[Nat]](n:Nat) effects {e} on e.fail(error) ensures n>0 do perform e.fail(n) \
      end";
@@ -108,7 +108,7 @@ let rejected =
     "fun bad[e:Fail[Nat]]() effects {e} on e.fail(error) ensures error do end";
     "fun duplicate[e:Fail[Nat]]() effects {e} on e.fail(a) ensures true on e.fail(b) ensures true do \
      end";
-    "fun mutable[e:Fail[Nat]](b:borrow Buffer[Nat]) effects {e} on e.fail(error) ensures \
+    "fun mutable[e:Fail[Nat]](b:borrow mut Buffer[Nat]) effects {e} on e.fail(error) ensures \
      tryAppend(b,[1]) do end";
     "fun effect[e:Fail[Nat]]() effects {e} on e.fail(error) ensures perform e.fail(0) do end";
   ]
@@ -188,7 +188,7 @@ let () =
   ensure (matches (Ok "7") (native admitted)) "failure-contract sanitized native";
   let state =
     checked
-      "fun appendFail[e:Fail[Nat]](b:borrow Buffer[Nat],value:Nat) effects {e} requires \
+      "fun appendFail[e:Fail[Nat]](b:borrow mut Buffer[Nat],value:Nat) effects {e} requires \
        bufferLength(b)<bufferCapacity(b) ensures false on e.fail(error) ensures error==value and \
        bufferValues(b)==concat(old(bufferValues(b)),[value]) do assert tryAppend(b,[value]) \
        perform e.fail(value) end fun main() => (r:Bytes) ensures r==[3,17] do buffer b:Nat \
@@ -201,7 +201,7 @@ let () =
   ensure (matches (Ok "[3,17]") (native state)) "exceptional buffer native";
   let slices =
     checked
-      "fun putFail[e:Fail[Nat]](xs:borrow MutSlice[Nat],value:Nat) effects {e} requires \
+      "fun putFail[e:Fail[Nat]](xs:borrow mut MutSlice[Nat],value:Nat) effects {e} requires \
        viewLength(xs)>0 ensures false on e.fail(error) ensures \
        values(xs)==update(old(values(xs)),0,value) and error==value do viewWrite(xs,0,value) \
        perform e.fail(value) end fun main() => (r:Array[Nat,4]) ensures r==[2,19,11,13] do var \

@@ -4,7 +4,7 @@ open Harness
 let programs =
   [
     ( "roview",
-      {|fun first(v:borrow MutSlice[Nat]) => (r:Nat) effects {} requires viewLength(v)>0 ensures r==v[0] do return v[0] end
+      {|fun first(v:borrow mut MutSlice[Nat]) => (r:Nat) effects {} requires viewLength(v)>0 ensures r==v[0] do return v[0] end
 fun main() => (r:Nat) ensures r==8 do buffer b:Nat capacity 2 do
    assert tryAppend(b,[1])
    borrow bufferView(b) as v do
@@ -16,9 +16,9 @@ end end
 |},
       "8" );
     ( "ro",
-      {|fun len(b:borrow Buffer[Nat]) => (r:Nat) effects {} ensures r==bufferLength(b) do return bufferLength(b) end
-rewrite theorem law(b:borrow Buffer[Nat]):len(b)==bufferLength(b) proof show len(b)==bufferLength(b) by auto end
-fun test(b:borrow Buffer[Nat]) requires len(b)>0 ensures len(b)==0 do bufferTruncate(b,0) end
+      {|fun len(b:borrow mut Buffer[Nat]) => (r:Nat) effects {} ensures r==bufferLength(b) do return bufferLength(b) end
+rewrite theorem law(b:borrow mut Buffer[Nat]):len(b)==bufferLength(b) proof show len(b)==bufferLength(b) by auto end
+fun test(b:borrow mut Buffer[Nat]) requires len(b)>0 ensures len(b)==0 do bufferTruncate(b,0) end
 fun main() => (r:Nat) ensures r==1 do buffer b:Nat capacity 2 do
    assert tryAppend(b,[1]) let n=len(b) assert bufferLength(b)==1 return n
 end end
@@ -132,16 +132,16 @@ fun main() => (r:Nat) do return circular(3) end
  fun forward(f:fn(Nat)->Nat) => (r:Nat) do return use(f) end|};
     {|fun sizeOf(f:fn(Bytes)->Nat effects {}) => (r:Nat) effects {} do return f([0]) end
  fun main() => (r:Nat) do return sizeOf(fun(x:Array[Nat,2])=>size(x)) end|};
-    {|fun clear(b:borrow Buffer[Nat]) => (r:Nat) effects {} do bufferTruncate(b,0) return 0 end
- fun bad(b:borrow Buffer[Nat]) ensures clear(b)==0 do end|};
-    {|fun clear(b:borrow Buffer[Nat]) => (r:Nat) effects {} do
+    {|fun clear(b:borrow mut Buffer[Nat]) => (r:Nat) effects {} do bufferTruncate(b,0) return 0 end
+ fun bad(b:borrow mut Buffer[Nat]) ensures clear(b)==0 do end|};
+    {|fun clear(b:borrow mut Buffer[Nat]) => (r:Nat) effects {} do
    borrow bufferView(b) as v do fill(v,0) end return 0 end
- fun bad(b:borrow Buffer[Nat]) ensures clear(b)==0 do end|};
-    {|fun first(v:borrow MutSlice[Nat]) => (r:Nat) effects {} requires viewLength(v)>0 ensures r==v[0] do return v[0] end
- fun bad(v:borrow MutSlice[Nat]) requires viewLength(v)>0 requires first(v)==1
+ fun bad(b:borrow mut Buffer[Nat]) ensures clear(b)==0 do end|};
+    {|fun first(v:borrow mut MutSlice[Nat]) => (r:Nat) effects {} requires viewLength(v)>0 ensures r==v[0] do return v[0] end
+ fun bad(v:borrow mut MutSlice[Nat]) requires viewLength(v)>0 requires first(v)==1
   ensures first(v)==1 do fill(v,7) end|};
-    {|fun len(b:borrow Buffer[Nat]) => (r:Nat) effects {} ensures r==bufferLength(b) do return bufferLength(b) end
- fun bad(b:borrow Buffer[Nat]) requires len(b)==1 ensures len(b)==1 do bufferTruncate(b,0) end|};
+    {|fun len(b:borrow mut Buffer[Nat]) => (r:Nat) effects {} ensures r==bufferLength(b) do return bufferLength(b) end
+ fun bad(b:borrow mut Buffer[Nat]) requires len(b)==1 ensures len(b)==1 do bufferTruncate(b,0) end|};
     {|fun pred(x:Nat) => (r:Nat) effects {} requires x>0 do return x-1 end
     rewrite theorem bad(x:Nat):pred(x)==x-1 proof show pred(x)==x-1 by auto end|};
     {|fun crash(x:Nat) => (r:Nat) effects {} do return x/0 end

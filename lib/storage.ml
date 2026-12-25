@@ -2,14 +2,24 @@ type path = (int * bool) list
 (** Static authority is relative to the generative identity of a binding. A fork is a proof of
     separation only inside the same tree. *)
 
-type authority = Owner | Interval of int * path
+type authority = Owner | Interval of int * path | Cell of bool * int * string list
 
 let rec separate a b =
   match (a, b) with
   | (fork, x) :: xs, (other, y) :: ys when fork = other -> x <> y || separate xs ys
   | _ -> false
 
-let address uid = function Owner -> (uid, []) | Interval (root, path) -> (root, path)
+let address uid = function
+  | Owner -> (uid, [])
+  | Interval (root, path) -> (root, path)
+  | Cell (_, root, _) -> (root, [])
+
+let rec separate_cells a b =
+  match (a, b) with
+  | x :: xs, y :: ys when x = y -> separate_cells xs ys
+  | x :: _, y :: _ -> not (String.starts_with ~prefix:"?" x || String.starts_with ~prefix:"?" y)
+  | _ -> false
+
 let disjoint (root, path) (other, rest) = root <> other || separate path rest
 
 (** Small programs over an initialized prefix and its exclusive subranges. Conditions and writes
@@ -90,10 +100,11 @@ let write slot x =
   | Location a when a.active && not a.borrowed -> a.data.(0) <- x
   | _ -> invalid_arg "write without exclusive authority"
 
-type ('a, 'b) partition = Whole of 'b | Split of 'a * 'b * 'b
+type ('a, 'b) partition = Whole of 'b | Split of 'a * 'b * 'b | Focus of 'a * 'b
 
 let partition v = function
   | Whole b -> [ (b, v) ]
+  | Focus _ -> invalid_arg "a value reference requires a location"
   | Split (cut, l, r) ->
       let a, b = split v cut in
       [ (l, a); (r, b) ]

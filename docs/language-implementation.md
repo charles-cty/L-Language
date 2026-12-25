@@ -161,7 +161,7 @@ check so that their full evidence dependencies can be validated.
 
 资源身份由绑定和分配决定。存储权限为所有者（`Owner`）或带根身份和分割路径的区间（`Interval`）。同一资源的两个独占借用必须来自可证明分离的子树。借用期间挂起父权限，作用域退出时恢复。条件分支的正常出口须有相容的权限状态，异常出口须履行清理义务。
 
-普通闭包可以捕获不可变快照，不能保留独占权限或外层可变位置。[局部借用闭包](borrowed-arrows.md#scoped-resource-bindings) 通过隐藏参数取得访问权，局部权限包在展开时消去。[带借用的操作请求](custom-effects.md#borrowed-requests) 只在尾恢复前交出访问权，并检查处理器重入是否可能造成重叠访问。
+普通闭包可以捕获不可变快照，不能保留独占权限或外层可变位置。[局部借用闭包](borrowed-arrows.md#local-helpers) 通过隐藏参数取得访问权，局部权限包在展开时消去。[带借用的操作请求](custom-effects.md#borrowed-requests) 只在尾恢复前交出访问权，并检查处理器重入是否可能造成重叠访问。
 
 不要让一个 Datalog 关系 `NoConflict` 替代整个线性上下文检查。仿射使用次数和分支出口需要结构化判断；Datalog 适合补充调用、捕获、足迹传播、潜在冲突分析与解释。
 

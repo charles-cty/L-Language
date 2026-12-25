@@ -220,7 +220,10 @@ let rec block_roots body =
       match s.operation with
       | Bind (_, x) | Set (_, x) | Return x | Assert x | Eval x | Unpack (_, _, x) -> [ x ]
       | Branch (c, yes, no) -> c :: (block_roots yes @ block_roots no)
-      | Loop (c, _, _, body) | Lend (_, Storage.Split (c, _, _), body) | Region (_, Some c, body) ->
+      | Loop (c, _, _, body)
+      | Lend (_, Storage.Split (c, _, _), body)
+      | Lend (_, Storage.Focus (c, _), body)
+      | Region (_, Some c, body) ->
           c :: block_roots body
       | Region (_, None, body) | Lend (_, Storage.Whole _, body) -> block_roots body
       | Have _ | HaveBlock _ -> [])
@@ -365,6 +368,7 @@ let rec same_representation a b =
   | Core.Ranked (rs, t), Core.Ranked (ss, u) -> rs = ss && same_representation t u
   | Core.Capability (Store a), Core.Capability (Store b) -> same_representation a b
   | Core.Storage (s, Interval (_, _)), Core.Storage (t, Interval (_, _)) -> s = t
+  | Core.Storage (s, Cell _), Core.Storage (t, Cell _) -> same_representation s t
   | _ -> false
 
 let compatible a b = a = Core.Bottom || b = Core.Bottom || same_representation a b
@@ -417,7 +421,9 @@ let tail_resumptions roots =
             block tail a;
             block tail b
         | Region (_, None, b) | Lend (_, Storage.Whole _, b) -> block tail b
-        | Region (_, Some c, b) | Lend (_, Storage.Split (c, _, _), b) ->
+        | Region (_, Some c, b)
+        | Lend (_, Storage.Split (c, _, _), b)
+        | Lend (_, Storage.Focus (c, _), b) ->
             computation false c;
             block tail b
         | Loop (c, _, _, b) ->
@@ -756,6 +762,22 @@ let normalizer ~terms ~call =
               operands (f :: args) (function
                 | f :: args -> execute (Force (f, args))
                 | [] -> assert false)
+          | Core.Primitive (`RefBorrow, [ ({ node = Core.Variable b; _ } as source); path ]) ->
+              operands [ path ] (fun paths ->
+                  let path = List.hd paths in
+                  execute
+                    (Primitive
+                       ( `RefBorrow,
+                         [
+                           {
+                             id = source.id;
+                             at = source.span;
+                             producer = None;
+                             typ = source.typ;
+                             form = Variable { b with mutable_ = false };
+                           };
+                           path;
+                         ] )))
           | Core.Primitive (name, args) ->
               operands args (fun vs ->
                   match Container.find name with
@@ -827,6 +849,8 @@ let normalizer ~terms ~call =
               Lend (p, Storage.Split (term c, l, r), block b)
           | Core.Region (r, None, b) -> Region (r, None, block b)
           | Core.Lend (p, Storage.Whole v, b) -> Lend (p, Storage.Whole v, block b)
+          | Core.Lend (p, Storage.Focus (path, v), b) ->
+              Lend (p, Storage.Focus (term path, v), block b)
           | Core.Region (b, Some c, xs) -> Region (b, Some (term c), block xs)
         in
         { operation; span = s.span })
@@ -1073,6 +1097,8 @@ and read_block body =
         | Lend (p, Storage.Split (x, l, r), b) ->
             Lend (p, Storage.Split (origin x, l, r), read_block b)
         | Lend (p, Storage.Whole v, b) -> Lend (p, Storage.Whole v, read_block b)
+        | Lend (p, Storage.Focus (path, v), b) ->
+            Lend (p, Storage.Focus (origin path, v), read_block b)
         | Region (r, x, b) -> Region (r, Option.map origin x, read_block b)
       in
       { Core.operation; span = s.span })
@@ -1305,6 +1331,11 @@ let captures ?(types = []) parameters body =
               binding bound p;
               block (bind bound b) body;
               bound
+          | Lend (p, Storage.Focus (path, b), body) ->
+              expression path;
+              binding bound p;
+              block (bind bound b) body;
+              bound
           | Have _ | HaveBlock _ -> bound
         in
         block bound_after rest
@@ -1424,5 +1455,7 @@ and format_statement fmt (s : statement) =
   | Region (b, None, xs) -> fprintf fmt "region %s { %a }" b.name body xs
   | Region (b, Some c, xs) -> fprintf fmt "buffer %s (%a) { %a }" b.name format c body xs
   | Lend (b, Storage.Whole v, xs) -> fprintf fmt "borrow %s as %s { %a }" b.name v.name body xs
+  | Lend (b, Storage.Focus (path, v), xs) ->
+      fprintf fmt "reference %s (%a) as %s { %a }" b.name format path v.name body xs
   | Lend (p, Storage.Split (c, a, b), xs) ->
       fprintf fmt "split %s (%a) as %s,%s { %a }" p.name format c a.name b.name body xs

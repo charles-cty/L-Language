@@ -180,7 +180,7 @@ let cases =
         end|},
       "16" );
     ( "generic callback has minimal footprint at borrow boundary",
-      {|fun keep[A](f:A,b:borrow Buffer[Nat]) => (n:Nat) do return bufferLength(b) end
+      {|fun keep[A](f:A,b:borrow mut Buffer[Nat]) => (n:Nat) do return bufferLength(b) end
         fun main() => (n:Nat) do
           buffer b:Nat capacity 1 do return keep(fun(x:Nat)=>x,b) end
         end|},

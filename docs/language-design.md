@@ -214,56 +214,35 @@ bind (bind M k) h ≃ bind M (λx. bind (k x) h)
 
 除零、越界、容量不足等失败有明确结果或效应，不允许未定义行为。
 
-## 6. SCI：非干涉、权限与使用纪律
+## 6. Mutable value semantics and downward references
 
-### 6.1 判断形式与资源粒度
+Values are independent. References pass access downward. Owned values return
+upward. Assignment, ordinary arguments, and results preserve value semantics;
+the implementation may remove physical copies when results remain unchanged.
 
-采用现代 SCI 思想，不照搬原始 Algol call-by-name 的规则。核心类型判断可写作：
+Ordinary `T` parameters receive owned values. Copyable arguments preserve the
+caller's value; affine arguments transfer ownership. `borrow T` grants read access. `borrow mut T` grants exclusive read/write
+access. Writes take effect immediately and survive abortive effects. Variables,
+fields, and elements can be passed directly. References may be forwarded to lower calls and reborrowed in inner
+scopes. They cannot escape through a result, ordinary aggregate, closure, or
+outer continuation store. Reading a reference produces its value.
 
-```text
-Γ ; Δ ; R ⊢ M : F_ε A
-```
+Variables, record fields, product fields, array elements, and established
+intervals follow the same access discipline. Overlapping access is permitted
+only when all access is read-only. A live child borrow prevents replacement or
+invalidation of its parent. Buffer capacity and initialized length remain
+container operations under this discipline.
 
-`Γ` 为可共享值及稳定逻辑假设，`Δ` 为资源环境，`R` 为区域关系。
+SCI checks read/write footprints, including callbacks and handler captures.
+A write invalidates dependent facts; established frame rules retain untouched
+facts. `old(e)` remains the call's entry value. Permission to access storage
+and proof of a mathematical property serve separate checks. Runtime guards
+remain enabled.
 
-资源有标识及足迹；独占可写权限不能与重叠的有效读写权限同时使用。读写集合 `Rd(M)`、`Wr(M)` 的静态近似必须健全。对于独立的存储访问，以下为非干涉的充分条件：
-
-```text
-Wr(M) ∩ (Rd(N) ∪ Wr(N)) = ∅
-Wr(N) ∩ (Rd(M) ∪ Wr(M)) = ∅
-```
-
-对视图 `(ρ,s,φ,π)`，足迹由底层资源与索引映射 φ 决定，不由变量名决定。可写视图默认要求 φ 单射。
-
-### 6.2 借用与区域
-
-`splitMut(a,k)` 的两个子切片指向同一底层资源，区间采用半开边界。`k=0` 和 `k=n` 允许一侧为空。在子权限有效期间，父权限暂停；子权限归还之后才能恢复。容量变化或重新分配必须确保不存在仍可访问旧缓冲区的视图。
-
-### 6.3 使用约束
-
-顺序使用同一独占资源是允许的。
-
-相关：Reynolds SCI；SCI Revisited；Idealized Algol；Ada/SPARK ownership/anti-aliasing；linear/affine types；Prism coeffects。[R5,R8,R11]
-
-### 6.4 Shared evidence for safety and functional correctness
-
-SCI supplies the footprint and permission facts used by the specification
-logic. The specification logic can establish mathematical premises needed by
-SCI. Both operate on the same checked Core and resource identities:
-
-| Established fact | Memory-safety use | Functional-verification use |
-|---|---|---|
-| Valid indices | Authorize a writable view within an owned allocation | Relate each update to its logical element |
-| Disjoint physical footprints | Split an existing exclusive permission | Preserve the other footprint's assertions by the frame rule |
-| A loop's prefix invariant | Prove access bounds and initialized coverage | Prove the computed prefix has the required value |
-
-A proof of disjointness can justify splitting a permission that the caller
-already owns.
-
-Facts about mutable resources name their state version and physical mapping.
-A write invalidates dependent facts unless an established frame or preservation
-rule retains them. A resize requires the absence of usable old views. Immutable
-entry snapshots such as `old(e)` remain logical values after a state change.
+The executable syntax and current limits are defined in
+[values and references](values-and-references.md). See
+[borrowed contracts](borrowed-contracts.md) for state verification and
+[native storage](native-memory.md) for representation and cleanup.
 
 ## 7. 代数效应与处理器
 
@@ -552,7 +531,7 @@ executable are distinct judgments.
 
 核心提供值与计算的组合、类型和形状抽象、效应实例与控制、区域与存储权限、数组构造与迭代，以及检查逻辑证据的规则。引入一个源构造时，先说明它能否用这些机制定义。语法糖给出展开规则，派生操作给出通用定义，确需原语支持的观察或外部操作则明确其定义域、协议和可信依赖。领域定理和用户定理遵守相同的证明规则。
 
-效应行（effect row）描述计算可以请求哪些操作。访问权限和捕获约束分别决定可读写的存储及其生命周期。例如，接受独占借用的函数即使声明 `effects {}` 也可以修改实参。处理器最多恢复一次仍可能在恢复前访问被挂起的资源，因此还要检查子句和续延的访问是否冲突。详见[借用与效应](borrowed-arrows.md#calls-and-effects)。
+效应行（effect row）描述计算可以请求哪些操作。访问权限和捕获约束分别决定可读写的存储及其生命周期。例如，接受独占借用的函数即使声明 `effects {}` 也可以修改实参。处理器最多恢复一次仍可能在恢复前访问被挂起的资源，因此还要检查子句和续延的访问是否冲突。详见[借用与效应](borrowed-arrows.md#effects-and-verification)。
 
 编译器可以保留便于证明或优化的高层结构。其展开和特化都要保持操作数求值次数、失败次序、中间溢出、权限恢复和外部轨迹。若分配量或步数会决定程序能否成功，还要说明预算如何计费。具体分层见[实现设计](language-implementation.md#31-原语与派生定义)。
 

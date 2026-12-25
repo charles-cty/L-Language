@@ -25,7 +25,7 @@ fun classify(state:Nat,byte:Nat) => (result:Nat) effects {} do
     return 0
 end
 
-fun publish(data:borrow Buffer[Nat],fields:borrow Buffer[Nat],rows:borrow Buffer[Nat])
+fun publish(data:borrow mut Buffer[Nat],fields:borrow mut Buffer[Nat],rows:borrow mut Buffer[Nat])
     => (result:Table)
 effects {} do
     return Table{data=bufferValues(data),fieldEnds=bufferValues(fields),rowEnds=bufferValues(rows)}
@@ -108,7 +108,7 @@ fun inspect(input:Bytes) => (result:Result[(Bytes,Bytes,Bytes),Error]) effects {
     end
 end
 
-fun encodeField(table:Table,field:Nat,begin:Nat,first:Bool,output:borrow Buffer[Nat])
+fun encodeField(table:Table,field:Nat,begin:Nat,first:Bool,output:borrow mut Buffer[Nat])
     => (result:Result[Nat,Nat])
     effects {} requires field<size(table.fieldEnds)
 do

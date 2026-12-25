@@ -197,9 +197,9 @@ returns. Abandoning either path releases its owned resources.
 ## Borrowed requests
 
 ```text
-effect Edit do put:borrow Buffer[Nat] -> () end
+effect Edit do put:borrow mut Buffer[Nat] -> () end
 
-fun clear(b:borrow Buffer[Nat]) do
+fun clear(b:borrow mut Buffer[Nat]) do
     handle e:Edit in perform e.put(b) with
         return x=>x
         put(x, k)=>k(bufferTruncate(x,0))
@@ -212,7 +212,7 @@ exclusive access through its binder. A tail resumption restores access
 to the suspended computation with the updated state. Abortive operations,
 borrowed responses, non-tail use and reentry that can access the original
 permission are rejected. The permission cannot escape through an ordinary
-payload. See [scoped access](borrowed-arrows.md#scoped-resource-bindings).
+payload. See [scoped access](borrowed-arrows.md#local-helpers).
 
 ## Default host instance
 

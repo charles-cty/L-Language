@@ -70,7 +70,7 @@ let good =
     "fun generic[A,B,n:Nat](xs:Array[A,n],ys:Array[B,n]) do have size(xs)==size(ys) proof induct \
      (xs,ys) do case empty do show size(xs)==size(ys) by arithmetic end case append do show \
      size(xs)==size(ys) by arithmetic end end end end";
-    "fun resource[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n],view:borrow MutSlice[Nat]) do have \
+    "fun resource[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n],view:borrow mut MutSlice[Nat]) do have \
      size(xs)==size(ys) proof induct (xs,ys) do case empty do have \
      viewLength(view)==viewLength(view) by reflexivity show size(xs)==size(ys) by arithmetic end \
      case append do show size(xs)==size(ys) by arithmetic end end end end";
@@ -156,7 +156,7 @@ let rejected =
      end end end";
     "fun shadow[n:Nat](xs:Array[Nat,n],ys:Array[Nat,n])do let ys:Nat=0 have true proof induct \
      (xs,ys)do case empty do end case append do end end end end";
-    "fun resource(xs:borrow MutSlice[Nat],ys:borrow MutSlice[Nat])do have true proof induct \
+    "fun resource(xs:borrow mut MutSlice[Nat],ys:borrow mut MutSlice[Nat])do have true proof induct \
      (xs,ys)do case empty do end case append do end end end end";
   ]
 

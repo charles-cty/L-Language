@@ -19,6 +19,16 @@ type value =
   | Instance of int
   | Continuation of token
   | StoreValue of pool
+  | Reference of reference
+
+and reference = {
+  get : unit -> value;
+  put : value -> unit;
+  writable : bool;
+  identity : int;
+  route : string list;
+  mutable live : bool;
+}
 
 and pool = { items : value Queue.t; mutable detached : token list }
 
@@ -124,6 +134,8 @@ let buffer at = function
   | Buffer b when b.active -> fail at "BorrowConflict: buffer permission is suspended"
   | _ -> fail at "expired buffer permission"
 
+let reference at = function Reference r when r.live -> r | _ -> fail at "expired reference"
+
 let path_value at = function
   | Text path when not (String.contains path '\000') -> path
   | Text _ -> fail at "DomainError: path contains NUL"
@@ -164,6 +176,53 @@ let allocate state at n =
   if n < 0 || n > state.limits.elements - state.allocated then
     fail at "ResourceExhausted: element budget";
   state.allocated <- state.allocated + n
+
+let focus_reference at source path writable root route =
+  let steps = match path with Tuple steps -> steps | Unit -> [] | _ -> assert false in
+  let current = ref source in
+  List.iter
+    (fun step ->
+      let field, index =
+        match step with Tuple [ Bool field; index ] -> (field, index) | _ -> assert false
+      in
+      let previous = !current in
+      let read () =
+        let value = previous.get () in
+        if field then
+          match value with
+          | Tuple xs -> List.nth xs (count at (number at index))
+          | Record (_, xs) | OpaqueRecord (_, xs) -> snd (List.nth xs (count at (number at index)))
+          | _ -> fail at "invalid field reference"
+        else
+          let shape, xs = array_parts at value in
+          xs.(index_offset at shape index)
+      in
+      let put replacement =
+        let value = previous.get () in
+        let next =
+          if field then
+            let i = count at (number at index) in
+            match value with
+            | Tuple xs -> Tuple (List.mapi (fun j x -> if i = j then replacement else x) xs)
+            | Record (n, xs) ->
+                Record (n, List.mapi (fun j (n, x) -> (n, if i = j then replacement else x)) xs)
+            | OpaqueRecord (n, xs) ->
+                OpaqueRecord
+                  (n, List.mapi (fun j (n, x) -> (n, if i = j then replacement else x)) xs)
+            | _ -> fail at "invalid field reference"
+          else
+            let shape, xs = array_parts at value in
+            let i = index_offset at shape index in
+            let xs = Array.copy xs in
+            xs.(i) <- replacement;
+            array_value shape xs
+        in
+        previous.put next
+      in
+      ignore (read ());
+      current := { get = read; put; writable; identity = root; route; live = true })
+    steps;
+  { !current with writable; identity = root; route; live = true }
 
 let rec equal a b =
   match (a, b) with
@@ -208,6 +267,7 @@ let rec display = function
   | Closure _ -> "<function>"
   | Slice _ -> "<borrowed slice>"
   | Buffer _ -> "<scoped buffer>"
+  | Reference _ -> "<borrowed reference>"
 
 let scalar_binary at (op : Operator.lifted) a b =
   match (a, b) with
@@ -254,7 +314,11 @@ let check_borrowed_arguments at parameters args =
   let borrowed =
     List.filter_map
       (fun ((parameter : binding), value) ->
-        match parameter.typ with Storage _ -> Some value | _ -> None)
+        match (parameter.typ, value) with
+        | Storage (_, Cell (false, _, _)), Reference r ->
+            Some (Reference { r with writable = false })
+        | Storage _, _ -> Some value
+        | _ -> None)
       (List.combine parameters args)
   in
   let overlap a b =
@@ -262,6 +326,9 @@ let check_borrowed_arguments at parameters args =
     | Buffer x, Buffer y -> x == y
     | Slice x, Slice y -> x == y || (x.storage == y.storage && x.lo < y.hi && y.lo < x.hi)
     | Buffer x, Slice y | Slice y, Buffer x -> x.data == y.storage
+    | Reference x, Reference y ->
+        (x.writable || y.writable) && x.identity = y.identity
+        && not (Storage.separate_cells x.route y.route)
     | _ -> false
   in
   let rec separate = function
@@ -274,6 +341,8 @@ let check_borrowed_arguments at parameters args =
 
 let rec validate at dims typ value =
   match (typ, value) with
+  | Core.Storage (t, Cell (mut, _, _)), Reference r when r.live && ((not mut) || r.writable) ->
+      validate at dims t (r.get ())
   | Core.Storage (s, Interval _), Slice view when view.active ->
       for index = view.lo to view.hi - 1 do
         validate at dims s view.storage.(index)
@@ -339,7 +408,18 @@ let lookup env at b =
 let bind env b value =
   IntMap.add b.uid (if b.mutable_ then Storage.location value else Storage.Value value) env
 
-let snapshot env = IntMap.map (fun cell -> Storage.Value (Storage.read cell)) env
+let snapshot env =
+  IntMap.map
+    (fun cell ->
+      let value =
+        match Storage.read cell with
+        | Reference r ->
+            let value = r.get () in
+            Reference { r with get = (fun () -> value) }
+        | value -> value
+      in
+      Storage.Value value)
+    env
 
 let validate_local env at typ value =
   let rec dimensions = function
@@ -1021,6 +1101,27 @@ and execute state env (c : Cbpv.computation) instruction k =
         ~change ~finish () definition.program
   | Construct (definition, args) ->
       construct state env at (Cbpv.result_type c) (Array_plan.bind definition (values args)) k
+  | Primitive (`RefBorrow, [ { form = Variable b; _ }; path ]) ->
+      let slot = IntMap.find b.uid env in
+      let writable, root, route =
+        match Cbpv.result_type c with
+        | Storage (_, Cell (mut, root, path)) -> (mut, root, path)
+        | _ -> assert false
+      in
+      let source =
+        match Storage.read slot with
+        | Reference r -> r
+        | _ ->
+            {
+              get = (fun () -> Storage.read slot);
+              put = (fun v -> Storage.write slot v);
+              writable;
+              identity = root;
+              route = [];
+              live = true;
+            }
+      in
+      k (Reference (focus_reference at source (value path) writable root route))
   | Primitive (`StorePush, [ ({ typ = Capability (Store item); _ } as q); v ]) ->
       let x = value v in
       validate_local env at item x;
@@ -1330,6 +1431,16 @@ and primitive state env at typ name args k =
     loop 0
   in
   match (name, args) with
+  | `RefRead, [ r ] -> k ((reference at r).get ())
+  | `RefWrite, [ r; value ] ->
+      let r = reference at r in
+      if not r.writable then fail at "write through read-only reference";
+      (match (r.get (), value) with
+      | ((Vector _ | Matrix _) as old), ((Vector _ | Matrix _) as value) ->
+          if fst (array_parts at old) <> fst (array_parts at value) then fail at "ShapeMismatch"
+      | _ -> ());
+      r.put value;
+      k Unit
   | `StorePush, [ StoreValue q; v ] ->
       allocate state at 1;
       let pending = ref false in
@@ -1511,6 +1622,29 @@ and block ?tail state env old at stmts k finish =
                   allocate state statement.span capacity;
                   let owned = Storage.allocate capacity Unit in
                   scoped (bind env b (Buffer owned)) body (fun () -> owned.active <- false))
+          | Lend (parent, Storage.Focus (path, view), body) ->
+              compute state env old path (fun path ->
+                  let slot = IntMap.find parent.uid env in
+                  let writable, root, route =
+                    match view.typ with
+                    | Storage (_, Cell (mut, root, path)) -> (mut, root, path)
+                    | _ -> assert false
+                  in
+                  let source =
+                    match Storage.read slot with
+                    | Reference r -> r
+                    | _ ->
+                        {
+                          get = (fun () -> Storage.read slot);
+                          put = (fun v -> Storage.write slot v);
+                          writable = parent.mutable_;
+                          identity = root;
+                          route = [];
+                          live = true;
+                        }
+                  in
+                  let r = focus_reference statement.span source path writable root route in
+                  scoped (bind env view (Reference r)) body (fun () -> r.live <- false))
           | Lend (parent, partition, body) -> (
               let lend boundary =
                 let check length =
@@ -1547,6 +1681,7 @@ and block ?tail state env old at stmts k finish =
                   Storage.partition range
                     (match partition with
                     | Whole b -> Whole b
+                    | Focus _ -> assert false
                     | Split (_, a, b) -> Split (Z.to_int boundary, a, b))
                 in
                 let child_env = List.fold_left (fun env (b, v) -> bind env b (Slice v)) env parts in
@@ -1559,6 +1694,7 @@ and block ?tail state env old at stmts k finish =
               in
               match partition with
               | Whole _ -> lend Z.zero
+              | Focus _ -> assert false
               | Split (cut, _, _) ->
                   compute state env old cut (fun cut -> lend (number statement.span cut)))))
 
@@ -1589,6 +1725,7 @@ and invoke ?tail ?(instances = []) ?(external_entry = false) state at (fn : Cbpv
                     | _ -> dims := (id, n) :: !dims)
                 | _ -> ())
               ds shape
+        | Storage (t, Cell _), Reference r -> discover t (r.get ())
         | Product ts, Tuple vs -> List.iter2 discover ts vs
         | Core.Record (_, _, _, fields), (Record (_, values) | OpaqueRecord (_, values)) ->
             List.iter2 (fun (_, t) (_, v) -> discover t v) fields values

@@ -96,7 +96,7 @@ let bad =
      return perform e.ask(true) end";
     "effect Query[A,B] do ask:A -> B end fun bad[e:Query[Nat,2]]() do return () end";
     "effect Phantom[A,B] do get:() -> A end fun bad[e:Phantom[Nat,Reader[Nat]]]() do return () end";
-    "effect Read[A,B] do get:() -> A put:B -> () end fun use[e:Read[Nat,Nat]](b:borrow \
+    "effect Read[A,B] do get:() -> A put:B -> () end fun use[e:Read[Nat,Nat]](b:borrow mut \
      Buffer[Nat]) => (r:Nat) effects {e} do return perform e.get() end fun main() => (r:Nat) do \
      buffer b:Nat capacity 1 do return handle e:Read[Nat,Nat] in use[e](b) with return x=>x get(k) \
      =>k(19) put(v, k) =>k(if bufferLength(b)>0 then () else () end) end end end";

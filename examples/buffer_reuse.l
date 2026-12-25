@@ -1,4 +1,4 @@
-fun truncate(b:borrow Buffer[Nat],length:Nat)
+fun truncate(b:borrow mut Buffer[Nat],length:Nat)
     requires length<=bufferLength(b)
     ensures bufferLength(b)==length
     ensures bufferCapacity(b)==old(bufferCapacity(b))

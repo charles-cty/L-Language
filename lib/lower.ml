@@ -430,6 +430,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
       | Scalar _ -> ()
       | Storage (s, Interval _) -> check (depth + 1) s
       | Storage (s, Owner) -> check (depth + 1) s
+      | Storage (s, Cell _) -> check (depth + 1) s
       | _ -> Diagnostic.error at "unsupported native type %s" (Core.type_name ty)
     in
     check 0 ty
@@ -490,67 +491,74 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
     checks "" typ
   in
   let rec shape_check typ value =
-    if machine then machine_shape_checks typ value
-    else
-      match typ with
-      | Array (element, dimensions) ->
-          let index = temporary "shapeIndex" in
-          let inner = shape_check element (get value (id index)) in
-          Eval (call "l_check_rank" [ value; int (List.length dimensions) ])
-          :: (List.concat
+    match typ with
+    | Storage (t, Cell _) -> shape_check t (call "l_reference_get" [ value ])
+    | _ -> (
+        if machine then machine_shape_checks typ value
+        else
+          match typ with
+          | Array (element, dimensions) ->
+              let index = temporary "shapeIndex" in
+              let inner = shape_check element (get value (id index)) in
+              Eval (call "l_check_rank" [ value; int (List.length dimensions) ])
+              :: (List.concat
+                    (List.mapi
+                       (fun axis dimension ->
+                         let expected =
+                           match dimension with
+                           | Known n -> Some (Int n)
+                           | Symbol (uid, _) ->
+                               Some (Field (Id ("v" ^ string_of_int uid), "number"))
+                           | Dynamic _ -> None
+                         in
+                         match expected with
+                         | Some expected ->
+                             [ Eval (call "l_check_axis" [ value; int axis; expected ]) ]
+                         | None -> [])
+                       dimensions)
+                 @ if inner = [] then [] else [ For (index, length value, inner) ])
+          | Product ts ->
+              List.concat
+                (List.mapi
+                   (fun index typ -> shape_check typ (call "l_project" [ value; int index ]))
+                   ts)
+          | Record (name, _, dimensions, []) when List.mem name syntax.abstract_types ->
+              List.concat
                 (List.mapi
                    (fun axis dimension ->
-                     let expected =
-                       match dimension with
-                       | Known n -> Some (Int n)
-                       | Symbol (uid, _) -> Some (Field (Id ("v" ^ string_of_int uid), "number"))
-                       | Dynamic _ -> None
-                     in
-                     match expected with
-                     | Some expected -> [ Eval (call "l_check_axis" [ value; int axis; expected ]) ]
-                     | None -> [])
+                     match dimension with
+                     | Dynamic _ -> []
+                     | Known size -> [ Eval (call "l_check_axis" [ value; int axis; Int size ]) ]
+                     | Symbol (uid, _) ->
+                         [
+                           Eval
+                             (call "l_check_axis"
+                                [ value; int axis; Field (Id ("v" ^ string_of_int uid), "number") ]);
+                         ])
                    dimensions)
-             @ if inner = [] then [] else [ For (index, length value, inner) ])
-      | Product ts ->
-          List.concat
-            (List.mapi
-               (fun index typ -> shape_check typ (call "l_project" [ value; int index ]))
-               ts)
-      | Record (name, _, dimensions, []) when List.mem name syntax.abstract_types ->
-          List.concat
-            (List.mapi
-               (fun axis dimension ->
-                 match dimension with
-                 | Dynamic _ -> []
-                 | Known size -> [ Eval (call "l_check_axis" [ value; int axis; Int size ]) ]
-                 | Symbol (uid, _) ->
-                     [
-                       Eval
-                         (call "l_check_axis"
-                            [ value; int axis; Field (Id ("v" ^ string_of_int uid), "number") ]);
-                     ])
-               dimensions)
-      | Record (_, _, _, fields) ->
-          List.concat
-            (List.mapi (fun i (_, t) -> shape_check t (call "l_project" [ value; int i ])) fields)
-      | Sum (name, _, variants) ->
-          let tag = call "l_variant_tag" [ value; Text (qualified name) ] in
-          Eval tag
-          :: List.concat
-               (List.mapi
-                  (fun index (_, payload) ->
-                    match payload with
-                    | None -> []
-                    | Some typ ->
-                        [
-                          If
-                            ( Binary (`Equal, tag, int index),
-                              shape_check typ (call "l_project" [ value; int 0 ]),
-                              [] );
-                        ])
-                  variants)
-      | Bottom -> [ fail "value does not inhabit !" ]
-      | _ -> []
+          | Record (_, _, _, fields) ->
+              List.concat
+                (List.mapi
+                   (fun i (_, t) -> shape_check t (call "l_project" [ value; int i ]))
+                   fields)
+          | Sum (name, _, variants) ->
+              let tag = call "l_variant_tag" [ value; Text (qualified name) ] in
+              Eval tag
+              :: List.concat
+                   (List.mapi
+                      (fun index (_, payload) ->
+                        match payload with
+                        | None -> []
+                        | Some typ ->
+                            [
+                              If
+                                ( Binary (`Equal, tag, int index),
+                                  shape_check typ (call "l_project" [ value; int 0 ]),
+                                  [] );
+                            ])
+                      variants)
+          | Bottom -> [ fail "value does not inhabit !" ]
+          | _ -> [])
   in
   let temporaries = ref [] in
   let lifted = ref [] and closures = Hashtbl.create 16 in
@@ -1115,9 +1123,13 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                 ]
           in
           (before @ declaration @ branches arms, out)
-      | Execute (Read b) when Native_access.managed b.typ && (not observe) && plan <> Consume b.uid
-        ->
+      | Execute (Read b)
+        when (not (Native_access.scalar b.typ)) && (not observe) && plan <> Consume b.uid ->
           value (call "l_copy" [ ctx; !arena; id (binding_name b) ])
+      | Execute (Primitive (`RefRead, [ reference ])) when observe ->
+          let code, reference = operand reference in
+          let after, result = value (call "l_reference_get" [ reference ]) in
+          (code @ after, result)
       | Execute ((Vector _ | Primitive (`Iota, _) | Construct _) as instruction) ->
           (* Only the final constructor writes into the target. All producer
              temporaries and effect requests stay in their lexical arena. *)
@@ -1454,6 +1466,44 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let code, v = operand v in
         let after, out = value (call "lm_push" [ ctx; !arena; q; v ]) in
         (before @ code @ shape_check item v @ after, out)
+    | `RefBorrow, [ { form = Variable b; _ }; path ] ->
+        let writable =
+          match Cbpv.result_type t with Storage (_, Cell (mut, _, _)) -> mut | _ -> false
+        in
+        let before, path = operand path in
+        let source =
+          match b.typ with
+          | Storage (_, Cell _) -> id (binding_name b)
+          | _ ->
+              call "l_reference_new"
+                [
+                  ctx;
+                  target;
+                  Address (id (binding_name b));
+                  Option.value (Hashtbl.find_opt binding_arenas b.uid) ~default:function_arena;
+                  id (if writable then "true" else "false");
+                ]
+        in
+        let code, source = value source in
+        let after, result =
+          value
+            (call "l_reference_focus"
+               [ ctx; target; source; path; id (if writable then "true" else "false") ])
+        in
+        (before @ [ Eval (call "l_machine_reference" []) ] @ code @ after, result)
+    | `RefRead, [ reference ] ->
+        let code, reference = operand reference in
+        let after, result =
+          value (call "l_copy" [ ctx; target; call "l_reference_get" [ reference ] ])
+        in
+        (code @ after, result)
+    | `RefWrite, [ reference; replacement ] ->
+        let typ = replacement.typ in
+        let code, values = operands [ reference; replacement ] in
+        let reference = List.hd values and replacement = List.nth values 1 in
+        ( code @ shape_check typ replacement
+          @ [ Eval (call "l_reference_set" [ ctx; reference; replacement ]) ],
+          unit )
     | `StoreTake, _ -> allocated "lm_take" args
     | `StoreSize, _ -> allocated "lm_size" args
     | `DropOwned, _ -> allocated "lm_drop_owned" args
@@ -1866,10 +1916,50 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                   ([ Declare ("LArena", name, None); Eval (call "l_arena_open" [ local ]) ]
                   @ install @ body @ [ cleanup ]);
               ]
+        | Lend (parent, Storage.Focus (path, view), body) ->
+            let before, path = compute path in
+            let parent_value = id (binding_name parent) in
+            let source =
+              match parent.typ with
+              | Storage (_, Cell _) -> parent_value
+              | _ ->
+                  call "l_reference_new"
+                    [
+                      ctx;
+                      !arena;
+                      Address parent_value;
+                      Option.value
+                        (Hashtbl.find_opt binding_arenas parent.uid)
+                        ~default:function_arena;
+                      id
+                        (match view.typ with
+                        | Storage (_, Cell (true, _, _)) -> "true"
+                        | _ -> "false");
+                    ]
+            in
+            let writable =
+              match view.typ with Storage (_, Cell (mut, _, _)) -> mut | _ -> false
+            in
+            let code, source = value source in
+            let body = lexical_region (fun () -> statements ~return body) in
+            before
+            @ [ Eval (call "l_machine_reference" []) ]
+            @ code
+            @ [
+                Declare
+                  ( "LValue",
+                    binding_name view,
+                    Some
+                      (call "l_reference_focus"
+                         [ ctx; !arena; source; path; id (if writable then "true" else "false") ])
+                  );
+              ]
+            @ body
         | Lend (parent, partition, body) ->
             let code, boundary =
               match partition with
               | Storage.Whole _ -> ([], int 0)
+              | Focus _ -> assert false
               | Split (cut, _, _) ->
                   let code, v = compute cut in
                   (code, Field (v, "number"))
@@ -1900,6 +1990,7 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
             let views =
               match partition with
               | Whole b -> [ bind b source ]
+              | Focus _ -> assert false
               | Split (_, l, r) ->
                   [
                     bind l (call "l_view" [ source; int 0; boundary ]);
@@ -1944,7 +2035,9 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                       Option.map
                         (fun (path, axis) ->
                           ( List.fold_left
-                              (fun v i -> call "l_project" [ v; int i ])
+                              (fun v i ->
+                                if i = -1 then call "l_reference_get" [ v ]
+                                else call "l_project" [ v; int i ])
                               (id (binding_name p))
                               path,
                             axis ))
@@ -1978,6 +2071,8 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
                        match b.typ with
                        | Storage (_, Interval _) ->
                            Some (Eval (call "l_machine_borrowed" [ Id (binding_name b) ]))
+                       | Storage (_, Cell _) ->
+                           Some (Eval (call "l_machine_cell_argument" [ Id (binding_name b) ]))
                        | _ -> None)
                      fn.parameters
                  else [])

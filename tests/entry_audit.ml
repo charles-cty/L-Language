@@ -27,7 +27,7 @@ let cases =
     (Audit.Undetermined, "fun entry[n:Nat](xs:Array[Integer,n])requires n>0 requires minimum(xs)>=0 do end");
     ( Audit.Inconsistent,
       "fun entry[n:Nat](xs:Array[Integer,n])requires n==0 requires n>0 requires all(xs>=0)do end" );
-    (Audit.Undetermined, "fun entry(b:borrow Buffer[Nat])requires bufferLength(b)>0 do end");
+    (Audit.Undetermined, "fun entry(b:borrow mut Buffer[Nat])requires bufferLength(b)>0 do end");
     (Audit.Undetermined, "fun entry(f:fn(I64)->I64)requires f(0)==0 do end");
     (Audit.Satisfiable, "fun entry(x:Integer)requires min(x,3)==x requires max(x,7)==7 do end");
   ]

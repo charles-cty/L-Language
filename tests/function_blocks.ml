@@ -24,10 +24,10 @@ end
 
 let good =
   [
-    "fun use(n:Nat,xs:borrow MutSlice[Nat]) do have total(n)+3>=2*n proof induct n do case zero do \
+    "fun use(n:Nat,xs:borrow mut MutSlice[Nat]) do have total(n)+3>=2*n proof induct n do case zero do \
      show total(n)+3>=2*n by arithmetic end case successor do have viewLength(xs)==viewLength(xs) \
      by reflexivity show total(n)+3>=2*n by induction end end end end";
-    "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
+    "fun use(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
      tryAppend(b,[7]) have bufferLength(b)==1 and old(bufferLength(b))==0 proof show \
      bufferLength(b)==1 and old(bufferLength(b))==0 by arithmetic end end";
     "fun use[n:Nat](xs:Array[Integer,n],k:Nat) requires forall i in iota(n). xs[i]>=0 requires \
@@ -74,12 +74,12 @@ let good =
     "fun use(n:Nat) do let m=n have total(m)+3>=2*m proof induct n do case zero do show \
      total(m)+3>=2*m by arithmetic end case successor do show total(m)+3>=2*m by induction end end \
      end end";
-    "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 do have \
+    "fun use(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 do have \
      bufferLength(b)==old(bufferLength(b)) proof show bufferLength(b)==old(bufferLength(b)) by \
      arithmetic end end";
     "fun use() do buffer b:Nat capacity 1 do assert tryAppend(b,[7]) have bufferValues(b)[0]==7 \
      proof show bufferValues(b)[0]==7 by arithmetic end end end";
-    "fun use(xs:borrow MutSlice[Nat]) do fill(xs,0) have forall i in iota(viewLength(xs)). \
+    "fun use(xs:borrow mut MutSlice[Nat]) do fill(xs,0) have forall i in iota(viewLength(xs)). \
      xs[i]==0 proof show forall i in iota(viewLength(xs)). xs[i]==0 by arithmetic end end";
     "theorem nested(x:Nat):x>=0 proof have x+1>0 proof show x+1>0 by arithmetic end show x>=0 by \
      arithmetic end";
@@ -93,12 +93,12 @@ let unproved =
      n>=0 by arithmetic end case successor do show n>=0 by arithmetic end end end end";
     "fun use() do buffer b:Nat capacity 0 do have true proof case bufferValues(b)[0]==0 do show \
      true by reflexivity else show true by reflexivity end end end end";
-    "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
+    "fun use(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
      tryAppend(b,[7]) have old(bufferValues(b))[0]==old(bufferValues(b))[0] proof show \
      old(bufferValues(b))[0]==old(bufferValues(b))[0] by reflexivity end end";
     "theorem same(x:Nat):x==x proof show x==x by reflexivity end fun use() do buffer b:Nat \
      capacity 0 do have true proof show true by same(bufferValues(b)[0]) end end end";
-    "fun use(b:borrow Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
+    "fun use(b:borrow mut Buffer[Nat]) requires bufferLength(b)==0 and bufferCapacity(b)>=1 do assert \
      tryAppend(b,[7]) have bufferLength(b)==old(bufferLength(b)) proof show \
      bufferLength(b)==old(bufferLength(b)) by arithmetic end end";
     "fun use(n:Nat) do have n>=0 proof induct n do case zero do have false by arithmetic show n>=0 \

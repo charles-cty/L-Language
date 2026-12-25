@@ -68,9 +68,9 @@ let cases =
           end with return x=>x get(k)=>k(5) end
         end|},
       Ok "5" );
-    ( {|fun len[A](b:borrow Buffer[A]) => (r:Nat) do return bufferLength(b) end
+    ( {|fun len[A](b:borrow mut Buffer[A]) => (r:Nat) do return bufferLength(b) end
         fun main() => (r:Nat) do
-          let f:fn(borrow Buffer[Nat])->Nat=len
+          let f:fn(borrow mut Buffer[Nat])->Nat=len
           buffer b:Nat capacity 2 do assert tryAppend(b,[7,8]) return f(b) end
         end|},
       Ok "2" );

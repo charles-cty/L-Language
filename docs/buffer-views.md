@@ -1,30 +1,11 @@
 # Buffer views and nested split borrows
 
-Use `mutView` to borrow a complete mutable scalar vector, a buffer's initialized
-prefix, or an existing exclusive slice:
-
-```text
-var xs:Array[Nat,3]=[3,7,11]
-let saved=xs
-borrow mutView(xs) as view do
-    view[1]:=view[0]+10
-end
-```
-
-After the borrow, `xs` is `[3,13,11]` and `saved` is `[3,7,11]`. A vector
-borrow creates one private snapshot to preserve value semantics. A buffer
-borrow or slice reborrow shares its existing storage. The whole view needs no
-split point or empty sibling. Its name must differ from the parent name.
-`bufferView` remains available for buffers.
-
-`view[i]:=value` has the same checked operation as `viewWrite(view,i,value)`.
-The target must be a direct exclusive slice binding. The index is evaluated
-first, then the value, then the write checks its bounds. A failure in the value
-therefore occurs before an out-of-range write is reported. Array and buffer
-bindings need a view before an indexed write. Read indices are also checked.
-
-See [mutable_view.l](../examples/mutable_view.l) for a complete program that
-passes a whole view to a function.
+Slices use the [downward borrow model](values-and-references.md). They expose
+an initialized interval. General values use `borrow mut value as reference`;
+`mutView`, `bufferView`, and split operations remain interval interfaces.
+Read a scalar with `view[i]`; write it with `view[i]:=value` or `viewWrite`.
+The index is evaluated before the value. The write checks bounds after both
+operands complete.
 
 A buffer can lend exclusive access to its initialized prefix:
 

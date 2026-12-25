@@ -172,6 +172,7 @@ and block resolve bound = function
             ( IndexAssign
                 (Option.value (List.assoc_opt name bound) ~default:name, expr index, expr value),
               bound )
+        | PlaceAssign (target, value) -> (PlaceAssign (expr target, expr value), bound)
         | Return x -> (Return (expr x), bound)
         | Assert x -> (Assert (expr x), bound)
         | HaveProof (claim, r) ->
@@ -211,6 +212,8 @@ and block resolve bound = function
                   view,
                   block resolve ((view, view) :: bound) body ),
               bound )
+        | Reference (mut, parent, view, body) ->
+            (Reference (mut, expr parent, view, block resolve ((view, view) :: bound) body), bound)
         | Region (name, kind, body) ->
             let local = if kind = None then bound else (name, name) :: bound in
             (Region (name, Option.map (typ resolve bound) kind, block resolve local body), bound)

@@ -1,9 +1,9 @@
-fun rewrite(left:borrow MutSlice[Nat],right:borrow MutSlice[Nat]) do
+fun rewrite(left:borrow mut MutSlice[Nat],right:borrow mut MutSlice[Nat]) do
     fill(left,17)
     fill(right,19)
 end
 
-fun grow(output:borrow Buffer[Nat])
+fun grow(output:borrow mut Buffer[Nat])
     requires bufferLength(output)<6
     ensures bufferValues(output)==concat(old(bufferValues(output)),[23])
 do

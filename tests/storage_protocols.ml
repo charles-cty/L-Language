@@ -19,8 +19,8 @@ let cases =
 end
 |},
       "[7,3]" );
-    ( {|effect Edit do edit:borrow Buffer[Nat] -> Nat end
-fun send[e:Edit](b:borrow Buffer[Nat]) => (r:Nat) effects {e} do return perform e.edit(b) end
+    ( {|effect Edit do edit:borrow mut Buffer[Nat] -> Nat end
+fun send[e:Edit](b:borrow mut Buffer[Nat]) => (r:Nat) effects {e} do return perform e.edit(b) end
 fun main() => (r:Bytes) do
  buffer b:Nat capacity 1 do
    let n=handle e:Edit in send[e](b) with return x=>x
@@ -31,7 +31,7 @@ fun main() => (r:Bytes) do
 end
 |},
       "[1,2,3]" );
-    ( {|effect Edit do edit:borrow MutSlice[Nat] -> () end
+    ( {|effect Edit do edit:borrow mut MutSlice[Nat] -> () end
 fun main() => (r:Bytes) do
  buffer b:Nat capacity 2 do
    assert tryAppend(b,[1,2])
@@ -45,8 +45,8 @@ fun main() => (r:Bytes) do
 end
 |},
       "[7,7]" );
-    ( {|fun edit[A](v:borrow MutSlice[A],x:A) do fill(v,x) end
-fun put[A](b:borrow Buffer[A],x:A) => (r:Bool) do return tryAppend(b,[x]) end
+    ( {|fun edit[A](v:borrow mut MutSlice[A],x:A) do fill(v,x) end
+fun put[A](b:borrow mut Buffer[A],x:A) => (r:Bool) do return tryAppend(b,[x]) end
 fun main() => (r:Bytes) do buffer b:Nat capacity 1 do
   let ok=put(b,2)
   borrow bufferView(b) as v do edit(v,7) end
@@ -66,12 +66,12 @@ end end
   return concat(bufferValues(a),bufferValues(b))
  end end end|},
       "[7,9]" );
-    ( {|fun edit[A](b:borrow Buffer[A],f:fn(borrow Buffer[A])->()) do f(b) end
+    ( {|fun edit[A](b:borrow mut Buffer[A],f:fn(borrow mut Buffer[A])->()) do f(b) end
  fun main() => (r:Bytes) do buffer b:Nat capacity 1 do assert tryAppend(b,[7])
- edit(b,fun(x:borrow Buffer[Nat])=>bufferTruncate(x,0))
+ edit(b,fun(x:borrow mut Buffer[Nat])=>bufferTruncate(x,0))
  return bufferValues(b) end end|},
       "[]" );
-    ( {|effect Edit do put:borrow Buffer[Nat] -> () end
+    ( {|effect Edit do put:borrow mut Buffer[Nat] -> () end
  fun main() => (r:Bytes) do buffer b:Nat capacity 1 do
  assert tryAppend(b,[1])
  handle e:Edit in perform e.put(b) with return x=>x put(x, k)=>k(bufferTruncate(x,0)) end
@@ -82,28 +82,28 @@ end end
 
 let unsafe =
   [
-    {|fun bad(b:borrow Buffer[Nat]) do let borrow p=(b,b) end|};
-    {|fun bad(b:borrow Buffer[Nat]) => (r:fn()->Nat) do let borrow f=fun()=>bufferLength(b) return f end|};
-    {|fun bad(b:borrow Buffer[Nat]) do let borrow f=fun()=>bufferLength(b)
+    {|fun bad(b:borrow mut Buffer[Nat]) do let borrow p=(b,b) end|};
+    {|fun bad(b:borrow mut Buffer[Nat]) => (r:fn()->Nat) do let borrow f=fun()=>bufferLength(b) return f end|};
+    {|fun bad(b:borrow mut Buffer[Nat]) do let borrow f=fun()=>bufferLength(b)
    borrow bufferView(b) as v do let n=f() end end|};
-    {|fun bad(b:borrow Buffer[Nat]) do let borrow f=fun(x:borrow Buffer[Nat])=>bufferLength(b) let n=f(b) end|};
-    {|fun bad(b:borrow Buffer[Nat]) do let borrow f=fun()=>bufferLength(b) let alias=f end|};
-    {|fun bad(a:borrow Buffer[Nat],b:borrow Buffer[Nat]) do let borrow p=(a,b)
+    {|fun bad(b:borrow mut Buffer[Nat]) do let borrow f=fun(x:borrow mut Buffer[Nat])=>bufferLength(b) let n=f(b) end|};
+    {|fun bad(b:borrow mut Buffer[Nat]) do let borrow f=fun()=>bufferLength(b) let alias=f end|};
+    {|fun bad(a:borrow mut Buffer[Nat],b:borrow mut Buffer[Nat]) do let borrow p=(a,b)
     borrow bufferView(a) as v do let n=bufferLength(p.0) end end|};
-    {|fun bad(a:borrow Buffer[Nat],b:borrow Buffer[Nat]) do let borrow p=(a,b)
+    {|fun bad(a:borrow mut Buffer[Nat],b:borrow mut Buffer[Nat]) do let borrow p=(a,b)
     let q=p end|};
-    {|fun bad[A](a:borrow Buffer[A]) => (r:A) do return a end|};
-    {|fun bad[A](a:borrow Buffer[A]) do let x=tryAppend(a,[1]) end|};
-    {|effect Bad do send:borrow Buffer[Nat] -> ! end fun main() do end|};
-    {|effect Bad do send:() -> borrow Buffer[Nat] end fun main() do end|};
-    {|effect Bad do send:borrow Buffer[Nat] -> () end
-   fun bad(a:borrow Buffer[Nat]) do handle e:Bad in perform e.send(a) with return x=>x
+    {|fun bad[A](a:borrow mut Buffer[A]) => (r:A) do return a end|};
+    {|fun bad[A](a:borrow mut Buffer[A]) do let x=tryAppend(a,[1]) end|};
+    {|effect Bad do send:borrow mut Buffer[Nat] -> ! end fun main() do end|};
+    {|effect Bad do send:() -> borrow mut Buffer[Nat] end fun main() do end|};
+    {|effect Bad do send:borrow mut Buffer[Nat] -> () end
+   fun bad(a:borrow mut Buffer[Nat]) do handle e:Bad in perform e.send(a) with return x=>x
       send(b, k)=>do k(()) bufferTruncate(b,0) end end end|};
-    {|effect Bad do send:borrow Buffer[Nat] -> () end
-   fun bad(a:borrow Buffer[Nat]) do handle e:Bad in perform e.send(a) with return x=>x
+    {|effect Bad do send:borrow mut Buffer[Nat] -> () end
+   fun bad(a:borrow mut Buffer[Nat]) do handle e:Bad in perform e.send(a) with return x=>x
       send(b, k)=>k(bufferTruncate(a,0)) end end|};
-    {|effect Bad do send:borrow Buffer[Nat] -> Nat end
-   fun bad(a:borrow Buffer[Nat]) => (r:Nat) do
+    {|effect Bad do send:borrow mut Buffer[Nat] -> Nat end
+   fun bad(a:borrow mut Buffer[Nat]) => (r:Nat) do
      return handle r:Reader[Nat] in handle e:Bad in perform e.send(a) with return x=>x
        send(b, k)=>k(perform r.get()) end with return x=>x get(k)=>k(bufferLength(a)) end end|};
   ]
@@ -123,8 +123,8 @@ let () =
     unsafe;
   let stale =
     parse_and_check
-      {|effect Edit do put:borrow Buffer[Nat] -> () end
-   fun test(b:borrow Buffer[Nat]) requires bufferLength(b)==1 ensures bufferLength(b)==1 do
+      {|effect Edit do put:borrow mut Buffer[Nat] -> () end
+   fun test(b:borrow mut Buffer[Nat]) requires bufferLength(b)==1 ensures bufferLength(b)==1 do
    handle e:Edit in perform e.put(b) with return x=>x put(x, k)=>k(bufferTruncate(x,0)) end end|}
   in
   ensure (not (Prove.success (Prove.run stale))) "resumption must return updated state";

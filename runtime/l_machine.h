@@ -29,6 +29,7 @@ struct LMFrame {
   LMContinuation *continuation;
   LMContinuation *clause;
   int code, pc;
+  bool references;
   LMFrame *(*step)(LContext *,LMFrame *);
   void (*relocate)(LContext *,LMFrame *,LMFrame *);
 };
@@ -178,6 +179,7 @@ static void lm_check_guards(LContext *ctx,LMFrame *f,LValue value) {
   }
 }
 static bool lm_can_tail(LMFrame *f) {
+  if(f->references) return false;
   for(LMCleanup *c=f->cleanups;c;c=c->previous) if(c->delimiter || c->store) return false;
   return true;
 }
@@ -207,7 +209,7 @@ static LValue lm_relocate_slice(LMFrame *next,LMFrame *old,LValue value) {
   return value;
 }
 static LValue lm_relocate_value(LContext *ctx,LMFrame *next,LMFrame *old,LValue value) {
-  if(value.tag==L_EFFECT || value.tag==L_STORE || value.tag==L_RESUMPTION) return value;
+  if(value.tag==L_EFFECT || value.tag==L_STORE || value.tag==L_RESUMPTION || value.tag==L_REFERENCE) return value;
   if(value.tag!=L_STORAGE) return l_copy(ctx,&next->inputs,value);
   for(LMCleanup *c=old->cleanups;c;c=c->previous) {
     if(c->arena && c->arena==value.owner) {

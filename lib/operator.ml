@@ -51,7 +51,11 @@ type primitive =
   | `StorePush
   | `StoreTake
   | `StoreSize
-  | `DropOwned ]
+  | `DropOwned
+  | `RefRead
+  | `RefWrite
+  | `RefBorrow ]
+(* References are internal operations. Source uses ordinary reads and writes. *)
 
 type t = [ binary | unary | quantifier | primitive ]
 
@@ -142,6 +146,9 @@ let name : [< t ] -> string = function
   | `StoreTake -> "storeTake"
   | `StoreSize -> "storeSize"
   | `DropOwned -> "drop"
+  | `RefBorrow -> "$borrow"
+  | `RefRead -> "$read"
+  | `RefWrite -> "$write"
 
 (* Every builtin reachable from source spelling. *)
 let builtins : builtin list =

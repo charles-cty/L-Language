@@ -1,4 +1,4 @@
-fun increase(view:borrow MutSlice[Nat]) do
+fun increase(view:borrow mut MutSlice[Nat]) do
     var i:Nat=0
     while i<viewLength(view) do
         view[i]:=view[i]+1

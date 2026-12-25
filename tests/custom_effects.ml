@@ -72,7 +72,7 @@ let () =
     "a latent request bypassed its operation contract";
   let borrowed =
     {|effect Edit do
-        clear: borrow Buffer[Nat] -> ()
+        clear: borrow mut Buffer[Nat] -> ()
           requires (b) bufferLength(b)>0
           resumes (b, result) bufferLength(b)==0 and bufferCapacity(b)==old(bufferCapacity(b))
           modifies {request}
@@ -135,7 +135,7 @@ let good =
        (r:Nat) ensures r==19 do return handle e:Stop[Nat] in abort[e](19) with return value=>0 \
        stop(error)=>error end end",
       "19" );
-    ( "effect Stop[E] do stop:E -> ! end fun abort[e:Stop[Nat]](b:borrow Buffer[Nat],x:Nat) \
+    ( "effect Stop[E] do stop:E -> ! end fun abort[e:Stop[Nat]](b:borrow mut Buffer[Nat],x:Nat) \
        effects {e} requires bufferLength(b)<bufferCapacity(b) ensures false on e.stop(error) \
        ensures error==x and bufferValues(b)==concat(old(bufferValues(b)),[x]) do assert \
        tryAppend(b,[x]) perform e.stop(x) end fun main() => (r:Bytes) do buffer b:Nat capacity 1 \
@@ -189,7 +189,7 @@ let good =
 let bad =
   [
     "effect Nat[A] do ask:A -> A end";
-    "effect Ask[A] do ask:A -> A end fun read[e:Ask[Nat]](b:borrow Buffer[Nat]) => (r:Nat) effects \
+    "effect Ask[A] do ask:A -> A end fun read[e:Ask[Nat]](b:borrow mut Buffer[Nat]) => (r:Nat) effects \
      {e} do return perform e.ask(0) end fun main() => (r:Nat) do buffer b:Nat capacity 1 do return \
      handle s:Ask[Nat] in read[s](b) with return x=>x ask(v, k) =>k(bufferLength(b)) end end end";
     "effect Ask[A] do ask:() -> Nat end fun get[B,e:Ask[B]](x:B) => (r:Nat) effects {e} do return \

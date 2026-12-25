@@ -114,7 +114,7 @@ A lambda in a buffer or slice scope may use immutable snapshots or unrelated
 values. Capturing an outer resource,
 a mutable location, or an effect with an overlapping/unknown resource footprint
 remains rejected for ordinary closures. A [scoped borrowed
-function](borrowed-arrows.md#scoped-resource-bindings) uses hidden resource
+function](borrowed-arrows.md#local-helpers) uses hidden resource
 arguments and may only be invoked while the underlying access is valid.
 
 ## Stack and copy bounds

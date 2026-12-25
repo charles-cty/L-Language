@@ -126,7 +126,7 @@ let rec expression_json (e : Syntax.expr) =
                arms);
         ]
   | Block body -> `List [ `String "block"; block_json body ]
-  | Resume _ | Perform _ | Handle _ ->
+  | Perform _ | Handle _ ->
       Diagnostic.error e.span "effectful expressions cannot occur in module interfaces"
 
 and block_json body =
@@ -177,6 +177,8 @@ and type_json (ty : Syntax.typ) =
   | Result (a, b) -> `List [ `String "result"; type_json a; type_json b ]
   | Never -> `List [ `String "never" ]
   | Function (ps, r, _) -> `List [ `String "function"; `List (List.map type_json ps); type_json r ]
+  | AffineFunction (ps, r, _) ->
+      `List [ `String "affine-function"; `List (List.map type_json ps); type_json r ]
   | Ranked (callback, ranks) ->
       `List [ `String "ranked"; type_json callback; `List (List.map expression_json ranks) ]
 
@@ -214,8 +216,10 @@ let rec annotations body =
         | Syntax.Branch (_, yes, no) -> ((0, 0, 0), [ yes; no ])
         | Syntax.Borrow (_, _, _, _, _, body)
         | Syntax.BufferView (_, _, body)
+        | Syntax.MutView (_, _, body)
+        | Syntax.Reference (_, _, _, body)
         | Syntax.Buffer (_, _, _, body)
-        | Syntax.Region (_, body) ->
+        | Syntax.Region (_, _, body) ->
             ((0, 0, 0), [ body ])
         | _ -> ((0, 0, 0), [])
       in

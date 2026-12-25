@@ -71,7 +71,7 @@ let good =
             i<j implies result[i]<=result[j] by arithmetic
         return result
       end|};
-    "fun snapshot(xs:borrow MutSlice[Nat])requires viewLength(xs)==2 requires sorted(values(xs)) \
+    "fun snapshot(xs:borrow mut MutSlice[Nat])requires viewLength(xs)==2 requires sorted(values(xs)) \
      ensures sorted(old(values(xs)))do viewWrite(xs,0,7)viewWrite(xs,1,3)end";
   ]
 
@@ -91,7 +91,7 @@ let bad =
      xs:=[2,1]return xs end";
     "fun shape[n:Nat](xs:Array[I64,n],mask:Array[Bool,3])requires sorted(xs)ensures \
      sorted(compress(mask,xs))do end";
-    "fun stale(xs:borrow MutSlice[Nat])requires viewLength(xs)==2 requires \
+    "fun stale(xs:borrow mut MutSlice[Nat])requires viewLength(xs)==2 requires \
      sorted(values(xs))ensures sorted(values(xs))do viewWrite(xs,0,7)viewWrite(xs,1,3)end";
     "fun shadow[n:Nat](xs:Array[I64,n]) => (r:Array[I64,n])ensures sorted(r)do let \
      sort=fun(x:Array[I64,n])=>x return sort(xs)end";
