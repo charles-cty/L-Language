@@ -9,6 +9,36 @@ shape, arithmetic, and allocation checks. Source code cannot turn an unproved
 contract into permission to remove those checks. The frontend, verifier, code
 generator, primitive implementations, and runtime are trusted components.
 
+## Language features
+
+- **Shape and rank.** Array types carry dimensions. For a matrix of type
+  `Array[Integer,m,n]`, [`rank(sum,1)(a)`](examples/row_totals.l) applies
+  `sum` to each row and produces a vector of length `m`.
+  The [rank operator](docs/rank.md) also works with user-defined functions.
+- **[Mutable value semantics](docs/affine-values.md).** After `var b=a` copies
+  an array value, `b:=update(b,0,42)` changes only `b`. The compiler can
+  [reuse storage](docs/native-memory.md) when it preserves this behavior.
+- **[Lexical regions](docs/regions.md) and disjoint borrows.** Regions limit
+  the lifetime of local storage. [`splitMut`](examples/split_mut.l) gives
+  exclusive access to two disjoint slices and suspends access to the parent
+  array until the borrow ends.
+- **[Algebraic effects](docs/custom-effects.md) and [affine effect handlers](examples/affine_effects.l).**
+  A handler can resume a captured continuation at most once. In
+  `ask(k)=>k(5)+1`, the handler supplies `5` to the suspended computation,
+  then adds `1` to its result. [Polymorphic effect rows](docs/effect-rows.md)
+  let a higher-order function carry the effects of its callbacks.
+- **[Affine functions](docs/affine-values.md#single-use).** A function of type
+  `affine fn(A)->B` can be called at most once or left unused. Passing it
+  by value transfers the right to call it.
+- **[Modular implicits](docs/implicit-evidence.md).** A generic function can
+  require `T:Add` to use `+` on values of type `T`. At each call, the compiler
+  selects a matching implicit module from lexical scope. It rejects missing
+  or ambiguous implementations.
+- **[Contracts and proofs](docs/function-proofs.md).** Programs and
+  specifications share array operations. For example, [stable selection](docs/stable-selection.md)
+  shows how to prove that a buffer loop and an array expression both select
+  exactly the matching elements in input order.
+
 ## Build and test
 
 Use Linux or WSL with OCaml 5.2 or later and Dune 3.16 or later. Install the OCaml package
