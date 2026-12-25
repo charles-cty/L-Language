@@ -1330,6 +1330,19 @@ let lower ?(reachable_only = false) ?owner admitted ~entry =
         let before, x = operand x in
         let after, out = value (call "l_project" [ x; int index ]) in
         (before @ after, out)
+    | Access ({source=`ViewAt;_}, [view; index]) when Native_access.scalar (Cbpv.result_type t) ->
+        let before, values = operands [view; index] in
+        let slice = List.hd values and index = raw (List.nth values 1) in
+        let after, result =
+          scalar_value (Cbpv.result_type t)
+            (call "l_view_lane" [slice; index; lane (Cbpv.result_type t)])
+        in
+        (before @ after, result)
+    | Access ({source=`ViewWrite;_}, [view; index; item]) when Native_access.scalar item.typ ->
+        let before, values = operands [view; index; item] in
+        let slice = List.hd values and index = raw (List.nth values 1)
+        and item_value = raw (List.nth values 2) in
+        (before @ [Eval (call "l_view_store" [slice; index; item_value; lane item.typ])], unit)
     | Access (definition, args) ->
         let before, values = operands args in
         let target = List.hd values in

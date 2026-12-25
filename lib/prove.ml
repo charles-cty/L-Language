@@ -7280,6 +7280,33 @@ let prove_function ~normalized ~establish ?(recursion = false) ?(on_descent = fu
               (IntMap.add buffer.uid (Op (`BufferState, [ capacity; Op (`Vector, []) ])) env)
               (Op (`BufferStateRules, []) :: context)
               body post)
+    | Lend (parent, Storage.Whole view, body)
+      when match parent.typ with Array _ -> true | _ -> false ->
+        let contents = logical env (V (parent.uid, parent.typ)) in
+        let length = normalize (Op (`Size, [ contents ])) in
+        let root = !fresh in
+        decr fresh;
+        let aliases = Option.value (Hashtbl.find_opt root_aliases parent.uid) ~default:[] in
+        Hashtbl.replace root_aliases parent.uid (root :: aliases);
+        let view_value = Op (`ViewState, [ N (Z.of_int root); N Z.zero; length ]) in
+        let env =
+          IntMap.add root (Op (`BufferState, [ length; contents ])) env
+          |> IntMap.add view.uid view_value
+        in
+        let leave after context =
+          let contents =
+            logical after (Op (`BufferValues, [ V (root, Storage (Scalar Syntax.Unit, Owner)) ]))
+          in
+          (IntMap.remove root after |> IntMap.remove view.uid |> IntMap.add parent.uid contents,
+           context)
+        in
+        nested ~leave env (Op (`BufferStateRules, []) :: context) body post
+    | Lend (parent, Storage.Whole view, body) when Option.is_some (view_state env parent) ->
+        let root, _, _, offset, length = Option.get (view_state env parent) in
+        let view_value = Op (`ViewState, [ N (Z.of_int root); offset; length ]) in
+        nested
+          ~leave:(fun env context -> (IntMap.remove view.uid env, context))
+          (IntMap.add view.uid view_value env) context body post
     | Lend (parent, Storage.Whole view, body) -> (
         match IntMap.find_opt parent.uid env with
         | Some (Op (`BufferState, [ _; contents ])) ->

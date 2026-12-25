@@ -112,6 +112,7 @@ let write ~runtime ~output ?(limits = Interpret.default_limits) program =
 let build ?profile ?owner ~runtime ~output ?(sanitize = false) ?limits ?reachable_only admitted ~entry =
   let program = Lower.lower ?owner ?reachable_only admitted ~entry in
   let program = {program with functions=List.map Native_slots.simplify_function program.functions} in
+  let program = {program with functions=List.map Native_ticks.simplify_function program.functions} in
   let program =
     if Native_machine.required program then program else Native_slots.allocate program
   in

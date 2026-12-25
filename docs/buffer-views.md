@@ -1,5 +1,31 @@
 # Buffer views and nested split borrows
 
+Use `mutView` to borrow a complete mutable scalar vector, a buffer's initialized
+prefix, or an existing exclusive slice:
+
+```text
+var xs:Array[Nat,3]=[3,7,11]
+let saved=xs
+borrow mutView(xs) as view do
+    view[1]:=view[0]+10
+end
+```
+
+After the borrow, `xs` is `[3,13,11]` and `saved` is `[3,7,11]`. A vector
+borrow creates one private snapshot to preserve value semantics. A buffer
+borrow or slice reborrow shares its existing storage. The whole view needs no
+split point or empty sibling. Its name must differ from the parent name.
+`bufferView` remains available for buffers.
+
+`view[i]:=value` has the same checked operation as `viewWrite(view,i,value)`.
+The target must be a direct exclusive slice binding. The index is evaluated
+first, then the value, then the write checks its bounds. A failure in the value
+therefore occurs before an out-of-range write is reported. Array and buffer
+bindings need a view before an indexed write. Read indices are also checked.
+
+See [mutable_view.l](../examples/mutable_view.l) for a complete program that
+passes a whole view to a function.
+
 A buffer can lend exclusive access to its initialized prefix:
 
 ```text
@@ -27,12 +53,14 @@ initialized elements. Spare capacity is never exposed. The full function is in
 
 | Construct | Behavior |
 |---|---|
+| `borrow mutView(parent) as view do ... end` | Suspend a mutable vector, buffer, or slice and lend its complete initialized interval. |
 | `borrow bufferView(b) as view do ... end` | Suspend the buffer permission and lend its initialized prefix. |
 | `borrow splitMutChecked(parent,k) as (left,right) do ... end` | Check `0 <= k <= length(parent)` at runtime, then lend the two half-open intervals. |
 | `borrow splitMut(parent,k) as (left,right) do ... end` | Require the split bound at execution admission, then retain runtime checks. |
 | `viewLength(view)` | Read the view's relative length without allocation. |
 | `view[i]` | Check the relative index and read one scalar element. |
 | `viewWrite(view,i,value)` | Evaluate the arguments, check the relative index, then write one scalar element. |
+| `view[i]:=value` | Write through a direct slice binding with the same evaluation order and checks as `viewWrite`. |
 | `fill(view,value)` | Write every element in the borrowed interval. |
 | `values(view)` | Allocate an ordinary immutable snapshot of the interval. |
 
@@ -112,6 +140,8 @@ The example's append and separation assertions pass the scoped state rules.
 Development mode retains the same memory-safety checks when other functional
 goals remain unresolved.
 
+[mutable_views.ml](../tests/mutable_views.ml) checks whole borrows, indexed
+writes, reborrows, snapshots, modules, failure order, proofs, and budgets.
 [buffer_views.ml](../tests/buffer_views.ml) checks prefix/capacity separation,
 empty and endpoint views, relative access, nested separation, suspension and
 escape rejection, snapshots, regions, modules, Reader/Fail cleanup, budget and

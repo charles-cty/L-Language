@@ -39,9 +39,10 @@ type compiled = {
 let local_loop body =
   let slots=ref 0 in
   let rec safe = function
-    | Call (("l_tick_at"|"l_charge"|"l_fail"|"l_nat64"|"l_number"|"l_bool"|"l_truth"
+    | Call (("l_tick_at"|"l_try_ticks"|"l_charge"|"l_fail"|"l_nat64"|"l_number"|"l_bool"|"l_truth"
       |"l_add64"|"l_sub64"|"l_mul64"|"l_div64"|"l_coordinate"|"l_index_one"
-      |"l_lane_at"|"l_put"|"l_append_one"|"l_selected_lane"|"l_checked_lane"|"l_range_at"),args) ->
+      |"l_lane_at"|"l_put"|"l_append_one"|"l_selected_lane"|"l_checked_lane"|"l_range_at"
+      |"l_view_lane"|"l_view_store"|"l_unit"),args) ->
         List.for_all safe args
     | Id _ | Int _ | Text _ -> true
     | Field(x,_) | Not x | Void x | Address x -> safe x

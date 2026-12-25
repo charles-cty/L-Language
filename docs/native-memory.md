@@ -9,10 +9,10 @@ observable results.
 
 ## Layout and ownership
 
-[The C runtime](../runtime/l_runtime.h) stores Nat, I64 and Bool in 64-bit
-lanes when the element type is known. A descriptor tag identifies the lane
-type. A read reconstructs a tagged scalar. A write checks the tag. General
-value arrays, some generic and tail builder results, argument packs and
+[The C runtime](../runtime/l_runtime.h) stores Nat and I64 in 64-bit lanes and
+Bool in byte lanes when the element type is known. A descriptor tag identifies
+the lane type. General reads reconstruct a tagged scalar. A write checks the
+tag. General value arrays, some generic and tail builder results, argument packs and
 shape metadata use full descriptors. Operations accept both representations.
 An empty vector needs no backing allocation.
 
@@ -28,8 +28,19 @@ compiler determines whether a write is exclusive.
 | Ordinary promotion into a closure, store, result or outer region | Recursively copy descriptors, scalar lanes and shape metadata. |
 | Return a full packed vector owned by the exiting arena | Move its record into the caller's result arena. |
 | Replace a private vector tree | After successful checks, release the old tree unless the update reused it. |
-| Borrow an initialized buffer prefix or split an existing view | Keep the owner's storage. Check relative bounds and suspend the parent. |
-| Split an ordinary mutable vector or take a buffer snapshot | Allocate an independent copy. |
+| Borrow an initialized buffer prefix, reborrow a view, or split an existing view | Keep the owner's storage. Check relative bounds and suspend the parent. |
+| Borrow or split an ordinary mutable vector, or take a buffer snapshot | Allocate an independent copy. |
+
+Native slice reads and writes with a known Bool, Nat, or I64 element type use
+scalar helpers. The helpers check the index and access a packed lane directly.
+They also accept descriptor vectors produced by generic code. The compiler
+keeps the scalar result in a C scalar local.
+
+The native backend batches step checks across scalar declarations that cannot
+fail or change state. If the remaining budget fits the complete batch, it
+charges that batch once and records its final source location. Otherwise it
+executes the original checks in order. A fallible operation ends a batch.
+This keeps the original step charges, failure order, and budget diagnostics.
 
 The [control machine](../runtime/l_machine.h) can transfer a slice's record
 on a tail call. The record identifies the whole allocation even for an

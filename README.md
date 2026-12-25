@@ -66,6 +66,12 @@ Use `region` to set an explicit lifetime. Before cleanup, the runtime
 promotes values assigned to outer variables to the enclosing region.
 The compiler rejects captures that let scoped resources escape.
 
+Use `borrow mutView(a) as view do ... end` to borrow a complete mutable scalar
+vector, a buffer's initialized prefix, or an existing slice. Read an element
+with `view[i]` and write it with `view[i]:=value`. The parent stays suspended
+until the view scope ends. The [mutable-view example](examples/mutable_view.l)
+passes the view to a helper and preserves an earlier array snapshot.
+
 L uses Syntactic Control of Interference (SCI) to check mutable borrows.
 `splitMut` checks the split point and lends exclusive access to two disjoint
 slices. The parent stays suspended until both borrows end. Index checks

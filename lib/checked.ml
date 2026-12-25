@@ -5129,6 +5129,13 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                 | Array (_, [ Dynamic _ ]) -> guard s.span "assignment preserves vector length"
                 | _ -> ());
                 (Set (b, x), env, requires)
+            | Syntax.IndexAssign (name, index, value) ->
+                let view = Syntax.expr s.span (Syntax.Name name) in
+                let expression = Syntax.expr s.span (Syntax.Tuple []) in
+                let write =
+                  primitive env context caller expression "viewWrite" [ view; index; value ] None
+                in
+                (Eval write, env, requires)
             | Syntax.Return x ->
                 let expected = return_type () in
                 let x = contextual env context caller expected x in
@@ -5404,15 +5411,23 @@ let elaborate ~interface_only (syntax : Syntax.program) =
                     (fun () -> check ((left.name, left) :: (right.name, right) :: env) context body)
                 in
                 (Lend (parent, Storage.Split (cut, left, right), body), env, requires)
-            | Syntax.BufferView (name, view, body) ->
+            | (Syntax.BufferView (name, view, body) | Syntax.MutView (name, view, body)) as borrow ->
                 let parent = lookup s.span env name in
-                let scalar =
-                  match parent.typ with
-                  | Storage (scalar, Owner) -> scalar
-                  | _ -> error s.span "bufferView requires a scoped buffer"
+                let scalar, root, path =
+                  match borrow, parent.typ with
+                  | _, Storage (scalar, Owner) -> (scalar, parent.uid, [])
+                  | Syntax.MutView _, Array (Scalar scalar, [ _ ]) when parent.mutable_ ->
+                      require s.span (numeric scalar || scalar = Syntax.Bool)
+                        "mutView supports numeric and Bool elements";
+                      guard ~fault:false s.span "borrow snapshot allocation";
+                      (Scalar scalar, parent.uid, [])
+                  | Syntax.MutView _, Storage (scalar, Interval (root, path)) ->
+                      (scalar, root, path)
+                  | Syntax.BufferView _, _ -> error s.span "bufferView requires a scoped buffer"
+                  | _ -> error s.span "mutView requires a mutable scalar vector, buffer, or slice"
                 in
-                require s.span (name <> view) "view name must differ from its buffer";
-                let view = bind view (Storage (scalar, Interval (parent.uid, []))) in
+                require s.span (name <> view) "view name must differ from its parent";
+                let view = bind view (Storage (scalar, Interval (root, path))) in
                 Hashtbl.add frozen parent.uid ();
                 let body, _ =
                   Fun.protect

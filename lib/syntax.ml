@@ -66,6 +66,7 @@ and stmt_node =
   | Loan of string * expr
   | Let of bool * string * typ option * expr
   | Assign of string * expr
+  | IndexAssign of string * expr * expr
   | Return of expr
   | Assert of expr
   | HaveProof of expr * proof_reference
@@ -74,6 +75,7 @@ and stmt_node =
   | Branch of expr * stmt list * stmt list
   | Borrow of bool * string * expr * string * string * stmt list
   | BufferView of string * string * stmt list
+  | MutView of string * string * stmt list
   | Region of string * typ option * stmt list
   | Buffer of string * scalar * expr * stmt list
   | Unpack of string * string * expr
@@ -551,6 +553,8 @@ let rec yield_tail = function
       [ { statement = Borrow (checked, parent, cut, left, right, yield_tail body); span } ]
   | [ { statement = BufferView (parent, view, body); span } ] ->
       [ { statement = BufferView (parent, view, yield_tail body); span } ]
+  | [ { statement = MutView (parent, view, body); span } ] ->
+      [ { statement = MutView (parent, view, yield_tail body); span } ]
   | first :: rest -> first :: yield_tail rest
 
 let rec logical_block = function
@@ -1015,7 +1019,7 @@ and statement p =
     | "borrow" ->
         ignore (take p);
         let operation = (take p).text in
-        if operation = "bufferView" then (
+        if operation = "bufferView" || operation = "mutView" then (
           expect p "(";
           let parent = identifier p in
           expect p ")";
@@ -1024,10 +1028,11 @@ and statement p =
           expect p "do";
           let body = statements p [ "end" ] in
           expect p "end";
-          BufferView (parent, view, body))
+          if operation = "mutView" then MutView (parent, view, body)
+          else BufferView (parent, view, body))
         else (
           if operation <> "splitMut" && operation <> "splitMutChecked" then
-            error at "borrow requires bufferView, splitMut, or splitMutChecked";
+            error at "borrow requires mutView, bufferView, splitMut, or splitMutChecked";
           expect p "(";
           let parent = identifier p in
           expect p ",";
@@ -1075,7 +1080,14 @@ and statement p =
         let name = identifier p in
         expect p ":=";
         Assign (name, expression p 0)
-    | _ -> Eval (expression p 0)
+    | _ ->
+        let target = expression p 0 in
+        if accept p ":=" then (
+          match target.node with
+          | Index ({ node = Name name; _ }, index) ->
+              IndexAssign (name, index, expression p 0)
+          | _ -> error target.span "indexed assignment requires a direct slice binding")
+        else Eval target
   in
   { statement; span = at }
 

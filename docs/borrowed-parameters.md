@@ -1,6 +1,18 @@
 # Borrowed resource parameters
 
-Named functions can receive exclusive slices and scoped buffers:
+Named functions can receive exclusive slices and scoped buffers.
+
+These storage parameters differ from a read-only [`borrow T`](affine-values.md)
+parameter, which can observe ordinary values such as records and sums.
+`Buffer[T]` and `MutSlice[T]` currently hold numeric or Bool elements. Whole
+views and indexed writes apply to this sequence storage. General exclusive
+borrows of arbitrary records and their mutable fields need further rules.
+
+Pass a complete mutable vector through `borrow mutView(xs) as view do ... end`.
+Inside that scope, use `rewrite(view,other)` when the two arguments have
+disjoint permissions. A helper can write `view[i]:=value` or call `viewWrite`.
+The [mutable-view example](../examples/mutable_view.l) uses a single borrowed
+parameter to update every element.
 
 ```text
 fun rewrite(left:borrow MutSlice[Nat],right:borrow MutSlice[Nat]) do

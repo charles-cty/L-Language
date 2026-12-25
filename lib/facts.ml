@@ -631,11 +631,17 @@ let project program =
               let after = block ?yield_to { scope with region } inner body in
               merge state after
           | Lend (parent, Storage.Whole view, body) ->
+              read scope parent.uid;
               let region = fresh "region" (parent.name ^ ".view") statement.span in
               add "RegionParent" [ region; scope.region ];
               binding view;
               record_view view;
-              resource 0 parent.uid region view.uid;
+              let root =
+                match parent.typ with
+                | Storage (_, Interval (root, _)) -> root
+                | _ -> parent.uid
+              in
+              resource 0 root region view.uid;
               Hashtbl.replace resource_owners view.uid scope.owner;
               add "Def" [ view.uid; id ];
               add "ResourceValue" [ view.uid; view.uid ];
@@ -647,8 +653,9 @@ let project program =
               in
               let after = block ?yield_to { scope with region } inner body in
               let state = merge state after in
+              write scope parent.uid;
               version scope state statement.span parent
-                (fresh "value" "buffer view result" statement.span)
+                (fresh "value" "whole view result" statement.span)
           | Lend (parent, Storage.Split (cut, left, right), body) ->
               let state, _ = visit scope state cut in
               read scope parent.uid;

@@ -168,6 +168,10 @@ and block resolve bound = function
         | Unpack (w, name, x) -> (Unpack (w, name, expr x), (w, w) :: (name, name) :: bound)
         | Assign (name, x) ->
             (Assign (Option.value (List.assoc_opt name bound) ~default:name, expr x), bound)
+        | IndexAssign (name, index, value) ->
+            ( IndexAssign
+                (Option.value (List.assoc_opt name bound) ~default:name, expr index, expr value),
+              bound )
         | Return x -> (Return (expr x), bound)
         | Assert x -> (Assert (expr x), bound)
         | HaveProof (claim, r) ->
@@ -197,6 +201,12 @@ and block resolve bound = function
               bound )
         | BufferView (parent, view, body) ->
             ( BufferView
+                ( Option.value (List.assoc_opt parent bound) ~default:parent,
+                  view,
+                  block resolve ((view, view) :: bound) body ),
+              bound )
+        | MutView (parent, view, body) ->
+            ( MutView
                 ( Option.value (List.assoc_opt parent bound) ~default:parent,
                   view,
                   block resolve ((view, view) :: bound) body ),

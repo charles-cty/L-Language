@@ -54,6 +54,8 @@
   multi_effects
   generic_effects
   buffer_views
+  mutable_views
+  native_ticks
   buffer_contracts
   borrowed_parameters
   borrowed_arrows

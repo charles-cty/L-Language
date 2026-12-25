@@ -147,6 +147,14 @@ static void l_tick_at(LContext *ctx, const char *site) {
   ctx->step_site = site;
   l_tick(ctx);
 }
+/* A batch may cross only operations that cannot fail or change program state.
+   The caller retains the original ticks when the budget is too small. */
+static inline bool l_try_ticks(LContext *ctx, size_t count, const char *last_site) {
+  if(ctx->steps>ctx->step_limit || count>ctx->step_limit-ctx->steps) return false;
+  ctx->steps+=count;
+  ctx->step_site=last_site;
+  return true;
+}
 static void l_enter(LContext *ctx) {
   if (ctx->depth>=128) l_fail("ResourceExhausted: native call depth");
   ctx->depth++;
@@ -650,6 +658,26 @@ static LValue l_view_write(LValue view, LValue index, LValue value) {
   if(index.number<0 || (uint64_t)index.number>=view.length) l_fail("BoundsError");
   l_put(view,(size_t)index.number,value);
   return l_unit();
+}
+/* The element type is fixed by the checked slice. Retain the descriptor
+   fallback for scalar vectors returned through generic code. */
+static inline int64_t l_view_lane(LValue view,int64_t index,LTag element) {
+  if(index<0 || (uint64_t)index>=view.length) l_fail("BoundsError");
+  if(view.packed==element) {
+    if(element==L_BOOL) return view.booleans[index];
+    return view.scalars[index];
+  }
+  LValue value=l_get(view,(size_t)index);
+  if(value.tag!=element) l_fail("invalid scalar read");
+  return value.number;
+}
+static inline void l_view_store(LValue view,int64_t index,int64_t value,LTag element) {
+  if(element==L_NAT) value=l_nat64(value);
+  if(index<0 || (uint64_t)index>=view.length) l_fail("BoundsError");
+  if(view.packed==element) {
+    if(element==L_BOOL) view.booleans[index]=(uint8_t)value;
+    else view.scalars[index]=value;
+  } else l_put(view,(size_t)index,l_number(element,value));
 }
 static bool l_equal(LValue a, LValue b) {
   if (a.tag != b.tag) return false;

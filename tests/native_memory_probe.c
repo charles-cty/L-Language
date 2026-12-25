@@ -49,6 +49,25 @@ int main(void) {
   assert(jobs[0].sum==7 && jobs[1].sum==5);
   assert(l_get(moved,1).number==11 && l_get(snapshot,1).number==7);
   assert(ctx.allocated==14);
+
+  /* Typed slice access must also accept descriptor vectors from erased code. */
+  LValue lanes[]={l_number(L_NAT,3),l_number(L_NAT,7)};
+  LValue descriptors={.tag=L_VECTOR,.length=2,.items=lanes};
+  assert(l_view_lane(descriptors,1,L_NAT)==7);
+  l_view_store(descriptors,1,11,L_NAT);
+  assert(l_get(descriptors,1).number==11);
+  assert(l_view_lane(moved,1,L_I64)==11);
+  l_view_store(moved,1,-7,L_I64);
+  assert(l_get(moved,1).number==-7);
+  LValue flags=l_vector(&ctx,&dst,2,true,L_BOOL);
+  l_view_store(flags,1,1,L_BOOL);
+  assert(l_view_lane(flags,0,L_BOOL)==0 && l_view_lane(flags,1,L_BOOL)==1);
+  LContext budget={.steps=SIZE_MAX-2,.step_limit=SIZE_MAX,.step_site="before"};
+  assert(!l_try_ticks(&budget,3,"too many"));
+  assert(budget.steps==SIZE_MAX-2 && !strcmp(budget.step_site,"before"));
+  assert(l_try_ticks(&budget,2,"last"));
+  assert(budget.steps==SIZE_MAX && !strcmp(budget.step_site,"last"));
+  assert(!l_try_ticks(&budget,1,"too many"));
   l_arena_clear(&dst);
   assert(!l_active_arenas);
 }
